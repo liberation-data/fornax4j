@@ -452,7 +452,10 @@ What it proves, and what it doesn't:
   answer, so it proves nothing to anyone else. A fresh nonce on every request means an answer copied from one
   response is useless for the next.
 - **It isn't authentication.** A request still needs `Authorization: Bearer <key>`: a challenge can't make a refused
-  request succeed. A client learns the server is genuine even from a 401 (its key revoked, say).
+  request succeed. A client learns the server is genuine even from a 401, so it can check before it sends its key:
+  a first request with the challenge and no `Authorization` (`GET /health`, say) is refused, and answered. A
+  revoked key's challenge gets no answer, as the server no longer holds its hash.
+- **Answered responses carry `Cache-Control: no-store`**, so no cache keeps an answer to a nonce already used.
 - **A leaked keys file grants no access, but lets its reader impersonate the server** to clients that check
   attestation, since the stored hash is K. That follows from storing hashes and not keys. Keep the file private: the
   server warns when others may read it, and refuses a file on a path others may write.

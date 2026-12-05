@@ -29,8 +29,9 @@ import java.util.regex.Pattern;
  *
  * <p>A request that passes the Host and Origin checks, to a server with keys it can read, also has its challenge
  * answered ({@link Attestation}), whatever its bearer token: the answer lets no one in, and a client that holds a key
- * should learn it reached this server even when it is refused (a 401 for a revoked key). One refused for its Host or
- * Origin gets no answer, as Desk's rule has it: it was meant for some other server, or sent by a page.
+ * can then check this is its server before it sends the key, with a first request that carries the challenge alone
+ * (refused, 401, and answered). A revoked key's challenge gets no answer, its hash being gone. One refused for its
+ * Host or Origin gets no answer, as Desk's rule has it: it was meant for some other server, or sent by a page.
  */
 final class Guard {
     private static final Pattern HEADER_LIST = Pattern.compile("[A-Za-z0-9-]+(\\s*,\\s*[A-Za-z0-9-]+)*");

@@ -93,7 +93,12 @@ class AttestationTest {
         return out;
     }
 
-    static void assertAnswered(String expected, String reply) { assertEquals(List.of(expected), answers(reply), reply); }
+    /** Answered once, and kept out of every cache: a stored copy would carry an answer to a nonce already used. */
+    static void assertAnswered(String expected, String reply) {
+        assertEquals(List.of(expected), answers(reply), reply);
+        String cache = GuardTest.header(reply, "Cache-Control");   // a stream's adds no-transform
+        assertTrue(cache != null && List.of(cache.split("\\s*,\\s*")).contains("no-store"), reply);
+    }
 
     static void assertUnanswered(String reply) { assertEquals(List.of(), answers(reply), reply); }
 
@@ -284,6 +289,10 @@ class AttestationTest {
             assertTrue(reply.contains("\"invalid_api_key\""), reply);
             assertAnswered(ANSWER, reply);
         }
+        // the guide's probe, made before the key is sent
+        String probe = send("GET", "/health", null, host(), c);
+        assertEquals(401, GuardTest.status(probe));
+        assertAnswered(ANSWER, probe);
         assertTrue(engines.requests.isEmpty(), "nothing reached the engine");
     }
 
@@ -295,6 +304,27 @@ class AttestationTest {
                 Attestation.CHALLENGE + ": " + CHALLENGE);
         assertEquals(200, GuardTest.status(reply), "a's key gets in; b's challenge is answered with b's K");
         assertAnswered(ANSWER, reply);
+    }
+
+    /**
+     * A revoked key's hash is gone from the set, so its challenge gets no answer: its client can't tell this server from
+     * an impostor, and should take it for one.
+     */
+    @Test void aRevokedKeysChallengeGetsNoAnswer() throws Exception {
+        Path f = KeysFileTest.write(dir.resolve("keys"),
+                ApiKeysTest.line("a", OTHER_KEY) + "\n" + ApiKeysTest.line("b", KEY) + "\n");
+        start(FornaxServer.builder().keysFile(f));
+        String c = Attestation.CHALLENGE + ": " + CHALLENGE;
+        assertAnswered(ANSWER, send("POST", "/v1/chat/completions", CHAT, host(), c));
+        Files.writeString(f, ApiKeysTest.line("a", OTHER_KEY) + "\n");
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        String reply = send("POST", "/v1/chat/completions", CHAT, host(), c);
+        assertEquals(401, GuardTest.status(reply));
+        assertUnanswered(reply);
+        reply = send("POST", "/v1/chat/completions", CHAT, host(), "Authorization: Bearer " + OTHER_KEY, c);
+        assertEquals(200, GuardTest.status(reply), "another key still gets in");
+        assertUnanswered(reply);
+        assertNull(GuardTest.header(reply, "Cache-Control"), "an unanswered reply is as before");
     }
 
     @Test void anUnreadableKeysFileGivesA503WithNoAnswer() throws Exception {

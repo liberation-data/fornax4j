@@ -102,7 +102,8 @@ public final class EventStream implements AutoCloseable {
         if (out != null) return;
         var h = exchange.getResponseHeaders();
         h.set("Content-Type", "text/event-stream; charset=utf-8");
-        h.set("Cache-Control", "no-cache, no-transform");
+        // no-store, not just no-cache: a stream is never reused, and an attested one carries an answer to one nonce
+        h.set("Cache-Control", "no-store, no-transform");
         h.set("X-Accel-Buffering", "no");
         exchange.sendResponseHeaders(200, 0);
         out = exchange.getResponseBody();

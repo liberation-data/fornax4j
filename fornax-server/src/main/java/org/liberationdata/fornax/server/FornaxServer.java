@@ -262,8 +262,12 @@ public final class FornaxServer implements AutoCloseable {
             Guard.Verdict verdict = guard.check(h, port(), preflight);
             // the answer to a challenge goes on every response to the request, so it is set before anything can send
             // one: a refusal, a preflight, an error, a stream. Every reply goes out through sendResponseHeaders (send,
-            // the 204 below, EventStream), which writes the headers set by then, and nothing removes one
-            if (verdict.answer() != null) ex.getResponseHeaders().set(Attestation.ANSWER, verdict.answer());
+            // the 204 below, EventStream), which writes the headers set by then, and nothing removes one. An answered
+            // reply is never stored: a cached copy would carry the answer to a nonce already used, as Desk's rule says
+            if (verdict.answer() != null) {
+                ex.getResponseHeaders().set(Attestation.ANSWER, verdict.answer());
+                ex.getResponseHeaders().set("Cache-Control", "no-store");
+            }
             if (verdict.refusal() != null) {
                 // the caller's address alone: never the header, the token, any of it or its hash
                 if (verdict.badKey()) log.accept("refused: invalid API key from " + remote(ex));

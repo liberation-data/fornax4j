@@ -13,13 +13,15 @@
   process that took its port (#382). A client sends `X-Desk-Challenge: <nonce>.<mac>`, a fresh 16-byte nonce and its
   HMAC-SHA256 under K, the SHA-256 of the key, labelled `fornax-challenge.v1.`; a server holding that key's hash (from
   `--keys` or `--api-key`) answers on every response to the request, refusals, errors and streams included, with
-  `X-Desk-Attestation`, the nonce's HMAC under K labelled `fornax-attest.v1.`. It is Desk's hosted-backend scheme with
-  Fornax4j's labels. The mac is compared with every key's in constant time, with no early exit. A missing, malformed,
-  doubled or wrong challenge gets no answer and the request is served as usual, as does one refused for its `Host` or
-  `Origin`, or sent to a server with no keys or a keys file it can't read. It isn't authentication: a request still
-  needs its bearer token. Since K is the hash the keys file stores, a leaked keys file still grants no access, but
-  lets its reader impersonate the server to clients that check attestation: keep it private. The guide's "Checking
-  it's your server" has the scheme and test vectors.
+  `X-Desk-Attestation`, the nonce's HMAC under K labelled `fornax-attest.v1.`, and `Cache-Control: no-store`. It is
+  Desk's hosted-backend scheme with Fornax4j's labels. The mac is compared with every key's in constant time, with no
+  early exit. A missing, malformed, doubled or wrong challenge gets no answer and the request is served as usual, as
+  does one refused for its `Host` or `Origin`, or sent to a server with no keys or a keys file it can't read, or made
+  with a revoked key. It isn't authentication: a request still needs its bearer token, and a client can check the
+  server before sending its key, as a request with the challenge alone is refused and answered. Since K is the hash
+  the keys file stores, a leaked keys file still grants no access, but lets its reader impersonate the server to
+  clients that check attestation: keep it private. The guide's "Checking it's your server" has the scheme and test
+  vectors.
 
 - Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
   `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
