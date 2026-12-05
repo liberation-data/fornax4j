@@ -28,6 +28,7 @@ import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.LlamaModel;
@@ -205,10 +206,11 @@ final class ProviderEngines implements Engines {
      * The language engine's provider's {@link JsonChat}: on a model with slots, the request has one, and a stop ends
      * only it. The engine's failures come back with their code, which {@link #engineError} reads.
      */
-    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop) {
+    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop,
+            LoadListener loads) {
         Found f = find(model, Capability.CHAT, true);
         check(f, images);
-        try { return chats.chatJson(f.id(), requestJson, onContent, stop); }
+        try { return chats.chatJson(f.id(), requestJson, onContent, stop, loads); }
         catch (RuntimeException e) {
             RuntimeException told = provided(e, null);
             throw told instanceof IllegalStateException ise ? engineError(ise) : told;

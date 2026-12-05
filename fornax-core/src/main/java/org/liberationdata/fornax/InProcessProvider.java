@@ -9,7 +9,9 @@ import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelReferences;
+import org.liberationdata.fornax.internal.LoadListener;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
@@ -185,9 +187,20 @@ public abstract class InProcessProvider implements LocalProvider {
      * @throws IllegalStateException if this provider is closed, or closes during the call
      */
     protected final <M extends AutoCloseable, R> R call(String id, Capability use, Function<? super M, ? extends R> work) {
+        return call(id, use, LoadListener.NONE, work);
+    }
+
+    /**
+     * {@link #call(String, Capability, Function)}, telling {@code loads} when the call loads its model: for a call
+     * that streams to a caller who waits, so that it can say why nothing comes yet, and time the generation apart from
+     * the load. An exception {@code loads} throws fails the call as a load that failed would; one from
+     * {@link LoadListener#loaded} gives the model back first, loaded, for the next call.
+     */
+    protected final <M extends AutoCloseable, R> R call(String id, Capability use, LoadListener loads,
+            Function<? super M, ? extends R> work) {
         checkOpen();
         ModelPool.Lease<AutoCloseable> leased;
-        try { leased = lease(models.find(id, use, true)); }
+        try { leased = lease(models.find(id, use, true), loads); }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
             if (closed || runtime.closed()) throw closed(e);
             if (e instanceof IllegalArgumentException refused && !(e instanceof UnknownModelException))
@@ -219,12 +232,21 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsync(String id, Capability use,
             BiFunction<? super M, CompletableFuture<R>, ? extends R> work) {
+        return callAsync(id, use, LoadListener.NONE, work);
+    }
+
+    /**
+     * {@link #callAsync(String, Capability, BiFunction)}, telling {@code loads} when the call loads its model, as
+     * {@link #call(String, Capability, LoadListener, Function)} does.
+     */
+    protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsync(String id, Capability use,
+            LoadListener loads, BiFunction<? super M, CompletableFuture<R>, ? extends R> work) {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
         try {
             runtime.executor().execute(() -> {
                 if (out.isDone()) return;   // cancelled before it started
-                try { out.complete(this.<M, R>call(id, use, m -> work.apply(m, out))); }
+                try { out.complete(this.<M, R>call(id, use, loads, m -> work.apply(m, out))); }
                 catch (Throwable t) { out.completeExceptionally(t); }
             });
         } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
@@ -263,8 +285,31 @@ public abstract class InProcessProvider implements LocalProvider {
      * The model from the pool, loaded with {@link #load} unless it already is: with its {@link #slots} and its
      * {@link #extraBytes} counted in its size. What calls and {@link LocalRuntime#warm} lease through.
      */
-    private ModelPool.Lease<AutoCloseable> lease(Found found) {
-        return models.lease(found, extraBytes(found), slots(found), this::load);
+    private ModelPool.Lease<AutoCloseable> lease(Found found) { return lease(found, LoadListener.NONE); }
+
+    /**
+     * {@link #lease(Found)}, telling {@code loads} when {@link #load} runs for it: the pool runs the loader only for a
+     * model not loaded, and only for the one call that loads it, so this tells no one of a load that doesn't happen.
+     * {@link LoadListener#loaded} is told once the lease is held, outside the pool's loader: a listener that throws
+     * then gives back a model that has loaded, rather than leave the pool with a load it can't account for.
+     */
+    private ModelPool.Lease<AutoCloseable> lease(Found found, LoadListener loads) {
+        long[] took = {-1};
+        ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found), slots(found), f -> {
+            loads.loading();
+            long t0 = System.nanoTime();
+            AutoCloseable model = load(f);
+            took[0] = System.nanoTime() - t0;
+            return model;
+        });
+        if (took[0] >= 0) {
+            try { loads.loaded(Duration.ofNanos(took[0])); }
+            catch (RuntimeException | Error e) {
+                lease.close();
+                throw e;
+            }
+        }
+        return lease;
     }
 
     /**

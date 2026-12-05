@@ -1,0 +1,176 @@
+---
+title: Chat through fornax-api
+description: One Chat interface for a model in-process or on a Fornax4j Server, streaming its answer and reasoning, calling your tools, following a JSON schema and reading images.
+---
+
+:::caution[Preview]
+fornax-api is a preview ([#324](https://github.com/liberation-data/fornax4j/issues/324)): its interfaces may still
+change before 1.0.
+:::
+
+`fornax-api` asks for a capability rather than an engine. `Fornax.open()` gives a `Chat` for a model that runs
+in-process (with `fornax-llama` on the classpath) or on a [Fornax4j Server](/docs/guides/openai-server/), as the
+configuration says (`fornax.server`, see the [reference](/docs/reference/#fornax-api)). The code is the same either
+way, and so are the answers and the exceptions.
+
+<!-- snippet: FornaxApi#open -->
+```java
+import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.Reply;
+
+import java.util.List;
+
+try (Fornax fornax = Fornax.open()) {   // in-process, or on the Fornax4j Server that fornax.server names
+    Chat chat = fornax.chat("qwen3-4b");
+    Reply r = chat.chat(List.of(Message.user("Why is the sky blue? One sentence.")));
+    System.out.println(r.text());
+}
+```
+
+## Streaming
+
+`chat(ChatRequest, onDelta)` streams the reply: each piece goes to the callback as it is generated, the model's
+reasoning apart from its answer (`piece.reasoning()`), and the whole `Reply` comes back at the end. The answer's
+pieces, joined, are `reply.text()`, and the reasoning's `reply.reasoning()`. A `ChatRequest` carries the conversation and
+what you set beyond it: thinking on or off, `temperature`, `topP`, `minP`, `maxTokens` and `seed`; anything left out is
+the model's own.
+
+<!-- snippet: FornaxApi#stream -->
+```java
+import org.liberationdata.fornax.api.ChatRequest;
+
+var request = ChatRequest.of(List.of(Message.user("Write a haiku about a kiln.")))
+        .withThinking(false).withTemperature(0.7).withMaxTokens(256);
+Reply r = chat.chat(request, piece -> {
+    if (!piece.reasoning()) System.out.print(piece.text());   // the answer as it comes; the reasoning apart
+});
+System.out.printf("%n%.1f tokens/s, first token after %d ms%n", r.tokensPerSecond(), r.firstToken().toMillis());
+```
+
+The reply has its finish reason (`stop`, `length`, `tool_calls`), the prompt's and the reply's tokens, and its times,
+taken where you call, a server's network included: to the first piece (`firstToken()`) and to the end (`elapsed()`).
+`tokensPerSecond()` counts the tokens after the first, over the time after it.
+
+### While the model loads
+
+A model is loaded on its first call, which can take seconds before anything is generated. When a call loads its
+model, the callback hears so first: a `LOADING` delta as the load begins, and a `LOADED` one with how long it took
+(`d.load()`), both before any piece; a call on a model already loaded gets neither. The pieces and the load come through
+the same callback, so one `switch` on `d.kind()` handles them all; a load's `text()` is empty, so a callback that only
+prints the text needs no change.
+
+<!-- snippet: FornaxApi#load -->
+```java
+Reply r = chat.chat(ChatRequest.of(List.of(Message.user("Hello"))), d -> {
+    switch (d.kind()) {
+        case LOADING -> System.out.println("loading the model...");
+        case LOADED -> System.out.printf("loaded in %.1f s%n", d.load().toMillis() / 1000.0);
+        case REASONING -> {}                     // the model thinking, shown apart or not at all
+        case TEXT -> System.out.print(d.text());
+    }
+});
+// r.load() is the wait for the model (zero once it is loaded); firstToken() and tokensPerSecond() start after it
+```
+
+The reply then times the wait for the model (`load()`) apart from the generation: `firstToken()` and
+`tokensPerSecond()` are measured from when the model is ready, so they say how fast the model answers, the same on its
+first call as on the next. `elapsed()` is still the whole call. It is the same in-process and on a Fornax4j Server,
+which says so in its stream as comments that other OpenAI clients skip. Only the call that loads the model hears of
+it: another call that waits for that load meanwhile gets no `LOADING`, and its `firstToken()` includes the wait.
+
+The pieces arrive in order, one at a time, on a thread of Fornax4j's, so take them quickly. `chatAsync` gives a
+`CompletableFuture` instead. Cancelling it stops the reply: in-process the engine stops after the token under way, and
+on a server the request is hung up, which stops the generation there. No new piece comes after that, though one
+already on its way to the callback may still arrive. An exception thrown from the callback (a page that has gone away)
+stops the reply the same way, and the call throws it.
+
+<!-- snippet: FornaxApi#cancel -->
+```java
+var reply = chat.chatAsync(ChatRequest.of(List.of(Message.user("Tell me a long story."))), piece -> {});
+reply.cancel(true);   // in-process the engine stops; on a server the request is hung up, and it stops there
+```
+
+## Tools
+
+Give the model tools, each a name, a description and its parameters as a JSON schema. When it wants one run, the reply
+has `toolCalls()` (its finish reason is `tool_calls`). Run them, add the model's turn (`reply.message()`) and each answer
+(`Message.tool(call.id(), result)`) to the conversation, and ask again.
+
+<!-- snippet: FornaxApi#tools -->
+```java
+import org.liberationdata.fornax.api.Tool;
+import org.liberationdata.fornax.api.ToolCall;
+
+import java.util.ArrayList;
+
+var weather = new Tool("get_weather", "The weather in a city now", """
+        {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}""");
+List<Message> conversation = new ArrayList<>(List.of(Message.user("What's the weather in Nashville?")));
+var request = ChatRequest.of(conversation).withTools(List.of(weather)).withTemperature(0);
+
+Reply reply = chat.chat(request, piece -> {});
+while (!reply.toolCalls().isEmpty()) {
+    conversation.add(reply.message());                        // the model's turn, with its calls
+    for (ToolCall call : reply.toolCalls()) {
+        String result = call.name().equals("get_weather")     // call.arguments() is the model's JSON
+                ? "{\"temp_c\": 24, \"sky\": \"clear\"}" : "{\"error\": \"unknown tool\"}";
+        conversation.add(Message.tool(call.id(), result));
+    }
+    reply = chat.chat(request.withMessages(conversation), piece -> {});
+}
+System.out.println(reply.text());
+```
+
+A call's arguments are the JSON the model wrote, as a string: parse them with the JSON library you use. Each call has
+an id of its own, unique in the conversation, for the `tool` message that answers it.
+
+## A reply that follows a JSON schema
+
+<!-- snippet: FornaxApi#schema -->
+```java
+var request = ChatRequest.of(List.of(Message.user("Invent a country song: its title and tempo.")))
+        .withResponseSchema("""
+                {"type": "object", "properties": {"title": {"type": "string"}, "bpm": {"type": "integer"}},
+                 "required": ["title", "bpm"]}""");
+String json = chat.chat(request, piece -> {}).text();   // JSON that follows the schema
+```
+
+The reply can still be cut short by `maxTokens` (its finish reason is then `length`), when it isn't whole JSON. An
+object in a schema, here or in a tool's parameters, can have at most 256 optional properties, as llama.cpp's grammar
+can't take more: in-process and on a server alike, the request is refused with the same message.
+
+## Images
+
+A user's message can show a [vision model](/docs/guides/vision/) images, as PNGs: `Image.of(png)` reads the size from
+the file's header. A model without the `VISION` trait refuses them before anything is sent or loaded.
+
+<!-- snippet: FornaxApi#image -->
+```java
+import org.liberationdata.fornax.api.Image;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+Image invoice = Image.of(Files.readAllBytes(Path.of("invoice.png")));
+var request = ChatRequest.of(List.of(Message.user("What is the total?", List.of(invoice))));
+System.out.println(fornax.chat("qwen3-vl-4b").chat(request, piece -> {}).text());
+```
+
+## When it fails
+
+The same exceptions in-process and from a server, with the same messages:
+
+- `IllegalArgumentException`: the request's fault, refused before anything is sent or loaded where it can be (no
+  messages, a temperature outside 0 to 2, a schema that isn't a JSON object, images of more than 67 megapixels in all),
+  or once the engine has it (a schema its grammar can't take, a conversation longer than the context).
+- `UnsupportedCapabilityException`: images to a model without `VISION`.
+- `ModelFailedException`: the model failed part-way, usually on the GPU; not the request's fault.
+- `IllegalStateException`: a server that refuses the key (a 401, which isn't tried again: check `fornax.api.key`), or
+  fails otherwise; and calls once the `Fornax` is closed.
+- `UncheckedIOException`: a server that can't be reached, named in the message.
+
+Not there yet: OpenAI's `stop` sequences, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, logprobs, `n`
+above 1, `top_k`, other `chat_template_kwargs` than thinking, and JPEG images (convert to PNG); a Fornax4j Server
+takes them all but logprobs and `n` from other clients.

@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.api;
 
+import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.util.List;
@@ -7,6 +8,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * A local provider for the tests, registered in META-INF/services: one chat model, {@code echo}, and a {@link Pool}
@@ -72,6 +74,14 @@ public final class FakeProvider implements LocalProvider {
 
         @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
             return CompletableFuture.completedFuture(chat(messages));
+        }
+
+        /** The last message's text, word by word. */
+        @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
+            var into = new ChatAssembly(onDelta);
+            for (String word : request.messages().getLast().content().split("(?<= )")) into.content(word);
+            into.finish("stop");
+            return CompletableFuture.completedFuture(into.reply());
         }
     }
 }

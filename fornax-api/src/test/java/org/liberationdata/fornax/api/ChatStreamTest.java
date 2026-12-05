@@ -1,0 +1,624 @@
+package org.liberationdata.fornax.api;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.internal.ChatAssembly;
+import org.liberationdata.fornax.api.internal.Json;
+import org.liberationdata.fornax.api.internal.Requests;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The streamed, tools-capable chat ({@link Chat#chat(ChatRequest, java.util.function.Consumer)}): the request as it is
+ * checked and sent, the stream as it is read and put together, and fornax-api's client against a stand-in Fornax4j
+ * Server that streams as the real one does (the real one's own test, with fornax-api's client, is fornax-server's
+ * ApiChatTest).
+ */
+class ChatStreamTest {
+
+    HttpServer server;
+    URI url;
+    final Map<String, String> seen = new ConcurrentHashMap<>();
+    final CountDownLatch slowArrived = new CountDownLatch(1), slowAborted = new CountDownLatch(1);
+
+    @BeforeEach
+    void start() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", this::handle);
+        server.start();
+        url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+    }
+
+    @AfterEach
+    void stop() { server.stop(0); }
+
+    static final String CHUNK = "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%s}]}\n\n";
+
+    /** As Fornax4j Server streams a reply with reasoning, then content, then a tool call in two pieces, then usage. */
+    static final String STREAM = CHUNK.formatted("{\"role\":\"assistant\",\"content\":\"\"}", "null")
+            + CHUNK.formatted("{\"reasoning_content\":\"Weather \"}", "null")
+            + CHUNK.formatted("{\"reasoning_content\":\"first.\"}", "null")
+            + CHUNK.formatted("{\"content\":\"Let me \"}", "null")
+            + CHUNK.formatted("{\"content\":\"look.\"}", "null")
+            + CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"ci\"}}]}", "null")
+            + CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"ty\\\":\\\"Oslo\\\"}\"}}]}", "null")
+            + CHUNK.formatted("{}", "\"tool_calls\"")
+            + "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":9}}\n\n"
+            + "data: [DONE]\n\n";
+
+    private void handle(HttpExchange ex) throws IOException {
+        String path = ex.getRequestURI().getPath();
+        String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        seen.put(path, body);
+        if (path.startsWith("/v1/models/")) {
+            String id = path.substring(11);
+            send(ex, 200, "application/json", "{\"id\":\"" + id + "\",\"capabilities\":[\"chat\"" + (id.equals("seer") ? ",\"vision\"" : "") + "]}");
+            return;
+        }
+        String model = (String) Json.map(Json.parse(body)).get("model");
+        switch (model) {
+            case "locked" -> send(ex, 401, "application/json", "{\"error\":{\"message\":\"a valid API key is required\","
+                    + "\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}}");
+            case "slow" -> slow(ex);
+            case "midway" -> send(ex, 200, "text/event-stream", CHUNK.formatted("{\"content\":\"Hal\"}", "null")
+                    + "data: {\"error\":{\"message\":\"" + ModelFailedException.FAILED + "\",\"type\":\"server_error\",\"code\":\"model_failed\"}}\n\n");
+            default -> send(ex, 200, "text/event-stream", STREAM);
+        }
+    }
+
+    /** A reply that goes on piece by piece until the client hangs up, as the server's generation stops then. */
+    private void slow(HttpExchange ex) throws IOException {
+        slowArrived.countDown();
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream");
+        ex.sendResponseHeaders(200, 0);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        try (var out = ex.getResponseBody()) {
+            while (System.nanoTime() < until) {
+                out.write(CHUNK.formatted("{\"content\":\"and \"}", "null").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                Thread.sleep(20);
+            }
+        } catch (IOException hungUp) {
+            slowAborted.countDown();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void send(HttpExchange ex, int status, String type, String body) throws IOException {
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", type);
+        ex.sendResponseHeaders(status, b.length);
+        try (var out = ex.getResponseBody()) { out.write(b); }
+    }
+
+    private Fornax remote() { return Fornax.open(FornaxConfig.builder().server(url, "k1").build()); }
+
+    static final Tool WEATHER = new Tool("weather", "The weather in a city now",
+            "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+
+    static final List<Message> ASK = List.of(Message.user("Weather in Oslo?"));
+
+    // ---- the request ----
+
+    @Test
+    void sendsWhatTheRequestAsksForInOpenAIsShape() {
+        byte[] png = FornaxTest.png(4, 2);
+        var request = ChatRequest.of(List.of(Message.system("Be brief."), Message.user("What is this?", List.of(Image.of(png))),
+                        Message.assistant("", List.of(new ToolCall("call_1", "weather", "{\"city\":\"Oslo\"}"))),
+                        Message.tool("call_1", "sunny")))
+                .withTools(List.of(WEATHER)).withResponseSchema("{\"type\":\"object\"}").withThinking(false)
+                .withTemperature(0.7).withTopP(0.9).withMinP(0.05).withMaxTokens(64).withSeed(-1);
+        Map<String, Object> body = Requests.chatCompletion("m", request);
+        assertEquals("{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},"
+                + "{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,"
+                + java.util.Base64.getEncoder().encodeToString(png) + "\"}},{\"type\":\"text\",\"text\":\"What is this?\"}]},"
+                + "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\","
+                + "\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"Oslo\\\"}\"}}]},"
+                + "{\"role\":\"tool\",\"content\":\"sunny\",\"tool_call_id\":\"call_1\"}],"
+                + "\"stream\":true,\"stream_options\":{\"include_usage\":true},"
+                + "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"weather\",\"description\":\"The weather in a city now\","
+                + "\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}}],"
+                + "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"reply\",\"schema\":{\"type\":\"object\"}}},"
+                + "\"chat_template_kwargs\":{\"enable_thinking\":false},"
+                + "\"temperature\":0.7,\"top_p\":0.9,\"min_p\":0.05,\"max_tokens\":64,\"seed\":-1}", Json.write(body));
+
+        Map<String, Object> engine = Requests.engineChat(request);
+        assertEquals(body.get("messages"), engine.get("messages"), "the same messages in-process");
+        assertEquals(body.get("tools"), engine.get("tools"));
+        assertEquals(Map.of("type", "object"), engine.get("json_schema"), "response_format as the server gives the engine it");
+        assertEquals(false, engine.get("enable_thinking"));
+        assertEquals(true, engine.get("stream_reasoning"), "the reasoning streamed apart, as the server streams it");
+        assertEquals(List.of("temperature", "top_p", "min_p", "max_tokens", "seed"),
+                engine.keySet().stream().filter(body::containsKey).filter(k -> !k.equals("messages") && !k.equals("tools")).toList());
+        assertFalse(engine.containsKey("chat_template_kwargs") || engine.containsKey("model") || engine.containsKey("stream"));
+    }
+
+    @Test
+    void leavesWhatIsntAskedForToTheModel() {
+        Map<String, Object> body = Requests.chatCompletion("m", ChatRequest.of(ASK));
+        assertEquals(List.of("model", "messages", "stream", "stream_options"), List.copyOf(body.keySet()));
+        assertEquals(List.of("messages", "stream_reasoning"), List.copyOf(Requests.engineChat(ChatRequest.of(ASK)).keySet()));
+        assertEquals(true, Requests.chatCompletion("m", ChatRequest.of(ASK).withThinking(true)).get("chat_template_kwargs")
+                instanceof Map<?, ?> k && Boolean.TRUE.equals(k.get("enable_thinking")));
+    }
+
+    /** Refused before anything is sent, with the message a server's 400 gives, so both sides refuse alike. */
+    @Test
+    void refusesWhatAServerWouldBeforeSending() {
+        var ok = ChatRequest.of(ASK);
+        assertRefused("messages can't be empty", ok.withMessages(List.of()));
+        assertRefused("temperature must be a number from 0 to 2", ok.withTemperature(2.5));
+        assertRefused("temperature must be a number from 0 to 2", ok.withTemperature(Double.NaN));
+        assertRefused("top_p must be a number from 0 to 1", ok.withTopP(-0.1));
+        assertRefused("min_p must be a number from 0 to 1", ok.withMinP(1.5));
+        assertRefused("max_tokens must be a whole number (1 or more)", ok.withMaxTokens(0));
+        assertRefused("the response schema must be a JSON schema object", ok.withResponseSchema("[1]"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Requests.chat(ok.withResponseSchema("{"))).getMessage()
+                .startsWith("the response schema isn't JSON"));
+        assertRefused("an image must be a PNG's bytes (Image.of reads one)",
+                ok.withMessages(List.of(Message.user("look", List.of(new Image("GIF89a..".getBytes(StandardCharsets.UTF_8), 1, 1))))));
+        var big = Image.of(header(FornaxTest.png(1, 1), 8192, 8193));
+        assertRefused("the images can have at most 67 megapixels in all; scale them down",
+                ok.withMessages(List.of(Message.user("look", List.of(big)))));
+        // the size its header gives, as the server and the engine read it, whatever the Image says
+        var lying = new Image(header(FornaxTest.png(1, 1), 10_000, 10_000), 1, 1);
+        assertRefused("the images can have at most 67 megapixels in all; scale them down",
+                ok.withMessages(List.of(Message.user("look", List.of(lying)))));
+        assertDoesNotThrow(() -> Requests.chat(ok.withMessages(List.of(Message.user("look",
+                List.of(new Image(FornaxTest.png(1, 1), 8192, 8193)))))), "a small image that says it is big is small");
+        var half = Image.of(header(FornaxTest.png(1, 1), 8192, 4097));   // each under the limit, the two over it
+        assertDoesNotThrow(() -> Requests.chat(ok.withMessages(List.of(Message.user("look", List.of(half))))));
+        assertRefused("the images can have at most 67 megapixels in all; scale them down",
+                ok.withMessages(List.of(Message.user("look", List.of(half)), Message.user("and", List.of(half)))));
+        assertSame(ok, Requests.chat(ok));
+        assertDoesNotThrow(() -> Requests.chat(ok.withTemperature(0).withTopP(1).withMinP(0).withMaxTokens(1)));
+        assertTrue(Requests.hasImages(ok.withMessages(List.of(Message.user("look", List.of(Image.of(FornaxTest.png(1, 1))))))));
+        assertFalse(Requests.hasImages(ok));
+    }
+
+    /** A PNG's bytes with its header (IHDR) saying another size: how big an image is, to whoever reads it. */
+    private static byte[] header(byte[] png, int width, int height) {
+        byte[] out = png.clone();
+        java.nio.ByteBuffer.wrap(out).putInt(16, width).putInt(20, height);
+        return out;
+    }
+
+    private static void assertRefused(String message, ChatRequest r) {
+        assertEquals(message, assertThrows(IllegalArgumentException.class, () -> Requests.chat(r)).getMessage());
+    }
+
+    @Test
+    void messagesHoldWhatTheirRoleCanHave() {
+        assertEquals("a tool message needs the id of the call it answers: Message.tool(id, content)",
+                assertThrows(IllegalArgumentException.class, () -> new Message("tool", "x")).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> Message.tool(" ", "x"));
+        assertEquals("only a tool message answers a call",
+                assertThrows(IllegalArgumentException.class, () -> new Message("user", "x", List.of(), "call_1", List.of())).getMessage());
+        assertEquals("only an assistant message calls tools", assertThrows(IllegalArgumentException.class,
+                () -> new Message("user", "x", List.of(new ToolCall("c", "f", "{}")), null, List.of())).getMessage());
+        assertEquals("only a user message has images", assertThrows(IllegalArgumentException.class,
+                () -> new Message("system", "x", List.of(), null, List.of(new Image(new byte[] {1}, 1, 1)))).getMessage());
+        assertEquals("role must be system, user, assistant or tool, not robot",
+                assertThrows(IllegalArgumentException.class, () -> new Message("robot", "x")).getMessage());
+        assertEquals(new Message("user", "x", List.of(), null, List.of()), Message.user("x"), "the two-part constructor, as before");
+    }
+
+    @Test
+    void toolsAreNamedAndTheirParametersAreASchemaObject() {
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> new Tool("get weather", null, "{}")).getMessage()
+                .startsWith("a tool's name is 1 to 64 letters"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> new Tool("f", null, "{")).getMessage()
+                .startsWith("tool f's parameters aren't JSON"));
+        assertEquals("tool f's parameters must be a JSON schema object",
+                assertThrows(IllegalArgumentException.class, () -> new Tool("f", null, "\"x\"")).getMessage());
+        assertFalse(Json.write(Requests.chatCompletion("m", ChatRequest.of(ASK).withTools(List.of(new Tool("f", null, "{}")))))
+                .contains("description"), "no description, none sent");
+    }
+
+    @Test
+    void aPngGivesItsSizeFromItsHeader() {
+        Image i = Image.of(FornaxTest.png(32, 16));
+        assertEquals(32, i.width());
+        assertEquals(16, i.height());
+        assertThrows(IllegalArgumentException.class, () -> Image.of("GIF89a not a png at all".getBytes(StandardCharsets.UTF_8)));
+        assertThrows(IllegalArgumentException.class, () -> Image.of(java.util.Arrays.copyOf(FornaxTest.png(1, 1), 23)), "no IHDR");
+        assertThrows(IllegalArgumentException.class, () -> Image.of(header(FornaxTest.png(1, 1), 0, 1)), "no width");
+        assertThrows(IllegalArgumentException.class, () -> Image.of(header(FornaxTest.png(1, 1), 1, -1)), "a negative height");
+    }
+
+    // ---- the stream ----
+
+    @Test
+    void readsReasoningContentAndToolCallsPutTogetherAcrossChunks() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply r = server.events(stream(": keep-alive\n\nevent: chunk\nid: 1\n" + STREAM), new ChatAssembly(deltas::add));
+            assertEquals(List.of(new ChatDelta("Weather ", true), new ChatDelta("first.", true), new ChatDelta("Let me ", false),
+                    new ChatDelta("look.", false)), deltas, "in order, the empty role chunk left out");
+            assertEquals("Let me look.", r.text());
+            assertEquals("Weather first.", r.reasoning());
+            assertEquals(List.of(new ToolCall("call_abc", "weather", "{\"city\":\"Oslo\"}")), r.toolCalls());
+            assertEquals("tool_calls", r.finishReason());
+            assertEquals(20, r.promptTokens());
+            assertEquals(9, r.completionTokens());
+            assertFalse(r.firstToken().isNegative() || r.elapsed().compareTo(r.firstToken()) < 0, r.toString());
+        } finally { server.close(); }
+    }
+
+    /** Several calls at once by index, each with an id of its own; arguments an engine wrote as an object, as JSON. */
+    @Test
+    void putsSeveralToolCallsTogetherByIndex() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            String calls = CHUNK.formatted("{\"tool_calls\":[{\"index\":1,\"id\":\"call_1\",\"function\":{\"name\":\"b\",\"arguments\":\"{}\"}},"
+                    + "{\"index\":0,\"id\":\"call_0\",\"function\":{\"name\":\"a\",\"arguments\":{\"x\":1}}}]}", "\"tool_calls\"")
+                    + "data: [DONE]\n\n";
+            Reply r = server.events(stream(calls), new ChatAssembly(d -> {}));
+            assertEquals(List.of("a", "b"), r.toolCalls().stream().map(ToolCall::name).toList());
+            assertEquals("{\"x\":1}", r.toolCalls().getFirst().arguments());
+            assertEquals("{}", server.events(stream(CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"now\"}}]}",
+                    "\"tool_calls\"") + "data: [DONE]\n\n"), new ChatAssembly(d -> {})).toolCalls().getFirst().arguments(),
+                    "a call with no arguments written has none");
+            for (ToolCall c : r.toolCalls()) assertTrue(c.id().matches("call_[0-9a-f]{24}"), "an engine's numbered id replaced: " + c.id());
+            assertEquals("", r.text());
+            assertEquals(r.elapsed(), r.firstToken(), "no piece came: the first token is the end");
+        } finally { server.close(); }
+    }
+
+    @Test
+    void anErrorEventIsTheExceptionItsTypeStandsFor() {
+        var server = new RemoteServer(url, null);
+        try {
+            String start = CHUNK.formatted("{\"content\":\"Hal\"}", "null");
+            var failed = assertThrows(ModelFailedException.class, () -> server.events(stream(start
+                    + "data: {\"error\":{\"message\":\"" + ModelFailedException.FAILED + "\",\"code\":\"model_failed\"}}\n\n"), new ChatAssembly(d -> {})));
+            assertEquals(ModelFailedException.FAILED, failed.getMessage());
+            assertEquals("bad schema", assertThrows(IllegalArgumentException.class, () -> server.events(stream(start
+                    + "data: {\"error\":{\"message\":\"bad schema\",\"type\":\"invalid_request_error\"}}\n\n"), new ChatAssembly(d -> {}))).getMessage());
+            var other = assertThrows(IllegalStateException.class, () -> server.events(stream(start
+                    + "data: {\"error\":{\"type\":\"server_error\"}}\n\n"), new ChatAssembly(d -> {})));
+            assertEquals(server.base() + ": an error mid-stream", other.getMessage());
+            var junk = assertThrows(IllegalStateException.class, () -> server.events(stream("data: <html>\n\n"), new ChatAssembly(d -> {})));
+            assertTrue(junk.getMessage().startsWith(server.base() + " streamed something that isn't JSON"), junk.getMessage());
+            assertFalse(junk.getMessage().contains("<html>"), "not the body itself");
+            assertThrows(IOException.class, () -> server.events(stream(start), new ChatAssembly(d -> {})), "no [DONE]: a lost connection");
+            assertEquals("", assertDoesNotThrow(() -> server.events(stream("data: 42\n\ndata: [DONE]\n\n"), new ChatAssembly(d -> {}))).text(),
+                    "data that is JSON but no chunk is passed over");
+        } finally { server.close(); }
+    }
+
+    private static InputStream stream(String s) { return new ByteArrayInputStream(s.getBytes(StandardCharsets.UTF_8)); }
+
+    // ---- put together ----
+
+    /** In-process, the engine's whole reply after its pieces: what it has beyond them, and its reasoning if none came. */
+    @Test
+    void anEnginesWholeReplyAddsWhatItsPiecesDidnt() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(deltas::add);
+        into.content("Sun");
+        into.engineReply("{\"message\":{\"role\":\"assistant\",\"content\":\"Sunny.\",\"reasoning_content\":\"Look outside.\","
+                + "\"tool_calls\":[{\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{}\"}}]},"
+                + "\"finish_reason\":\"tool_calls\",\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":4}}");
+        Reply r = into.reply();
+        assertEquals(List.of(new ChatDelta("Sun", false), new ChatDelta("ny.", false), new ChatDelta("Look outside.", true)), deltas);
+        assertEquals("Sunny.", r.text());
+        assertEquals("Look outside.", r.reasoning());
+        assertEquals("weather", r.toolCalls().getFirst().name());
+        assertNotEquals("call_0", r.toolCalls().getFirst().id());
+        assertEquals(new Reply("Sunny.", "tool_calls", 5, 4).finishReason(), r.finishReason());
+
+        var streamed = new ChatAssembly(d -> {});
+        streamed.reasoning("Hm.");
+        streamed.engineReply("{\"message\":{\"content\":\"\",\"reasoning_content\":\"Hm.\"}}");
+        assertEquals("Hm.", streamed.reply().reasoning(), "streamed reasoning isn't given twice");
+
+        List<ChatDelta> seen = new CopyOnWriteArrayList<>();
+        var other = new ChatAssembly(seen::add);
+        other.content(" Sunny");
+        other.engineReply("{\"message\":{\"content\":\"Sunny.\"}}");
+        assertEquals(" Sunny", other.reply().text(), "a whole reply that doesn't go on from the pieces adds nothing");
+        assertEquals(List.of(new ChatDelta(" Sunny", false)), seen);
+    }
+
+    @Test
+    void aCallbacksExceptionIsKeptAndNothingGoesOnOnceCancelled() {
+        var boom = new IllegalStateException("the page has gone");
+        var into = new ChatAssembly(d -> { throw boom; });
+        assertSame(boom, assertThrows(IllegalStateException.class, () -> into.content("a")));
+        assertSame(boom, assertThrows(IllegalStateException.class, into::reply), "kept, for an engine that swallowed it");
+
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var cancelled = new ChatAssembly(deltas::add);
+        cancelled.content("a");
+        cancelled.cancel();
+        cancelled.content("b");
+        cancelled.reasoning("c");
+        assertEquals(List.of(new ChatDelta("a", false)), deltas);
+    }
+
+    @Test
+    void aReplysSpeedLeavesOutItsFirstTokenAndItsLoad() {
+        var r = new Reply("x", "", List.of(), "stop", 10, 11, Duration.ZERO, Duration.ofSeconds(1), Duration.ofSeconds(3));
+        assertEquals(5.0, r.tokensPerSecond(), 1e-9);
+        var loaded = new Reply("x", "", List.of(), "stop", 10, 11, Duration.ofSeconds(4), Duration.ofSeconds(1), Duration.ofSeconds(7));
+        assertEquals(5.0, loaded.tokensPerSecond(), 1e-9, "the same model, the same speed, its load apart");
+        assertEquals(0, new Reply("x", "stop", 1, 11).tokensPerSecond(), "untimed");
+        assertEquals(Message.assistant("x"), r.message());
+        var calls = List.of(new ToolCall("call_1", "f", "{}"));
+        assertEquals(calls, new Reply("", "", calls, "tool_calls", 1, 1, Duration.ZERO, Duration.ZERO, Duration.ZERO).message().toolCalls());
+    }
+
+    // ---- a model's load ----
+
+    @Test
+    void aDeltaIsAPieceOrALoad() {
+        var piece = new ChatDelta("Hi", false);
+        assertEquals(ChatDelta.Kind.TEXT, piece.kind());
+        assertFalse(piece.reasoning());
+        assertTrue(new ChatDelta("Hm", true).reasoning());
+        assertEquals(ChatDelta.Kind.REASONING, new ChatDelta("Hm", true).kind());
+        var loaded = ChatDelta.loaded(Duration.ofMillis(3214));
+        assertEquals(ChatDelta.Kind.LOADED, loaded.kind());
+        assertEquals("", loaded.text(), "a load joins to nothing, for a caller that only joins the text");
+        assertFalse(loaded.reasoning());
+        assertEquals(Duration.ZERO, ChatDelta.loading().load());
+        assertEquals("a piece can't be empty",
+                assertThrows(IllegalArgumentException.class, () -> new ChatDelta("", false)).getMessage());
+        assertEquals("LOADING has no text", assertThrows(IllegalArgumentException.class,
+                () -> new ChatDelta(ChatDelta.Kind.LOADING, "x", Duration.ZERO)).getMessage());
+        assertEquals("load can't be negative",
+                assertThrows(IllegalArgumentException.class, () -> ChatDelta.loaded(Duration.ofSeconds(-1))).getMessage());
+        assertEquals("only LOADED has a load time", assertThrows(IllegalArgumentException.class,
+                () -> new ChatDelta(ChatDelta.Kind.TEXT, "x", Duration.ofSeconds(1))).getMessage());
+        assertThrows(NullPointerException.class, () -> new ChatDelta(null, "x", Duration.ZERO));
+    }
+
+    /** A load is told, and the generation is timed from its end: the load is the reply's load(), not its first token's. */
+    @Test
+    void aLoadIsToldAndTimedApart() throws Exception {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(deltas::add);
+        into.loading();
+        Thread.sleep(50);
+        into.loaded(Duration.ofMillis(40));
+        into.content("a");
+        Reply r = into.reply();
+        assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(Duration.ofMillis(40)), new ChatDelta("a", false)), deltas);
+        assertTrue(r.load().compareTo(Duration.ofMillis(50)) >= 0, r.toString());
+        assertTrue(r.firstToken().compareTo(Duration.ofMillis(50)) < 0, "from the load's end: " + r);
+        assertTrue(r.load().plus(r.firstToken()).compareTo(r.elapsed()) <= 0, r.toString());
+
+        var warm = new ChatAssembly(d -> {});
+        warm.content("a");
+        assertEquals(Duration.ZERO, warm.reply().load());
+
+        var late = new ChatAssembly(d -> {});
+        late.content("a");
+        late.loaded(Duration.ofMillis(1));   // out of order: a first token before generating began is no time at all
+        assertEquals(Duration.ZERO, late.reply().firstToken());
+    }
+
+    /**
+     * The callback's exception for a load is kept, not thrown, as the load is the pool's, which would take it for the
+     * model's; the work throws it. Once cancelled, no load is told.
+     */
+    @Test
+    void aLoadsCallbackExceptionIsKeptAndNoLoadIsToldOnceCancelled() {
+        var boom = new IllegalStateException("the page has gone");
+        List<ChatDelta> told = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(d -> { told.add(d); throw boom; });
+        assertDoesNotThrow(into::loading);
+        into.loaded(Duration.ofSeconds(1));   // the load goes on, but a callback that threw has stopped the reply
+        assertEquals(List.of(ChatDelta.loading()), told);
+        assertSame(boom, assertThrows(IllegalStateException.class, into::rethrow));
+        var error = new AssertionError("a callback's Error");
+        var errs = new ChatAssembly(d -> { throw error; });
+        errs.loaded(Duration.ZERO);
+        assertSame(error, assertThrows(AssertionError.class, errs::reply));
+
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var cancelled = new ChatAssembly(deltas::add);
+        cancelled.cancel();
+        cancelled.loading();
+        cancelled.loaded(Duration.ofSeconds(1));
+        assertEquals(List.of(), deltas);
+    }
+
+    /** A server's load comments, as it writes them and the client reads them; any other comment is no load's. */
+    @Test
+    void aServersLoadCommentsAreTheLoadsDeltas() {
+        assertEquals("fornax loaded 3.214", ChatAssembly.loadedComment(Duration.ofMillis(3214)));
+        assertEquals("fornax loaded 0.000", ChatAssembly.loadedComment(Duration.ZERO));
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(deltas::add);
+        assertTrue(into.comment(ChatAssembly.LOADING_COMMENT));
+        assertTrue(into.comment(ChatAssembly.loadedComment(Duration.ofMillis(3214))));
+        assertTrue(into.comment("fornax loaded 12"));
+        for (String other : List.of("keep-alive", "fornax loaded", "fornax loaded ", "fornax loaded soon", "fornax loaded -1",
+                "fornax loaded 1e3", "fornax loaded 1.", "fornax loading now", "fornax loaded 1234567890"))
+            assertFalse(into.comment(other), other);
+        assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(Duration.ofMillis(3214)), ChatDelta.loaded(Duration.ofSeconds(12))),
+                deltas);
+    }
+
+    /** In a stream, before the pieces, as a Fornax4j Server sends them; a keep-alive and an unreadable one are passed over. */
+    @Test
+    void readsTheLoadFromAStreamsComments() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply r = server.events(stream(":fornax loading\n\n: keep-alive\n\n: fornax loaded 1.500\n\n: fornax loaded soon\n\n" + STREAM),
+                    new ChatAssembly(deltas::add));
+            assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(Duration.ofMillis(1500))), deltas.subList(0, 2));
+            assertEquals(6, deltas.size(), "then the pieces alone");
+            assertEquals("Let me look.", r.text());
+
+            var gone = new IllegalStateException("the page has gone");
+            assertSame(gone, assertThrows(IllegalStateException.class, () -> server.events(stream(": fornax loading\n\n" + STREAM),
+                    new ChatAssembly(d -> { throw gone; }))), "the callback's exception for the load stops the stream");
+        } finally { server.close(); }
+    }
+
+    @Test
+    void toolCallIdsAreKeptUnlessAnEngineNumberedThem() {
+        assertEquals("call_abc", Requests.toolCallId("call_abc"));
+        assertEquals("toolu_1", Requests.toolCallId("toolu_1"));
+        for (String engine : new String[] {"call_0", "call_12", "", null})
+            assertTrue(Requests.toolCallId(engine).matches("call_[0-9a-f]{24}"), String.valueOf(engine));
+        assertNotEquals(Requests.toolCallId(null), Requests.toolCallId(null));
+    }
+
+    // ---- against a stand-in server ----
+
+    @Test
+    void streamsAReplyFromAServer() throws Exception {
+        try (Fornax fornax = remote()) {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply r = fornax.chat("talk").chat(ChatRequest.of(ASK).withTools(List.of(WEATHER)), deltas::add);
+            StringBuilder text = new StringBuilder(), reasoning = new StringBuilder();
+            for (ChatDelta d : deltas) (d.reasoning() ? reasoning : text).append(d.text());
+            assertEquals(r.text(), text.toString());
+            assertEquals(r.reasoning(), reasoning.toString());
+            assertEquals("call_abc", r.toolCalls().getFirst().id());
+            var body = Json.map(Json.parse(seen.get("/v1/chat/completions")));
+            assertEquals("talk", body.get("model"));
+            assertEquals(true, body.get("stream"));
+            assertEquals("weather", Json.get(body, "tools", 0, "function", "name"));
+
+            Reply async = fornax.chat("talk").chatAsync(ChatRequest.of(ASK), d -> {}).get(10, TimeUnit.SECONDS);
+            assertEquals(r.text(), async.text());
+        }
+    }
+
+    @Test
+    void cancellingAStreamedChatHangsUpAndGivesNoMorePieces() throws Exception {
+        try (Fornax fornax = remote()) {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            var answer = fornax.chat("slow").chatAsync(ChatRequest.of(ASK), deltas::add);
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+            for (int i = 0; i < 500 && deltas.isEmpty(); i++) Thread.sleep(10);
+            assertFalse(deltas.isEmpty(), "pieces came as they were written");
+            assertTrue(answer.cancel(true));
+            int after = deltas.size();
+            assertTrue(slowAborted.await(10, TimeUnit.SECONDS), "the request went on after the future was cancelled");
+            assertThrows(CancellationException.class, answer::join);
+            assertTrue(deltas.size() <= after + 1, "at most the piece under way when it was cancelled");
+        }
+    }
+
+    /** A callback that throws (a page that has gone) stops the reply: the request is hung up, and the call throws it. */
+    @Test
+    void aCallbackThatThrowsStopsTheReply() throws Exception {
+        try (Fornax fornax = remote()) {
+            var gone = new IllegalStateException("the page has gone");
+            var e = assertThrows(IllegalStateException.class, () -> fornax.chat("slow").chat(ChatRequest.of(ASK), d -> { throw gone; }));
+            assertSame(gone, e);
+            assertTrue(slowAborted.await(10, TimeUnit.SECONDS), "hung up");
+        }
+    }
+
+    /** An Error from the callback fails the call with it too, rather than leaving the future never done. */
+    @Test
+    void aCallbackThatThrowsAnErrorStopsTheReply() {
+        try (Fornax fornax = remote()) {
+            var error = new AssertionError("a callback's Error");
+            assertSame(error, assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(AssertionError.class,
+                    () -> fornax.chat("talk").chat(ChatRequest.of(ASK), d -> { throw error; }))));
+        }
+    }
+
+    @Test
+    void aServerThatRefusesTheKeySaysSoWithoutIt() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(IllegalStateException.class, () -> fornax.chat("locked").chat(ChatRequest.of(ASK), d -> {}));
+            assertTrue(e.getMessage().contains("refused the request") && e.getMessage().contains("check its key"), e.getMessage());
+            assertFalse(e.getMessage().contains("k1"), "never the key");
+            var async = assertThrows(ExecutionException.class,
+                    () -> fornax.chat("locked").chatAsync(ChatRequest.of(ASK), d -> {}).get(10, TimeUnit.SECONDS));
+            assertEquals(e.getMessage(), async.getCause().getMessage());
+        }
+    }
+
+    @Test
+    void aModelThatFailsMidStreamIsAModelFailedException() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(ModelFailedException.class, () -> fornax.chat("midway").chat(ChatRequest.of(ASK), d -> {}));
+            assertEquals(ModelFailedException.FAILED, e.getMessage());
+        }
+    }
+
+    @Test
+    void anUnreachableServerIsNamed() {
+        Chat chat;
+        try (Fornax fornax = remote()) {
+            chat = fornax.chat("talk");
+            server.stop(0);
+            var e = assertThrows(UncheckedIOException.class, () -> chat.chat(ChatRequest.of(ASK), d -> {}));
+            assertTrue(e.getMessage().contains(url + "/v1"), e.getMessage());
+        }
+    }
+
+    /** Images to a model without the trait, and a request either side refuses, never reach the server. */
+    @Test
+    void refusesBeforeSending() {
+        try (Fornax fornax = remote()) {
+            var look = ChatRequest.of(List.of(Message.user("What is this?", List.of(Image.of(FornaxTest.png(4, 4))))));
+            var e = assertThrows(UnsupportedCapabilityException.class, () -> fornax.chat("talk").chatAsync(look, d -> {}));
+            assertEquals(Capability.VISION, e.asked());
+            assertThrows(IllegalArgumentException.class, () -> fornax.chat("talk").chatAsync(ChatRequest.of(List.of()), d -> {}));
+            // a conversation alone shows the model its images too, so it is refused alike
+            assertEquals(Capability.VISION, assertThrows(UnsupportedCapabilityException.class,
+                    () -> fornax.chat("talk").chat(look.messages())).asked());
+            assertThrows(UnsupportedCapabilityException.class, () -> fornax.chat("talk").chatAsync(look.messages()));
+            assertFalse(seen.containsKey("/v1/chat/completions"));
+            assertDoesNotThrow(() -> fornax.chat("seer").chat(look, d -> {}), "a vision model takes them");
+            assertTrue(seen.get("/v1/chat/completions").contains("data:image/png;base64,"));
+        }
+    }
+
+    @Test
+    void anInterruptedStreamedChatIsCancelledAndKeepsTheInterrupt() throws Exception {
+        try (Fornax fornax = remote()) {
+            Chat slow = fornax.chat("slow");
+            Thread.currentThread().interrupt();
+            try {
+                assertThrows(CancellationException.class, () -> slow.chat(ChatRequest.of(ASK), d -> {}));
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally { Thread.interrupted(); }
+        }
+    }
+
+    /** In-process, through a local provider: the same call, the same pieces. */
+    @Test
+    void streamsInProcessThroughALocalProvider() {
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply r = fornax.chat("echo").chat(ChatRequest.of(List.of(Message.user("one two three"))), deltas::add);
+            assertEquals("one two three", r.text());
+            assertEquals(List.of("one ", "two ", "three"), deltas.stream().map(ChatDelta::text).toList());
+        }
+    }
+}

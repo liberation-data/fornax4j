@@ -14,6 +14,7 @@ import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 
 import java.nio.file.Path;
@@ -81,10 +82,10 @@ class JitLlmProviderTest {
     /** A name that names nothing, and any call once it is closed, fail before a model is looked for or loaded. */
     @Test void callsFailAsTheProvidersDoBeforeLoading() {
         var p = provider(1);
-        assertThrows(UnknownModelException.class, () -> p.chatJson("no-such-model", "{}", null, new Stopper()));
+        assertThrows(UnknownModelException.class, () -> p.chatJson("no-such-model", "{}", null, new Stopper(), LoadListener.NONE));
         p.close();
         assertEquals("this Fornax is closed",
-                assertThrows(IllegalStateException.class, () -> p.chatJson("qwen3-4b", "{}", null, new Stopper())).getMessage());
+                assertThrows(IllegalStateException.class, () -> p.chatJson("qwen3-4b", "{}", null, new Stopper(), LoadListener.NONE)).getMessage());
         assertEquals("this Fornax is closed",
                 assertThrows(IllegalStateException.class, () -> p.embed("qwen3-embedding-0.6b", List.of("a"))).getMessage());
     }

@@ -6,6 +6,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.whisper.Transcript;
 
@@ -31,9 +32,10 @@ interface Engines extends AutoCloseable {
     /**
      * The engine's response JSON for {@code requestJson} ({@code LlamaModel.chatJson}'s), with the content streamed to
      * {@code onContent} (null for none) as it is generated. {@code stop} is attached to the request while it runs, and
-     * stops only it.
+     * stops only it. {@code loads} is told when the call loads the model, and when it is ready.
      */
-    String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop);
+    String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop,
+                LoadListener loads);
 
     /** Throws as {@link #chat} would for the model's name, before anything is loaded: for a stream's status. */
     void checkChat(String model, boolean images);

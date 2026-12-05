@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.api;
 
+import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
@@ -17,7 +18,6 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -33,7 +33,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * A Fornax4j Server, through its OpenAI-compatible routes: the remote side of each capability interface. Its errors
@@ -164,12 +166,14 @@ final class RemoteServer {
 
     /**
      * A chat's reply streamed as server-sent events ({@code stream: true}), read off the calling thread on a virtual
-     * thread of its own and put together into one {@link Reply}. Streamed so that it can be stopped: a server notices a
-     * client has gone only when it next writes to it, and a reply that isn't streamed writes nothing until it is done.
-     * Cancelling the future leaves it cancelled, aborts the exchange and closes the response's body, so the server's
-     * next chunk fails to go out and it stops the generation.
+     * thread of its own and put together into one {@link Reply} by {@code into}, which hands the caller each piece as it
+     * comes, and then by {@code finish}. Streamed so that it can be stopped: a server notices a client has gone only
+     * when it next writes to it, and a reply that isn't streamed writes nothing until it is done. Cancelling the future
+     * leaves it cancelled, gives no new piece on, aborts the exchange and closes the response's body, so the server's next
+     * chunk fails to go out and it stops the generation; so does an exception from the caller's callback, which the
+     * future fails with.
      */
-    private CompletableFuture<Reply> chatStream(HttpRequest req) {
+    private CompletableFuture<Reply> chatStream(HttpRequest req, ChatAssembly into, UnaryOperator<Reply> finish) {
         checkOpen();
         var out = new CompletableFuture<Reply>();
         var body = new AtomicReference<InputStream>();
@@ -182,13 +186,14 @@ final class RemoteServer {
             Thread.ofVirtual().name("fornax-chat-stream").start(() -> {
                 try (InputStream in = res.body()) {
                     if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                    out.complete(events(in));
-                } catch (IOException x) { out.completeExceptionally(unreachable(x)); }
-                catch (RuntimeException x) { out.completeExceptionally(x); }
+                    out.complete(finish.apply(events(in, into)));
+                } catch (IOException x) { out.completeExceptionally(out.isDone() ? x : unreachable(x)); }
+                catch (RuntimeException | Error x) { out.completeExceptionally(x); }
             });
         });
         out.whenComplete((r, e) -> {
             if (!(e instanceof CancellationException)) return;
+            into.cancel();
             sent.cancel(true);
             InputStream in = body.get();
             if (in != null) quietlyClose(in);
@@ -196,17 +201,23 @@ final class RemoteServer {
         return out;
     }
 
+    /** {@link #events(InputStream, ChatAssembly)}, as {@link Chat#chatAsync(List)} gives it: text, finish and tokens. */
+    Reply events(InputStream in) throws IOException { return plain(events(in, new ChatAssembly(d -> {}))); }
+
+    private static Reply plain(Reply r) { return new Reply(r.text(), r.finishReason(), r.promptTokens(), r.completionTokens()); }
+
     /**
-     * The reply that a stream of chat completion chunks makes: the content deltas in order, the finish reason, and the
+     * The reply that a stream of chat completion chunks makes, put together by {@code into}: the content and reasoning
+     * ({@code reasoning_content}) deltas in order, the tool calls' pieces by their index, the finish reason, and the
      * usage chunk's token counts, up to {@code data: [DONE]}. An event's data may span lines, which it joins, as
-     * server-sent events do; it ends at a blank line. An error event is the exception its type stands for, as
-     * an error status is; a stream that ends before {@code [DONE]} lost its connection, rather than being an answer.
+     * server-sent events do; it ends at a blank line. A Fornax4j Server's load comments ({@link ChatAssembly#comment})
+     * are the load's deltas; other lines (other comments, keep-alives among them, and other fields) are
+     * passed over, as other clients pass these over. An error
+     * event is the exception its type stands for, as an error status is; data that isn't JSON is the server's fault;
+     * and a stream that ends before {@code [DONE]} lost its connection, rather than being an answer.
      */
-    Reply events(InputStream in) throws IOException {
+    Reply events(InputStream in, ChatAssembly into) throws IOException {
         var reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-        StringBuilder text = new StringBuilder();
-        String finish = null;
-        int prompt = 0, completion = 0;
         StringBuilder event = null;   // the data lines of the event being read, joined by newlines, as SSE has it
         for (String line; (line = reader.readLine()) != null; ) {
             if (line.startsWith("data:")) {
@@ -214,10 +225,14 @@ final class RemoteServer {
                 event = event == null ? new StringBuilder(d) : event.append('\n').append(d);
                 continue;
             }
-            if (!line.isEmpty() || event == null) continue;   // keep-alive comments and other fields; a blank line ends an event
+            if (line.startsWith(":")) {
+                if (into.comment(line.substring(1).strip())) into.rethrow();   // the callback's exception stops it here
+                continue;
+            }
+            if (!line.isEmpty() || event == null) continue;   // other fields; a blank line ends an event
             String data = event.toString().strip();
             event = null;
-            if (data.equals("[DONE]")) return new Reply(text.toString(), finish, prompt, completion);
+            if (data.equals("[DONE]")) return into.reply();
             Map<String, Object> chunk;
             try { chunk = Json.map(Json.parse(data)); }
             catch (IllegalArgumentException e) { throw new IllegalStateException(base + " streamed something that isn't JSON: " + e.getMessage()); }
@@ -228,13 +243,15 @@ final class RemoteServer {
                 if ("invalid_request_error".equals(error.get("type"))) throw new IllegalArgumentException(message);
                 throw new IllegalStateException(base + ": " + message);
             }
-            if (Json.get(chunk, "choices", 0, "delta", "content") instanceof String piece) text.append(piece);
-            if (Json.get(chunk, "choices", 0, "finish_reason") instanceof String f) finish = f;
+            Object delta = Json.get(chunk, "choices", 0, "delta");
+            if (Json.get(delta, "reasoning_content") instanceof String thought) into.reasoning(thought);
+            if (Json.get(delta, "content") instanceof String piece) into.content(piece);
+            List<Object> calls = Json.list(Json.get(delta, "tool_calls"));
+            if (calls != null)
+                for (Object c : calls) into.toolCall(Json.whole(Json.get(c, "index")), c);
+            into.finish(Json.get(chunk, "choices", 0, "finish_reason") instanceof String f ? f : null);
             Map<String, Object> usage = Json.map(chunk.get("usage"));
-            if (usage != null) {
-                prompt = whole(usage.get("prompt_tokens"));
-                completion = whole(usage.get("completion_tokens"));
-            }
+            if (usage != null) into.usage(Json.whole(usage.get("prompt_tokens")), Json.whole(usage.get("completion_tokens")));
         }
         throw new IOException("the reply ended before data: [DONE]");
     }
@@ -292,17 +309,27 @@ final class RemoteServer {
         }
 
         @Override public Reply chat(List<Message> messages) {
-            need(Capability.CHAT);
+            Requests.chat(ChatRequest.of(messages), this::need);
             return reply(json(post("chat/completions", chatBody(messages))));
         }
 
         /** Streamed ({@link #chatStream}), so that cancelling the future stops the answer on the server too. */
         @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
-            need(Capability.CHAT);
+            Requests.chat(ChatRequest.of(messages), this::need);
             Map<String, Object> body = new LinkedHashMap<>(chatBody(messages));
             body.put("stream", true);
             body.put("stream_options", Map.of("include_usage", true));
-            return chatStream(post("chat/completions", body));
+            return chatStream(post("chat/completions", body), new ChatAssembly(d -> {}), RemoteServer::plain);
+        }
+
+        /**
+         * Streamed, as {@link #chatAsync(List)} is; checked first as in-process ({@link Requests#chat}), so that a
+         * request either side refuses never reaches the server.
+         */
+        @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
+            Requests.chat(request, this::need);
+            var into = new ChatAssembly(onDelta);
+            return chatStream(post("chat/completions", Requests.chatCompletion(id, request)), into, r -> r);
         }
 
         private Map<String, Object> chatBody(List<Message> messages) {
@@ -316,7 +343,7 @@ final class RemoteServer {
             Map<String, Object> usage = Json.map(r.get("usage"));
             return new Reply(message.get("content") instanceof String s ? s : "",
                     choice.get("finish_reason") instanceof String f ? f : null,
-                    usage == null ? 0 : whole(usage.get("prompt_tokens")), usage == null ? 0 : whole(usage.get("completion_tokens")));
+                    usage == null ? 0 : Json.whole(usage.get("prompt_tokens")), usage == null ? 0 : Json.whole(usage.get("completion_tokens")));
         }
 
         @Override public Embeddings embed(List<String> texts) {
@@ -329,10 +356,10 @@ final class RemoteServer {
                 List<Object> e = Json.list(d.get("embedding"));
                 float[] v = new float[e.size()];
                 for (int i = 0; i < v.length; i++) v[i] = ((Number) e.get(i)).floatValue();
-                vectors[whole(d.get("index"))] = v;
+                vectors[Json.whole(d.get("index"))] = v;
             }
             Map<String, Object> usage = Json.map(r.get("usage"));
-            return new Embeddings(vectors, usage == null ? 0 : whole(usage.get("prompt_tokens")));
+            return new Embeddings(vectors, usage == null ? 0 : Json.whole(usage.get("prompt_tokens")));
         }
 
         @Override public Transcription transcribe(float[] samples, int sampleRate, String language) {
@@ -427,16 +454,12 @@ final class RemoteServer {
         return out;
     }
 
-    /** A PNG with its size, from its header (IHDR): the server sends no size of its own for each image. */
+    /** A PNG with its size, from its header ({@link Image#of}): the server sends no size of its own for each image. */
     private Image png(byte[] png) {
-        ByteBuffer b = ByteBuffer.wrap(png);   // big-endian, as PNG is
-        if (png.length < 24 || b.getLong(0) != 0x89504E470D0A1A0AL || b.getInt(12) != 0x49484452   // the signature, "IHDR"
-                || b.getInt(16) <= 0 || b.getInt(20) <= 0)
-            throw new IllegalStateException(base + " answered with an image that isn't a PNG");
-        return new Image(png, b.getInt(16), b.getInt(20));
+        try { return Image.of(png); }
+        catch (IllegalArgumentException e) { throw new IllegalStateException(base + " answered with an image that isn't a PNG"); }
     }
 
-    private static int whole(Object n) { return n instanceof Number x ? x.intValue() : 0; }
 
     private static byte[] randomBytes() {
         byte[] b = new byte[12];

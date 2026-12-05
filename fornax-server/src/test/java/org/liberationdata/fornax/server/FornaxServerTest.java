@@ -219,6 +219,97 @@ class FornaxServerTest {
         assertEquals(10L, get(usage, "usage", "total_tokens"));
     }
 
+    /**
+     * The reasoning streams as it comes, as reasoning_content deltas before the content, when the engine marks it; an
+     * engine that doesn't (jitllm) gives it whole, sent once after the content. Never in the content.
+     */
+    @Test void aStreamedChatSendsItsReasoningAsItComes() throws Exception {
+        engines.reasoning = List.of("Greet ", "back.");
+        String ask = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+        List<Object> ev = events(post("/v1/chat/completions", ask).body());
+        assertEquals(true, get(org.liberationdata.fornax.Json.parse(engines.requests.getLast()), "stream_reasoning"), "asked of the engine");
+        List<String> order = new ArrayList<>();
+        for (Object e : ev) {
+            if (get(e, "choices", 0, "delta", "reasoning_content") instanceof String r) order.add("r:" + r);
+            if (get(e, "choices", 0, "delta", "content") instanceof String c && !c.isEmpty()) order.add("c:" + c);
+        }
+        assertEquals(List.of("r:Greet ", "r:back.", "c:Hel", "c:lo", "c:!"), order);
+
+        engines.streamsReasoning = false;
+        order.clear();
+        for (Object e : events(post("/v1/chat/completions", ask).body())) {
+            if (get(e, "choices", 0, "delta", "reasoning_content") instanceof String r) order.add("r:" + r);
+            if (get(e, "choices", 0, "delta", "content") instanceof String c && !c.isEmpty()) order.add("c:" + c);
+        }
+        assertEquals(List.of("c:Hel", "c:lo", "c:!", "r:Greet back."), order, "whole, once, after the content");
+
+        var plain = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertNull(get(org.liberationdata.fornax.Json.parse(engines.requests.getLast()), "stream_reasoning"), "not for a reply that isn't streamed");
+        assertEquals("Greet back.", get(json(plain), "choices", 0, "message", "reasoning_content"));
+    }
+
+    /**
+     * A streamed chat that loads its model says so in comments, before any data, with the load's seconds: what other
+     * clients skip, as they do keep-alives. One on the model loaded already says nothing, nor does a reply that isn't
+     * streamed, which is unchanged.
+     */
+    @Test void aStreamedChatThatLoadsItsModelSaysSoInComments() throws Exception {
+        String ask = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+        engines.coldLoad = java.time.Duration.ofMillis(214);
+        var cold = post("/v1/chat/completions", ask);
+        assertEquals(200, cold.statusCode());
+        assertTrue(cold.body().startsWith(": fornax loading\n\n: fornax loaded 0.214\n\ndata: "), cold.body());
+        StringBuilder text = new StringBuilder();
+        for (Object e : events(cold.body())) if (get(e, "choices", 0, "delta", "content") instanceof String c) text.append(c);
+        assertEquals("Hello!", text.toString(), "the data as ever, after the comments");
+        var warm = post("/v1/chat/completions", ask);
+        assertFalse(warm.body().contains(": fornax load"), warm.body());
+
+        engines.coldLoad = java.time.Duration.ofMillis(1);
+        var plain = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals("Hello!", get(json(plain), "choices", 0, "message", "content"));
+        assertFalse(plain.body().contains("loading"), plain.body());
+    }
+
+    /**
+     * A model that fails as it loads, after the load's comment sent the status: an error event, with no loaded comment
+     * and no [DONE].
+     */
+    @Test void aLoadThatFailsAfterItsCommentIsAnErrorEvent() throws Exception {
+        engines.coldLoad = java.time.Duration.ofMillis(1);
+        engines.loadFailure = ApiError.badRequest("qwen3-4b: unsupported architecture qwen3vl", "model");
+        var r = post("/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(200, r.statusCode());
+        assertTrue(r.body().startsWith(": fornax loading\n\n"), r.body());
+        assertFalse(r.body().contains("fornax loaded"), r.body());
+        assertFalse(r.body().contains("[DONE]"), r.body());
+        assertTrue(r.body().contains("\"message\":\"qwen3-4b: unsupported architecture qwen3vl\""), r.body());
+    }
+
+    /**
+     * A client that hangs up while the model loads: once it has loaded, the generation doesn't start, as a serial
+     * model's cancel() stops only one under way, and would leave the whole reply generated for nobody.
+     */
+    @Test void aClientThatGoesAwayWhileTheModelLoadsStartsNoGeneration() throws Exception {
+        Sse.keepAliveMillis = 50;
+        try {
+            engines.coldLoad = java.time.Duration.ofMillis(600);
+            try (Socket s = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+                byte[] body = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}".getBytes(StandardCharsets.UTF_8);
+                OutputStream out = s.getOutputStream();
+                out.write(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\nContent-Type: application/json\r\n"
+                        + "Content-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(body);
+                out.flush();
+                assertTrue(s.getInputStream().read(new byte[200]) > 0, "the load's comment");
+            }   // and the client hangs up while the model loads
+            assertTrue(engines.loadEnded.await(5, TimeUnit.SECONDS));
+            assertEquals(0, engines.generated.get(), "no generation for nobody");
+        } finally {
+            Sse.keepAliveMillis = 3_000;
+        }
+    }
+
     @Test void stopSequencesEndTheReplyAndStopTheModel() throws Exception {
         engines.pieces = List.of("one, ", "tw", "o, th", "ree");
         var r = post("/v1/chat/completions", "{\"stop\": [\"two\", \"xyz\"], \"messages\": [{\"role\": \"user\", \"content\": \"Count\"}]}");

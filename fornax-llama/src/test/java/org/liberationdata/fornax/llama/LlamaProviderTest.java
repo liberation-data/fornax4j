@@ -6,18 +6,24 @@ import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ChatRequest;
 import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 
 import java.nio.file.Files;
@@ -94,6 +100,110 @@ class LlamaProviderTest {
             assertThrows(IllegalArgumentException.class, () -> e.embed(List.of("")));
             assertThrows(UnsupportedCapabilityException.class, () -> ((Chat) e).chat(List.of(Message.user("hi"))));
         }
+    }
+
+    /** fornax-api's streamed chat is refused as the plain one is, and as a server refuses it, before anything loads. */
+    @Test
+    void refusesAStreamedRequestBeforeLoadingAnything() throws Exception {
+        try (var p = provider()) {
+            Chat chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3")).as(Chat.class);
+            List<Message> hi = List.of(Message.user("hi"));
+            assertEquals("messages can't be empty",
+                    assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ChatRequest.of(List.of()), d -> {})).getMessage());
+            assertEquals("temperature must be a number from 0 to 2", assertThrows(IllegalArgumentException.class,
+                    () -> chat.chat(ChatRequest.of(hi).withTemperature(3), d -> {})).getMessage());
+            var png = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png);
+            var look = ChatRequest.of(List.of(Message.user("What is it?", List.of(Image.of(png.toByteArray())))));
+            assertEquals(Capability.VISION, assertThrows(UnsupportedCapabilityException.class, () -> chat.chatAsync(look, d -> {})).asked());
+            assertEquals(Capability.VISION, assertThrows(UnsupportedCapabilityException.class, () -> chat.chat(look.messages())).asked());
+            assertThrows(UnsupportedCapabilityException.class, () -> chat.chatAsync(look.messages()));
+            String wide = "{\"type\":\"object\",\"properties\":{" + java.util.stream.IntStream.range(0, 300)
+                    .mapToObj(i -> "\"p" + i + "\":{\"type\":\"string\"}").collect(java.util.stream.Collectors.joining(",")) + "}}";
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ChatRequest.of(hi).withResponseSchema(wide), d -> {}))
+                    .getMessage().startsWith("response_format has an object with 300 optional properties"), "the server's message");
+            assertTrue(assertThrows(IllegalArgumentException.class,
+                    () -> chat.chatAsync(ChatRequest.of(hi).withTools(List.of(new Tool("f", null, wide))), d -> {}))
+                    .getMessage().startsWith("tools has an object with 300 optional properties"));
+        }
+    }
+
+    @Test
+    void asksTheEngineForAStreamedRequestWhatTheServerWould() {
+        var r = ChatRequest.of(List.of(Message.user("hi"))).withResponseSchema("{\"type\":\"object\"}").withThinking(false).withSeed(3);
+        assertEquals("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"json_schema\":{\"type\":\"object\"},\"seed\":3,"
+                + "\"enable_thinking\":false,\"stream_reasoning\":true}", LlamaProvider.request(r));
+    }
+
+    /** The engine's marked pieces are the reasoning's, the rest the answer's; its whole reply gives the rest. */
+    @Test
+    void streamsTheReasoningApartFromTheAnswer() {
+        List<ChatDelta> deltas = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Reply r = LlamaProvider.streamed(new ChatAssembly(deltas::add), onContent -> {
+            onContent.accept("\u0001Two and ");
+            onContent.accept("\u0001two.");
+            onContent.accept("4");
+            return "{\"message\": {\"role\": \"assistant\", \"content\": \"4\", \"reasoning_content\": \"Two and two.\", "
+                    + "\"tool_calls\": [{\"id\": \"call_0\", \"type\": \"function\", \"function\": {\"name\": \"sum\", \"arguments\": \"{}\"}}]},"
+                    + " \"finish_reason\": \"tool_calls\", \"usage\": {\"prompt_tokens\": 12, \"completion_tokens\": 6}}";
+        });
+        assertEquals(List.of(new ChatDelta("Two and ", true), new ChatDelta("two.", true), new ChatDelta("4", false)), deltas);
+        assertEquals("4", r.text());
+        assertEquals("Two and two.", r.reasoning(), "once: it came as pieces");
+        assertEquals("sum", r.toolCalls().getFirst().name());
+        assertNotEquals("call_0", r.toolCalls().getFirst().id(), "an id of its own, as the server gives it");
+        assertEquals("tool_calls", r.finishReason());
+        assertEquals(12, r.promptTokens());
+        assertEquals(6, r.completionTokens());
+    }
+
+    @Test
+    void aStreamedFailureIsToldAsThePlainOnesAre() {
+        var tooLong = assertThrows(IllegalArgumentException.class, () -> LlamaProvider.streamed(new ChatAssembly(d -> {}), onContent -> {
+            throw new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192");
+        }));
+        assertEquals("prompt (9000 tokens) exceeds context 8192", tooLong.getMessage());
+        var engine = new IllegalStateException("llama chat failed (rc=1): out of memory");
+        assertSame(engine, assertThrows(IllegalStateException.class,
+                () -> LlamaProvider.streamed(new ChatAssembly(d -> {}), onContent -> { throw engine; })));
+    }
+
+    /**
+     * The callback's exception, not what the engine made of it: a serial chat throws it back (wrapped here, as an
+     * engine might), and a slot's chat ends with the text so far, which mustn't pass for a whole reply.
+     */
+    @Test
+    void aCallbackThatThrowsFailsTheStreamedChatWithItsException() {
+        var gone = new IllegalStateException("the page has gone");
+        assertSame(gone, assertThrows(IllegalStateException.class, () -> LlamaProvider.streamed(new ChatAssembly(d -> { throw gone; }), onContent -> {
+            try { onContent.accept("4"); }
+            catch (RuntimeException e) { throw new IllegalStateException("llama chat failed (rc=1): cancelled", e); }
+            return "{}";
+        })));
+        assertSame(gone, assertThrows(IllegalStateException.class, () -> LlamaProvider.streamed(new ChatAssembly(d -> { throw gone; }), onContent -> {
+            try { onContent.accept("4"); }
+            catch (RuntimeException swallowed) { /* a slot's subscription, cancelled */ }
+            return "{\"message\": {\"content\": \"4\"}, \"finish_reason\": \"stop\"}";
+        })));
+    }
+
+    /** Cancelled while its model loaded: not started, as a serial model's cancel() reaches only a generation under way. */
+    @Test
+    void aStreamedChatCancelledBeforeItStartsIsntStarted() {
+        var into = new ChatAssembly(d -> {});
+        into.cancel();
+        assertThrows(java.util.concurrent.CancellationException.class,
+                () -> LlamaProvider.streamed(into, onContent -> fail("the engine was asked")));
+    }
+
+    /** Its callback threw for the model's load, which was kept, as the load was the pool's: not started, and thrown. */
+    @Test
+    void aStreamedChatWhoseCallbackThrewForTheLoadIsntStarted() {
+        var gone = new IllegalStateException("the page has gone");
+        var into = new ChatAssembly(d -> { throw gone; });
+        into.loading();
+        assertSame(gone, assertThrows(IllegalStateException.class,
+                () -> LlamaProvider.streamed(into, onContent -> fail("the engine was asked"))));
     }
 
     @Test
@@ -223,7 +333,7 @@ class LlamaProviderTest {
         try (var p = provider()) {
             String embedding = gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
             assertEquals(Set.of(Capability.EMBEDDING), p.open(embedding).capabilities());
-            try { p.chatJson(embedding, "{}", null, new Stopper()); }
+            try { p.chatJson(embedding, "{}", null, new Stopper(), LoadListener.NONE); }
             catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
             assertTrue(LocalRuntime.in(shared).models().found(Capability.CHAT, embedding).isPresent(), "found for chat");
             String chat = gguf("chat.gguf", "general.architecture", "qwen3");
@@ -236,11 +346,11 @@ class LlamaProviderTest {
     /** A name that names nothing, and any call once it is closed, fail before anything is loaded. */
     @Test void theServersCallsFailAsTheProvidersDoBeforeLoading() {
         var p = provider();
-        assertThrows(org.liberationdata.fornax.UnknownModelException.class, () -> p.chatJson("no-such-model", "{}", null, new Stopper()));
-        assertThrows(org.liberationdata.fornax.ModelRefusedException.class, () -> p.chatJson("flux2-klein", "{}", null, new Stopper()));
+        assertThrows(org.liberationdata.fornax.UnknownModelException.class, () -> p.chatJson("no-such-model", "{}", null, new Stopper(), LoadListener.NONE));
+        assertThrows(org.liberationdata.fornax.ModelRefusedException.class, () -> p.chatJson("flux2-klein", "{}", null, new Stopper(), LoadListener.NONE));
         p.close();
         assertEquals("this Fornax is closed",
-                assertThrows(IllegalStateException.class, () -> p.chatJson("qwen3-4b", "{}", null, new Stopper())).getMessage());
+                assertThrows(IllegalStateException.class, () -> p.chatJson("qwen3-4b", "{}", null, new Stopper(), LoadListener.NONE)).getMessage());
         assertEquals("this Fornax is closed",
                 assertThrows(IllegalStateException.class, () -> p.embed("qwen3-embedding-0.6b", List.of("a"))).getMessage());
     }

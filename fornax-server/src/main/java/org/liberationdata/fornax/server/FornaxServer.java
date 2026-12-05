@@ -7,11 +7,14 @@ import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.ImageJob;
@@ -313,7 +316,8 @@ public final class FornaxServer implements AutoCloseable {
         generating.add(stopper);
         try {
             res = engines.chat(req.model(), req.engineJson(), req.images(),
-                    req.stops().isEmpty() ? null : piece -> { if (stops.accept(piece)) stopper.stop(); }, stopper);
+                    req.stops().isEmpty() ? null : piece -> { if (stops.accept(piece)) stopper.stop(); }, stopper,
+                    LoadListener.NONE);
         } finally { generating.remove(stopper); }
         Map<String, Object> r = Json.map(org.liberationdata.fornax.Json.parse(res));
         Map<String, Object> message = Json.map(r.get("message"));
@@ -328,7 +332,18 @@ public final class FornaxServer implements AutoCloseable {
                 "usage", usage(r.get("usage"))));
     }
 
-    /** {@code stream: true}: the content as it is generated, then the tool calls and the finish reason, then [DONE]. */
+    /**
+     * {@code stream: true}: the content and the reasoning ({@code reasoning_content}) as they are generated, then the
+     * tool calls and the finish reason, then [DONE]. The engine marks a piece of reasoning
+     * ({@link JsonChat#REASONING_MARK}); one that doesn't stream it (jitllm) gives it whole, sent after the content.
+     *
+     * <p>A request that loads its model says so first, in comments, which OpenAI's clients skip:
+     * {@code : fornax loading} as the load begins and {@code : fornax loaded 3.214} (its seconds) once it is done,
+     * before any data ({@link ChatAssembly#LOADING_COMMENT}). fornax-api's client gives them to its caller as the load's deltas, as
+     * in-process, for an application to say why nothing comes yet and to time the generation apart from the load. The
+     * status goes out with the first comment, so a load that starts and then fails is an error event, as one after the
+     * first keep-alive was already; a model the server won't load is still refused with a status.
+     */
     private void stream(HttpExchange ex, ChatRequest req, String id, long created) {
         engines.checkChat(req.model(), req.images());   // a name it won't serve is still an error status, not a stream
         Stopper stopper = new Stopper();
@@ -344,13 +359,24 @@ public final class FornaxServer implements AutoCloseable {
         };
         try {
             Stops stops = new Stops(req.stops(), piece -> delta.accept(Json.obj("content", piece)));
-            String res = engines.chat(req.model(), req.engineJson(), req.images(), piece -> { if (stops.accept(piece)) stopper.stop(); }, stopper);
+            boolean[] reasoned = {false};
+            String res = engines.chat(req.model(), req.engineJson(), req.images(), piece -> {
+                if (!piece.isEmpty() && piece.charAt(0) == JsonChat.REASONING_MARK) {
+                    reasoned[0] = true;
+                    delta.accept(Json.obj("reasoning_content", piece.substring(1)));
+                } else if (stops.accept(piece)) stopper.stop();
+            }, stopper, LoadListener.of(() -> sse.comment(ChatAssembly.LOADING_COMMENT), took -> {
+                sse.comment(ChatAssembly.loadedComment(took));
+                // gone while it loaded: a serial model's cancel() stops only a generation under way, so don't start one
+                if (stopper.requested()) throw new CancellationException("the client has gone");
+            }));
             stops.finish();
             if (stopper.requested() && !stops.stopped()) throw new CancellationException("the client has gone");
             Map<String, Object> r = Json.map(org.liberationdata.fornax.Json.parse(res));
             Map<String, Object> message = Json.map(r.get("message"));
             uniqueToolCallIds(message);
-            if (message.get("reasoning_content") instanceof String s && !s.isEmpty()) delta.accept(Json.obj("reasoning_content", s));
+            if (!reasoned[0] && message.get("reasoning_content") instanceof String s && !s.isEmpty())
+                delta.accept(Json.obj("reasoning_content", s));
             List<Object> calls = Json.list(message.get("tool_calls"));
             if (calls != null && !calls.isEmpty()) {
                 List<Object> indexed = new ArrayList<>();
@@ -391,21 +417,17 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * The engine numbers the tool calls a template gives no id ({@code call_0}, {@code call_1}), the same in every reply,
-     * so a conversation's second round of calls would repeat its first's ids, which clients that key tool results by id
-     * across a conversation mix up. Such calls get a random id, as OpenAI's and llama-server's do.
+     * Each tool call with an id of its own ({@link Requests#toolCallId}, which says why), as fornax-api's in-process
+     * chat gives them too.
      */
     static void uniqueToolCallIds(Map<String, Object> message) {
         List<Object> calls = message == null ? null : Json.list(message.get("tool_calls"));
         if (calls == null) return;
         for (Object c : calls) {
             Map<String, Object> call = Json.map(c);
-            if (call != null && !(call.get("id") instanceof String id && !id.isEmpty() && !ENGINE_CALL_ID.matcher(id).matches()))
-                call.put("id", "call_" + HexFormat.of().formatHex(randomBytes(12)));
+            if (call != null) call.put("id", Requests.toolCallId(call.get("id") instanceof String id ? id : null));
         }
     }
-
-    private static final java.util.regex.Pattern ENGINE_CALL_ID = java.util.regex.Pattern.compile("call_\\d+");
 
     private static Map<String, Object> chunk(String id, long created, String model, Map<String, Object> delta, Object finish) {
         return Json.obj("id", id, "object", "chat.completion.chunk", "created", created, "model", model,
