@@ -3,13 +3,13 @@ package org.liberationdata.fornax.cli;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.liberationdata.fornax.cli.StdinWatcher.*;
+import static org.liberationdata.fornax.cli.StdinCheck.*;
 
 /**
  * {@code fornax server --exit-on-stdin-eof}'s check of stdin, on modes of its own; the real stdin is StdinEofTest's,
  * and the watch itself fornax-core's StdinEndTest.
  */
-class StdinWatcherTest {
+class StdinCheckTest {
     @Test
     void onlyAPipeOrASocketIsAllowed() {
         assertNull(refusal(false, S_IFIFO | 0600));

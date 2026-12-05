@@ -128,7 +128,7 @@ final class Server {
         String open = openWarning(host, loopback, key, keys);
         if (open != null) err.println(open);
         boolean exitOnEof = a.has("exit-on-stdin-eof");
-        String stdinRefused = exitOnEof ? StdinWatcher.refusal() : null;
+        String stdinRefused = exitOnEof ? StdinCheck.refusal() : null;
         if (stdinRefused != null) throw new Main.Failure(stdinRefused);
 
         // every mistake above, a bad keys file and a port in use, are said before any model is downloaded

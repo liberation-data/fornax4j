@@ -16,8 +16,8 @@ import java.nio.file.Path;
  * stops the server whatever stdin is. The watching itself is fornax-core's
  * {@link org.liberationdata.fornax.internal.StdinEnd}, which workers stop by too.
  */
-final class StdinWatcher {
-    private StdinWatcher() {}
+final class StdinCheck {
+    private StdinCheck() {}
 
     /** The file type bits of a POSIX mode, and the types a parent's pipe can be (Node's stdio pipes are sockets). */
     static final int S_IFMT = 0170000, S_IFIFO = 0010000, S_IFSOCK = 0140000, S_IFCHR = 0020000;
