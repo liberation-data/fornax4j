@@ -69,7 +69,21 @@ public final class Sd {
     static final MethodHandle tensor_data = fn("sd_tensor_data", FunctionDescriptor.of(ADDRESS, ADDRESS));
     // callbacks
     static final MethodHandle set_log_callback = fn("sd_set_log_callback", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
-    static final MethodHandle set_progress_callback = fn("sd_set_progress_callback", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
+    static final MethodHandle ctx_set_progress_callback =
+            fn("sd_ctx_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+
+    /** sd_generation_progress_t: { stage, detail, unit; int64_t completed, total; const void* stage_data; } */
+    static final StructLayout GENERATION_PROGRESS = MemoryLayout.structLayout(ADDRESS.withName("stage"), ADDRESS.withName("detail"),
+            ADDRESS.withName("unit"), JAVA_LONG.withName("completed"), JAVA_LONG.withName("total"), ADDRESS.withName("stage_data"));
+    /** sd_sampling_progress_t's first fields: { int sample_pass; float step_seconds; ... } (the "sampling" stage's data). */
+    static final StructLayout SAMPLING_PROGRESS = MemoryLayout.structLayout(JAVA_INT.withName("sample_pass"), JAVA_FLOAT.withName("step_seconds"));
+    /**
+     * sd_progress_options_t: { bool console_progress; sd_preview_options_t { const char* mode; int interval; bool denoised;
+     * bool noisy; } preview; }, all zero here: no console progress and no previews (a NULL mode).
+     */
+    static final StructLayout PROGRESS_OPTIONS = MemoryLayout.structLayout(JAVA_BOOLEAN.withName("console_progress"),
+            MemoryLayout.paddingLayout(7), ADDRESS.withName("mode"), JAVA_INT.withName("interval"), JAVA_BOOLEAN.withName("denoised"),
+            JAVA_BOOLEAN.withName("noisy"), MemoryLayout.paddingLayout(2));
 
     /** sd_audio_t: { uint32_t sample_rate; const sd_tensor_t* data; } */
     static final StructLayout AUDIO = MemoryLayout.structLayout(JAVA_INT.withName("sample_rate"), MemoryLayout.paddingLayout(4), ADDRESS.withName("data"));
@@ -120,9 +134,20 @@ public final class Sd {
         try { logSink.log(level, text.reinterpret(Long.MAX_VALUE).getString(0)); } catch (Throwable t) { failed(t); }
     }
 
-    static void onProgress(int step, int steps, float time, MemorySegment data) {
+    /** A context's progress event: a completed sampling step goes to the sink as (step, steps, its seconds). */
+    static void onProgress(MemorySegment event, MemorySegment data) {
         try {
-            progressSink.progress(step, steps, time);
+            MemorySegment e = event.reinterpret(GENERATION_PROGRESS.byteSize());
+            MemorySegment stage = e.get(ADDRESS, GENERATION_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("stage")));
+            long completed = e.get(JAVA_LONG, GENERATION_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("completed")));
+            MemorySegment sampling = e.get(ADDRESS, GENERATION_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("stage_data")));
+            if (completed > 0 && !sampling.equals(MemorySegment.NULL) && !stage.equals(MemorySegment.NULL)
+                    && "sampling".equals(stage.reinterpret(Long.MAX_VALUE).getString(0))) {
+                long total = e.get(JAVA_LONG, GENERATION_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("total")));
+                float seconds = sampling.reinterpret(SAMPLING_PROGRESS.byteSize())
+                        .get(JAVA_FLOAT, SAMPLING_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("step_seconds")));
+                progressSink.progress((int) Math.min(completed, Integer.MAX_VALUE), (int) Math.min(total, Integer.MAX_VALUE), seconds);
+            }
             // sd.cpp ignores a cancel that comes before its run begins executing, so a stopped call asks again here.
             Call call = CALL.get();
             if (call != null && call.stopRequested()) call.cancel();
@@ -137,7 +162,7 @@ public final class Sd {
         } catch (Throwable ignored) {}  // last resort: never unwind into native code
     }
 
-    private static final MemorySegment LOG_STUB, PROGRESS_STUB;
+    private static final MemorySegment LOG_STUB, PROGRESS_STUB, PROGRESS_OPTIONS_ZERO;
     static {
         try {
             var lookup = MethodHandles.lookup();
@@ -145,13 +170,19 @@ public final class Sd {
                     lookup.findStatic(Sd.class, "onLog", MethodType.methodType(void.class, int.class, MemorySegment.class, MemorySegment.class)),
                     FunctionDescriptor.ofVoid(JAVA_INT, ADDRESS, ADDRESS), Arena.global());
             PROGRESS_STUB = NativeLibrary.linker().upcallStub(
-                    lookup.findStatic(Sd.class, "onProgress", MethodType.methodType(void.class, int.class, int.class, float.class, MemorySegment.class)),
-                    FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_FLOAT, ADDRESS), Arena.global());
+                    lookup.findStatic(Sd.class, "onProgress", MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class)),
+                    FunctionDescriptor.ofVoid(ADDRESS, ADDRESS), Arena.global());
+            PROGRESS_OPTIONS_ZERO = Arena.global().allocate(PROGRESS_OPTIONS);   // zeroed
             set_log_callback.invokeExact(LOG_STUB, MemorySegment.NULL);
-            set_progress_callback.invokeExact(PROGRESS_STUB, MemorySegment.NULL);
         } catch (Throwable t) { throw new ExceptionInInitializerError(t); }
     }
 
     public static void setLogSink(LogSink s) { logSink = s; }
     public static void setProgressSink(ProgressSink s) { progressSink = s; }
+
+    /** Sends a context's progress to the sink (progress is per context since stable-diffusion.cpp's #2531). */
+    static void watchProgress(MemorySegment ctx) throws Throwable {
+        check((int) ctx_set_progress_callback.invokeExact(ctx, PROGRESS_STUB, MemorySegment.NULL, PROGRESS_OPTIONS_ZERO),
+                "sd_ctx_set_progress_callback");
+    }
 }

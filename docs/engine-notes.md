@@ -136,10 +136,9 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
 - **A LoRA on fp8 weights aborted the process.** The default `lora_apply_mode=auto` merged the LoRA into fp8
   weights (FLUX.2 klein's `-fp8` files) "immediately", which needs a copy into F8_E4M3 that Vulkan can't run:
   `ggml-backend.cpp: pre-allocated tensor ... cannot run the operation (CPY)`, then SIGABRT. sd-cli does the same.
-  `native/patches/stable-diffusion.cpp/0002` (upstream as leejet/stable-diffusion.cpp#2431, revised to the
-  maintainer's review) makes `auto` apply LoRAs at run time for F8_E5M2 weights, and for F8_E4M3 weights wherever the
-  backend can't copy F32 back to E4M3 (Vulkan, Metal); CPU and CUDA keep the immediate merge. Without the patch,
-  `.set("lora_apply_mode", "at_runtime")` works around it.
+  leejet/stable-diffusion.cpp#2431 (Fornax's patch 0002 until the pin passed it, #315) makes `auto` apply LoRAs at
+  run time for F8_E5M2 weights, and for F8_E4M3 weights wherever the backend can't copy F32 back to E4M3 (Vulkan,
+  Metal); CPU and CUDA keep the immediate merge. Patch 0009 refuses an explicit `immediately` there with an error.
 - **Qwen-Image-Edit 2511 needs `zero_cond_t`.** The engine enables it when the weights contain an
   `__index_timestep_zero__` tensor (Comfy-Org's bf16 file does). Files without it need
   `model_args = "qwen_image_zero_cond_t=true"`, or edits degrade badly, again with no error.
@@ -155,9 +154,14 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
 - **Cancel only reaches a run that has started.** `sd_cancel_generation` is thread-safe, but an idle context ignores
   it, so a cancel that lands just before `sd_generate_image` begins is lost. Fornax asks again from the progress callback.
   A cancelled run returns `SD_STATUS_CANCELLED` (10) and no images.
-- **The progress callback also reports loading.** sd.cpp loads weights on the first run after `sd_ctx_create`, and the
-  process-wide progress callback counts the tensors it loads (hundreds of "steps") before the sampling steps. Loading
-  doesn't check for a cancel; sampling does, at every step.
+- **Progress is per context, and reports stages.** Since sd.cpp's #2531 the progress callback is set on each context
+  (`sd_ctx_set_progress_callback`) and reports every stage, loading the weights included. Fornax passes only the
+  "sampling" stage's steps to the progress sink. Loading doesn't check for a cancel; sampling does, at every step.
+- **The log callback runs on the thread that logs: a Fornax patch.** Since sd.cpp's #2535 every log line went through a
+  console output thread, which called the log callback. The JVM attached that thread, and at exit the library's static
+  console object joined it while the JVM shut down, so the two waited on each other and the process never exited.
+  `native/patches/stable-diffusion.cpp/0026` calls the callback directly, which also keeps an engine's log line on the
+  thread of the call that wrote it. `ExitAfterUseIT` exits a forked JVM that used the library.
 - **LTX audio is part of the model.** LTX-2.5 generates sound and picture together. Leaving out
   `audio_vae_path` removes the audio stream; that didn't cause the ghosting, but it isn't how the model was trained.
 - **LTX audio to video is a Fornax patch.** At the pinned commit sd.cpp's `ref_audios` only drove Wan2.2 S2V and

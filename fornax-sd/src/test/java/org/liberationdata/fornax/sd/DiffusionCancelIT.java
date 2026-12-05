@@ -48,7 +48,6 @@ class DiffusionCancelIT {
     void cancelFromTheProgressSinkStopsTheRun() {
         AtomicInteger last = new AtomicInteger();
         DiffusionModel.onProgress((step, steps, t) -> {
-            if (steps != STEPS) return;  // the same callback reports loading the weights, on the first run
             last.set(step);
             if (step >= 2) model.cancel();
         });

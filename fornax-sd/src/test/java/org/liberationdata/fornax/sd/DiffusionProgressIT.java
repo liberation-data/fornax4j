@@ -1,0 +1,71 @@
+package org.liberationdata.fornax.sd;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.HfCache;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * The progress sink hears every sampling step, once and in order, on the image path (FLUX.2 [klein] 4B) and the
+ * video path (LTX-2.5 distilled), each when its files are in the Hugging Face cache; skipped otherwise. Progress is
+ * registered per context since stable-diffusion.cpp's #2531, so this checks that each model's context reports.
+ */
+class DiffusionProgressIT {
+
+    record Step(int step, int steps) {}
+
+    final List<Step> heard = new CopyOnWriteArrayList<>();
+
+    @AfterEach
+    void quiet() { DiffusionModel.onProgress((s, n, t) -> {}); }
+
+    void listen() {
+        DiffusionModel.onProgress((step, steps, seconds) -> {
+            assertTrue(seconds >= 0, "a step took " + seconds + " s");
+            heard.add(new Step(step, steps));
+        });
+    }
+
+    /** Steps 1 to {@code steps}, each once and in order, as one pass of a sampler reports them. */
+    static List<Step> everyStep(int steps) {
+        return java.util.stream.IntStream.rangeClosed(1, steps).mapToObj(i -> new Step(i, steps)).toList();
+    }
+
+    @Test
+    void anImageReportsEachStep() {
+        var dit = HfCache.find("black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
+        var vae = HfCache.find("Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
+        var llm = HfCache.find("Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
+        assumeTrue(dit.isPresent() && vae.isPresent() && llm.isPresent(), "FLUX.2 klein not downloaded");
+        try (var model = new DiffusionModel(DiffusionModel.Config.builder()
+                .diffusionModel(dit.get().toString()).vae(vae.get().toString()).llm(llm.get().toString()).build())) {
+            listen();
+            model.generate(new DiffusionModel.Request("a fornax at dusk", 256, 256, 4, 4.0, 7));
+        }
+        assertEquals(everyStep(4), heard);
+    }
+
+    @Test
+    void aVideoReportsEachStep() {
+        String ltx = "Lightricks/LTX-2.5";
+        var dit = HfCache.find(ltx, "diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors");
+        var llm = HfCache.find(ltx, "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors");
+        var vae = HfCache.find(ltx, "vae/ltx-2.5-video-vae-conv-bf16.safetensors");
+        assumeTrue(dit.isPresent() && llm.isPresent() && vae.isPresent(), "LTX-2.5 not downloaded");
+        try (var model = new DiffusionModel(DiffusionModel.Config.builder()
+                .diffusionModel(dit.get().toString()).llm(llm.get().toString()).vae(vae.get().toString())
+                .set("audio_vae_path", "").build())) {
+            listen();
+            var video = model.generateVideo(new DiffusionModel.VideoRequest("a fornax at dusk", 256, 256, 9, 24, 3, 1.0, 7)
+                    .withExtra(Map.of("sample.method", "euler", "sample.scheduler", "ltx2")));
+            assertFalse(video.frames().isEmpty());
+        }
+        assertEquals(everyStep(3), heard);
+    }
+}

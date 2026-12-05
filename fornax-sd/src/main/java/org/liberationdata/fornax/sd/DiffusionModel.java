@@ -316,6 +316,7 @@ public final class DiffusionModel implements AutoCloseable {
                 try {
                     Sd.check((int) Sd.ctx_set_file_access_callback.invokeExact(made, files.stub(arena), MemorySegment.NULL),
                             "sd_ctx_set_file_access_callback");
+                    Sd.watchProgress(made);
                 } catch (Throwable t) {   // never a model that may open anything
                     Sd.ctx_free.invokeExact(made);
                     throw t;

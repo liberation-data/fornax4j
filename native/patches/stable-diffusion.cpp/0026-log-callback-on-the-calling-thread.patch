@@ -1,0 +1,56 @@
+log: call the log callback on the thread that logs, not from the output worker (fornax#315)
+
+Since stable-diffusion.cpp's #2535 every log line is queued to a console output worker thread, which calls the log
+callback. A host runtime attaches the thread its callback runs on: the JVM did, and at exit the static ConsoleOutput's
+destructor joins that worker while the JVM is shutting down, so the worker's detach and the join wait on each other
+and the process never exits (every Fornax test JVM that loaded a model hung after its last test). A direct call also
+keeps a log line on the thread of the call that wrote it.
+
+diff --git a/src/core/console_output.cpp b/src/core/console_output.cpp
+index dea6c23..019421a 100644
+--- a/src/core/console_output.cpp
++++ b/src/core/console_output.cpp
+@@ -622,9 +622,21 @@ static std::string sd_basename(const std::string& path) {
+     return path;
+ }
+ 
++// The log callback, called directly on the thread that logs rather than from the output worker. A host runtime (a
++// JVM, say) attaches the thread a callback runs on, and the worker it would attach is joined by a static destructor
++// at exit, while the runtime is shutting down: the join and the detach then wait on each other for ever. A direct
++// call also keeps a log line on the thread whose call wrote it, where the host can tell which call failed.
++static std::mutex direct_log_mutex;
++static ConsoleLogCallback direct_log;
++
+ static void sd_log_dispatch(sd_log_level_t level, const std::string& origin, const std::string& text) {
+     if (!console_log_enabled.load(std::memory_order_relaxed))
+         return;
++    ConsoleLogCallback direct;
++    {
++        std::lock_guard<std::mutex> lock(direct_log_mutex);
++        direct = direct_log;
++    }
+     std::string message = text;
+     while (!message.empty() && (message.back() == '\n' || message.back() == '\r')) {
+         message.pop_back();
+@@ -634,6 +646,10 @@ static void sd_log_dispatch(sd_log_level_t level, const std::string& origin, con
+     } else {
+         message += " --- " + origin + '\n';
+     }
++    if (direct.callback) {
++        direct.callback(level, message.c_str(), direct.data);
++        return;
++    }
+     console_output().submit(ConsoleLog{level, std::move(message)});
+ }
+ 
+@@ -670,6 +686,10 @@ void sd_ggml_log_callback(ggml_log_level level, const char* text, void*) {
+ 
+ void sd_set_log_callback(sd_log_cb_t cb, void* data) {
+     const ConsoleLogCallback callback{cb, data};
++    {
++        std::lock_guard<std::mutex> lock(direct_log_mutex);
++        direct_log = callback;
++    }
+     if (current_console_writer) {
+         current_console_writer->write(callback);
+     } else {

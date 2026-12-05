@@ -9,6 +9,8 @@ import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
 
+import static java.lang.foreign.MemoryLayout.PathElement.groupElement;
+import static java.lang.foreign.ValueLayout.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -29,6 +31,22 @@ class SdCallbacksTest {
         }
     }
 
+    /** A context's progress event as stable-diffusion.cpp gives it: a stage, steps done of a total, and its data. */
+    static MemorySegment event(String stage, long completed, long total, float stepSeconds) {
+        Arena a = Arena.ofAuto();
+        MemorySegment e = a.allocate(Sd.GENERATION_PROGRESS);
+        e.set(ADDRESS, Sd.GENERATION_PROGRESS.byteOffset(groupElement("stage")), a.allocateFrom(stage));
+        e.set(JAVA_LONG, Sd.GENERATION_PROGRESS.byteOffset(groupElement("completed")), completed);
+        e.set(JAVA_LONG, Sd.GENERATION_PROGRESS.byteOffset(groupElement("total")), total);
+        MemorySegment data = a.allocate(Sd.SAMPLING_PROGRESS);
+        data.set(JAVA_INT, Sd.SAMPLING_PROGRESS.byteOffset(groupElement("sample_pass")), 1);
+        data.set(JAVA_FLOAT, Sd.SAMPLING_PROGRESS.byteOffset(groupElement("step_seconds")), stepSeconds);
+        e.set(ADDRESS, Sd.GENERATION_PROGRESS.byteOffset(groupElement("stage_data")), data);
+        return e;
+    }
+
+    static MemorySegment step(long completed, long total, float seconds) { return event("sampling", completed, total, seconds); }
+
     @AfterEach
     void quiet() {
         try {
@@ -47,7 +65,7 @@ class SdCallbacksTest {
             var thrown = assertThrows(IllegalStateException.class, () -> t.run(call -> {
                 Sd.CALL.set(call);
                 try {
-                    Sd.onProgress(1, 20, 0.5f, MemorySegment.NULL);  // returns normally: nothing escapes
+                    Sd.onProgress(step(1, 20, 0.5f), MemorySegment.NULL);  // returns normally: nothing escapes
                     assertTrue(call.stopRequested());
                     return null;
                 } finally { Sd.CALL.remove(); }
@@ -75,7 +93,7 @@ class SdCallbacksTest {
     void aThrowingSinkOutsideAGenerationIsReportedNotThrown() {
         requireNatives();
         Sd.setProgressSink((step, steps, time) -> { throw new IllegalStateException("nobody to tell"); });
-        assertDoesNotThrow(() -> Sd.onProgress(1, 2, 0f, MemorySegment.NULL));
+        assertDoesNotThrow(() -> Sd.onProgress(step(1, 2, 0f), MemorySegment.NULL));
     }
 
     @Test
@@ -87,11 +105,23 @@ class SdCallbacksTest {
                 Sd.CALL.set(call);
                 try {
                     call.cancel();                                  // as if sd.cpp ignored it, not yet executing
-                    Sd.onProgress(1, 20, 0.5f, MemorySegment.NULL); // the first step asks again
+                    Sd.onProgress(event("loading", 0, 0, 0f), MemorySegment.NULL); // the first event asks again
                     return null;
                 } finally { Sd.CALL.remove(); }
             });
         }
         assertEquals(List.of("cancel", "cancel"), cancels);
+    }
+
+    @Test
+    void aSamplingStepReachesTheSinkAndOtherStagesDont() {
+        requireNatives();
+        List<String> seen = new ArrayList<>();
+        Sd.setProgressSink((step, steps, time) -> seen.add(step + "/" + steps + " " + time));
+        Sd.onProgress(event("loading", 3, 9, 0f), MemorySegment.NULL);
+        Sd.onProgress(step(0, 20, 0f), MemorySegment.NULL);     // a pass's start: no step done yet
+        Sd.onProgress(step(1, 20, 0.5f), MemorySegment.NULL);
+        Sd.onProgress(step(20, 20, 0.25f), MemorySegment.NULL);
+        assertEquals(List.of("1/20 0.5", "20/20 0.25"), seen);
     }
 }
