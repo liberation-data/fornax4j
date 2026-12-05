@@ -14,6 +14,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -32,6 +34,11 @@ final class StubFornaxServer implements AutoCloseable {
     /** Whether a chat, or the model list, fails (a 500), with this message. */
     volatile boolean failChats, failList;
     static final String FAILURE = "the server ran out of memory";
+    /** Whether the model list hangs, until the stub is closed: a server that took the connection and answers nothing. */
+    volatile boolean hangList;
+    /** The model list's body (a 200) in place of {@link #served}'s, for a server that answers with something else. */
+    volatile String listBody;
+    private final CountDownLatch closing = new CountDownLatch(1);
     /** The next chat loads its model first, taking this long, as the server's comments say. */
     volatile Duration coldLoad;
     volatile List<String> pieces = List.of("Hel", "lo", "!");
@@ -63,7 +70,12 @@ final class StubFornaxServer implements AutoCloseable {
                 send(ex, 500, "{\"error\": {\"message\": \"" + FAILURE + "\", \"type\": \"server_error\"}}");
                 return;
             }
-            if (path.equals("/v1/models")) {
+            if (path.equals("/v1/models") && hangList) {
+                try { closing.await(30, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            } else if (path.equals("/v1/models") && listBody != null) {
+                send(ex, 200, listBody);
+            } else if (path.equals("/v1/models")) {
                 List<Object> data = new ArrayList<>();
                 served.forEach((id, caps) -> data.add(Json.obj("id", id, "object", "model", "capabilities", caps)));
                 send(ex, 200, Json.write(Json.obj("object", "list", "data", data)));
@@ -118,5 +130,8 @@ final class StubFornaxServer implements AutoCloseable {
         ex.getResponseBody().write(b);
     }
 
-    @Override public void close() { http.stop(0); }
+    @Override public void close() {
+        closing.countDown();
+        http.stop(0);
+    }
 }

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.llama.LlamaModel;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -201,6 +202,31 @@ class PlacementRoutesTest {
         @SuppressWarnings("unchecked")
         var content = (List<Object>) ((Map<String, Object>) Json.list(remote.chats.getFirst(), "messages").getFirst()).get("content");
         assertTrue(Json.write(content).contains("image_url") && Json.write(content).contains("What is it?"), Json.write(content));
+        assertFalse(studio.isLoaded(VISION));
+    }
+
+    /** An OCR model here reads, and a filler the server serves fills the schema: each step says where it ran. */
+    @Test void inspectReadsHereAndFillsOnTheServerSayingWhereEachRan() throws Exception {
+        Path cache = dir.resolve("hub");
+        for (var w : List.of(LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.QWEN3_VL_4B)) {
+            put(cache, w.repo, w.modelFile);
+            put(cache, w.repo, w.mmprojFile);
+        }
+        remote.served = Map.of("qwen3-vl-4b", List.of("chat", "vision"));
+        remote.pieces = List.of("{\"total\": ", "1}");
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(32, 24, BufferedImage.TYPE_INT_RGB), "png", png);
+        String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
+        String s = call("POST", "/api/inspect", "{\"model\": \"vision:paddleocr-vl\", \"prompt\": \"Read the invoice.\","
+                + "\"schema\": {\"type\": \"object\", \"properties\": {\"total\": {\"type\": \"number\"}}},"
+                + "\"image\": \"" + url + "\"}").body();
+        var structuring = events(s, "status").stream().filter(e -> "structuring".equals(e.get("state"))).findFirst().orElseThrow();
+        assertEquals(remote.url(), structuring.get("ranOn"), s);
+        assertEquals("this computer", structuring.get("readRanOn"));
+        var done = event(s, "done");
+        assertEquals(List.of(VISION, remote.url(), "this computer", 1L), List.of(done.get("filledBy"), done.get("ranOn"),
+                done.get("readRanOn"), ((Map<?, ?>) done.get("json")).get("total")), s);
+        assertNotNull(remote.chats.getFirst().get("response_format"), "the schema went to the server");
         assertFalse(studio.isLoaded(VISION));
     }
 

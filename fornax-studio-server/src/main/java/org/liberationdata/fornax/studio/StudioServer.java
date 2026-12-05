@@ -664,7 +664,8 @@ public final class StudioServer {
      * whose "thinking" default is false (OCRia-1, Qwen3.5) is asked with its template's thinking off, as the filler too. The reply streams as tokens; with a schema it
      * is constrained to it, and done carries it parsed as "json". An OCR model (PaddleOCR-VL) reads the image with its task
      * prompt ("OCR:" unless the prompt is one); with a schema, another vision model then fills it from the text read, as
-     * Fornax's Invoice example does, and the stream says so with a "structuring" status between the two. done's
+     * Fornax's Invoice example does, and the stream says so with a "structuring" status between the two (its "ranOn"
+     * where the filler runs, "readRanOn" where the text was read). done's
      * "ranOn" says where the answer was made ("this computer" or the server's URL: {@link Placement}), and "readRanOn"
      * where the text was read, when a filler made the answer.
      */
@@ -737,7 +738,8 @@ public final class StudioServer {
                                     fill + "\n\nThe text, as read from the image:\n\n" + read)),
                             "json_schema", schema, "max_tokens", maxTokens, "temperature", temperature);
                     if (!Json.bool(filler.defaults(), "thinking", true)) structure.put("enable_thinking", false);
-                    sse.send("status", Json.obj("state", "structuring", "model", filler.id(), "read", read, "readSeconds", readSeconds));
+                    sse.send("status", Json.obj("state", "structuring", "model", filler.id(), "read", read,
+                            "readSeconds", readSeconds, "ranOn", fillerWhere.ranOn(), "readRanOn", readRanOn));
                     try (var run = run(sse, filler, fillerWhere, Engines.Seer.class)) {
                         first.set(0);
                         t0 = System.nanoTime();

@@ -5,6 +5,7 @@ import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -24,6 +25,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
@@ -151,8 +158,15 @@ final class Placement implements AutoCloseable {
             return HERE;
         }
         List<ModelInfo> served;
-        try { served = fornax.models(); }
-        catch (RuntimeException e) { throw failure(e); }
+        try { served = asked(fornax::models); }
+        catch (RuntimeException e) {
+            // Nothing the request said is in a listing: whatever goes wrong with one is the server's (a 404 from a URL
+            // that isn't a Fornax4j Server's, or a reply that isn't a list), not the request's 400 nor this one's 500.
+            RuntimeException f = failure(e);
+            if (f instanceof ServerFailure || f instanceof CancellationException) throw f;
+            throw new ServerFailure("the server (" + shown + ") didn't list its models; nothing ran on this computer instead",
+                    e);
+        }
         String name = serverName(m, served, needs);
         if (name != null) return new Where(name, shown);
         requireLocal(m);
@@ -173,8 +187,41 @@ final class Placement implements AutoCloseable {
     /** The model on the server, as the studio's chat and vision engines, its load told to {@code onLoad}. */
     RemoteChat remote(Where where, Consumer<ChatDelta> onLoad) {
         if (!where.remote()) throw new IllegalArgumentException("the model runs here");
-        try { return new RemoteChat(fornax.chat(where.serverName()), onLoad, this::failure); }
+        try { return new RemoteChat(asked(() -> fornax.chat(where.serverName())), onLoad, this::failure); }
         catch (RuntimeException e) { throw failure(e); }
+    }
+
+    /**
+     * How long the server has to answer what {@link #place} and {@link #remote} ask it (its models, and one model's
+     * traits) before the request is its error. Not fornax-api's own wait, which is an hour, made for a generation: a
+     * server that has hung would hold every request that long before its stream even began, saying nothing, while the
+     * studio's proxy gives up on a reply silent for five minutes. A test shortens it.
+     */
+    static volatile Duration askTimeout = Duration.ofSeconds(30);
+
+    /**
+     * {@code ask}, for at most {@link #askTimeout}: then it is interrupted, which hangs up its request, and the server's
+     * {@link ServerFailure}. Its own exception is thrown as it is.
+     */
+    private <T> T asked(Callable<T> ask) {
+        var task = new FutureTask<>(ask);
+        Thread.ofVirtual().name("fornax-studio-ask").start(task);
+        Duration wait = askTimeout;
+        try {
+            return task.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            task.cancel(true);
+            throw new ServerFailure("the server (" + shown + ") didn't answer in " + wait.toSeconds()
+                    + " seconds; nothing ran on this computer instead", e);
+        } catch (InterruptedException e) {
+            task.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new CancellationException("interrupted while asking " + shown);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException re) throw re;
+            if (e.getCause() instanceof Error err) throw err;
+            throw new IllegalStateException(e.getCause());
+        }
     }
 
     /**
@@ -208,7 +255,7 @@ final class Placement implements AutoCloseable {
      * none of them. In order: one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
      * Hugging Face reference the server was started with ({@code owner/repo[:tag]}) for the repo of {@code m}'s GGUF,
      * whose tag picks its file as the server's own lookup does: no tag (the repo's only GGUF), the file's name or path,
-     * or a part of its name (a quant such as {@code Q4_K_M}).
+     * or a part of its path (a quant such as {@code Q4_K_M}, which may be a folder's name).
      */
     static String serverName(Catalog.Model m, List<ModelInfo> served, Set<Capability> needs) {
         List<ModelInfo> usable = served.stream().filter(s -> s.capabilities().containsAll(needs)).toList();
@@ -244,10 +291,9 @@ final class Placement implements AutoCloseable {
         return out;
     }
 
+    /** Whether the reference's tag picks {@code file}: the server's own match ({@link GgufFiles#match}), or no tag. */
     private static boolean picks(String tag, String file) {
-        if (tag == null) return true;
-        String name = file.substring(file.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT), t = tag.toLowerCase(Locale.ROOT);
-        return file.equalsIgnoreCase(tag) || name.contains(t);
+        return tag == null || !GgufFiles.match(Map.of(file, List.of(file)), tag).isEmpty();
     }
 
     // ---- checking a server before it is used ----

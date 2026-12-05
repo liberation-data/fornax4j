@@ -10,6 +10,7 @@ import org.liberationdata.fornax.llama.LlamaModel;
 import java.net.ServerSocket;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -127,6 +128,39 @@ class PlacementTest {
         }
     }
 
+    /** A server that took the connection and answers nothing is the request's error in good time, not an hour's wait. */
+    @Test void aServerThatHangsIsAnErrorNamingItInTime() {
+        server.hangList = true;
+        Duration before = Placement.askTimeout;
+        Placement.askTimeout = Duration.ofMillis(300);
+        try (var p = new Placement(server.url(), null, true, true)) {
+            long t0 = System.nanoTime();
+            var e = assertThrows(Placement.ServerFailure.class, () -> p.place(QWEN, Set.of(Capability.CHAT)));
+            assertTrue(System.nanoTime() - t0 < Duration.ofSeconds(10).toNanos(), "not fornax-api's hour");
+            assertTrue(e.getMessage().startsWith("the server (" + server.url() + ") didn't answer in ")
+                    && e.getMessage().endsWith("; nothing ran on this computer instead"), e.getMessage());
+        } finally {
+            Placement.askTimeout = before;
+        }
+    }
+
+    /** A list that isn't one, or a 404 from a URL that isn't a Fornax4j Server's, is the server's error: never "none here". */
+    @Test void aModelListThatIsntOneIsTheServersErrorNotAListOfNone() {
+        for (String body : List.of("{}", "[]", "{\"data\": 5}")) {
+            server.listBody = body;
+            try (var p = new Placement(server.url(), null, true, true)) {
+                var e = assertThrows(Placement.ServerFailure.class, () -> p.place(QWEN, Set.of(Capability.CHAT)), body);
+                assertTrue(e.getMessage().contains(server.url()), e.getMessage());
+            }
+        }
+        server.listBody = null;
+        try (var p = new Placement(server.url() + "/elsewhere", null, true, true)) {
+            var e = assertThrows(Placement.ServerFailure.class, () -> p.place(QWEN, Set.of(Capability.CHAT)));
+            assertEquals("the server (" + server.url() + "/elsewhere) didn't list its models; nothing ran on this computer instead",
+                    e.getMessage());
+        }
+    }
+
     // ---- the studio's models by the server's names ----
 
     @Test void aStudioModelIsFoundByTheCataloguesNamesThenByTheReferenceTheServerWasStartedWith() {
@@ -146,6 +180,9 @@ class PlacementTest {
         assertEquals("someone/Thing-GGUF:sub/Thing-Q8_0.gguf", Placement.serverName(other,
                 List.of(new ModelInfo("someone/Thing-GGUF:sub/Thing-Q8_0.gguf", chat)), chat), "a file by its path");
         assertEquals("someone/Thing-GGUF", Placement.serverName(other, List.of(new ModelInfo("someone/Thing-GGUF", chat)), chat), "its only GGUF");
+        var inFolder = chat("someone/Big-GGUF", "Q4_K_M/Big-00001-of-00002.gguf");
+        assertEquals("someone/Big-GGUF:Q4_K_M", Placement.serverName(inFolder, List.of(new ModelInfo("someone/Big-GGUF:Q8_0", chat),
+                new ModelInfo("someone/Big-GGUF:Q4_K_M", chat)), chat), "a quant in the file's path, as the server matches it");
         assertNull(Placement.serverName(other, List.of(new ModelInfo("someone/Other-GGUF", chat), new ModelInfo("thing", chat)), chat));
         assertNull(Placement.serverName(new Catalog.Model("image:x", Catalog.Kind.image, "x", "sd", List.of(), Map.of(), null),
                 List.of(new ModelInfo("someone/Thing-GGUF", chat)), Set.of()), "no GGUF, no reference to match");

@@ -39,8 +39,10 @@
   serves (by the catalogue's name, or the Hugging Face reference the server was started with) runs there, and any
   other on this computer, each reply saying where (`ranOn`). The server's load streams the same loading and loaded
   status as a load here, and the reply is timed from it, as one here is. Never a fallback: a server that can't be
-  reached, refuses the key (not tried again) or fails is the request's error, naming it (a 502 before the stream),
-  and nothing runs here instead. `FORNAX_LOCAL=off` refuses every model that would run here. New routes:
+  reached, refuses the key (not tried again), fails, doesn't list its models within 30 seconds or answers with
+  something that isn't a list of them is the request's error, naming it (a 502 before the stream), and nothing runs
+  here instead (fornax-api's `Fornax.models()` now fails on such a list too, rather than taking it for none).
+  `FORNAX_LOCAL=off` refuses every model that would run here. New routes:
   `GET /api/placement` (where models run, whether the app that started the backend provided the server, never the
   key) and `POST /api/placement/check` (asks a server for `/v1/models` and says whether it answered, refused the key,
   or how many models it serves, warning of plain http to another computer, in fixed words: never the key or the
