@@ -23,6 +23,7 @@
   descriptor, so a rename on its path can't redirect the write. `--api-key` still works, alone or with `--keys`, as a key named
   `default`, now held only as its SHA-256. New public type: `ApiKeys`. Not yet: expiry, scopes, throttling of wrong
   keys, and cutting off a request under way when its key is revoked.
+
 - fornax-api's `Chat` streams, calls tools, follows a JSON schema and reads images (#335), so that a chat application
   (Fornax4j Studio's chat and Inspect windows first) runs against a local model or a Fornax4j Server through one
   interface. `chat(ChatRequest, onDelta)` and `chatAsync(ChatRequest, onDelta)` give each piece of the reply to a

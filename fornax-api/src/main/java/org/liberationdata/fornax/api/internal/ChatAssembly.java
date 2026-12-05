@@ -121,7 +121,7 @@ public final class ChatAssembly {
     }
 
     private void tell(ChatDelta load) {
-        if (cancelled) return;
+        if (cancelled || failed != null) return;   // a callback that threw has stopped the reply: tell it nothing more
         try { onDelta.accept(load); }
         catch (RuntimeException | Error e) { failed = e; }
     }

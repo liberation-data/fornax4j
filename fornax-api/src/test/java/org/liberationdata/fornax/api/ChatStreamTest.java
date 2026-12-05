@@ -428,8 +428,11 @@ class ChatStreamTest {
     @Test
     void aLoadsCallbackExceptionIsKeptAndNoLoadIsToldOnceCancelled() {
         var boom = new IllegalStateException("the page has gone");
-        var into = new ChatAssembly(d -> { throw boom; });
+        List<ChatDelta> told = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(d -> { told.add(d); throw boom; });
         assertDoesNotThrow(into::loading);
+        into.loaded(Duration.ofSeconds(1));   // the load goes on, but a callback that threw has stopped the reply
+        assertEquals(List.of(ChatDelta.loading()), told);
         assertSame(boom, assertThrows(IllegalStateException.class, into::rethrow));
         var error = new AssertionError("a callback's Error");
         var errs = new ChatAssembly(d -> { throw error; });
