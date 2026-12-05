@@ -566,6 +566,10 @@ class ChatStreamTest {
             var e = assertThrows(UnsupportedCapabilityException.class, () -> fornax.chat("talk").chatAsync(look, d -> {}));
             assertEquals(Capability.VISION, e.asked());
             assertThrows(IllegalArgumentException.class, () -> fornax.chat("talk").chatAsync(ChatRequest.of(List.of()), d -> {}));
+            // a conversation alone shows the model its images too, so it is refused alike
+            assertEquals(Capability.VISION, assertThrows(UnsupportedCapabilityException.class,
+                    () -> fornax.chat("talk").chat(look.messages())).asked());
+            assertThrows(UnsupportedCapabilityException.class, () -> fornax.chat("talk").chatAsync(look.messages()));
             assertFalse(seen.containsKey("/v1/chat/completions"));
             assertDoesNotThrow(() -> fornax.chat("seer").chat(look, d -> {}), "a vision model takes them");
             assertTrue(seen.get("/v1/chat/completions").contains("data:image/png;base64,"));

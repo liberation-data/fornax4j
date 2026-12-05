@@ -253,7 +253,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
 
         @Override public Reply chat(List<Message> messages) {
-            need(Capability.CHAT);
+            check(ChatRequest.of(messages));
             String request = request(messages);
             return call(id(), Capability.CHAT, (LlamaModel m) -> {
                 try { return reply(m.chatJson(request, null)); }
@@ -263,7 +263,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
         /** Cancelling the future stops the answer: the engine's own future is cancelled, as a server's request is. */
         @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
-            need(Capability.CHAT);
+            check(ChatRequest.of(messages));
             String request = request(messages);
             return callAsync(id(), Capability.CHAT, (LlamaModel m, CompletableFuture<Reply> out) -> {
                 CompletableFuture<String> engine = m.chatJsonAsync(request);
@@ -284,9 +284,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
          * pool runs it; cancelling while it loads tells nothing more, not even that it has loaded.
          */
         @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
-            need(Capability.CHAT);
-            Requests.chat(request);
-            if (Requests.hasImages(request)) need(Capability.VISION);
+            check(request);
             String engineRequest = request(request);
             var into = new ChatAssembly(onDelta);
             LoadListener loads = LoadListener.of(into::loading, into::loaded);
@@ -298,6 +296,16 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
                     });
             reply.whenComplete((r, e) -> { if (reply.isCancelled()) into.cancel(); });
             return reply;
+        }
+
+        /**
+         * A chat refused as a server refuses it ({@link Requests#chat}), before anything is loaded: a conversation alone
+         * too, as its messages may show the model images.
+         */
+        private void check(ChatRequest request) {
+            need(Capability.CHAT);
+            Requests.chat(request);
+            if (Requests.hasImages(request)) need(Capability.VISION);
         }
 
         /** A text longer than the context is the request's fault, as on a server: every engine failure here is. */
