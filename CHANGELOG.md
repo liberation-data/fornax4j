@@ -33,6 +33,20 @@
   vectors. Every server-sent-events stream, Fornax4j Server's and Fornax Studio's, answered or not, now says
   `Cache-Control: no-store, no-transform` rather than `no-cache, no-transform`, as no stream is ever reused.
 
+- Fornax Studio's backend (`fornax-studio-server`) runs a model on a Fornax4j Server when one is set
+  (liberation-data/fornax-studio#67): `FORNAX_SERVER` and `FORNAX_API_KEY` in its environment, the names
+  `Fornax.open()` reads. Chat, the tool-calling demo and Inspect go through fornax-api's `Chat`: a model the server
+  serves (by the catalogue's name, or the Hugging Face reference the server was started with) runs there, and any
+  other on this computer, each reply saying where (`ranOn`). The server's load streams the same loading and loaded
+  status as a load here, and the reply is timed from it, as one here is. Never a fallback: a server that can't be
+  reached, refuses the key (not tried again) or fails is the request's error, naming it (a 502 before the stream),
+  and nothing runs here instead. `FORNAX_LOCAL=off` refuses every model that would run here. New routes:
+  `GET /api/placement` (where models run, whether the app that started the backend provided the server, never the
+  key) and `POST /api/placement/check` (asks a server for `/v1/models` and says whether it answered, refused the key,
+  or how many models it serves, warning of plain http to another computer, in fixed words: never the key or the
+  server's own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription still
+  run on this computer.
+
 - Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
   `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
   `add` makes a key (`fxk_` and 32 random bytes) and prints it once; the file holds each key's name, SHA-256 and date,

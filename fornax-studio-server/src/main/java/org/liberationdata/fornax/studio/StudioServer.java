@@ -5,6 +5,9 @@ import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
 import org.liberationdata.fornax.NativeLibrary;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
@@ -17,6 +20,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -58,7 +62,15 @@ import java.util.regex.Pattern;
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "local": "on" | "off"} ({@link Placement#status})
+ * POST /api/placement/check {url, key?}  asks a Fornax4j Server for its models: status, reachable, ok, models, message, warning ({@link Placement#check})
  * </pre>
+ *
+ * Where models run ({@link Placement}): chat, the tool-calling demo and inspect run a model on the Fornax4j Server
+ * {@code FORNAX_SERVER} names (with {@code FORNAX_API_KEY}) when it serves it, and here otherwise; their status and done
+ * events say where ({@code ranOn}: "this computer" or the server's URL). A server that can't be reached or refuses the
+ * key is the request's error (a 502 before the stream), and nothing runs here instead. {@code FORNAX_LOCAL=off} refuses
+ * every model that would run here. Images, songs, video and transcription run here.
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
@@ -96,6 +108,10 @@ public final class StudioServer {
     /** The secret every request but health must carry, or null for none ({@code FORNAX_STUDIO_SECRET}). */
     private final byte[] secret;
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
+    /** Where each model runs: here, or on a Fornax4j Server. */
+    private final Placement placement;
+    /** What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else. */
+    private final HttpClient checks = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     StudioServer(Studio studio, int port) throws IOException {
         this(studio, port, Mp4.find(setting("fornax.studio.ffmpeg", "FORNAX_STUDIO_FFMPEG", "")));
@@ -113,9 +129,15 @@ public final class StudioServer {
 
     /** secret: what every request but health must carry in {@link #SECRET_HEADER}, or null or blank for none. */
     StudioServer(Studio studio, int port, String ffmpeg, Pulls pulls, String secret) throws IOException {
+        this(studio, port, ffmpeg, pulls, secret, Placement.fromEnvironment());
+    }
+
+    /** placement: where models run (a test's server); the server owns it from now, and closes it when it stops. */
+    StudioServer(Studio studio, int port, String ffmpeg, Pulls pulls, String secret, Placement placement) throws IOException {
         this.studio = studio;
         this.ffmpeg = ffmpeg;
         this.pulls = pulls;
+        this.placement = placement;
         this.secret = secret == null || secret.isBlank() ? null : secret.strip().getBytes(StandardCharsets.UTF_8);
         this.http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
@@ -154,6 +176,14 @@ public final class StudioServer {
             json(ex, 200, Json.obj("tokenSet", pulls.hasToken()));
         });
         route("/api/models/pull/cancel", "POST", ex -> json(ex, 200, Json.obj("cancelled", pulls.cancel(Json.str(body(ex), "id", null)))));
+        route("/api/placement", "GET", ex -> json(ex, 200, placement.status()));
+        route("/api/placement/check", "POST", ex -> {
+            var b = body(ex);
+            if (b.get("url") != null && !(b.get("url") instanceof String) || b.get("key") != null && !(b.get("key") instanceof String))
+                throw new IllegalArgumentException("url and key are strings");
+            String key = b.get("key") instanceof String k && !k.isBlank() ? k.strip() : null;
+            json(ex, 200, Placement.check(checks, (String) b.get("url"), key));
+        });
     }
 
     int port() { return http.getAddress().getPort(); }
@@ -169,6 +199,7 @@ public final class StudioServer {
     void stop() {
         http.stop(0);
         pulls.cancelAll();   // what has arrived stays, for the next pull to resume
+        placement.close();   // cuts off requests under way on the server
     }
 
     public static void main(String[] args) throws Exception {
@@ -199,7 +230,8 @@ public final class StudioServer {
         server.start();
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
-                + ", budget " + budget / (1L << 30) + " GB" + (stubs.isEmpty() ? "" : ", stubs " + stubs) + ")");
+                + ", budget " + budget / (1L << 30) + " GB" + (stubs.isEmpty() ? "" : ", stubs " + stubs)
+                + (server.placement.server() == null ? "" : ", server " + server.placement.server()) + ")");
     }
 
     /** {@code ~/.fornax-studio}, or {@code ~/.kiln-studio} from before the rename when only that one exists, so earlier outputs stay. */
@@ -244,6 +276,7 @@ public final class StudioServer {
         String id = Json.str(body(ex), "id", "");
         var m = studio.catalog().find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id));
         studio.model(id, m.kind());
+        placement.requireLocal(m);
         try (var lease = studio.lease(m, AutoCloseable.class)) {
             lease.model();
         }
@@ -263,10 +296,11 @@ public final class StudioServer {
     /**
      * {"model": id, "messages": [{"role", "content"}], "maxTokens", "temperature", "seed", "think": false}
      * think false asks the model to answer without reasoning (Options.withThinking), where its template can turn it off.
+     * done's "ranOn" says where it ran: "this computer", or the Fornax4j Server's URL ({@link Placement}).
      */
     private void chat(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.chat);
+        var m = studio.known(Json.str(req, "model", ""), Catalog.Kind.chat);
         List<LlamaModel.Message> messages = new ArrayList<>();
         for (Object o : Json.list(req, "messages")) {
             @SuppressWarnings("unchecked") var msg = (Map<String, Object>) o;
@@ -276,9 +310,10 @@ public final class StudioServer {
         var options = new LlamaModel.Options((int) Json.num(req, "maxTokens", 1024), (float) Json.dbl(req, "temperature", 0.7),
                 (float) Json.dbl(req, "topP", 0.9), (float) Json.dbl(req, "minP", 0.05), (int) Json.num(req, "seed", -1),
                 Json.bool(req, "think", true));
+        var where = place(m, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
-            try (var lease = leaseSaying(sse, m, Engines.Chat.class)) {
+            try (var run = run(sse, m, where, Engines.Chat.class)) {
                 var pieces = new AtomicInteger();
                 var first = new AtomicLong();
                 long t0 = System.nanoTime();
@@ -290,7 +325,7 @@ public final class StudioServer {
                     pieces.incrementAndGet();
                     sse.stream("token", Json.obj("text", piece));
                 };
-                var r = lease.model().chat(messages, options, piece -> {
+                var r = run.model().chat(messages, options, piece -> {
                     if (thinking.getAndSet(false)) send.accept("\n</think>\n\n");   // the answer closes the reasoning
                     send.accept(piece);
                 }, reasoning -> {
@@ -299,7 +334,7 @@ public final class StudioServer {
                 });
                 if (thinking.get()) send.accept("\n</think>\n\n");
                 String text = r.reasoning().isEmpty() ? r.text() : "<think>\n" + r.reasoning() + "\n</think>\n\n" + r.text();
-                sse.send("done", timing(t0, first.get(), r.promptTokens(), r.generatedTokens(), Json.obj("text", text)));
+                sse.send("done", done(run, t0, first.get(), r.promptTokens(), r.generatedTokens(), Json.obj("text", text)));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", Json.obj("message", message(e)));
             }
@@ -313,12 +348,13 @@ public final class StudioServer {
     @SuppressWarnings("unchecked")
     private void chatTools(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.chat);
+        var m = studio.known(Json.str(req, "model", ""), Catalog.Kind.chat);
         List<Object> messages = new ArrayList<>(Json.list(req, "messages"));
         if (messages.isEmpty()) throw new IllegalArgumentException("no messages");
+        var where = place(m, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
-            try (var lease = leaseSaying(sse, m, Engines.Chat.class)) {
+            try (var run = run(sse, m, where, Engines.Chat.class)) {
                 long t0 = System.nanoTime();
                 var first = new AtomicLong();
                 long prompt = 0, generated = 0;
@@ -326,7 +362,7 @@ public final class StudioServer {
                     var call = Json.obj("messages", messages, "tools", Tools.DEFINITIONS, "tool_choice", "auto",
                             "max_tokens", Json.num(req, "maxTokens", 1024), "temperature", Json.dbl(req, "temperature", 0.7));
                     if (req.get("seed") != null) call.put("seed", Json.num(req, "seed", -1));
-                    String reply = lease.model().chatJson(Json.write(call), piece -> {
+                    String reply = run.model().chatJson(Json.write(call), piece -> {
                         if (first.get() == 0) first.set(System.nanoTime());
                         sse.stream("token", Json.obj("text", piece));
                     });
@@ -356,7 +392,7 @@ public final class StudioServer {
                         messages.add(Json.obj("role", "tool", "tool_call_id", Json.str(tc, "id", name), "name", name, "content", result));
                     }
                 }
-                var done = timing(t0, first.get(), prompt, generated, Json.obj());
+                var done = done(run, t0, first.get(), prompt, generated, Json.obj());
                 // chatJson streams only the reply's words, not its reasoning or tool calls: over the whole exchange, then.
                 done.put("tokensPerSecond", generated / Math.max(1e-9, (double) done.get("seconds")));
                 sse.send("done", done);
@@ -628,12 +664,14 @@ public final class StudioServer {
      * whose "thinking" default is false (OCRia-1, Qwen3.5) is asked with its template's thinking off, as the filler too. The reply streams as tokens; with a schema it
      * is constrained to it, and done carries it parsed as "json". An OCR model (PaddleOCR-VL) reads the image with its task
      * prompt ("OCR:" unless the prompt is one); with a schema, another vision model then fills it from the text read, as
-     * Fornax's Invoice example does, and the stream says so with a "structuring" status between the two.
+     * Fornax's Invoice example does, and the stream says so with a "structuring" status between the two. done's
+     * "ranOn" says where the answer was made ("this computer" or the server's URL: {@link Placement}), and "readRanOn"
+     * where the text was read, when a filler made the answer.
      */
     @SuppressWarnings("unchecked")
     private void inspect(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.vision);
+        var m = studio.known(Json.str(req, "model", ""), Catalog.Kind.vision);
         var d = m.defaults();
         BufferedImage picture = image(Json.str(req, "image", ""));
         if (picture == null) throw new IllegalArgumentException("no image");
@@ -668,11 +706,14 @@ public final class StudioServer {
         if (schema != null && filler == null) ask.put("json_schema", schema);
         if (!Json.bool(d, "thinking", true)) ask.put("enable_thinking", false);
         int width = picture.getWidth(), height = picture.getHeight();
+        var where = place(m, Capability.CHAT, Capability.VISION);
+        var fillerWhere = filler == null ? null : place(filler, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
             try {
-                String read = null;
+                String read = null, ranOn, readRanOn = null;
                 double readSeconds = 0;
+                List<Reply> replies;   // the server's, to time the answer by; null for a model here
                 long t0 = System.nanoTime();
                 var first = new AtomicLong();
                 java.util.function.Consumer<String> onToken = piece -> {
@@ -680,33 +721,40 @@ public final class StudioServer {
                     sse.stream("token", Json.obj("text", piece));
                 };
                 Map<String, Object> reply;
-                try (var lease = leaseSaying(sse, m, Engines.Seer.class)) {
-                    sse.send("status", Json.obj("state", "generating"));
+                try (var run = run(sse, m, where, Engines.Seer.class)) {
+                    sse.send("status", Json.obj("state", "generating", "ranOn", run.ranOn()));
                     t0 = System.nanoTime();
-                    reply = Json.object(lease.model().look(Json.write(ask), images, onToken));
+                    reply = Json.object(run.model().look(Json.write(ask), images, onToken));
+                    replies = run.remote() == null ? null : run.remote().replies();
+                    ranOn = run.ranOn();
                 }
                 if (filler != null) {
                     read = content(reply);
-                    readSeconds = (System.nanoTime() - t0) / 1e9;
+                    readSeconds = replies != null ? generating(replies) : (System.nanoTime() - t0) / 1e9;
+                    readRanOn = ranOn;
                     String fill = prompt.isEmpty() || OCR_TASK.matcher(prompt).matches() ? "Fill in the fields from this text." : prompt;
                     var structure = Json.obj("messages", List.of(Json.obj("role", "user", "content",
                                     fill + "\n\nThe text, as read from the image:\n\n" + read)),
                             "json_schema", schema, "max_tokens", maxTokens, "temperature", temperature);
                     if (!Json.bool(filler.defaults(), "thinking", true)) structure.put("enable_thinking", false);
                     sse.send("status", Json.obj("state", "structuring", "model", filler.id(), "read", read, "readSeconds", readSeconds));
-                    try (var lease = leaseSaying(sse, filler, Engines.Seer.class)) {
+                    try (var run = run(sse, filler, fillerWhere, Engines.Seer.class)) {
                         first.set(0);
                         t0 = System.nanoTime();
-                        reply = Json.object(lease.model().look(Json.write(structure), List.of(), onToken));
+                        reply = Json.object(run.model().look(Json.write(structure), List.of(), onToken));
+                        replies = run.remote() == null ? null : run.remote().replies();
+                        ranOn = run.ranOn();
                     }
                 }
                 var usage = reply.get("usage") instanceof Map<?, ?> u ? (Map<String, Object>) u : Map.<String, Object>of();
                 String text = content(reply);
                 Object parsed = schema == null ? null : jsonOrNull(text);
-                sse.send("done", timing(t0, first.get(), Json.num(usage, "prompt_tokens", 0), Json.num(usage, "completion_tokens", 0),
-                        Json.obj("text", text, "json", parsed, "finishReason", reply.get("finish_reason"),
-                                "width", width, "height", height, "read", read, "readSeconds", read == null ? null : readSeconds,
-                                "filledBy", filler == null ? null : filler.id(), "stub", studio.stubbed(Catalog.Kind.vision))));
+                var more = Json.obj("text", text, "json", parsed, "finishReason", reply.get("finish_reason"),
+                        "width", width, "height", height, "read", read, "readSeconds", read == null ? null : readSeconds,
+                        "filledBy", filler == null ? null : filler.id(), "stub", studio.stubbed(Catalog.Kind.vision),
+                        "ranOn", ranOn, "readRanOn", readRanOn);
+                long promptTokens = Json.num(usage, "prompt_tokens", 0), made = Json.num(usage, "completion_tokens", 0);
+                sse.send("done", replies == null ? timing(t0, first.get(), promptTokens, made, more) : timing(replies, promptTokens, made, more));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", Json.obj("message", message(e)));
             }
@@ -953,13 +1001,59 @@ public final class StudioServer {
         return Pulls.checked((String) t);
     }
 
-    /** Borrows the model, saying first when it has to be loaded, and how long that took. */
+    /**
+     * Borrows the model here, saying first when it has to be loaded, and how long that took; refused when models here
+     * are off ({@link Placement#requireLocal}).
+     */
     private <M extends AutoCloseable> org.liberationdata.fornax.ModelPool.Lease<M> leaseSaying(Sse sse, Catalog.Model m, Class<M> type) {
+        placement.requireLocal(m);
         boolean cold = !studio.isLoaded(m.id());
-        if (cold) sse.send("status", Json.obj("state", "loading", "model", m.id(), "sizeBytes", m.sizeBytes()));
+        String here = Placement.THIS_COMPUTER;
+        if (cold) sse.send("status", Json.obj("state", "loading", "model", m.id(), "sizeBytes", m.sizeBytes(), "ranOn", here));
         var lease = studio.lease(m, type);
-        if (cold) sse.send("status", Json.obj("state", "loaded", "model", m.id(), "loadSeconds", studio.loadSeconds(m.id())));
+        if (cold) sse.send("status", Json.obj("state", "loaded", "model", m.id(), "loadSeconds", studio.loadSeconds(m.id()), "ranOn", here));
         return lease;
+    }
+
+    /**
+     * Where a chat or vision request's model runs ({@link Placement#place}): one that runs here needs its files here, as
+     * before; one the server serves needn't be downloaded here at all.
+     */
+    private Placement.Where place(Catalog.Model m, Capability... needs) {
+        var where = placement.place(m, Set.of(needs));
+        if (!where.remote()) Studio.withFiles(m);
+        return where;
+    }
+
+    /**
+     * The model one request runs on, and where ({@code ranOn}): borrowed from the pool here, or the server's
+     * ({@code remote}), whose replies time the request, as its model's load happens inside the call.
+     */
+    private record Run<M extends AutoCloseable>(M model, String ranOn, org.liberationdata.fornax.ModelPool.Lease<M> lease,
+                                                RemoteChat remote) implements AutoCloseable {
+        @Override public void close() { if (lease != null) lease.close(); }
+    }
+
+    /**
+     * The model to run the request on: leased here ({@link #leaseSaying}), or on the server, whose load
+     * ({@link ChatDelta.Kind#LOADING}, {@link ChatDelta.Kind#LOADED}) is streamed as the same status a load here is.
+     */
+    private <M extends AutoCloseable> Run<M> run(Sse sse, Catalog.Model m, Placement.Where where, Class<M> type) {
+        if (!where.remote()) {
+            var lease = leaseSaying(sse, m, type);
+            return new Run<>(lease.model(), where.ranOn(), lease, null);
+        }
+        var remote = placement.remote(where, d -> sse.stream("status", d.kind() == ChatDelta.Kind.LOADING
+                ? Json.obj("state", "loading", "model", m.id(), "ranOn", where.ranOn())
+                : Json.obj("state", "loaded", "model", m.id(), "loadSeconds", d.load().toNanos() / 1e9, "ranOn", where.ranOn())));
+        return new Run<>(type.cast(remote), where.ranOn(), null, remote);
+    }
+
+    /** done's times and where it ran: by this request's clock for a model here, by the server's replies for one there. */
+    private static Map<String, Object> done(Run<?> run, long t0, long first, long promptTokens, long generated, Map<String, Object> more) {
+        more.put("ranOn", run.ranOn());
+        return run.remote() == null ? timing(t0, first, promptTokens, generated, more)
+                : timing(run.remote().replies(), promptTokens, generated, more);
     }
 
     /** Seconds overall, to the first token, and tokens per second while generating (after the prompt is read). */
@@ -968,6 +1062,29 @@ public final class StudioServer {
         double seconds = (end - t0) / 1e9;
         double firstToken = first == 0 ? seconds : (first - t0) / 1e9;
         double generating = first == 0 ? 0 : (end - first) / 1e9;
+        return timing(seconds, firstToken, generating, promptTokens, generated, more);
+    }
+
+    /**
+     * {@link #timing(long, long, long, long, Map)}, from a server's replies: each timed from its model's load
+     * ({@link Reply#load()}) as a request here is timed from its lease, so a load on the server counts no more than one
+     * here, and the first token's time is the first reply's ({@link Reply#firstToken()}).
+     */
+    private static Map<String, Object> timing(List<Reply> replies, long promptTokens, long generated, Map<String, Object> more) {
+        double seconds = generating(replies);
+        double firstToken = replies.isEmpty() ? seconds : replies.getFirst().firstToken().toNanos() / 1e9;
+        return timing(seconds, firstToken, seconds - firstToken, promptTokens, generated, more);
+    }
+
+    /** The seconds the replies took, their models' loads left out. */
+    private static double generating(List<Reply> replies) {
+        double seconds = 0;
+        for (Reply r : replies) seconds += r.elapsed().minus(r.load()).toNanos() / 1e9;
+        return seconds;
+    }
+
+    private static Map<String, Object> timing(double seconds, double firstToken, double generating, long promptTokens, long generated,
+                                              Map<String, Object> more) {
         // The first token's time is the prompt's; the rest are generated in the time after it.
         double tps = generating > 0 && generated > 1 ? (generated - 1) / generating : 0;
         var out = Json.obj("seconds", seconds, "firstTokenSeconds", firstToken, "promptTokens", promptTokens,
@@ -1037,6 +1154,8 @@ public final class StudioServer {
             tryJson(ex, 400, e);
         } catch (TooLarge e) {
             tryJson(ex, 413, e);
+        } catch (Placement.ServerFailure e) {   // the Fornax4j Server failed, not this one: its message names it
+            tryJson(ex, 502, e);
         } catch (RuntimeException | IOException | Error e) {
             System.err.println("[fornax-studio] " + ex.getRequestMethod() + " " + ex.getRequestURI() + ": " + e);
             tryJson(ex, 500, e);

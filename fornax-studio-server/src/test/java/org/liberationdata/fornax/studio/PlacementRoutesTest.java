@@ -1,0 +1,269 @@
+package org.liberationdata.fornax.studio;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The routes with a Fornax4j Server: chat, tools and inspect run a model it serves there, and others here (the stubs),
+ * each saying where; a server that fails is the request's error and never a run here; and the placement's own routes.
+ */
+class PlacementRoutesTest {
+    @TempDir Path dir;
+    private StubFornaxServer remote;
+    private Studio studio;
+    private StudioServer server;
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    static final String QWEN = "chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf";
+    static final String OTHER = "chat:someone/Other-GGUF/other-Q8_0.gguf";
+    static final String VISION = "vision:qwen3-vl-4b";
+
+    @BeforeEach void start() throws Exception {
+        remote = new StubFornaxServer();
+        Path cache = dir.resolve("hub");
+        put(cache, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf");
+        put(cache, "someone/Other-GGUF", "other-Q8_0.gguf");
+        put(cache, "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
+        put(cache, "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
+        put(cache, "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
+        studio = new Studio(new Catalog(cache), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        serve(new Placement(remote.url(), null, true, true));
+    }
+
+    private void serve(Placement placement) throws Exception {
+        if (server != null) server.stop();
+        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, placement);
+        server.start(() -> null);
+    }
+
+    @AfterEach void stop() {
+        server.stop();
+        studio.close();
+        remote.close();
+    }
+
+    private static void put(Path cache, String repo, String file) throws Exception {
+        Path p = cache.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(CatalogTest.pinned(repo, file, "abc")).resolve(file);
+        Files.createDirectories(p.getParent());
+        Files.write(p, new byte[100]);
+    }
+
+    private HttpResponse<String> call(String method, String path, String body) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(20));
+        b = body == null ? b.method(method, HttpRequest.BodyPublishers.noBody()) : b.method(method, HttpRequest.BodyPublishers.ofString(body));
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private String chat(String model) throws Exception {
+        return call("POST", "/api/chat", "{\"model\": \"" + model + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}").body();
+    }
+
+    /** Every event of that name in a stream, in order. */
+    private static List<Map<String, Object>> events(String stream, String name) {
+        List<Map<String, Object>> found = new ArrayList<>();
+        for (String block : stream.split("\n\n"))
+            if (block.startsWith("event: " + name + "\n")) found.add(Json.object(block.substring(block.indexOf("data: ") + 6)));
+        return found;
+    }
+
+    private static Map<String, Object> event(String stream, String name) {
+        var all = events(stream, name);
+        assertFalse(all.isEmpty(), "no " + name + " event in:\n" + stream);
+        return all.getLast();
+    }
+
+    // ---- chat ----
+
+    @SuppressWarnings("unchecked")
+    @Test void aModelTheServerServesRunsThereAndSaysSo() throws Exception {
+        String s = chat(QWEN);
+        var done = event(s, "done");
+        assertEquals("Hello!", done.get("text"));
+        assertEquals(remote.url(), done.get("ranOn"));
+        assertEquals(3L, done.get("generatedTokens"));
+        assertEquals("qwen3-0.6b", remote.chats.getFirst().get("model"));
+        assertEquals("Hi", Json.str((Map<String, Object>) Json.list(remote.chats.getFirst(), "messages").getFirst(), "content", ""));
+        assertFalse(studio.isLoaded(QWEN), "nothing loaded here");
+    }
+
+    @Test void aModelTheServerDoesntServeRunsHereAndSaysSo() throws Exception {
+        var done = event(chat(OTHER), "done");
+        assertTrue(done.get("text").toString().contains("(stub) You said: Hi"), done.toString());
+        assertEquals("this computer", done.get("ranOn"));
+        assertTrue(remote.chats.isEmpty());
+        assertTrue(studio.isLoaded(OTHER));
+    }
+
+    /** The server's load is the stream's loading and loaded status, as a load here is, and done is timed without it. */
+    @Test void theServersLoadIsTheSameStatusAsALoadHere() throws Exception {
+        remote.coldLoad = Duration.ofMillis(1500);
+        String s = chat(QWEN);
+        var status = events(s, "status");
+        assertEquals(List.of("loading", "loaded"), status.stream().map(e -> e.get("state")).toList(), s);
+        assertEquals(Json.obj("state", "loading", "model", QWEN, "ranOn", remote.url()), status.getFirst());
+        assertEquals(1.5, (double) status.get(1).get("loadSeconds"), 1e-9, "the server's own load time");
+        assertEquals(remote.url(), status.get(1).get("ranOn"));
+        assertTrue(s.indexOf("event: status") < s.indexOf("event: token"), "before the first piece");
+        var done = event(s, "done");
+        assertTrue((double) done.get("seconds") >= (double) done.get("firstTokenSeconds"), done.toString());
+
+        var local = events(chat(OTHER), "status");
+        assertEquals(List.of("loading", "loaded"), local.stream().map(e -> e.get("state")).toList());
+        assertEquals("this computer", local.getFirst().get("ranOn"));
+    }
+
+    @Test void anUnreachableServerIsAnErrorNamingItAndNothingRunsHere() throws Exception {
+        String gone;
+        try (var s = new ServerSocket(0)) { gone = "http://127.0.0.1:" + s.getLocalPort(); }
+        serve(new Placement(gone, null, true, true));
+        var r = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(502, r.statusCode());
+        assertEquals("can't reach the server (" + gone + "); nothing ran on this computer instead", Json.object(r.body()).get("error"));
+        assertFalse(studio.isLoaded(OTHER), "not even a model the server wouldn't have served");
+    }
+
+    /** A key refused mid-session (the list answered, the chat didn't) is the stream's error, in fixed words, asked once. */
+    @Test void aKeyRefusedMidSessionIsSaidSoAndNotTriedAgain() throws Exception {
+        remote.refuseChats = true;
+        String s = chat(QWEN);
+        assertEquals("the server refused the key (" + remote.url() + ")", event(s, "error").get("message"));
+        assertFalse(s.contains("SERVER-SAID"), s);
+        assertEquals(3, remote.requests.get(), "the list, the model, the chat: once each");
+        assertFalse(studio.isLoaded(QWEN));
+    }
+
+    /** A server that fails is the request's error, naming it, as fornax-api's client says it; nothing runs here. */
+    @Test void aServerThatFailsIsAnErrorNamingIt() throws Exception {
+        remote.failChats = true;
+        String error = event(chat(QWEN), "error").get("message").toString();
+        assertTrue(error.contains(remote.url()) && error.contains(StubFornaxServer.FAILURE), error);
+        remote.failList = true;
+        var r = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(502, r.statusCode());
+        assertTrue(Json.object(r.body()).get("error").toString().contains(remote.url()), r.body());
+        assertFalse(studio.isLoaded(QWEN) || studio.isLoaded(OTHER));
+    }
+
+    @Test void aKeyRefusedBeforeTheStreamIsA502InFixedWords() throws Exception {
+        remote.key = "fxk_right";
+        var r = call("POST", "/api/chat", "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(502, r.statusCode());
+        assertEquals("the server refused the key (" + remote.url() + ")", Json.object(r.body()).get("error"));
+    }
+
+    @Test void withLocalOffAModelTheServerDoesntServeIsRefusedNamingIt() throws Exception {
+        serve(new Placement(remote.url(), null, true, false));
+        assertEquals(remote.url(), event(chat(QWEN), "done").get("ranOn"), "what it serves still runs");
+        var r = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(400, r.statusCode());
+        assertEquals("other-Q8_0 is not served by " + remote.url() + ", and models here are off (FORNAX_LOCAL=off)",
+                Json.object(r.body()).get("error"));
+        assertEquals(400, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode());
+        // what runs here only (an image) is refused too
+        String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
+        assertTrue(event(image, "error").get("message").toString().contains("FORNAX_LOCAL=off"), image);
+        assertFalse(studio.isLoaded(OTHER));
+    }
+
+    /** A model the server serves needn't be downloaded here: Qwen3-VL isn't, and it runs there. */
+    @Test void inspectRunsAVisionModelTheServerServesWithTheImage() throws Exception {
+        remote.served = Map.of("qwen3-vl-4b", List.of("chat", "vision"));
+        remote.pieces = List.of("A ", "square.");
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(32, 24, BufferedImage.TYPE_INT_RGB), "png", png);
+        String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
+        String s = call("POST", "/api/inspect", "{\"model\": \"" + VISION + "\", \"prompt\": \"What is it?\", \"image\": \"" + url + "\"}").body();
+        var done = event(s, "done");
+        assertEquals("A square.", done.get("text"));
+        assertEquals(remote.url(), done.get("ranOn"));
+        assertEquals(remote.url(), event(s, "status").get("ranOn"));
+        @SuppressWarnings("unchecked")
+        var content = (List<Object>) ((Map<String, Object>) Json.list(remote.chats.getFirst(), "messages").getFirst()).get("content");
+        assertTrue(Json.write(content).contains("image_url") && Json.write(content).contains("What is it?"), Json.write(content));
+        assertFalse(studio.isLoaded(VISION));
+    }
+
+    @Test void inspectWithAVisionModelNotDownloadedOrServedSaysItsFilesAreMissing() throws Exception {
+        remote.served = Map.of();
+        var r = call("POST", "/api/inspect", "{\"model\": \"" + VISION + "\", \"prompt\": \"x\", \"image\": \"\"}");
+        assertEquals(400, r.statusCode());
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", png);
+        String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
+        r = call("POST", "/api/inspect", "{\"model\": \"" + VISION + "\", \"prompt\": \"x\", \"image\": \"" + url + "\"}");
+        assertEquals(400, r.statusCode());
+        assertTrue(Json.object(r.body()).get("error").toString().contains("missing files"), r.body());
+    }
+
+    /** The tool-calling demo on the server: its tool call is run here and answered, then the model answers in words. */
+    @SuppressWarnings("unchecked")
+    @Test void theToolDemoRunsOnTheServer() throws Exception {
+        remote.toolCalls = "[{\"index\": 0, \"id\": \"call_0\", \"type\": \"function\", \"function\": {\"name\": \"calculate\","
+                + " \"arguments\": \"{\\\"expression\\\": \\\"6 * 7\\\"}\"}}]";
+        remote.pieces = List.of("It is ", "42.");
+        String s = call("POST", "/api/chat/tools", "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \"6 * 7?\"}]}").body();
+        assertEquals("42", event(s, "tool").get("result"));
+        assertEquals("It is 42.", ((Map<?, ?>) event(s, "assistant").get("message")).get("content"));
+        assertEquals(remote.url(), event(s, "done").get("ranOn"));
+        assertEquals(2, remote.chats.size());
+        // the call's answer goes back under the id fornax-api gave the call, with the tools offered again
+        List<Object> sent = Json.list(remote.chats.get(1), "messages");
+        var call = (Map<?, ?>) Json.list((Map<String, Object>) sent.get(1), "tool_calls").getFirst();
+        assertEquals(Json.obj("role", "tool", "content", "42", "tool_call_id", call.get("id")), sent.get(2));
+        assertEquals(2, Json.list(remote.chats.get(1), "tools").size());
+    }
+
+    // ---- the placement's routes ----
+
+    @Test void theStatusSaysWhereModelsRunAndNeverTheKey() throws Exception {
+        serve(new Placement(remote.url(), "fxk_secret-key", true, false));
+        var r = call("GET", "/api/placement", null);
+        assertEquals(200, r.statusCode());
+        assertEquals(Json.obj("placement", "server", "server", remote.url(), "provided", true, "local", "off"), Json.object(r.body()));
+        assertFalse(r.body().contains("fxk_"), r.body());
+    }
+
+    @Test void theCheckRouteNeverEchoesTheKeyOrTheServersWords() throws Exception {
+        remote.key = "fxk_right";
+        var r = call("POST", "/api/placement/check", "{\"url\": \"" + remote.url() + "\", \"key\": \"fxk_wrong-one\"}");
+        assertEquals(200, r.statusCode());
+        assertEquals("key-refused", Json.object(r.body()).get("status"));
+        assertFalse(r.body().contains("fxk_wrong-one") || r.body().contains("SERVER-SAID"), r.body());
+        var ok = Json.object(call("POST", "/api/placement/check", "{\"url\": \"" + remote.url() + "\", \"key\": \"fxk_right\"}").body());
+        assertEquals(List.of("ok", 1L), List.of(ok.get("status"), ok.get("models")));
+        var plain = Json.object(call("POST", "/api/placement/check", "{\"url\": \"http://unreachable.invalid:9\"}").body());
+        assertNotNull(plain.get("warning"), plain.toString());
+        assertEquals(400, call("POST", "/api/placement/check", "{\"url\": 7}").statusCode());
+        assertEquals(400, call("POST", "/api/placement/check", "{\"url\": \"ftp://x\", \"key\": \"fxk_k\"}").statusCode());
+    }
+
+    @Test void thePlacementRoutesNeedTheStudiosSecret() throws Exception {
+        server.stop();
+        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), "s3cret", new Placement(remote.url(), null, true, true));
+        server.start(() -> null);
+        assertEquals(403, call("GET", "/api/placement", null).statusCode());
+        assertEquals(403, call("POST", "/api/placement/check", "{\"url\": \"" + remote.url() + "\"}").statusCode());
+        assertEquals(0, remote.requests.get());
+    }
+}

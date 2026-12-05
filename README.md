@@ -549,6 +549,20 @@ rebinding), or that carries an `Origin` (a web page in the browser), is refused 
 is set in its environment (the app makes one each launch), every route but `/api/health` also needs it in the
 `X-Fornax-Studio-Secret` header.
 
+**Where models run.** Each model runs on this computer, or on a Fornax4j Server, which the backend reads from the
+environment as `Fornax.open()` does: `FORNAX_SERVER` (its URL) and `FORNAX_API_KEY` (its key, from the environment
+only). An app that embeds Studio and runs a server of its own sets them; Studio then shows the server as provided, and
+not for its settings to change (`GET /api/placement` says where models run, and never the key). Chat, the tool-calling
+demo and Inspect run a model on the server when it serves it (by the catalogue's name, such as `qwen3-4b` or
+`qwen3-vl-4b`, or the Hugging Face reference the server was started with), and on this computer otherwise; each
+reply says where it ran (`ranOn`), and a load on the server streams the same status as a load here. It is never a
+fallback: a server that can't be reached, or that refuses the key, is the request's error, naming the server, and
+nothing runs here instead. `FORNAX_LOCAL=off` refuses every model that would run on this computer. Images, songs,
+video and transcription run on this computer for now. `POST /api/placement/check` (`{"url", "key"}`) asks a server
+for its models before the app restarts the backend with it, and says whether it answered, refused the key, or how
+many models it serves, warning of plain http to another computer; it never repeats the key or the server's words. The
+key isn't given to ffmpeg, nor to Fornax's worker processes.
+
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's
 error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server's environment.
 

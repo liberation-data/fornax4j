@@ -1,0 +1,122 @@
+package org.liberationdata.fornax.studio;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.liberationdata.fornax.api.internal.ChatAssembly;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * A Fornax4j Server's routes as fornax-api's client calls them, answered from what a test sets: {@code /v1/models} (and
+ * one model's), and {@code /v1/chat/completions} streamed, with the server's load comments ({@link ChatAssembly}'s, so
+ * the wire is the client's own). It records the chats it was asked, and counts every request.
+ */
+final class StubFornaxServer implements AutoCloseable {
+    /** What it serves: each model's name and traits, as {@code /v1/models} lists them. */
+    volatile Map<String, List<String>> served = Map.of("qwen3-0.6b", List.of("chat"));
+    /** The key every request needs, or null for none; a wrong one is a 401, with this error message. */
+    volatile String key;
+    static final String REFUSAL = "a valid API key is required (Authorization: Bearer <key>) SERVER-SAID";
+    /** Whether a chat is refused (a 401) though the model list isn't: a key revoked mid-session. */
+    volatile boolean refuseChats;
+    /** Whether a chat, or the model list, fails (a 500), with this message. */
+    volatile boolean failChats, failList;
+    static final String FAILURE = "the server ran out of memory";
+    /** The next chat loads its model first, taking this long, as the server's comments say. */
+    volatile Duration coldLoad;
+    volatile List<String> pieces = List.of("Hel", "lo", "!");
+    /** The first chat's tool calls (the round that calls them), as OpenAI's stream has them, or null for none. */
+    volatile String toolCalls;
+    final List<Map<String, Object>> chats = new CopyOnWriteArrayList<>();
+    final AtomicInteger requests = new AtomicInteger();
+    private final HttpServer http;
+
+    StubFornaxServer() throws IOException {
+        http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        http.createContext("/v1/", this::handle);
+        http.start();
+    }
+
+    String url() { return "http://127.0.0.1:" + http.getAddress().getPort(); }
+
+    private void handle(HttpExchange ex) throws IOException {
+        try (ex) {
+            requests.incrementAndGet();
+            String path = ex.getRequestURI().getPath();
+            String auth = ex.getRequestHeaders().getFirst("Authorization");
+            boolean chat = path.equals("/v1/chat/completions");
+            if (key != null && !("Bearer " + key).equals(auth) || chat && refuseChats) {
+                send(ex, 401, "{\"error\": {\"message\": \"" + REFUSAL + "\", \"type\": \"invalid_request_error\"}}");
+                return;
+            }
+            if (chat && failChats || path.equals("/v1/models") && failList) {
+                send(ex, 500, "{\"error\": {\"message\": \"" + FAILURE + "\", \"type\": \"server_error\"}}");
+                return;
+            }
+            if (path.equals("/v1/models")) {
+                List<Object> data = new ArrayList<>();
+                served.forEach((id, caps) -> data.add(Json.obj("id", id, "object", "model", "capabilities", caps)));
+                send(ex, 200, Json.write(Json.obj("object", "list", "data", data)));
+            } else if (path.startsWith("/v1/models/")) {
+                String id = java.net.URLDecoder.decode(path.substring("/v1/models/".length()), StandardCharsets.UTF_8);
+                var caps = served.get(id);
+                if (caps == null) send(ex, 404, "{\"error\": {\"message\": \"no model " + id + "\"}}");
+                else send(ex, 200, Json.write(Json.obj("id", id, "object", "model", "capabilities", caps)));
+            } else if (chat) {
+                chat(ex, Json.object(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
+            } else {
+                send(ex, 404, "{\"error\": {\"message\": \"no route\"}}");
+            }
+        }
+    }
+
+    private void chat(HttpExchange ex, Map<String, Object> req) throws IOException {
+        chats.add(req);
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream");
+        ex.sendResponseHeaders(200, 0);
+        try (OutputStream out = ex.getResponseBody()) {
+            Duration load = coldLoad;
+            coldLoad = null;
+            if (load != null) {
+                write(out, ": " + ChatAssembly.LOADING_COMMENT + "\n\n");
+                write(out, ": " + ChatAssembly.loadedComment(load) + "\n\n");
+            }
+            String calls = toolCalls;
+            toolCalls = null;
+            if (calls != null) {
+                write(out, "data: {\"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": " + calls + "}}]}\n\n");
+                write(out, "data: {\"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\n");
+            } else {
+                for (String p : pieces)
+                    write(out, "data: " + Json.write(Json.obj("choices", List.of(Json.obj("index", 0L, "delta", Json.obj("content", p))))) + "\n\n");
+                write(out, "data: {\"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\n");
+            }
+            write(out, "data: {\"choices\": [], \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size() + "}}\n\n");
+            write(out, "data: [DONE]\n\n");
+        }
+    }
+
+    private static void write(OutputStream out, String s) throws IOException {
+        out.write(s.getBytes(StandardCharsets.UTF_8));
+        out.flush();
+    }
+
+    private static void send(HttpExchange ex, int status, String body) throws IOException {
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json");
+        ex.sendResponseHeaders(status, b.length);
+        ex.getResponseBody().write(b);
+    }
+
+    @Override public void close() { http.stop(0); }
+}
