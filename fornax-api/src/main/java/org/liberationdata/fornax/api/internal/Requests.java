@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.api.internal;
 
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatRequest;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageRequest;
@@ -16,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -106,6 +108,21 @@ public final class Requests {
                 throw new IllegalArgumentException("the images can have at most " + MAX_CHAT_PIXELS / 1_000_000
                         + " megapixels in all; scale them down");
         }
+        return r;
+    }
+
+    /**
+     * {@link #chat(ChatRequest)} on a model's handle, in-process or remote, so that each side refuses a chat in the same
+     * order: a model without {@code CHAT}, then the request, then images to a model without {@code VISION}. For a
+     * conversation alone too ({@code ChatRequest.of(messages)}), as its messages may show the model images.
+     *
+     * @param need the handle's own refusal of a trait its model lacks
+     * @throws IllegalArgumentException for the first value refused
+     */
+    public static ChatRequest chat(ChatRequest r, Consumer<Capability> need) {
+        need.accept(Capability.CHAT);
+        chat(r);
+        if (hasImages(r)) need.accept(Capability.VISION);
         return r;
     }
 

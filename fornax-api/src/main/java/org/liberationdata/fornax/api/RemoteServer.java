@@ -248,7 +248,7 @@ final class RemoteServer {
             if (Json.get(delta, "content") instanceof String piece) into.content(piece);
             List<Object> calls = Json.list(Json.get(delta, "tool_calls"));
             if (calls != null)
-                for (Object c : calls) into.toolCall(Json.get(c, "index") instanceof Number n ? n.intValue() : 0, c);
+                for (Object c : calls) into.toolCall(Json.whole(Json.get(c, "index")), c);
             into.finish(Json.get(chunk, "choices", 0, "finish_reason") instanceof String f ? f : null);
             Map<String, Object> usage = Json.map(chunk.get("usage"));
             if (usage != null) into.usage(Json.whole(usage.get("prompt_tokens")), Json.whole(usage.get("completion_tokens")));
@@ -309,13 +309,13 @@ final class RemoteServer {
         }
 
         @Override public Reply chat(List<Message> messages) {
-            check(ChatRequest.of(messages));
+            Requests.chat(ChatRequest.of(messages), this::need);
             return reply(json(post("chat/completions", chatBody(messages))));
         }
 
         /** Streamed ({@link #chatStream}), so that cancelling the future stops the answer on the server too. */
         @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
-            check(ChatRequest.of(messages));
+            Requests.chat(ChatRequest.of(messages), this::need);
             Map<String, Object> body = new LinkedHashMap<>(chatBody(messages));
             body.put("stream", true);
             body.put("stream_options", Map.of("include_usage", true));
@@ -327,19 +327,9 @@ final class RemoteServer {
          * request either side refuses never reaches the server.
          */
         @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
-            check(request);
+            Requests.chat(request, this::need);
             var into = new ChatAssembly(onDelta);
             return chatStream(post("chat/completions", Requests.chatCompletion(id, request)), into, r -> r);
-        }
-
-        /**
-         * A chat refused as in-process ({@link Requests#chat}), before anything is sent: a conversation alone too, as
-         * its messages may show the model images.
-         */
-        private void check(ChatRequest request) {
-            need(Capability.CHAT);
-            Requests.chat(request);
-            if (Requests.hasImages(request)) need(Capability.VISION);
         }
 
         private Map<String, Object> chatBody(List<Message> messages) {
