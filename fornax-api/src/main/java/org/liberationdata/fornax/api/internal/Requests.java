@@ -1,13 +1,23 @@
 package org.liberationdata.fornax.api.internal;
 
+import org.liberationdata.fornax.api.ChatRequest;
+import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.Tool;
+import org.liberationdata.fornax.api.ToolCall;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Pattern;
 
 /**
  * What every side of a capability interface refuses before it calls anything, and the request it builds, so a call
@@ -35,9 +45,156 @@ public final class Requests {
     public static List<Object> messages(List<Message> messages) {
         if (messages.isEmpty()) throw new IllegalArgumentException("messages can't be empty");
         List<Object> out = new ArrayList<>();
-        for (Message m : messages) out.add(Map.of("role", m.role(), "content", m.content()));
+        for (Message m : messages) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("role", m.role());
+            if (m.images().isEmpty()) o.put("content", m.content());
+            else {   // the images before the text, as LlamaModel's own messages have them
+                List<Object> parts = new ArrayList<>();
+                for (Image i : m.images())
+                    parts.add(Json.obj("type", "image_url", "image_url", Map.of("url", "data:image/png;base64,"
+                            + Base64.getEncoder().encodeToString(i.png()))));
+                parts.add(Json.obj("type", "text", "text", m.content()));
+                o.put("content", parts);
+            }
+            if (!m.toolCalls().isEmpty()) {
+                List<Object> calls = new ArrayList<>();
+                for (ToolCall c : m.toolCalls())
+                    calls.add(Json.obj("id", c.id(), "type", "function",
+                            "function", Json.obj("name", c.name(), "arguments", c.arguments())));
+                o.put("tool_calls", calls);
+            }
+            if (m.toolCallId() != null) o.put("tool_call_id", m.toolCallId());
+            out.add(o);
+        }
         return out;
     }
+
+    // ---- chat ----
+
+    /**
+     * The most pixels a request's images may have in all (8192 x 8192), as a Fornax4j Server takes them: the engine
+     * decodes each to RGB before scaling it down.
+     */
+    public static final long MAX_CHAT_PIXELS = 1L << 26;
+
+    /**
+     * A chat request, checked as a server checks it, so that in-process and remote refuse it alike, before anything is
+     * sent or loaded. What only the engine knows (a schema its grammar can't take) the in-process side checks once it
+     * has the engine's code, as the server does.
+     *
+     * @throws IllegalArgumentException for the first value refused
+     */
+    public static ChatRequest chat(ChatRequest r) {
+        if (r.messages().isEmpty()) throw new IllegalArgumentException("messages can't be empty");
+        range(r.temperature(), "temperature", 2);
+        range(r.topP(), "top_p", 1);
+        range(r.minP(), "min_p", 1);
+        if (r.maxTokens() != null && r.maxTokens() < 1)
+            throw new IllegalArgumentException("max_tokens must be a whole number (1 or more)");
+        if (r.responseSchema() != null) schema(r.responseSchema());
+        long pixels = 0;
+        for (Message m : r.messages()) for (Image i : m.images()) {
+            // a server reads each image's header for its size, and the engine decodes it: only a PNG is sent as one
+            if (i.png().length < 8 || ByteBuffer.wrap(i.png()).getLong(0) != 0x89504E470D0A1A0AL)
+                throw new IllegalArgumentException("an image must be a PNG's bytes (Image.of reads one)");
+            pixels += (long) i.width() * i.height();
+        }
+        if (pixels > MAX_CHAT_PIXELS)
+            throw new IllegalArgumentException("the images can have at most " + MAX_CHAT_PIXELS / 1_000_000
+                    + " megapixels in all; scale them down");
+        return r;
+    }
+
+    /** Whether a message of the request shows the model images: it then needs {@code VISION}. */
+    public static boolean hasImages(ChatRequest r) {
+        return r.messages().stream().anyMatch(m -> !m.images().isEmpty());
+    }
+
+    /**
+     * The request as OpenAI's {@code /v1/chat/completions} takes it, streamed with its usage: what fornax-api sends a
+     * Fornax4j Server. Thinking goes as {@code chat_template_kwargs.enable_thinking}, as llama-server takes it.
+     */
+    public static Map<String, Object> chatCompletion(String model, ChatRequest r) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", model);
+        body.put("messages", messages(r.messages()));
+        body.put("stream", true);
+        body.put("stream_options", Map.of("include_usage", true));
+        if (!r.tools().isEmpty()) body.put("tools", tools(r.tools()));
+        if (r.responseSchema() != null)
+            body.put("response_format", Json.obj("type", "json_schema",
+                    "json_schema", Json.obj("name", "reply", "schema", schema(r.responseSchema()))));
+        if (r.thinking() != null) body.put("chat_template_kwargs", Map.of("enable_thinking", r.thinking()));
+        sampling(r, body);
+        return body;
+    }
+
+    /**
+     * The request as an engine's {@code chatJson} takes it in-process: what a Fornax4j Server makes of
+     * {@link #chatCompletion}'s body ({@code json_schema}, {@code enable_thinking}), and the reasoning streamed apart
+     * from the answer ({@code stream_reasoning}), as the server streams it.
+     */
+    public static Map<String, Object> engineChat(ChatRequest r) {
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("messages", messages(r.messages()));
+        if (!r.tools().isEmpty()) req.put("tools", tools(r.tools()));
+        if (r.responseSchema() != null) req.put("json_schema", schema(r.responseSchema()));
+        sampling(r, req);
+        if (r.thinking() != null) req.put("enable_thinking", r.thinking());
+        req.put("stream_reasoning", true);
+        return req;
+    }
+
+    private static List<Object> tools(List<Tool> tools) {
+        List<Object> out = new ArrayList<>();
+        for (Tool t : tools) {
+            Map<String, Object> f = Json.obj("name", t.name());
+            if (t.description() != null) f.put("description", t.description());
+            f.put("parameters", Json.parse(t.parameters()));
+            out.add(Json.obj("type", "function", "function", f));
+        }
+        return out;
+    }
+
+    private static void sampling(ChatRequest r, Map<String, Object> to) {
+        if (r.temperature() != null) to.put("temperature", r.temperature());
+        if (r.topP() != null) to.put("top_p", r.topP());
+        if (r.minP() != null) to.put("min_p", r.minP());
+        if (r.maxTokens() != null) to.put("max_tokens", r.maxTokens());
+        if (r.seed() != null) to.put("seed", r.seed());
+    }
+
+    /** A response schema, parsed: a JSON object, as a server takes one. */
+    private static Map<String, Object> schema(String json) {
+        Object schema;
+        try { schema = Json.parse(json); }
+        catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("the response schema isn't JSON: " + e.getMessage());
+        }
+        if (Json.map(schema) == null) throw new IllegalArgumentException("the response schema must be a JSON schema object");
+        return Json.map(schema);
+    }
+
+    /** A number from 0 to {@code max}, or null; the message a server's 400 gives, by its field's name. */
+    private static void range(Double v, String name, int max) {
+        if (v != null && !(v >= 0 && v <= max)) throw new IllegalArgumentException(name + " must be a number from 0 to " + max);
+    }
+
+    /**
+     * The id a tool call is handed back with: an engine numbers the calls a template gives no id ({@code call_0},
+     * {@code call_1}), the same in every reply, so a conversation's second round of calls would repeat its first's ids,
+     * which clients that key tool results by id across a conversation mix up. Such a call, or one with none, gets a
+     * random id, as OpenAI's and llama-server's do; any other id is kept.
+     */
+    public static String toolCallId(String id) {
+        if (id != null && !id.isEmpty() && !ENGINE_CALL_ID.matcher(id).matches()) return id;
+        byte[] b = new byte[12];
+        ThreadLocalRandom.current().nextBytes(b);
+        return "call_" + HexFormat.of().formatHex(b);
+    }
+
+    private static final Pattern ENGINE_CALL_ID = Pattern.compile("call_\\d+");
 
     /**
      * Texts to embed, refused as a Fornax4j Server refuses them: an empty string has no tokens to embed, and an engine

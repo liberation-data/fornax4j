@@ -219,6 +219,35 @@ class FornaxServerTest {
         assertEquals(10L, get(usage, "usage", "total_tokens"));
     }
 
+    /**
+     * The reasoning streams as it comes, as reasoning_content deltas before the content, when the engine marks it; an
+     * engine that doesn't (jitllm) gives it whole, sent once after the content. Never in the content.
+     */
+    @Test void aStreamedChatSendsItsReasoningAsItComes() throws Exception {
+        engines.reasoning = List.of("Greet ", "back.");
+        String ask = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+        List<Object> ev = events(post("/v1/chat/completions", ask).body());
+        assertEquals(true, get(org.liberationdata.fornax.Json.parse(engines.requests.getLast()), "stream_reasoning"), "asked of the engine");
+        List<String> order = new ArrayList<>();
+        for (Object e : ev) {
+            if (get(e, "choices", 0, "delta", "reasoning_content") instanceof String r) order.add("r:" + r);
+            if (get(e, "choices", 0, "delta", "content") instanceof String c && !c.isEmpty()) order.add("c:" + c);
+        }
+        assertEquals(List.of("r:Greet ", "r:back.", "c:Hel", "c:lo", "c:!"), order);
+
+        engines.streamsReasoning = false;
+        order.clear();
+        for (Object e : events(post("/v1/chat/completions", ask).body())) {
+            if (get(e, "choices", 0, "delta", "reasoning_content") instanceof String r) order.add("r:" + r);
+            if (get(e, "choices", 0, "delta", "content") instanceof String c && !c.isEmpty()) order.add("c:" + c);
+        }
+        assertEquals(List.of("c:Hel", "c:lo", "c:!", "r:Greet back."), order, "whole, once, after the content");
+
+        var plain = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertNull(get(org.liberationdata.fornax.Json.parse(engines.requests.getLast()), "stream_reasoning"), "not for a reply that isn't streamed");
+        assertEquals("Greet back.", get(json(plain), "choices", 0, "message", "reasoning_content"));
+    }
+
     @Test void stopSequencesEndTheReplyAndStopTheModel() throws Exception {
         engines.pieces = List.of("one, ", "tw", "o, th", "ree");
         var r = post("/v1/chat/completions", "{\"stop\": [\"two\", \"xyz\"], \"messages\": [{\"role\": \"user\", \"content\": \"Count\"}]}");

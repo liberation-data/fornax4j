@@ -7,12 +7,15 @@ import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ChatRequest;
 import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -110,9 +113,14 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * server reads their code.
      */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop) {
-        return call(model, Capability.CHAT, (LlamaModel m) -> m.slots() > 1
+        return call(model, Capability.CHAT, (LlamaModel m) -> chatJsonOn(m, requestJson, onContent, stop));
+    }
+
+    /** A request on a leased model, stopped by {@code stop} alone: the server's chat and fornax-api's streamed one. */
+    private static String chatJsonOn(LlamaModel m, String requestJson, Consumer<String> onContent, Stopper stop) {
+        return m.slots() > 1
                 ? chatInSlot(sub -> m.chatJsonAsync(requestJson, List.of(), sub), onContent, stop)
-                : stop.during(m::cancel, () -> m.chatJson(requestJson, onContent)));
+                : stop.during(m::cancel, () -> m.chatJson(requestJson, onContent));
     }
 
     /** As {@link Handle#embed}, which checks the texts first: a server has checked its own, with its own messages. */
@@ -181,6 +189,40 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     private static int whole(Object n) { return n instanceof Number x ? x.intValue() : 0; }
 
     /**
+     * The request {@code chatJson} takes for a {@link ChatRequest}: what a Fornax4j Server makes of the one fornax-api
+     * sends it ({@link Requests#engineChat}), its tools' and response schema's grammars checked as the server checks
+     * them, so that one the engine can't take is refused with the server's message, before anything is loaded.
+     *
+     * @throws IllegalArgumentException for a tool's parameters or a response schema past what the grammar takes
+     */
+    static String request(ChatRequest r) {
+        Map<String, Object> req = Requests.engineChat(r);
+        if (req.get("tools") != null) Schemas.requireBuildable(req.get("tools"), "tools");
+        if (req.get("json_schema") != null) Schemas.requireBuildable(req.get("json_schema"), "response_format");
+        return Json.write(req);
+    }
+
+    /**
+     * The reply {@code engine} gives, its pieces streamed into {@code into} as it runs ({@link ChatRequests#demux}: the
+     * reasoning's apart from the answer's), then the rest of it from the engine's whole reply. A failure the request
+     * caused is an {@link IllegalArgumentException}, as {@link #chatError} has it; one that the caller's callback threw is
+     * thrown as it is, rather than what the engine made of it (a slot's chat ends with the text so far).
+     *
+     * @param engine runs the request, giving each piece to the consumer, and returns {@code chatJson}'s reply
+     */
+    static Reply streamed(ChatAssembly into, Function<Consumer<String>, String> engine) {
+        String json;
+        try { json = engine.apply(ChatRequests.demux(into::content, into::reasoning)); }
+        catch (RuntimeException e) {
+            into.rethrow();
+            throw e instanceof IllegalStateException ise ? chatError(ise) : e;
+        }
+        into.rethrow();
+        into.engineReply(json);
+        return into.reply();
+    }
+
+    /**
      * A failure the request caused (a prompt longer than the context, ...) as an {@link IllegalArgumentException}, as a
      * server's 400 is to its client, with the server's message; the engine's own failures as they are.
      */
@@ -225,6 +267,28 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
                     if (e.getCause() instanceof RuntimeException re) throw re;
                     throw e;
                 }
+            });
+        }
+
+        /**
+         * The engine's own future isn't used, as {@link #chatAsync(List)} uses it: the request runs on a thread of the
+         * pool's, attached to a {@link Stopper} that cancelling the future stops, which on a model with slots ends just
+         * this request, as a server's client that hangs up ends it.
+         */
+        @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
+            need(Capability.CHAT);
+            Requests.chat(request);
+            if (Requests.hasImages(request)) need(Capability.VISION);
+            String engineRequest = request(request);
+            var into = new ChatAssembly(onDelta);
+            return callAsync(id(), Capability.CHAT, (LlamaModel m, CompletableFuture<Reply> out) -> {
+                Stopper stop = new Stopper();
+                out.whenComplete((r, e) -> {
+                    if (!out.isCancelled()) return;
+                    into.cancel();
+                    stop.stop();
+                });
+                return streamed(into, onContent -> chatJsonOn(m, engineRequest, onContent, stop));
             });
         }
 

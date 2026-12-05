@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.llama.LlamaModel.Image;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
@@ -34,7 +35,7 @@ final class ChatRequests {
     }
 
     /** What the engine streams with "stream_reasoning": a piece of reasoning starts with this, the reply's content doesn't. */
-    static final char REASONING_MARK = '\u0001';
+    static final char REASONING_MARK = JsonChat.REASONING_MARK;
 
     /**
      * One stream into two: reasoning pieces (marked) to onReasoning, without the mark, and the rest to onContent.

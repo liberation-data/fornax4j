@@ -92,9 +92,10 @@ tool-call format, with llama-server's templates and parsers. A request takes:
   `none` or `minimal` turns thinking off, as `enable_thinking: false` does, when the request has no `enable_thinking`
   of its own (which wins): for an OpenAI client that can't send `enable_thinking` or `chat_template_kwargs`
 
-A reasoning model's thinking comes back in `reasoning_content`, apart from `content`. When streaming, the content
-arrives as it is generated; the thinking and the tool calls (each call with its `index`) come at the end, before the finish reason. A tool
-call's `id` is unique to it, for the `tool` message that answers it.
+A reasoning model's thinking comes back in `reasoning_content`, apart from `content`. When streaming, the content and
+the thinking (as `reasoning_content` deltas) arrive as they are generated; the tool calls (each call with its `index`)
+come at the end, before the finish reason. With jitllm as the language engine, the thinking comes whole after the
+content. A tool call's `id` is unique to it, for the `tool` message that answers it.
 `n` must be 1, and there are no logprobs.
 
 A stream's status goes out with its first event, or with a keep-alive comment (`: keep-alive`, every 3 seconds while

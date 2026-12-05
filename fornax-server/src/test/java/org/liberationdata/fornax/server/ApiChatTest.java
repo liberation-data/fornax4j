@@ -1,0 +1,174 @@
+package org.liberationdata.fornax.server;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ChatRequest;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.Tool;
+import org.liberationdata.fornax.api.ToolCall;
+import org.liberationdata.fornax.hub.ModelFacts;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.liberationdata.fornax.Json.get;
+
+/**
+ * fornax-api's streamed, tools-capable chat against this server, its engines stand-ins: what the client sends is what
+ * the server's routes take, and what they stream is what the client puts together. The same calls against real
+ * models, in-process and remote alike, are the {@code fornax} module's contract suite (ChatContract).
+ */
+class ApiChatTest {
+    private final StubEngines engines = new StubEngines() {
+        @Override public List<Listed> models() {
+            List<Listed> out = new ArrayList<>(super.models());
+            out.add(new Listed("vision", "vision", true, ModelFacts.NONE, List.of("chat", "vision")));
+            return out;
+        }
+    };
+    private FornaxServer server;
+    private Fornax fornax;
+
+    @BeforeEach void start() throws Exception {
+        server = FornaxServer.builder().port(0).engines(engines).log(s -> {}).build().start();
+        fornax = client(server, null);
+    }
+
+    @AfterEach void stop() {
+        fornax.close();
+        server.close();
+    }
+
+    private static Fornax client(FornaxServer server, String key) {
+        return Fornax.open(FornaxConfig.builder().server(URI.create("http://127.0.0.1:" + server.port()), key).build());
+    }
+
+    static final List<Message> ASK = List.of(Message.user("Hi"));
+
+    private Object engineRequest(int i) { return org.liberationdata.fornax.Json.parse(engines.requests.get(i)); }
+
+    @Test void theReasoningAndTheAnswerStreamAsTheyComeAndJoinToTheReply() {
+        engines.reasoning = List.of("Greet ", "back.");
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        Reply r = fornax.chat("qwen3-4b").chat(ChatRequest.of(ASK), deltas::add);
+        assertEquals(List.of(new ChatDelta("Greet ", true), new ChatDelta("back.", true), new ChatDelta("Hel", false),
+                new ChatDelta("lo", false), new ChatDelta("!", false)), deltas);
+        assertEquals("Hello!", r.text());
+        assertEquals("Greet back.", r.reasoning());
+        assertEquals("stop", r.finishReason());
+        assertEquals(7, r.promptTokens());
+        assertEquals(3, r.completionTokens());
+        assertTrue(r.elapsed().compareTo(r.firstToken()) >= 0 && !r.firstToken().isZero(), r.toString());
+    }
+
+    @Test void sendsWhatTheEngineTakes() {
+        fornax.chat("qwen3-4b").chat(ChatRequest.of(ASK).withResponseSchema("{\"type\":\"object\"}").withThinking(false)
+                .withTemperature(0.2).withTopP(0.9).withMinP(0.05).withMaxTokens(30).withSeed(7), d -> {});
+        Object req = engineRequest(0);
+        assertEquals(java.util.Map.of("type", "object"), get(req, "json_schema"));
+        assertEquals(false, get(req, "enable_thinking"));
+        assertEquals(0.2, get(req, "temperature"));
+        assertEquals(0.9, get(req, "top_p"));
+        assertEquals(0.05, get(req, "min_p"));
+        assertEquals(30L, get(req, "max_tokens"));
+        assertEquals(7L, get(req, "seed"));
+        assertEquals(true, get(req, "stream_reasoning"));
+    }
+
+    /** The model calls a tool; the caller runs it and hands back its answer; the model answers in words. */
+    @Test void aToolCallRoundTrip() {
+        Chat chat = fornax.chat("qwen3-4b");
+        var weather = new Tool("weather", "The weather in a city", "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}");
+        engines.pieces = List.of();
+        engines.finish = "tool_calls";
+        engines.toolCalls = "[{\"id\": \"call_0\", \"type\": \"function\", \"function\": {\"name\": \"weather\", \"arguments\": \"{\\\"city\\\":\\\"Oslo\\\"}\"}}]";
+        List<Message> conversation = new ArrayList<>(List.of(Message.user("Weather in Oslo?")));
+        var request = ChatRequest.of(conversation).withTools(List.of(weather));
+        Reply first = chat.chat(request, d -> {});
+        assertEquals("tool_calls", first.finishReason());
+        ToolCall call = first.toolCalls().getFirst();
+        assertEquals("weather", call.name());
+        assertEquals("{\"city\":\"Oslo\"}", call.arguments());
+        assertTrue(call.id().matches("call_[0-9a-f]{24}"), call.id());
+
+        conversation.add(first.message());
+        conversation.add(Message.tool(call.id(), "sunny, 21 C"));
+        engines.pieces = List.of("Sunny", ".");
+        engines.finish = "stop";
+        engines.toolCalls = null;
+        Reply second = chat.chat(request.withMessages(conversation), d -> {});
+        assertEquals("Sunny.", second.text());
+        assertEquals(List.of(), second.toolCalls());
+        Object req = engineRequest(1);
+        assertEquals(call.id(), get(req, "messages", 1, "tool_calls", 0, "id"));
+        assertEquals("weather", get(req, "messages", 1, "tool_calls", 0, "function", "name"));
+        assertEquals("tool", get(req, "messages", 2, "role"));
+        assertEquals(call.id(), get(req, "messages", 2, "tool_call_id"));
+        assertEquals("sunny, 21 C", get(req, "messages", 2, "content"));
+        assertEquals("weather", get(req, "tools", 0, "function", "name"));
+    }
+
+    @Test void cancellingTheFutureStopsTheGeneration() throws Exception {
+        engines.pieces = Collections.nCopies(400, "word ");
+        engines.pieceDelayMillis = 10;
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var reply = fornax.chat("qwen3-4b").chatAsync(ChatRequest.of(ASK), deltas::add);
+        for (int i = 0; i < 500 && deltas.isEmpty(); i++) Thread.sleep(10);
+        assertFalse(deltas.isEmpty(), "under way");
+        assertTrue(reply.cancel(true));
+        assertThrows(CancellationException.class, reply::join);
+        assertTrue(engines.stopped.await(5, TimeUnit.SECONDS), "the server stopped the generation");
+    }
+
+    @Test void imagesGoToAVisionModelAsTheServerTakesThem() throws Exception {
+        var picture = new BufferedImage(8, 4, BufferedImage.TYPE_INT_RGB);
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(picture, "png", png);
+        var look = ChatRequest.of(List.of(Message.user("What is this?", List.of(Image.of(png.toByteArray())))));
+        assertEquals("Hello!", fornax.chat("vision").chat(look, d -> {}).text());
+        assertEquals("vision", engines.models.getLast());
+        assertEquals("image_url", get(engineRequest(0), "messages", 0, "content", 0, "type"));
+    }
+
+    @Test void aServerWithAKeyRefusesAWrongOneAndTakesItsOwn() throws Exception {
+        try (var locked = FornaxServer.builder().port(0).engines(engines).apiKey("the-key").log(s -> {}).build().start()) {
+            try (Fornax wrong = client(locked, "not-the-key")) {
+                var e = assertThrows(IllegalStateException.class, () -> wrong.chat("qwen3-4b"));
+                assertTrue(e.getMessage().contains("refused the request") && e.getMessage().contains("check its key"), e.getMessage());
+                assertFalse(e.getMessage().contains("not-the-key") || e.getMessage().contains("the-key"), "no key in it");
+            }
+            try (Fornax right = client(locked, "the-key")) {
+                assertEquals("Hello!", right.chat("qwen3-4b").chat(ChatRequest.of(ASK), d -> {}).text());
+            }
+        }
+    }
+
+    /**
+     * What only the engine's grammar knows to refuse, the server refuses with a 400, the client's IllegalArgumentException
+     * with the server's message: the one fornax-llama's in-process chat gives (its LlamaProviderTest).
+     */
+    @Test void aSchemaTheGrammarCantTakeIsABadRequest() {
+        String wide = "{\"type\":\"object\",\"properties\":{" + java.util.stream.IntStream.range(0, 300)
+                .mapToObj(i -> "\"p" + i + "\":{\"type\":\"string\"}").collect(java.util.stream.Collectors.joining(",")) + "}}";
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> fornax.chat("qwen3-4b").chat(ChatRequest.of(ASK).withResponseSchema(wide), d -> {}));
+        assertTrue(e.getMessage().startsWith("response_format has an object with 300 optional properties"), e.getMessage());
+        assertTrue(engines.requests.isEmpty(), "no engine was asked");
+    }
+}

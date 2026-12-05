@@ -9,9 +9,8 @@ import java.util.function.Consumer;
 /**
  * Chat and embeddings as Fornax4j Server's routes run them, on a language engine's in-process provider (fornax-llama's,
  * or fornax-jitllm's): the request as OpenAI-style JSON and the engine's whole reply as JSON, with its tool calls and
- * reasoning, which fornax-api's {@link org.liberationdata.fornax.api.Chat} doesn't carry yet (issue #335). The server
- * runs these on the same provider, pool and {@code close()} a {@code Fornax.open()} caller gets, so each capability has
- * one implementation.
+ * reasoning. The server runs these on the same provider, pool and {@code close()} a {@code Fornax.open()} caller gets,
+ * so each capability has one implementation.
  *
  * <p>On the provider, not on a model's handle, as {@code Transcripts} is on whisper's: the server finds a model for the
  * route's use whatever its name says (a GGUF named on {@code /v1/embeddings} is loaded for embeddings, even if its name
@@ -27,6 +26,14 @@ import java.util.function.Consumer;
  * {@link org.liberationdata.fornax.api.Chat} and embed through {@link org.liberationdata.fornax.api.Embedder}.
  */
 public interface JsonChat {
+
+    /**
+     * What starts a piece of reasoning that {@link #chatJson} gives {@code onContent} for a request with
+     * {@code "stream_reasoning": true}, apart from the content's pieces, which never start with it: a control
+     * character no text has (the native engine's {@code REASONING_MARK}). Without it, the reasoning comes only in the
+     * whole reply, as {@code reasoning_content}; an engine that doesn't stream reasoning ignores it.
+     */
+    char REASONING_MARK = '\u0001';
 
     /**
      * Refuses a chat this engine can't run before anything is loaded or downloaded, so that a stream can still answer
