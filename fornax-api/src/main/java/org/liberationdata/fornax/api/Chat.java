@@ -75,7 +75,8 @@ public interface Chat extends Model {
     /**
      * {@link #chat(ChatRequest, Consumer)}, off the calling thread. Cancelling the future stops the reply: in-process
      * the engine stops after the token under way, and on a Fornax4j Server the request is hung up, which stops the
-     * generation there; no piece is given to {@code onDelta} after it. The future fails as
+     * generation there; no new piece is given to {@code onDelta} after it, though one already being given may still
+     * arrive. The future fails as
      * {@link #chat(ChatRequest, Consumer)} throws, with the exception itself rather than a wrapper; a request refused
      * before anything is sent or loaded is thrown here instead, as {@link #chatAsync(List)} throws it.
      */

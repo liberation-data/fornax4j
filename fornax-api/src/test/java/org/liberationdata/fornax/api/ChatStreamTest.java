@@ -324,6 +324,13 @@ class ChatStreamTest {
         streamed.reasoning("Hm.");
         streamed.engineReply("{\"message\":{\"content\":\"\",\"reasoning_content\":\"Hm.\"}}");
         assertEquals("Hm.", streamed.reply().reasoning(), "streamed reasoning isn't given twice");
+
+        List<ChatDelta> seen = new CopyOnWriteArrayList<>();
+        var other = new ChatAssembly(seen::add);
+        other.content(" Sunny");
+        other.engineReply("{\"message\":{\"content\":\"Sunny.\"}}");
+        assertEquals(" Sunny", other.reply().text(), "a whole reply that doesn't go on from the pieces adds nothing");
+        assertEquals(List.of(new ChatDelta(" Sunny", false)), seen);
     }
 
     @Test

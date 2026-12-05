@@ -169,7 +169,7 @@ final class RemoteServer {
      * thread of its own and put together into one {@link Reply} by {@code into}, which hands the caller each piece as it
      * comes, and then by {@code finish}. Streamed so that it can be stopped: a server notices a client has gone only
      * when it next writes to it, and a reply that isn't streamed writes nothing until it is done. Cancelling the future
-     * leaves it cancelled, gives no piece on, aborts the exchange and closes the response's body, so the server's next
+     * leaves it cancelled, gives no new piece on, aborts the exchange and closes the response's body, so the server's next
      * chunk fails to go out and it stops the generation; so does an exception from the caller's callback, which the
      * future fails with.
      */
