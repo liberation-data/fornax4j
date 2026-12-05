@@ -4,6 +4,7 @@ import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
+import org.liberationdata.fornax.internal.StdinEnd;
 import org.liberationdata.fornax.server.FornaxServer;
 
 import java.io.IOException;
@@ -137,7 +138,7 @@ final class Server {
         // Watched from here, so a parent that goes while the models download and load is noticed too. Exiting stops
         // the server as Ctrl-C or SIGTERM does: by the shutdown hook below once it is serving, and before that by
         // the process ending. The JVM's exit status is the 0 given here.
-        if (exitOnEof) StdinWatcher.start(System.in, () -> {
+        if (exitOnEof) StdinEnd.watch(System.in, "fornax-stdin-eof", () -> {
             err.println("[fornax] stdin closed: shutting down");
             System.exit(0);
         });
