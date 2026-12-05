@@ -1,5 +1,7 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.internal.StdinEnd;
+
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.net.UnixDomainSocketAddress;
@@ -44,11 +46,7 @@ public final class WorkerMain {
     public static void main(String[] args) throws IOException {
         CoreDumps.off("this worker");   // always: FORNAX_CORE_DUMPS is for servers, and a worker isn't given it
         dirs = new Path[]{Path.of(args[0]).getParent(), Path.of(args[1])};
-        Thread.ofPlatform().name("fornax-worker-watchdog").daemon(true).start(() -> {
-            try { while (System.in.read() >= 0) { /* the parent writes nothing; EOF means it closed us or died */ } }
-            catch (IOException ignored) {}
-            exit();
-        });
+        StdinEnd.watch(System.in, "fornax-worker-watchdog", WorkerMain::exit);   // the parent closed us or died
         SocketChannel ch = SocketChannel.open(UnixDomainSocketAddress.of(Path.of(args[0])));
         new WorkerMain(ch, Path.of(args[1]), Integer.parseInt(args[2])).serve();
     }

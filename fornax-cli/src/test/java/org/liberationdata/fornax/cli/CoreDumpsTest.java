@@ -6,16 +6,12 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -82,29 +78,13 @@ class CoreDumpsTest {
 
     /** Runs {@code fornax args} in its own JVM until ready appears in its output (null: until it exits); its limit as it ended. */
     String limitOf(Map<String, String> env, String ready, String... args) throws Exception {
-        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"), Limit.class.getName(), Main.class.getName()));
-        cmd.addAll(List.of(args));
-        var pb = new ProcessBuilder(cmd).redirectErrorStream(true);
-        pb.environment().keySet().removeAll(List.of("FORNAX_CORE_DUMPS", "FORNAX_API_KEY", "FORNAX_LIBRARY_PATH", "JAVA_TOOL_OPTIONS",
-                "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"));
-        pb.environment().put("HF_HUB_CACHE", Files.createDirectories(tmp.resolve("hub")).toString());
-        pb.environment().put("HF_HUB_OFFLINE", "1");
+        var pb = ChildJvm.builder(tmp, Limit.class.getName(), Main.class.getName());
+        pb.command().addAll(List.of(args));
         pb.environment().putAll(env);
         Process p = pb.start();
         StringBuffer out = new StringBuffer();
         CompletableFuture<Void> up = new CompletableFuture<>();
-        Thread reader = Thread.ofVirtual().start(() -> {
-            try (var r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                for (String l; (l = r.readLine()) != null; ) {
-                    out.append(l).append('\n');
-                    if (ready != null && l.contains(ready)) up.complete(null);
-                }
-            } catch (Exception ignored) {
-                // the process has gone
-            }
-            up.complete(null);
-        });
+        Thread reader = ChildJvm.read(p, out, ready, up);
         try {
             up.get(2, TimeUnit.MINUTES);
             if (ready != null) {

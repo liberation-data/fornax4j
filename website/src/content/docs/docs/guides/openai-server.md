@@ -208,9 +208,31 @@ fornax server [-m MODEL]... [options]
                        schemas, images or --parallel)
   --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
                        models and catalogue models already downloaded)
+  --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
+                       stdin, which closes when that program ends, however it ends. A terminal,
+                       /dev/null or a file as stdin is refused (Linux and macOS)
 ```
 
 `fornax server keys add|revoke|list` manages the keys file (see [API keys](#api-keys)).
+
+### Run it as a child process: `--exit-on-stdin-eof`
+
+An app that starts `fornax server` itself (a desktop app bundling it, say) wants it gone when the app goes. If the app
+is killed (SIGKILL, a crash), its own clean-up never runs, and the server would be left holding its port and its
+models. With `--exit-on-stdin-eof`, the server reads its stdin, ignoring whatever is written there, and when stdin
+ends it logs `stdin closed: shutting down`, stops as Ctrl-C would (requests in flight are stopped and the models
+unloaded) and exits with status 0. The app starts it with a pipe to its stdin, keeps that pipe open and writes nothing;
+the operating system closes the pipe when the app ends, however it ends:
+
+```text
+fornax server -m qwen3-4b --port 0 --exit-on-stdin-eof   # the first line on stdout is the URL to use
+```
+
+Java's `ProcessBuilder` gives the child a pipe by default; so do Node's `spawn` (a socket, which works as well) and
+Python's `subprocess.Popen(..., stdin=subprocess.PIPE)`. On Linux and macOS the server refuses to start with the flag
+when its stdin can't do this: a terminal (which doesn't end when the app does), `/dev/null` (which ends at once) or a
+file (which ends once read); leave the flag out to run it by hand. On Windows stdin isn't checked: the end of whatever
+stdin is stops the server.
 
 `FornaxServer.builder()` has the same settings (`keysFile(Path)` for `--keys`), plus the hub to download with, a download progress listener, a
 log line consumer, the largest request body (`maxBodyBytes`) and the most request body held at once

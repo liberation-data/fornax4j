@@ -313,8 +313,13 @@ class CommandsTest {
         assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
         assertEquals(2, run("server", "--allow-downloads=yes"));
         assertTrue(err.toString().contains("--allow-downloads doesn't take a value"), err.toString());
+        assertEquals(2, run("server", "--exit-on-stdin-eof", "--port", "70000"));   // a flag too
+        assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
+        assertEquals(2, run("server", "--exit-on-stdin-eof=yes"));
+        assertTrue(err.toString().contains("--exit-on-stdin-eof doesn't take a value"), err.toString());
         assertEquals(0, run("server", "--help"));
         assertTrue(out.toString().contains("--allow-downloads"), out.toString());
+        assertTrue(out.toString().contains("--exit-on-stdin-eof  stop when stdin ends"), out.toString());
         assertEquals(2, run("server", "-m"));
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
         assertEquals(1, run("server", "-m", "ace-step-turbo", "--port", "0"));   // refused before anything is downloaded

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
+  process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed
+  ([#383](https://github.com/liberation-data/fornax4j/issues/383)). What is written to stdin is ignored. At the end of
+  stdin it logs `stdin closed: shutting down`, stops as Ctrl-C does and exits with status 0. On Linux and macOS a stdin
+  that is a terminal, `/dev/null` or a file is refused at start, with the reason; on Windows stdin isn't checked.
+  Without the flag nothing changes.
+
 - Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
   `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
   `add` makes a key (`fxk_` and 32 random bytes) and prints it once; the file holds each key's name, SHA-256 and
