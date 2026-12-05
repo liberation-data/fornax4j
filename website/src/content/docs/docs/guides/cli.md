@@ -236,8 +236,10 @@ base URL at it. The `-m` models are downloaded if need be and loaded first; a re
 model already downloaded, which is loaded on first use and kept loaded within `--budget-gb`. Any other is refused
 (404) unless `--allow-downloads` lets requests name any model, downloaded on first use. It listens on 127.0.0.1 only, and refuses web
 pages unless `--cors` allows their origin. `fornax server keys add|revoke|list` manages the named keys that `--keys`
-takes (or `--api-key K`, one key you choose). See [OpenAI-compatible server](/docs/guides/openai-server/) and its
-[API keys](/docs/guides/openai-server/#api-keys).
+takes (or `--api-key K`, one key you choose). With `--exit-on-stdin-eof`, it stops when its stdin ends, for an app
+that starts it as a child process with a pipe to its stdin ([run it as a child
+process](/docs/guides/openai-server/#run-it-as-a-child-process---exit-on-stdin-eof)). See
+[OpenAI-compatible server](/docs/guides/openai-server/) and its [API keys](/docs/guides/openai-server/#api-keys).
 
 ## The launcher
 

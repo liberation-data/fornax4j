@@ -22,7 +22,7 @@ import java.util.Set;
  */
 final class Server {
     static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "ctx", "idle-minutes", "parallel", "engine");
-    static final Set<String> FLAGS = Set.of("allow-downloads");
+    static final Set<String> FLAGS = Set.of("allow-downloads", "exit-on-stdin-eof");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
     static final String USAGE = """
@@ -60,6 +60,9 @@ final class Server {
                                    schemas, images or --parallel)
               --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
                                    models and catalogue models already downloaded)
+              --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
+                                   stdin, which closes when that program ends, however it ends. A terminal,
+                                   /dev/null or a file as stdin is refused (Linux and macOS)
 
             curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
             .formatted(FornaxServer.EMBEDDING_MODEL, FornaxServer.DEFAULT_PORT, FornaxServer.DEFAULT_PORT);
@@ -123,11 +126,21 @@ final class Server {
         catch (java.net.UnknownHostException e) { throw new Main.Failure("--host " + host + ": no such address"); }
         String open = openWarning(host, loopback, key, keys);
         if (open != null) err.println(open);
+        boolean exitOnEof = a.has("exit-on-stdin-eof");
+        String stdinRefused = exitOnEof ? StdinWatcher.refusal() : null;
+        if (stdinRefused != null) throw new Main.Failure(stdinRefused);
 
         // every mistake above, a bad keys file and a port in use, are said before any model is downloaded
         FornaxServer server;
         try { server = b.build(); }
         catch (BindException e) { throw new Main.Failure("can't listen on " + host + ":" + port + " (" + e.getMessage() + "); try another --port"); }
+        // Watched from here, so a parent that goes while the models download and load is noticed too. Exiting stops
+        // the server as Ctrl-C or SIGTERM does: by the shutdown hook below once it is serving, and before that by
+        // the process ending. The JVM's exit status is the 0 given here.
+        if (exitOnEof) StdinWatcher.start(System.in, () -> {
+            err.println("[fornax] stdin closed: shutting down");
+            System.exit(0);
+        });
         try {
             for (String spec : a.all("model")) {
                 var set = ModelCatalog.byName(spec);   // downloaded first, with its notes; anything else as the server loads it
