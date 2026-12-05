@@ -224,6 +224,17 @@ on the GPU a `ModelFailedException` with the same message on either, and `close(
 | `Message`, `ModelInfo` | a chat's turn (`system`, `user`, `assistant`), and a model `models(...)` lists with its traits |
 | `spi.LocalProvider` | for engine modules: runs models in-process, found through `ServiceLoader` as a `LocalProvider.Factory`, which `create(config, shared)` gets the `Fornax`'s `LocalProvider.Shared` state: one of each type for all its providers (their models' pool), closed after them. fornax-llama's `LlamaProvider`, fornax-whisper's `WhisperProvider`, fornax-sd's `DiffusionProvider` and fornax-tts's `TtsProvider`, each over fornax-core's `InProcessProvider` |
 
+## fornax-server
+
+Package `org.liberationdata.fornax.server`, JDK only: an OpenAI-compatible HTTP server over the engines. See
+[OpenAI-compatible server](/docs/guides/openai-server/).
+
+| Type | |
+|---|---|
+| `FornaxServer` | `builder()` (`host`, `port`, `apiKey`, `keysFile`, `corsOrigin`, `budgetBytes`, `idleTimeout`, `contextSize`, `parallel`, `hub`, `pullListener`, `log`, `model`, `allowDownloads`, `languageEngine`, `maxBodyBytes`, `maxBufferedBytes`, `build()`), then `start()`, `url()`, `port()`, `await()`, `close()` |
+| `FornaxServer.Builder.keysFile(Path)` | a file of named API keys a request may carry any of, re-read at most once a second so a revoked key stops working without a restart; `build()` fails on a file that can't be read, is malformed (or over 1 MiB) or isn't a regular file, or, on POSIX, that its group or others may write, or whose directory they may, or with a directory on its path up to `/` that they may write (sticky ones such as `/tmp` aside), or with the file, or a directory or link on its path, owned by someone other than root or the server's user; an empty one lets no request in, and one that turns bad while it runs, or a look at it that hangs for 5 s, makes every request a 503. With `apiKey`, that key is one more, named `default` |
+| `ApiKeys` | the keys file: `add(file, name)` (makes a key, `fxk_` and 32 random bytes, adds its SHA-256's line, and returns the key, which isn't kept), `revoke(file, name)`, `list(file)` (`Entry`: name and created date, never the hash), `validName(name)`; writes go through a temporary file, an atomic rename and a directory flush, under `FILE.lock` (opened without following a link), and a new file is 0600 on POSIX; `add` and `revoke` refuse (`IllegalArgumentException`) a keys file that is a symbolic link, isn't a regular file or is over 1 MiB, and, on POSIX, one someone else owns, in a directory that isn't the writer's or that others may write, or with a directory or link on its path up to `/` that isn't root's or the writer's or that group or others may write (sticky ones aside); `add` makes a missing directory only in one its group can't write either. On POSIX, they then work in the directory by its file descriptor (`SecureDirectoryStream`), so a rename on its path can't redirect the write. `PREFIX` (`fxk_`), `DEFAULT_NAME` (`default`) |
+
 ## fornax-examples
 
 Package `org.liberationdata.fornax.examples`: runnable programs, each a Gradle task, and the best place to see the API
@@ -264,4 +275,5 @@ used end to end.
 | `-Dfornax.model.<id>.server`, `FORNAX_MODEL_<ID>_SERVER` | `fornax-api`: one model's server, or `local`, whatever `fornax.server` says; the variable's name is the property's in upper case with `_` for anything else |
 | `-Dfornax.api.key`, `FORNAX_API_KEY` | `fornax-api`: the key sent to the `fornax.server` server as `Authorization: Bearer`, and to no other; https, or http only on this machine (localhost, 127.x, ::1). `FORNAX_API_KEY` is refused when `-Dfornax.server` names a different server from `FORNAX_SERVER` (the same for a model's own pair) |
 | `-Dfornax.model.<id>.api.key`, `FORNAX_MODEL_<ID>_API_KEY` | `fornax-api`: the key for that model's own server; a model on its own server gets this key or none |
+| `FORNAX_KEYS_FILE` | `fornax server`'s `--keys` file, and `fornax server keys`'s `--file`, when they aren't given |
 | `FORNAX_JAVA`, `FORNAX_CLI_LIB` | the `fornax` launcher's Java and jars folder (see [The fornax command](/docs/guides/cli/#the-launcher)) |

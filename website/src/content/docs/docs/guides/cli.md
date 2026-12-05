@@ -226,7 +226,8 @@ Set `FORNAX_VERBOSE=1` to see the engines' own logs.
 ```sh
 fornax server -m qwen3-4b                                 # http://127.0.0.1:54154/v1
 fornax server -m qwen3-4b -m qwen3-embedding-0.6b --port 8080 --budget-gb 32
-fornax server --host 0.0.0.0 --api-key "$KEY"             # reachable from other machines, with a key
+fornax server keys add laptop --file ~/.config/fornax/keys  # prints a new key, once
+fornax server --host 0.0.0.0 --keys ~/.config/fornax/keys  # reachable from other machines, with keys
 ```
 
 `fornax server` serves models over an OpenAI-compatible HTTP API: chat completions (streaming, tool calls, JSON
@@ -234,7 +235,9 @@ schemas, images for a vision model), models, embeddings, images, speech and tran
 base URL at it. The `-m` models are downloaded if need be and loaded first; a request may also name a catalogue
 model already downloaded, which is loaded on first use and kept loaded within `--budget-gb`. Any other is refused
 (404) unless `--allow-downloads` lets requests name any model, downloaded on first use. It listens on 127.0.0.1 only, and refuses web
-pages unless `--cors` allows their origin. See [OpenAI-compatible server](/docs/guides/openai-server/).
+pages unless `--cors` allows their origin. `fornax server keys add|revoke|list` manages the named keys that `--keys`
+takes (or `--api-key K`, one key you choose). See [OpenAI-compatible server](/docs/guides/openai-server/) and its
+[API keys](/docs/guides/openai-server/#api-keys).
 
 ## The launcher
 

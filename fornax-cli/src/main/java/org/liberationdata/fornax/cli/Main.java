@@ -41,6 +41,7 @@ public final class Main {
               transcribe <audio.wav>   speech to text (whisper-base.en)
               see <model> <image>      ask a vision model about an image (qwen3-vl-4b, ...)
               server [-m model]...     serve models over an OpenAI-compatible HTTP API
+              server keys add|revoke|list   the API keys a server takes with --keys
               test <model>             load, generate a little, report speed
               info                     native libraries, Java and cache locations
 
@@ -68,7 +69,7 @@ public final class Main {
         String cmd = argv[0];
         List<String> rest = Arrays.asList(argv).subList(1, argv.length);
         if (cmd.equals("-h") || cmd.equals("--help") || cmd.equals("help")) {
-            String sub = rest.isEmpty() ? null : COMMAND_USAGE.get(rest.get(0));
+            String sub = rest.isEmpty() ? null : rest.equals(List.of("server", "keys")) ? Keys.USAGE : COMMAND_USAGE.get(rest.get(0));
             out.println(sub != null ? sub : usage());
             return 0;
         }
@@ -77,11 +78,16 @@ public final class Main {
             out.println("fornax " + (v == null ? "dev" : v));
             return 0;
         }
-        String help = COMMAND_USAGE.get(cmd);
+        // fornax server keys ...: a command of its own under server's name, with its own options and help
+        boolean keys = cmd.equals("server") && !rest.isEmpty() && rest.get(0).equals("keys");
+        if (keys) { cmd = "server keys"; rest = rest.subList(1, rest.size()); }
+        String help = keys ? Keys.USAGE : COMMAND_USAGE.get(cmd);
         if (help == null) { err.println("fornax: unknown command " + cmd + "\n\n" + usage()); return 2; }
         try {
-            Args a = Args.parse(rest, valueOptions(cmd), flags(cmd), cmd.equals("server") ? Server.SHORT : Map.of());
+            Args a = keys ? Args.parse(rest, Keys.OPTIONS, Set.of())
+                    : Args.parse(rest, valueOptions(cmd), flags(cmd), cmd.equals("server") ? Server.SHORT : Map.of());
             if (a.has("help")) { out.println(help); return 0; }
+            if (keys) return Keys.run(a, System.getenv(Keys.ENV), out, err);
             FornaxHub hub = FornaxHub.standard();
             BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             return switch (cmd) {

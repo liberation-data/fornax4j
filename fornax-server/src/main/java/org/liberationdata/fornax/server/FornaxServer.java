@@ -74,8 +74,8 @@ import java.util.function.Consumer;
  *
  * <p>Who may call it: it listens on 127.0.0.1 unless told otherwise; on loopback, it refuses a request whose
  * {@code Host} isn't a loopback name or address with its port (DNS rebinding); it refuses a request from a web page
- * (an {@code Origin}) unless that origin is allowed with {@link Builder#corsOrigin}; and with an {@link Builder#apiKey},
- * it refuses a request without {@code Authorization: Bearer <key>}. Errors are OpenAI's: {@code {"error": {"message",
+ * (an {@code Origin}) unless that origin is allowed with {@link Builder#corsOrigin}; and with an {@link Builder#apiKey}
+ * or a {@link Builder#keysFile}, it refuses a request without {@code Authorization: Bearer <key>} for one of them. Errors are OpenAI's: {@code {"error": {"message",
  * "type", "param", "code"}}} with the HTTP status; a 500's message has each local path cut to its file name (the
  * {@link Builder#log} keeps it). A refused request's body is read first, up to 64 KB more of it, so that its client
  * gets the error rather than a reset; past that, the error says {@code Connection: close}.
@@ -130,8 +130,9 @@ public final class FornaxServer implements AutoCloseable {
 
     private FornaxServer(Builder b) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
-        this.guard = new Guard(address.isLoopbackAddress(), b.cors, b.apiKey);
         this.log = b.log;
+        // a bad keys file: before the port is taken
+        this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys(b.apiKey, b.keysFile, log, b.nanos));
         this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
         if (b.maxBufferedBytes < b.maxBodyBytes)
             throw new IllegalArgumentException("maxBufferedBytes (" + b.maxBufferedBytes + ") must be at least maxBodyBytes ("
@@ -158,6 +159,19 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     public static Builder builder() { return new Builder(); }
+
+    /**
+     * What a request's key is checked against: the API key's SHA-256 as {@value ApiKeys#DEFAULT_NAME} (the key itself
+     * isn't kept), and the keys file's, looked at again as requests come ({@link KeysFile}); null for neither.
+     */
+    private static java.util.function.Supplier<KeySet> keys(String apiKey, java.nio.file.Path file, Consumer<String> log,
+            java.util.function.LongSupplier nanos) {
+        byte[] main = apiKey == null || apiKey.isBlank() ? null : ApiKeys.digest(apiKey.strip());
+        if (file != null) return new KeysFile(file, main, log, nanos)::current;
+        if (main == null) return null;
+        KeySet fixed = KeySet.of(main, List.of());
+        return () -> fixed;
+    }
 
     /** What it runs requests on: for tests, to see the runtime a server made from its Builder. */
     Engines engines() { return engines; }
@@ -236,16 +250,20 @@ public final class FornaxServer implements AutoCloseable {
         long t0 = System.nanoTime();
         String method = ex.getRequestMethod(), path = ex.getRequestURI().getPath();
         int[] status = {0};
+        String key = null;
         try {
             var h = ex.getRequestHeaders();
             boolean preflight = method.equals("OPTIONS") && h.containsKey("Origin") && h.containsKey("Access-Control-Request-Method");
             // CORS headers first, so a page from an allowed origin can read why it was refused (a missing API key)
             guard.cors(h, ex.getResponseHeaders(), preflight);
-            ApiError refused = guard.refusal(h, port(), preflight);
-            if (refused != null) {
-                status[0] = error(ex, refused);
+            Guard.Verdict verdict = guard.check(h, port(), preflight);
+            if (verdict.refusal() != null) {
+                // the caller's address alone: never the header, the token, any of it or its hash
+                if (verdict.badKey()) log.accept("refused: invalid API key from " + remote(ex));
+                status[0] = error(ex, verdict.refusal());
                 return;
             }
+            key = verdict.key();
             if (preflight) {
                 ex.sendResponseHeaders(status[0] = 204, -1);
                 return;
@@ -270,8 +288,15 @@ public final class FornaxServer implements AutoCloseable {
         } finally {
             release(ex);
             ex.close();
-            log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9));
+            log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
+                    + (key != null ? " key=" + key : ""));
         }
+    }
+
+    /** The caller's IP address, without its port. */
+    private static String remote(HttpExchange ex) {
+        InetSocketAddress a = ex.getRemoteAddress();
+        return a == null ? "?" : a.getAddress() != null ? a.getAddress().getHostAddress() : a.getHostString();
     }
 
     // ---- /v1/chat/completions ----
@@ -758,6 +783,7 @@ public final class FornaxServer implements AutoCloseable {
         private String host = "127.0.0.1";
         private int port = DEFAULT_PORT;
         private String apiKey;
+        private java.nio.file.Path keysFile;
         private final Set<String> cors = new LinkedHashSet<>();
         private long budgetBytes = ModelPool.DEFAULT_BUDGET_BYTES;
         private Duration idleTimeout = ModelPool.DEFAULT_IDLE_TIMEOUT;
@@ -772,6 +798,7 @@ public final class FornaxServer implements AutoCloseable {
         private boolean allowDownloads;
         private LanguageEngine languageEngine = LanguageEngine.LLAMA_CPP;
         private Engines engines;
+        private java.util.function.LongSupplier nanos = System::nanoTime;
 
         private Builder() {}
 
@@ -785,8 +812,28 @@ public final class FornaxServer implements AutoCloseable {
             return this;
         }
 
-        /** The key every request must carry as {@code Authorization: Bearer <key>}; null or blank for none (the default). */
+        /**
+         * The key every request must carry as {@code Authorization: Bearer <key>}; null or blank for none (the default).
+         * Only its SHA-256 is kept, as the key named {@value ApiKeys#DEFAULT_NAME}; with a {@link #keysFile}, a request
+         * may carry this key or one of the file's.
+         */
         public Builder apiKey(String key) { this.apiKey = key; return this; }
+
+        /**
+         * A file of named keys ({@link ApiKeys}, written by {@code fornax server keys add}), any of which a request may
+         * carry as {@code Authorization: Bearer <key>}; null for none (the default). Its request lines are logged
+         * with {@code key=NAME}. {@link #build} fails if it can't be read or is malformed (over 1 MiB included), or, on
+         * POSIX, if its group or others may write it or its directory; an empty one lets no request in. While the
+         * server runs, a request looks at the file again at most once a second, so a key revoked is refused from then
+         * on (a request under way, such as a long streaming chat, runs to its end); a file that turns unreadable,
+         * malformed or writable by others makes every request a 503 until it is good again, as does a look at it that
+         * hasn't finished after 5 seconds (a stalled file system). On POSIX, a file that its group or others may read
+         * is warned of in the log.
+         */
+        public Builder keysFile(java.nio.file.Path file) { this.keysFile = file; return this; }
+
+        /** The clock the keys file's looks are timed by ({@link KeysFile}): for tests, which move it rather than sleep. */
+        Builder nanos(java.util.function.LongSupplier nanos) { this.nanos = Objects.requireNonNull(nanos, "nanos"); return this; }
 
         /**
          * An origin a web page may call from ({@code https://app.example}, or {@code http://localhost:5173}), which then
@@ -898,7 +945,12 @@ public final class FornaxServer implements AutoCloseable {
         /** A test's engines instead of Fornax's. */
         Builder engines(Engines engines) { this.engines = engines; return this; }
 
-        /** Binds the port (failing here if it is in use); {@link FornaxServer#start} downloads, loads and serves. */
+        /**
+         * Reads the {@link #keysFile} and binds the port (failing here if it is in use); {@link FornaxServer#start}
+         * downloads, loads and serves.
+         *
+         * @throws IllegalArgumentException as well for a keys file that can't be read or is malformed, with the reason
+         */
         public FornaxServer build() throws IOException {
             // here, before the server makes its model pool, whose reaper thread a refused build would leave running
             if (engines == null && parallel > 1 && contextSize == 0)

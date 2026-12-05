@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.net.BindException;
 import java.net.InetAddress;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
@@ -20,12 +21,13 @@ import java.util.Set;
  * ({@link org.liberationdata.fornax.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "cors", "budget-gb", "ctx", "idle-minutes", "parallel", "engine");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "ctx", "idle-minutes", "parallel", "engine");
     static final Set<String> FLAGS = Set.of("allow-downloads");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
     static final String USAGE = """
             usage: fornax server [-m MODEL]... [options]
+                   fornax server keys add|revoke|list ...   (API keys: fornax server keys --help)
 
             Serves models over an OpenAI-compatible HTTP API, for any OpenAI client, agent framework or tool:
               POST /v1/chat/completions (streaming, tools, JSON schemas, images for a vision model)
@@ -44,6 +46,8 @@ final class Server {
               --port N             default %d
               --host ADDR          default 127.0.0.1 (this machine only); 0.0.0.0 for every interface, with an API key
               --api-key K          require Authorization: Bearer K (default FORNAX_API_KEY, if set)
+              --keys FILE          take the named keys in FILE, made with fornax server keys add (default
+                                   FORNAX_KEYS_FILE, if set); with --api-key, either works
               --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
               --budget-gb N        memory for loaded models, by their files' size (default 24)
               --idle-minutes N     unload a model unused this long (default 15; 0 = never)
@@ -80,6 +84,8 @@ final class Server {
         if (port < 0 || port > 65535) throw new UsageException("--port must be from 0 to 65535");
         String host = a.option("host", "127.0.0.1");
         String key = a.option("api-key", System.getenv("FORNAX_API_KEY"));
+        String keys = a.option("keys", blankAsNone(System.getenv(Keys.ENV)));
+        if (keys != null && keys.isBlank()) throw new UsageException("--keys needs a file");
         float budget = a.floatOption("budget-gb", 24);
         if (!(budget > 0)) throw new UsageException("--budget-gb must be more than 0");
         int idle = a.intOption("idle-minutes", 15);
@@ -95,6 +101,7 @@ final class Server {
         boolean terminal = Main.terminal();
 
         var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub).budgetBytes((long) (budget * (1L << 30)))
+                .keysFile(keys == null ? null : Path.of(keys))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads"))
@@ -114,10 +121,10 @@ final class Server {
         boolean loopback;
         try { loopback = InetAddress.getByName(host).isLoopbackAddress(); }
         catch (java.net.UnknownHostException e) { throw new Main.Failure("--host " + host + ": no such address"); }
-        if (!loopback && (key == null || key.isBlank()))
-            err.println("[fornax] warning: listening on " + host + " without an API key: anyone who can reach it can use it (--api-key)");
+        String open = openWarning(host, loopback, key, keys);
+        if (open != null) err.println(open);
 
-        // every mistake above, and a port in use, is said before any model is downloaded
+        // every mistake above, a bad keys file and a port in use, are said before any model is downloaded
         FornaxServer server;
         try { server = b.build(); }
         catch (BindException e) { throw new Main.Failure("can't listen on " + host + ":" + port + " (" + e.getMessage() + "); try another --port"); }
@@ -130,7 +137,7 @@ final class Server {
         } catch (IOException | RuntimeException e) { server.close(); throw e; }
         server.start();
         Runtime.getRuntime().addShutdownHook(new Thread(server::close, "fornax-server-shutdown"));
-        err.println("[fornax] serving an OpenAI-compatible API at " + server.url() + (key != null && !key.isBlank() ? " (API key required)" : "")
+        err.println("[fornax] serving an OpenAI-compatible API at " + server.url() + (key != null && !key.isBlank() || keys != null ? " (API key required)" : "")
                 + "; Ctrl-C stops");
         out.println(server.url());
         out.flush();
@@ -138,4 +145,13 @@ final class Server {
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         return 0;
     }
+
+    /** The warning for a server other machines can reach that takes no key (neither --api-key nor --keys); else null. */
+    static String openWarning(String host, boolean loopback, String key, String keys) {
+        if (loopback || key != null && !key.isBlank() || keys != null) return null;
+        return "[fornax] warning: listening on " + host + " without an API key: anyone who can reach it can use it (--keys or --api-key)";
+    }
+
+    /** An environment variable set to nothing, as unset. */
+    static String blankAsNone(String s) { return s == null || s.isBlank() ? null : s; }
 }
