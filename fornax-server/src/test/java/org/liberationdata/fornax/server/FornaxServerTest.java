@@ -271,6 +271,45 @@ class FornaxServerTest {
         assertFalse(plain.body().contains("loading"), plain.body());
     }
 
+    /**
+     * A model that fails as it loads, after the load's comment sent the status: an error event, with no loaded comment
+     * and no [DONE].
+     */
+    @Test void aLoadThatFailsAfterItsCommentIsAnErrorEvent() throws Exception {
+        engines.coldLoad = java.time.Duration.ofMillis(1);
+        engines.loadFailure = ApiError.badRequest("qwen3-4b: unsupported architecture qwen3vl", "model");
+        var r = post("/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(200, r.statusCode());
+        assertTrue(r.body().startsWith(": fornax loading\n\n"), r.body());
+        assertFalse(r.body().contains("fornax loaded"), r.body());
+        assertFalse(r.body().contains("[DONE]"), r.body());
+        assertTrue(r.body().contains("\"message\":\"qwen3-4b: unsupported architecture qwen3vl\""), r.body());
+    }
+
+    /**
+     * A client that hangs up while the model loads: once it has loaded, the generation doesn't start, as a serial
+     * model's cancel() stops only one under way, and would leave the whole reply generated for nobody.
+     */
+    @Test void aClientThatGoesAwayWhileTheModelLoadsStartsNoGeneration() throws Exception {
+        Sse.keepAliveMillis = 50;
+        try {
+            engines.coldLoad = java.time.Duration.ofMillis(600);
+            try (Socket s = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+                byte[] body = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}".getBytes(StandardCharsets.UTF_8);
+                OutputStream out = s.getOutputStream();
+                out.write(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\nContent-Type: application/json\r\n"
+                        + "Content-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(body);
+                out.flush();
+                assertTrue(s.getInputStream().read(new byte[200]) > 0, "the load's comment");
+            }   // and the client hangs up while the model loads
+            assertTrue(engines.loadEnded.await(5, TimeUnit.SECONDS));
+            assertEquals(0, engines.generated.get(), "no generation for nobody");
+        } finally {
+            Sse.keepAliveMillis = 3_000;
+        }
+    }
+
     @Test void stopSequencesEndTheReplyAndStopTheModel() throws Exception {
         engines.pieces = List.of("one, ", "tw", "o, th", "ree");
         var r = post("/v1/chat/completions", "{\"stop\": [\"two\", \"xyz\"], \"messages\": [{\"role\": \"user\", \"content\": \"Count\"}]}");

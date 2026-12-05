@@ -51,6 +51,11 @@ class StubEngines implements Engines {
      * then the model is loaded.
      */
     volatile java.time.Duration coldLoad;
+    /** Thrown by a {@link #coldLoad} once it has begun (a model that fails as it loads), or null for none. */
+    volatile RuntimeException loadFailure;
+    /** Counted down when a {@link #coldLoad} ends, loaded or not; {@link #generated} counts the chats that went on. */
+    final CountDownLatch loadEnded = new CountDownLatch(1);
+    final java.util.concurrent.atomic.AtomicInteger generated = new java.util.concurrent.atomic.AtomicInteger();
 
     @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop,
             LoadListener loads) {
@@ -60,10 +65,14 @@ class StubEngines implements Engines {
         java.time.Duration load = coldLoad;
         coldLoad = null;
         if (load != null) {
-            loads.loading();
-            try { Thread.sleep(load); }
-            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            loads.loaded(load);
+            try {
+                loads.loading();
+                try { Thread.sleep(load); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                if (loadFailure != null) throw loadFailure;
+                loads.loaded(load);
+                generated.incrementAndGet();
+            } finally { loadEnded.countDown(); }
         }
         boolean[] cancelled = {false};
         stop.attach(() -> { cancelled[0] = true; stopped.countDown(); });

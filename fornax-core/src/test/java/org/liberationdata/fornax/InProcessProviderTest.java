@@ -547,6 +547,91 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A load that fails once its LOADING was told fails the call with the load's failure and tells no LOADED; the pool
+     * keeps nothing of it, so the next call loads the model anew, and says so.
+     */
+    @Test
+    void aLoadThatFailsAfterItsLoadingTellsNoLoaded() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            p.onLoad = () -> { throw new ModelFailedException(GPU); };
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            var e = assertThrows(org.liberationdata.fornax.api.ModelFailedException.class,
+                    () -> chat.chat(ChatRequest.of(List.of(Message.user("hi"))), deltas::add));
+            assertEquals(GPU, e.getCause().getMessage());
+            assertEquals(List.of(ChatDelta.loading()), deltas);
+            assertTrue(p.loaded.isEmpty());
+
+            p.onLoad = null;
+            deltas.clear();
+            assertEquals("hi", chat.chat(ChatRequest.of(List.of(Message.user("hi"))), deltas::add).text());
+            assertEquals(List.of(ChatDelta.Kind.LOADING, ChatDelta.Kind.LOADED, ChatDelta.Kind.TEXT),
+                    deltas.stream().map(ChatDelta::kind).toList());
+            assertEquals(1, p.loaded.size());
+        }
+    }
+
+    /**
+     * Of two calls at once on a model not loaded, the one that loads it is told so; the other, waiting for that load,
+     * is told nothing, has no load time, and its first token's time includes the wait.
+     */
+    @Test
+    void aCallWaitingForAnothersLoadIsToldNothingAndWaitsInItsFirstToken() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            var loading = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            p.onLoad = () -> {
+                loading.countDown();
+                try { release.await(); } catch (InterruptedException x) { Thread.currentThread().interrupt(); }
+            };
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            List<ChatDelta> a = new CopyOnWriteArrayList<>(), b = new CopyOnWriteArrayList<>();
+            var first = chat.chatAsync(ChatRequest.of(List.of(Message.user("a"))), a::add);
+            assertTrue(loading.await(10, TimeUnit.SECONDS));
+            var second = chat.chatAsync(ChatRequest.of(List.of(Message.user("b"))), b::add);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+            release.countDown();
+            first.get(10, TimeUnit.SECONDS);
+            Reply waited = second.get(10, TimeUnit.SECONDS);
+            assertEquals(List.of(ChatDelta.Kind.LOADING, ChatDelta.Kind.LOADED, ChatDelta.Kind.TEXT),
+                    a.stream().map(ChatDelta::kind).toList());
+            assertEquals(List.of(new ChatDelta("b", false)), b, "no LOADING, and no LOADED without one");
+            assertEquals(Duration.ZERO, waited.load());
+            assertTrue(waited.firstToken().compareTo(Duration.ofMillis(100)) >= 0, "the wait: " + waited);
+            assertEquals(1, p.loaded.size());
+        }
+    }
+
+    /**
+     * A streamed call cancelled while its model loads: the load still finishes, and its model is pooled and given back
+     * for the next call; the cancelled one is told nothing more, and doesn't start.
+     */
+    @Test
+    void aCallCancelledWhileItsModelLoadsLeavesItPooled() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            var loading = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            p.onLoad = () -> {
+                loading.countDown();
+                try { release.await(); } catch (InterruptedException x) { Thread.currentThread().interrupt(); }
+            };
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            var reply = chat.chatAsync(ChatRequest.of(List.of(Message.user("a"))), deltas::add);
+            assertTrue(loading.await(10, TimeUnit.SECONDS));
+            assertTrue(reply.cancel(true));
+            release.countDown();
+
+            List<ChatDelta> next = new CopyOnWriteArrayList<>();
+            assertEquals("b", chat.chat(ChatRequest.of(List.of(Message.user("b"))), next::add).text(), "its lease given back");
+            assertEquals(List.of(new ChatDelta("b", false)), next, "loaded already");
+            assertEquals(1, p.loaded.size());
+            assertEquals(List.of(ChatDelta.loading()), deltas, "nothing after the cancel");
+            assertEquals(1, p.threads.size(), "the cancelled call didn't start");
+        }
+    }
+
     /** An engine whose chat answers with the last message, and whose embeddings are an engine call for each text. */
     static final class Echo extends InProcessProvider {
         final List<Engine> loaded = new CopyOnWriteArrayList<>();
@@ -618,16 +703,22 @@ class InProcessProviderTest {
                 });
             }
 
-            /** As fornax-llama's: the model's load told through the pool, then the answer, as one piece. */
+            /**
+             * As fornax-llama's: the model's load told through the pool, then the answer, as one piece; cancelled
+             * while it loads, it tells nothing more and doesn't start.
+             */
             @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
                 var into = new ChatAssembly(onDelta);
-                return callAsync(id(), Capability.CHAT, LoadListener.of(into::loading, into::loaded),
+                CompletableFuture<Reply> reply = callAsync(id(), Capability.CHAT, LoadListener.of(into::loading, into::loaded),
                         (Engine e, CompletableFuture<Reply> out) -> {
                             into.rethrow();
+                            if (into.cancelled()) throw new java.util.concurrent.CancellationException("cancelled before it started");
                             into.content(answer(e, request.messages()).text());
                             into.finish("stop");
                             return into.reply();
                         });
+                reply.whenComplete((r, x) -> { if (reply.isCancelled()) into.cancel(); });
+                return reply;
             }
 
             /** An engine call for each text, as fornax-sd draws one image after another: checked open between them. */

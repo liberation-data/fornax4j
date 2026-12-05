@@ -24,7 +24,8 @@ import java.util.Objects;
  * @param completionTokens the tokens generated, the reasoning's included
  * @param load             from the call until its model was ready, when the call loaded it: the load, and whatever
  *                         came before it (a first download, a server's network); zero when the model was loaded
- *                         already. The load alone, as the engine timed it, is the {@link ChatDelta.Kind#LOADED}
+ *                         already, or when another call loaded it (the wait for that is then in
+ *                         {@link #firstToken()}). The load alone, as the engine timed it, is the {@link ChatDelta.Kind#LOADED}
  *                         delta's
  * @param firstToken       from when generating began (the call, or the end of {@link #load()}) to the first piece of
  *                         reasoning or answer (to the end, for a reply with none): the prompt's time

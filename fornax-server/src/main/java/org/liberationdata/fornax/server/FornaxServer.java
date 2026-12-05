@@ -340,8 +340,11 @@ public final class FornaxServer implements AutoCloseable {
                     reasoned[0] = true;
                     delta.accept(Json.obj("reasoning_content", piece.substring(1)));
                 } else if (stops.accept(piece)) stopper.stop();
-            }, stopper, LoadListener.of(() -> sse.comment(ChatAssembly.LOADING_COMMENT),
-                    took -> sse.comment(ChatAssembly.loadedComment(took))));
+            }, stopper, LoadListener.of(() -> sse.comment(ChatAssembly.LOADING_COMMENT), took -> {
+                sse.comment(ChatAssembly.loadedComment(took));
+                // gone while it loaded: a serial model's cancel() stops only a generation under way, so don't start one
+                if (stopper.requested()) throw new CancellationException("the client has gone");
+            }));
             stops.finish();
             if (stopper.requested() && !stops.stopped()) throw new CancellationException("the client has gone");
             Map<String, Object> r = Json.map(org.liberationdata.fornax.Json.parse(res));
