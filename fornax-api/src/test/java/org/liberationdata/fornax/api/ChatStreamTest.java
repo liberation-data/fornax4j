@@ -187,6 +187,10 @@ class ChatStreamTest {
                 ok.withMessages(List.of(Message.user("look", List.of(lying)))));
         assertDoesNotThrow(() -> Requests.chat(ok.withMessages(List.of(Message.user("look",
                 List.of(new Image(FornaxTest.png(1, 1), 8192, 8193)))))), "a small image that says it is big is small");
+        var half = Image.of(header(FornaxTest.png(1, 1), 8192, 4097));   // each under the limit, the two over it
+        assertDoesNotThrow(() -> Requests.chat(ok.withMessages(List.of(Message.user("look", List.of(half))))));
+        assertRefused("the images can have at most 67 megapixels in all; scale them down",
+                ok.withMessages(List.of(Message.user("look", List.of(half)), Message.user("and", List.of(half)))));
         assertSame(ok, Requests.chat(ok));
         assertDoesNotThrow(() -> Requests.chat(ok.withTemperature(0).withTopP(1).withMinP(0).withMaxTokens(1)));
         assertTrue(Requests.hasImages(ok.withMessages(List.of(Message.user("look", List.of(Image.of(FornaxTest.png(1, 1))))))));
@@ -238,6 +242,9 @@ class ChatStreamTest {
         assertEquals(32, i.width());
         assertEquals(16, i.height());
         assertThrows(IllegalArgumentException.class, () -> Image.of("GIF89a not a png at all".getBytes(StandardCharsets.UTF_8)));
+        assertThrows(IllegalArgumentException.class, () -> Image.of(java.util.Arrays.copyOf(FornaxTest.png(1, 1), 23)), "no IHDR");
+        assertThrows(IllegalArgumentException.class, () -> Image.of(header(FornaxTest.png(1, 1), 0, 1)), "no width");
+        assertThrows(IllegalArgumentException.class, () -> Image.of(header(FornaxTest.png(1, 1), 1, -1)), "a negative height");
     }
 
     // ---- the stream ----
@@ -271,6 +278,9 @@ class ChatStreamTest {
             Reply r = server.events(stream(calls), new ChatAssembly(d -> {}));
             assertEquals(List.of("a", "b"), r.toolCalls().stream().map(ToolCall::name).toList());
             assertEquals("{\"x\":1}", r.toolCalls().getFirst().arguments());
+            assertEquals("{}", server.events(stream(CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"now\"}}]}",
+                    "\"tool_calls\"") + "data: [DONE]\n\n"), new ChatAssembly(d -> {})).toolCalls().getFirst().arguments(),
+                    "a call with no arguments written has none");
             for (ToolCall c : r.toolCalls()) assertTrue(c.id().matches("call_[0-9a-f]{24}"), "an engine's numbered id replaced: " + c.id());
             assertEquals("", r.text());
             assertEquals(r.elapsed(), r.firstToken(), "no piece came: the first token is the end");
