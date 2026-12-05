@@ -78,7 +78,10 @@ import java.util.function.Consumer;
  * <p>Who may call it: it listens on 127.0.0.1 unless told otherwise; on loopback, it refuses a request whose
  * {@code Host} isn't a loopback name or address with its port (DNS rebinding); it refuses a request from a web page
  * (an {@code Origin}) unless that origin is allowed with {@link Builder#corsOrigin}; and with an {@link Builder#apiKey}
- * or a {@link Builder#keysFile}, it refuses a request without {@code Authorization: Bearer <key>} for one of them. Errors are OpenAI's: {@code {"error": {"message",
+ * or a {@link Builder#keysFile}, it refuses a request without {@code Authorization: Bearer <key>} for one of them. With
+ * keys, it also answers a key holder's {@code X-Desk-Challenge} on every response to a request past the Host and
+ * Origin checks ({@code X-Desk-Attestation}, with {@code Cache-Control: no-store}), so that a client can tell it from
+ * another process that took its port before sending its key. Errors are OpenAI's: {@code {"error": {"message",
  * "type", "param", "code"}}} with the HTTP status; a 500's message has each local path cut to its file name (the
  * {@link Builder#log} keeps it). A refused request's body is read first, up to 64 KB more of it, so that its client
  * gets the error rather than a reset; past that, the error says {@code Connection: close}.

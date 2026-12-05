@@ -428,6 +428,11 @@ X-Desk-Attestation: base64url(HMAC-SHA256(K, "fornax-attest.v1." + nonce))
 base64url is unpadded everywhere, and both MACs are compared as text. K is the SHA-256 the keys file stores, so a
 named key needs nothing new, and the server never holds a key itself.
 
+The client takes a response as its server's only if it carries exactly one `X-Desk-Attestation`, equal to the answer
+for the nonce it sent on that request. A response with no answer, two, or a wrong one is from something else (or a
+server that no longer has the key): drop it, and don't send the key there. Treating a missing answer as "this server
+doesn't attest" would let any process that took the port pass, as it only has to leave the header out.
+
 - **Every response is answered**: 401s, 403s, 404s, 405s, 413s, 503s, other error bodies, streams, CORS preflights,
   `/health` and `/v1/models`. The answer is set as soon as the request passes the `Host` and `Origin` checks, before
   anything else is written.

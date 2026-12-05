@@ -14,7 +14,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * The writer under a server-sent-events reply, shared by fornax-server and fornax-studio-server (each formats its own
  * events): blocks of text, each written and flushed whole. The status and headers go out with the first block, or at
- * once with {@link #start}.
+ * once with {@link #start}. They say {@code Cache-Control: no-store, no-transform}: a stream is never reused, so no
+ * cache should keep one, an attested one (fornax-server's) carries the answer to a single nonce, and a proxy that
+ * compressed or buffered it would hold its events back ({@code X-Accel-Buffering: no} says so to nginx).
  *
  * <p>While nothing else is sent (a model loading, a reasoning model thinking, a video decoding), a
  * {@code : keep-alive} comment goes out every keepAliveMillis, which clients skip; it keeps proxies and clients that

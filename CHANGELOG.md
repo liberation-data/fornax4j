@@ -21,7 +21,8 @@
   server before sending its key, as a request with the challenge alone is refused and answered. Since K is the hash
   the keys file stores, a leaked keys file still grants no access, but lets its reader impersonate the server to
   clients that check attestation: keep it private. The guide's "Checking it's your server" has the scheme and test
-  vectors.
+  vectors. Every server-sent-events stream, Fornax4j Server's and Fornax Studio's, answered or not, now says
+  `Cache-Control: no-store, no-transform` rather than `no-cache, no-transform`, as no stream is ever reused.
 
 - Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
   `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
