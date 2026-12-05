@@ -3,12 +3,16 @@ package org.liberationdata.fornax.server;
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.UserPrincipal;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -20,9 +24,11 @@ import java.util.function.LongSupplier;
  * stops working without a restart.
  *
  * <p>At start, a file that can't be read or is malformed (over {@link ApiKeys#MAX_BYTES} included) is an
- * {@link IllegalArgumentException} with the reason: the server doesn't start. So, on POSIX, is one that its group or
- * others may write, or that is in a directory they may write ({@link #othersMayWrite}): they could add a key of their
- * own. An empty file, or one of comments only, is a server no key opens, never one left open.
+ * {@link IllegalArgumentException} with the reason: the server doesn't start. So is one that isn't a regular file
+ * ({@link #notRegular}). So, on POSIX, is one that its group or others may write, that is in a directory they may write,
+ * that has a directory or link on its path that isn't root's or the server's user's or that they may write, or that
+ * isn't itself root's or the server's user's ({@link #unsafe}): they could add a key of their own. An empty file, or
+ * one of comments only, is a server no key opens, never one left open.
  *
  * <p>While it runs, a request looks at the file at most once a second ({@link #current}): it reads it, and compares
  * a hash of its content with the last one's, re-parsing only if it changed. Content rather than the modified time or
@@ -32,9 +38,9 @@ import java.util.function.LongSupplier;
  * finishing (a stalled network or FUSE file system), every request is refused (503), as a key revoked meanwhile would
  * otherwise keep working as long as the file system hangs. Timed from the look's start, not the last look's end: after
  * a quiet spell the keys are old, but a look just begun isn't a stalled one. A file that turns unreadable,
- * malformed or writable by others, or a look that fails in any other way, leaves no keys: every request is refused
- * (503) until it is good again, and the reason is logged once per change of the file, not per request; the write
- * bits are checked at each look, as they cost a stat or two next to the read. A request already under way when its
+ * malformed, unsafe or not a regular file, or a look that fails in any other way, leaves no keys: every request is refused
+ * (503) until it is good again, and the reason is logged once per change of the file, not per request; the path is
+ * checked at each look, as it costs a stat a directory next to the read. A request already under way when its
  * key is revoked runs to its end: a long streaming chat outlives it.
  */
 final class KeysFile {
@@ -52,6 +58,8 @@ final class KeysFile {
     private final Consumer<String> log;
     private final LongSupplier nanos;
     private final Reader reader;
+    /** The user the server runs as ({@link ApiKeys#processUid}), who may own the file and its path besides root. */
+    private final int uid;
     /**
      * When the look under way began, by {@link #nanos}; null when none is. Taken by a compare-and-set that carries the
      * start, so a request that finds it taken also finds when, never an earlier look's time.
@@ -70,27 +78,35 @@ final class KeysFile {
         this(path, defaultDigest, log, nanos, p -> ApiKeys.read(p));
     }
 
+    KeysFile(Path path, byte[] defaultDigest, Consumer<String> log, LongSupplier nanos, Reader reader) {
+        this(path, defaultDigest, log, nanos, reader, ApiKeys.processUid());
+    }
+
     /**
      * Reads the file, and logs its keys (and a warning when others may read it).
      *
      * @param defaultDigest the SHA-256 of {@link FornaxServer.Builder#apiKey}'s key, or null
-     * @throws IllegalArgumentException when it can't be read, is malformed, or others may write it: its path and the
-     *                                  reason
+     * @param uid           the user the server runs as; a test's may be another
+     * @throws IllegalArgumentException when it can't be read, isn't a regular file, is malformed, or isn't safe
+     *                                  ({@link #unsafe}): its path and the reason
      */
-    KeysFile(Path path, byte[] defaultDigest, Consumer<String> log, LongSupplier nanos, Reader reader) {
+    KeysFile(Path path, byte[] defaultDigest, Consumer<String> log, LongSupplier nanos, Reader reader, int uid) {
         this.path = path;
+        this.uid = uid;
         this.defaultDigest = defaultDigest == null ? null : defaultDigest.clone();
         this.log = log;
         this.nanos = nanos;
         this.reader = reader;
+        String irregular = notRegular(path);
+        if (irregular != null) throw new IllegalArgumentException("the API keys file " + path + " " + irregular);
         byte[] content;
         try { content = reader.read(path); }
         catch (IOException e) { throw new IllegalArgumentException("the API keys file " + path + " " + reason(e)); }
         catch (IllegalArgumentException e) { throw malformed(e); }
         try { keys = KeySet.of(this.defaultDigest, ApiKeys.parse(content)); }
         catch (IllegalArgumentException e) { throw malformed(e); }
-        String writable = othersMayWrite(path);
-        if (writable != null) throw new IllegalArgumentException("the API keys file " + path + " " + writable);
+        String unsafe = unsafe(path, uid);
+        if (unsafe != null) throw new IllegalArgumentException("the API keys file " + path + " " + unsafe);
         seen = fingerprint(content);
         lookedAt = nanos.getAsLong();
         log.accept(summary(keys));
@@ -147,12 +163,14 @@ final class KeysFile {
     /** Under {@link #looking}. Anything that goes wrong leaves no keys: a revoked key never outlives a failed look. */
     private void look() {
         try {
+            String irregular = notRegular(path);
+            if (irregular != null) { fail(irregular); return; }
             byte[] content;
             try { content = reader.read(path); }
             catch (IOException e) { fail(reason(e)); return; }
             catch (IllegalArgumentException e) { fail("is malformed: " + e.getMessage()); return; }
-            String writable = othersMayWrite(path);
-            if (writable != null) { fail(writable); return; }
+            String unsafe = unsafe(path, uid);
+            if (unsafe != null) { fail(unsafe); return; }
             String now = fingerprint(content);
             if (now.equals(seen)) return;
             try {
@@ -198,14 +216,32 @@ final class KeysFile {
     }
 
     /**
-     * Why the file isn't safe to take keys from, when its group or others may write it or the directory it is in (and,
-     * for a link, each link's directory too, where whoever may write it could point it elsewhere), with the chmod that
-     * fixes it; null when they can't, or off POSIX. Directories further up aren't checked. Called after the read, so a
-     * file or link that can't be followed now is refused with the reason ({@link #reason}), never taken as safe:
-     * whoever may write the directory could otherwise put a file of theirs there for the read and take it away before
-     * this.
+     * Why the file can't be read as a keys file, or null: when it isn't a regular file (following links, as the read
+     * does), or can't be looked at ({@link #reason}). Looked at before the read, as opening a FIFO with no writer waits
+     * for ever: the look would hold {@link #looking}, and every request would be a 503 until a restart.
      */
-    static String othersMayWrite(Path path) {
+    static String notRegular(Path path) {
+        try {
+            return Files.readAttributes(path, BasicFileAttributes.class).isRegularFile() ? null
+                    : ApiKeys.NOT_REGULAR + ": a keys file is a plain file";
+        } catch (IOException e) {
+            return reason(e);
+        }
+    }
+
+    /**
+     * Why the file isn't safe to take keys from, on POSIX, with what fixes it; null when it is, or off POSIX. Not safe
+     * when its group or others may write it or the directory it is in (and, for a link, each link's directory, where
+     * whoever may write it could point it elsewhere), with the chmod that fixes it; when a directory or link on its
+     * path isn't root's or {@code uid}'s, or a directory on it may be written by group or others and isn't sticky
+     * ({@link ApiKeys#walk}): whoever could would rename the directory away and put one of theirs, holding their own
+     * keys file, in its place; and when the file itself isn't root's or {@code uid}'s, as its owner may make it say
+     * anything. A file root owns, group {@code fornax}, 0640, for a server running as {@code fornax}, passes. Called
+     * after the read, so a file or link that can't be followed now is refused with the reason ({@link #reason}), never
+     * taken as safe: whoever may write the directory could otherwise put a file of theirs there for the read and take
+     * it away before this.
+     */
+    static String unsafe(Path path, int uid) {
         if (!ApiKeys.posix()) return null;
         try {
             Path real = path.toRealPath();
@@ -228,12 +264,22 @@ final class KeysFile {
                     return "is in a directory writable by " + who + " (" + dir + "), who could put a file of their own in "
                             + "its place: " + ApiKeys.directoryAdvice(dir, who);
             }
-            return null;
+            try { real = ApiKeys.walk(path, uid); }
+            catch (IllegalArgumentException e) { return e.getMessage(); }
+            Map<String, Object> a = Files.readAttributes(real, "unix:uid,owner", LinkOption.NOFOLLOW_LINKS);
+            return owner((Integer) a.get("uid"), ((UserPrincipal) a.get("owner")).getName(), uid);
         } catch (IOException e) {
             return reason(e);
         } catch (UnsupportedOperationException e) {
             return null;
         }
+    }
+
+    /** Why a keys file {@code owner} ({@code fileUid}) owns isn't safe for a server running as {@code uid}; null if it is. */
+    static String owner(int fileUid, String owner, int uid) {
+        if (ApiKeys.trustedOwner(fileUid, uid)) return null;
+        return "belongs to " + owner + ", " + ApiKeys.notTrusted(uid) + " (the server's user): " + owner + " could add a key "
+                + "of their own; keep it root's or the server's user's";
     }
 
     /** "group", "others" or "group and others" when they may read the file, on POSIX; null when not, or elsewhere. */

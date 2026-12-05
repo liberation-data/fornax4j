@@ -14,7 +14,13 @@
   its directory, that its group or others may write, and warns when they may read it. `add` and `revoke` flush the
   directory after their rename, refuse a keys file that is a symbolic link, open their lock file without following a
   link, and, on POSIX, work only in a directory the user running them owns and no one else may write (keep the file in
-  one such as `~/.config/fornax`, 0700). `--api-key` still works, alone or with `--keys`, as a key named
+  one such as `~/.config/fornax`, 0700). A keys file whose directory, or any directory above it up to `/`, can be
+  written by group or others (sticky ones such as `/tmp` aside) stops the server from starting, and `add` and
+  `revoke` refuse it; so does a keys file, or a directory or link on its path, owned by someone other than root or
+  the server's user (for `add` and `revoke`, the user running them), as sshd's StrictModes does. A keys file must be
+  a regular file, owned by root or the server's user. `add` won't make a missing directory inside one its group may
+  write (under a umask of 002, `chmod g-w ~/.config` first), and works in the checked directory by its file
+  descriptor, so a rename on its path can't redirect the write. `--api-key` still works, alone or with `--keys`, as a key named
   `default`, now held only as its SHA-256. New public type: `ApiKeys`. Not yet: expiry, scopes, throttling of wrong
   keys, and cutting off a request under way when its key is revoked.
 

@@ -292,6 +292,10 @@ fornax server --host 0.0.0.0 --keys ~/.config/fornax/keys
 fornax server keys revoke laptop --file ~/.config/fornax/keys  # refused within a second, no restart
 ```
 
+`add` makes `~/.config/fornax` (0700) if it is missing, but not inside a directory its group may write: under a
+umask of 002 (Ubuntu's, for a user with a group of their own), `~/.config` is 0775, so run `chmod g-w ~/.config`
+first, which `add` tells you to do if it is needed.
+
 `--file` defaults to `FORNAX_KEYS_FILE`; with neither, `keys` refuses rather than guess a place. A client sends its
 key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key="fxk_..."`.
 
@@ -309,10 +313,16 @@ key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key=
   it, its group. A group they can't keep gets no access, rather than the old group's going to theirs. A file over
   1 MiB isn't a keys file, and is refused.
 - **Where the file lives.** Keep it in a directory only its owner can write, such as `~/.config/fornax` (0700), which
-  `add` makes so if it is missing, in a directory of the user's that others can't write. Since `add` and `revoke` are often run as root, on POSIX they refuse to work in a
-  directory that its group or others may write (`/tmp` included), or that the user running them doesn't own, and
-  they refuse a keys file that is a symbolic link: give the path of the file itself. Links in the directory's own
-  path (`~/.config` linked into a dotfiles repository) are fine. Run them as the owner of the file and its directory
+  `add` makes so if it is missing, in a directory of the user's that neither its group nor others can write. Every
+  directory above it, up to `/`, must be root's or yours, and not writable by group or others, except a sticky one
+  such as `/tmp` (others can't rename what isn't theirs in it); links on the way must be root's or yours too. That is
+  sshd's StrictModes rule: whoever could write a directory on the path could rename the keys file's directory away
+  and put their own in its place. Since `add` and `revoke` are often run as root, on POSIX they refuse to work in a
+  directory that its group or others may write (`/tmp` included), or that the user running them doesn't own, or
+  under a path that breaks that rule, and they refuse a keys file that is a symbolic link or isn't a regular file:
+  give the path of the file itself. Links in the directory's own path (`~/.config` linked into a dotfiles
+  repository) are fine when they and their directories are yours. Once checked, they work in the directory by its
+  file descriptor, so a rename on its path afterwards can't move the write elsewhere. Run them as the owner of the file and its directory
   (for a service user's file, `sudo -u fornax fornax server keys revoke …`): they refuse a file or directory someone
   else owns, as the rewrite would become theirs and the server could no longer read it, and `sudo fornax server keys
   add` would otherwise make a root-owned file the service can't read.
@@ -337,12 +347,15 @@ It fails closed:
   request (401), rather than being taken for "no keys".
 - **A bad file at start stops it**, with the reason: missing, unreadable, malformed (by line number), a duplicate
   name, the same key under two names (revoking one would leave it working), the name `default`, a hash tag other
-  than `sha256:`, or over 1 MiB. So, on POSIX, does a file that its group or others may write, or that is in a
-  directory they may write (for a link, each link's directory too): they could add a key of their own. The error
-  says which, and the `chmod` that fixes it (`chmod go-w ~/.config/fornax/keys`), or, for a shared directory such as
-  `/tmp`, to move the file.
-- **A file that turns bad while it runs** (deleted, unreadable, edited into something malformed, or made writable
-  by others) makes every request a 503 (`server_error`, "the server's API keys couldn't be read"), and logs the
+  than `sha256:`, over 1 MiB, or not a regular file (a FIFO would hold the server's read for ever). So, on POSIX, does
+  a file that its group or others may write, or that is in a directory they may write (for a link, each link's
+  directory too), or that has a directory on its path, up to `/`, that they may write (sticky ones such as `/tmp`
+  aside): they could add a key of their own. So does a file, or a directory or link on its path, that isn't owned by
+  root or by the user the server runs as: a root-owned file, group `fornax`, 0640, read by a server running as
+  `fornax`, is fine. The error says which, and the `chmod` that fixes it (`chmod go-w ~/.config/fornax/keys`), or,
+  for a shared directory such as `/tmp`, to move the file.
+- **A file that turns bad while it runs** (deleted, unreadable, edited into something malformed, replaced by a FIFO,
+  or made writable by others, or a directory above it) makes every request a 503 (`server_error`, "the server's API keys couldn't be read"), and logs the
   reason once, not per request. Once the file is good again, the server takes its keys at the next look.
 - **A file that stops answering** (a hung network or FUSE mount) doesn't keep old keys working: once a look at it
   has gone 5 seconds without an answer, every request is a 503 until it answers, and that is logged once.
@@ -350,7 +363,7 @@ It fails closed:
 On POSIX systems (Linux, macOS), the server also warns at start when the file is readable by its group or others, and
 says which bits to take away (`chmod o-r`, say); leave the group's if the server reads the file through its group.
 These checks are POSIX only, as are keeping a rewritten file's group and refusing a directory or file someone else
-owns: on Windows they are skipped, and a file `add` makes there gets the directory's usual permissions. A keys file
+owns, and so is working in the directory by its file descriptor: on Windows they are skipped, and a file `add` makes there gets the directory's usual permissions. A keys file
 that is a symbolic link is refused by `add` and `revoke` everywhere.
 
 Not yet: keys that expire, keys limited to some endpoints or models (scopes), throttling a caller that keeps sending

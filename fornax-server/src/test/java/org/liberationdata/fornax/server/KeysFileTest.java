@@ -57,7 +57,8 @@ class KeysFileTest {
         assertTrue(startError(f).endsWith("line 1: the name default is reserved for --api-key's key"));
         write(f, ApiKeysTest.line("a", "1").replace("sha256:", "md5:") + "\n");
         assertTrue(startError(f).endsWith("line 1: an unknown hash tag (only sha256: is known)"));
-        assertTrue(startError(dir).startsWith("the API keys file " + dir + " can't be read"), "a directory");
+        assertEquals("the API keys file " + dir + " isn't a regular file (a directory, a FIFO or a device, say): a keys file is "
+                + "a plain file", startError(dir));
         assertTrue(logged.isEmpty(), "nothing logged as if it had started");
     }
 
@@ -432,5 +433,86 @@ class KeysFileTest {
         error.set(false);
         tick();
         assertEquals("a", k.current().match("ka"));
+    }
+
+    /**
+     * A FIFO is refused, never opened: with no writer, the open would wait for ever, holding the look, and every
+     * request would be a 503 until a restart. A startup error at start, and a 503 logged once at reload. Under a
+     * timeout, so a regression fails rather than hangs. (Before, both waited for ever.)
+     */
+    @Test void aFifoIsRefusedNotOpened() throws Exception {
+        Path fifo = dir.resolve("fifo");
+        ApiKeysTest.mkfifo(fifo);
+        String why = "the API keys file " + fifo + " isn't a regular file (a directory, a FIFO or a device, say): a keys file is "
+                + "a plain file";
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> assertEquals(why, startError(fifo)));
+        Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        KeysFile k = open(f);
+        Files.delete(f);
+        ApiKeysTest.mkfifo(f);
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+            for (int i = 0; i < 3; i++) { tick(); assertNull(k.current(), "every request a 503"); }
+        });
+        assertEquals(List.of("API keys: 1 (a)", "the API keys file " + f + " isn't a regular file (a directory, a FIFO or a "
+                + "device, say): a keys file is a plain file; every request is refused (503) until it is fixed"), logged);
+    }
+
+    /**
+     * A directory above the file's that its group or others may write stops the server, though the file's own is
+     * 0700: whoever may write it could rename the file's directory away and put their own, with their own keys file,
+     * in its place. At reload it is a 503. A sticky one (as /tmp, above every {@code @TempDir}) is passed through.
+     * (Before, only the file's own directory was checked.)
+     */
+    @Test void aDirectoryAboveOthersMayWriteIsAStartupErrorUnlessSticky() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path shared = Files.createDirectories(dir.resolve("shared"));
+        Path own = Files.createDirectories(shared.resolve("own"));
+        Files.setPosixFilePermissions(own, PosixFilePermissions.fromString("rwx------"));
+        Path f = write(own.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        KeysFile k = open(f);
+        try {
+            for (var c : List.of(List.of("rwxrwx---", "group", "g"), List.of("rwx---rwx", "others", "o"))) {
+                Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString(c.get(0)));
+                assertEquals("the API keys file " + f + " " + ApiKeysTest.sharedOnPath(shared.toRealPath(), c.get(1), c.get(2)),
+                        startError(f));
+                tick();
+                assertNull(k.current(), "a 503 at reload");
+            }
+            ApiKeysTest.chmod("1777", shared);
+            assertEquals("a", open(f).current().match("ka"));
+            tick();
+            assertEquals("a", k.current().match("ka"), "recovers");
+        } finally {
+            Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    /**
+     * Every directory on the path must be root's or the server's user's: one someone else owns stops it. Shown with the
+     * server taken to run as another user, so that this user's own temporary directory is someone else's to it.
+     */
+    @Test void aDirectoryOnThePathSomeoneElseOwnsIsAStartupError() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX owners");
+        int other = 4242;
+        assumeTrue(ApiKeys.processUid() != other && ApiKeys.processUid() != 0, "not run as root, or as the other user");
+        Path f = write(dir.resolve("keys"), ApiKeysTest.line("a", "ka") + "\n");
+        String me = Files.getOwner(dir).getName();
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> new KeysFile(f, null, logged::add, now::get, ApiKeys::read, other));
+        assertTrue(e.getMessage().startsWith("the API keys file " + f + " has a directory on its path, "), e.getMessage());
+        assertTrue(e.getMessage().contains(", that belongs to " + me + ", not root or "), e.getMessage());
+        assertEquals("a", open(f).current().match("ka"), "this user's own, as the server's user: started");
+    }
+
+    /**
+     * The file itself must be root's or the server's user's too: its owner could add a key. Root's file, group
+     * {@code fornax}, 0640, read by a server running as {@code fornax}, passes; a deploy user's doesn't.
+     */
+    @Test void theFileIsRootsOrTheServersUsers() {
+        assertNull(KeysFile.owner(0, "root", 990));
+        assertNull(KeysFile.owner(990, "fornax", 990));
+        assertEquals("belongs to deploy, not root or " + System.getProperty("user.name") + " (the server's user): deploy could add "
+                + "a key of their own; keep it root's or the server's user's", KeysFile.owner(1234, "deploy", 990));
+        assertNotNull(KeysFile.owner(990, "fornax", -1), "the server's user unknown: root alone");
     }
 }

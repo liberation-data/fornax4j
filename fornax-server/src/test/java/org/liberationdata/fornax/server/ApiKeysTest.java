@@ -293,28 +293,65 @@ class ApiKeysTest {
     }
 
     /**
-     * The directory add makes a missing one in needs only to be the writer's: its write bits don't matter, as the
-     * directory made (0700) is what holds the file, and with a user's private group ~/.config is often 0775.
+     * The directory add makes a missing one in may not be one its group may write either, as ~/.config is under a
+     * umask of 002: a member could put a link where the directory is to be made. Refused, saying what to do, with
+     * nothing made; once it is fixed, add makes the directory, 0700. (Before, a group-writable one was taken.)
      */
-    @Test void aMissingDirectoryMayBeMadeInAGroupWritableDirectoryOfTheWriters() throws Exception {
+    @Test void aMissingDirectoryIsntMadeInAGroupWritableDirectory() throws Exception {
         assumeTrue(ApiKeys.posix(), "POSIX permissions");
         Path config = Files.createDirectories(dir.resolve("config"));
         Files.setPosixFilePermissions(config, PosixFilePermissions.fromString("rwxrwxr-x"));
         Path f = config.resolve("fornax").resolve("keys");
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(f, "laptop"));
+        assertEquals("the directory " + config.toRealPath() + ", where the keys file's directory would be made, can be written "
+                + "by group, who could put a link where it is to be made: chmod g-w " + config.toRealPath() + " (a umask of 002 "
+                + "leaves ~/.config so), then run this again", e.getMessage());
+        try (var left = Files.list(config)) { assertEquals(0, left.count(), "nothing made"); }
+        Files.setPosixFilePermissions(config, PosixFilePermissions.fromString("rwxr-xr-x"));
         ApiKeys.add(f, "laptop");
         assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(f.getParent())));
         assertEquals(List.of("laptop"), ApiKeys.list(f).stream().map(ApiKeys.Entry::name).toList());
-        Files.setPosixFilePermissions(config, PosixFilePermissions.fromString("rwx------"));
     }
 
     /**
-     * But not one others may write, as {@code /tmp} or a 0777 directory: anyone could put a link where the directory
-     * is to be made. Refused in words, with nothing made; for {@code /tmp}, root's, never the advice to run as root.
+     * A link put where add is about to make a directory, as a member of a group that could write the directory above
+     * once could have: mkdir refuses it, rather than following it, and what it points to is left alone. (Before, the
+     * directories were made by a path that followed it, and the keys file was written where the link pointed.)
+     */
+    @Test void aLinkPutWhereADirectoryIsToBeMadeIsRefusedNotFollowed() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX links");
+        Path victim = Files.createDirectories(dir.resolve("victim"));
+        Path config = Files.createDirectories(dir.resolve("config"));
+        Path f = config.resolve("fornax").resolve("keys");
+        ApiKeys.beforeMaking = p -> {
+            if (!p.getFileName().toString().equals("fornax")) return;
+            try { Files.createSymbolicLink(p, victim); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        };
+        try {
+            var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(f, "a"));
+            assertEquals("the keys file's directory " + config.toRealPath().resolve("fornax") + " appeared while it was being "
+                    + "made (a link or a file put there?): look at what is there before running this again", e.getMessage());
+        } finally {
+            ApiKeys.beforeMaking = p -> {};
+        }
+        try (var left = Files.list(victim)) { assertEquals(0, left.count(), "nothing written where the link points"); }
+        // a missing directory reached through .. isn't made: mkdir would make the level before it, then fail
+        Path dotted = dir.resolve("new").resolve("..").resolve("keys");
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(dotted, "a"));
+        assertTrue(e.getMessage().endsWith("its path has . or .. in it: make the directory first, or pass a path without them"),
+                e.getMessage());
+        assertFalse(Files.exists(dir.resolve("new")));
+    }
+
+    /**
+     * Nor one others may write, as {@code /tmp} or a 0707 directory: anyone could put a link where the directory is
+     * to be made. Refused in words, with nothing made; for {@code /tmp}, root's, never the advice to run as root.
      */
     @Test void aMissingDirectoryIsntMadeInOneOthersMayWrite() throws Exception {
         assumeTrue(ApiKeys.posix(), "POSIX permissions");
         Path open = Files.createDirectories(dir.resolve("open"));
-        Files.setPosixFilePermissions(open, PosixFilePermissions.fromString("rwxrwxrwx"));
+        Files.setPosixFilePermissions(open, PosixFilePermissions.fromString("rwx---rwx"));
         try {
             Path f = open.resolve("fornax").resolve("keys");
             var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(f, "a"));
@@ -500,5 +537,188 @@ class ApiKeysTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    /** chmod by the command, for the bits Java can't set: the sticky bit. */
+    static void chmod(String mode, Path p) throws Exception {
+        assertEquals(0, new ProcessBuilder("chmod", mode, p.toString()).start().waitFor(), "chmod " + mode + " " + p);
+    }
+
+    /** A FIFO at {@code p}, by mkfifo; the test is skipped where there is no mkfifo. */
+    static void mkfifo(Path p) throws Exception {
+        int exit;
+        try { exit = new ProcessBuilder("mkfifo", p.toString()).start().waitFor(); }
+        catch (java.io.IOException e) { exit = -1; }
+        assumeTrue(exit == 0, "needs mkfifo");
+    }
+
+    /** What the walk refuses a directory others may write for, after "the keys file F ". */
+    static String sharedOnPath(Path dir, String who, String chmod) {
+        return "has a directory on its path, " + dir + ", that " + who + " can write: they could put a directory or file of "
+                + "their own in its place; chmod " + chmod + "-w " + dir + ", or keep the keys file elsewhere";
+    }
+
+    /**
+     * A directory above the keys file's that its group or others may write is refused, for add and revoke, though the
+     * keys file's own is the writer's alone: whoever may write it could rename the keys file's directory away and put
+     * their own in its place, or a link, before the write. So is a link on the path that is in such a directory. A
+     * sticky one (as /tmp, above every {@code @TempDir}) is passed through: others can't rename what isn't theirs in it.
+     * (Before, only the keys file's own directory was checked.)
+     */
+    @Test void aDirectoryAboveOthersMayWriteIsRefusedUnlessSticky() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX permissions");
+        Path shared = Files.createDirectories(dir.resolve("shared"));
+        Path own = Files.createDirectories(shared.resolve("own"));
+        Files.setPosixFilePermissions(own, PosixFilePermissions.fromString("rwx------"));
+        Path f = own.resolve("keys");
+        ApiKeys.add(f, "a");
+        String before = Files.readString(f);
+        Path safe = Files.createDirectories(dir.resolve("safe"));
+        Path linked = Files.createSymbolicLink(shared.resolve("link"), safe).resolve("keys");
+        ApiKeys.add(linked, "a");
+        try {
+            for (var c : List.of(List.of("rwxrwx---", "group", "g"), List.of("rwx---rwx", "others", "o"))) {
+                Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString(c.get(0)));
+                String why = sharedOnPath(shared.toRealPath(), c.get(1), c.get(2));
+                assertEquals("the keys file " + f + " " + why,
+                        assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(f, "b")).getMessage());
+                assertEquals("the keys file " + f + " " + why,
+                        assertThrows(IllegalArgumentException.class, () -> ApiKeys.revoke(f, "a")).getMessage());
+                assertEquals("the keys file " + linked + " " + why,
+                        assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(linked, "b")).getMessage(),
+                        "a link in it, which they could repoint");
+                assertEquals(before, Files.readString(f));
+            }
+            chmod("1777", shared);
+            ApiKeys.add(f, "b");
+            ApiKeys.add(linked, "b");
+            assertEquals(List.of("a", "b"), ApiKeys.list(f).stream().map(ApiKeys.Entry::name).toList());
+        } finally {
+            Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    /**
+     * A directory on the path that someone other than root or the writer owns is refused: they could make it writable,
+     * or swap what is in it. Needs such a directory on this machine (a service's, as /etc/colord); the rule itself is
+     * tested without one, from attributes, below.
+     */
+    @Test void aDirectoryAboveSomeoneElseOwnsIsRefused() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX owners");
+        var me = Files.getOwner(dir);
+        Path foreign = null;
+        for (String top : List.of("/etc", "/var/lib", "/run", "/var/spool")) {
+            Path t = Path.of(top);
+            if (!Files.isDirectory(t) || !Files.getOwner(t).getName().equals("root")) continue;
+            try (var children = Files.list(t)) {
+                foreign = children.filter(c -> {
+                    try {
+                        var a = Files.readAttributes(c, PosixFileAttributes.class, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                        return a.isDirectory() && !a.owner().getName().equals("root") && !a.owner().equals(me)
+                                && a.permissions().contains(java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE);
+                    } catch (java.io.IOException e) {
+                        return false;
+                    }
+                }).findFirst().orElse(null);
+            } catch (java.io.IOException e) {
+                continue;
+            }
+            if (foreign != null) break;
+        }
+        assumeTrue(foreign != null, "a directory someone other than root or this user owns, that this user can pass through");
+        String owner = Files.getOwner(foreign).getName();
+        Path f = foreign.resolve("fornax-keys-test-" + java.util.UUID.randomUUID()).resolve("keys");
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.revoke(f, "a"));
+        assertEquals("the keys file " + f + " has a directory on its path, " + foreign.toRealPath() + ", that belongs to " + owner
+                + ", not root or " + System.getProperty("user.name") + ": " + owner + " could put a directory or file of their "
+                + "own in its place", e.getMessage());
+    }
+
+    /** The walk's rule, from attributes: root's or the trusted user's, and shared with no one unless sticky. */
+    @Test void aDirectoryOnThePathIsRootsOrTheTrustedUsersAndSharedOnlyIfSticky() {
+        Path srv = Path.of("/srv/fornax");
+        String me = System.getProperty("user.name");
+        assertNull(ApiKeys.unsafeDirectory(srv, 0, "root", 040755, 1000));
+        assertNull(ApiKeys.unsafeDirectory(srv, 1000, me, 040700, 1000));
+        assertNull(ApiKeys.unsafeDirectory(srv, 0, "root", 041777, 1000), "sticky, as /tmp");
+        assertNull(ApiKeys.unsafeDirectory(srv, 0, "root", 041770, 1000), "sticky, group-writable");
+        assertEquals("has a directory on its path, /srv/fornax, that belongs to deploy, not root or " + me + ": deploy could put "
+                + "a directory or file of their own in its place", ApiKeys.unsafeDirectory(srv, 1234, "deploy", 040755, 1000));
+        assertEquals(sharedOnPath(srv, "group", "g"), ApiKeys.unsafeDirectory(srv, 0, "root", 040775, 1000));
+        assertEquals(sharedOnPath(srv, "others", "o"), ApiKeys.unsafeDirectory(srv, 1000, me, 040757, 1000));
+        assertEquals(sharedOnPath(srv, "group and others", "go"), ApiKeys.unsafeDirectory(srv, 0, "root", 040777, 1000));
+        // the trusted user unknown (a runtime without jdk.security.auth): root alone
+        assertTrue(ApiKeys.unsafeDirectory(srv, 1000, me, 040700, -1).contains(", not root (this process's user can't be found "
+                + "here, so root alone is trusted)"));
+        assertTrue(ApiKeys.trustedOwner(0, -1));
+        assertTrue(ApiKeys.processUid() >= 0, "found on this JDK");
+    }
+
+    /**
+     * A directory on the path renamed after the check, and another put in its place, before the write: the write still
+     * lands in the directory checked, held open, never in the one put there. (By path, as before, add would have made
+     * a new keys file in the directory put in its place.) Without a SecureDirectoryStream, the look after the lock
+     * refuses instead, and the keys go nowhere.
+     */
+    @Test void aRenameOnThePathAfterTheCheckCantSendTheWriteElsewhere() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX renames");
+        Path a = Files.createDirectories(dir.resolve("a"));
+        Path b = Files.createDirectories(a.resolve("b"));
+        Path f = b.resolve("keys");
+        ApiKeys.add(f, "first");
+        Path moved = dir.resolve("moved");
+        Runnable swap = () -> {
+            try {
+                Files.move(a, moved);
+                Files.createDirectories(b);
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        };
+        ApiKeys.afterCheck = swap;
+        try {
+            ApiKeys.add(f, "second");
+        } finally {
+            ApiKeys.afterCheck = () -> {};
+        }
+        Path checked = moved.resolve("b").resolve("keys");
+        assertEquals(List.of("first", "second"), ApiKeys.list(checked).stream().map(ApiKeys.Entry::name).toList());
+        try (var left = Files.list(b)) { assertEquals(List.of(), left.toList(), "nothing in the directory put in its place"); }
+        try (var left = Files.list(moved.resolve("b"))) {
+            assertEquals(List.of("keys", "keys.lock"), left.map(p -> p.getFileName().toString()).sorted().toList(),
+                    "no temporary file left");
+        }
+
+        Files.delete(b);
+        Files.delete(a);
+        Files.move(moved, a);
+        ApiKeys.afterCheck = swap;
+        ApiKeys.secureStreams = false;
+        try {
+            var e = assertThrows(java.io.IOException.class, () -> ApiKeys.revoke(f, "first"));
+            assertEquals("the keys file's directory " + b.toRealPath() + " was moved or replaced while this was working in it, so "
+                    + "nothing was written: look at what is there before running this again", e.getMessage());
+        } finally {
+            ApiKeys.afterCheck = () -> {};
+            ApiKeys.secureStreams = true;
+        }
+        assertEquals(List.of("first", "second"), ApiKeys.list(checked).stream().map(ApiKeys.Entry::name).toList());
+        assertFalse(Files.exists(f), "no keys file in the directory put in its place");
+    }
+
+    /**
+     * A keys file that isn't a regular file is refused by add, revoke and list, never opened: a FIFO with no writer would
+     * hold the open for ever. Under a timeout, so a regression fails rather than hangs. (Before, each waited for ever.)
+     */
+    @Test void aFifoIsRefusedNotOpened() throws Exception {
+        Path fifo = dir.resolve("keys");
+        mkfifo(fifo);
+        String why = "the keys file " + fifo + " isn't a regular file (a directory, a FIFO or a device, say): pass the keys file "
+                + "itself";
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+            assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(fifo, "a")).getMessage());
+            assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.revoke(fifo, "a")).getMessage());
+            assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.list(fifo)).getMessage());
+        });
     }
 }
