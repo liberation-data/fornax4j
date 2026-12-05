@@ -61,8 +61,10 @@ import java.util.regex.Pattern;
  * </pre>
  *
  * a name, the SHA-256 of the key, and the day it was made; blank lines and {@code #} comments are kept as they are.
- * The file holds only hashes, so reading it gives no key away, and a key is shown once, when it is made
- * ({@link #add}). A name is a label for the logs and for revoking, not a permission: every key may do everything.
+ * The file holds only hashes, so reading it gives no key away and grants no access, and a key is shown once, when it
+ * is made ({@link #add}). It does let its reader impersonate the server to clients that check its attestation, as a
+ * key's hash is what the server proves it holds (the {@code X-Desk-Attestation} header): keep the file private. A
+ * name is a label for the logs and for revoking, not a permission: every key may do everything.
  *
  * <p>The hash is tagged ({@code sha256:}) so that another can be told apart later; a tag this version doesn't know
  * makes the file malformed rather than a line that is skipped, since a skipped line would be a key silently not

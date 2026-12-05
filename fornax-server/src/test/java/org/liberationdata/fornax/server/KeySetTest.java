@@ -73,7 +73,7 @@ class KeySetTest {
     @Test void theGuardsVerdicts() {
         var set = KeySet.of(ApiKeys.digest("sk-mine"), file("laptop", "fxk_one"));
         Guard g = new Guard(false, Set.of(), () -> set);
-        assertEquals(new Guard.Verdict(null, "laptop"), g.check(auth("Bearer fxk_one"), 0, false));
+        assertEquals(new Guard.Verdict(null, "laptop", null), g.check(auth("Bearer fxk_one"), 0, false));
         assertEquals("laptop", g.check(auth("bEaReR fxk_one"), 0, false).key(), "the scheme in any case");
         assertEquals("laptop", g.check(auth("Bearer   fxk_one  "), 0, false).key(), "spaces round the token");
         assertEquals("default", g.check(auth("Bearer sk-mine"), 0, false).key());

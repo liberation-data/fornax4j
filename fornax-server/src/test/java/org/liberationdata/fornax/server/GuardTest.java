@@ -33,7 +33,12 @@ class GuardTest {
 
     /** The status line, headers and body of a request written as it is given: method, path, then header lines. */
     String send(String method, String path, String body, String... headers) throws IOException {
-        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+        return send(server.port(), method, path, body, headers);
+    }
+
+    /** {@link #send} to the server on {@code port}: for other tests that need a header Java's HttpClient won't send. */
+    static String send(int port, String method, String path, String body, String... headers) throws IOException {
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
             StringBuilder req = new StringBuilder(method + " " + path + " HTTP/1.1\r\n");
             for (String h : headers) req.append(h).append("\r\n");
             byte[] b = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);

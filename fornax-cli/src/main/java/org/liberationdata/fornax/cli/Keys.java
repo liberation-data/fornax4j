@@ -33,7 +33,8 @@ final class Keys {
             once a second, so a key added or revoked works or stops within a second, with no restart (a request
             already under way, such as a long streaming chat, runs to its end). Keep FILE in a directory only you can
             write, such as ~/.config/fornax: add and revoke refuse one others may write or you don't own, and a FILE
-            that is a symbolic link. Run them as the file's owner.
+            that is a symbolic link. Run them as the file's owner. Keep FILE private too: it lets no one in, but its
+            reader could pass for the server to clients that check its attestation.
 
               add NAME       make a key called NAME (1 to 64 of a-z 0-9 . _ -; not "default", which is
                              --api-key's, nor starting fxk_), add it to the file (made, readable by you

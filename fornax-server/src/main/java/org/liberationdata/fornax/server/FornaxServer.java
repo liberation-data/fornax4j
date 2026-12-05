@@ -260,6 +260,10 @@ public final class FornaxServer implements AutoCloseable {
             // CORS headers first, so a page from an allowed origin can read why it was refused (a missing API key)
             guard.cors(h, ex.getResponseHeaders(), preflight);
             Guard.Verdict verdict = guard.check(h, port(), preflight);
+            // the answer to a challenge goes on every response to the request, so it is set before anything can send
+            // one: a refusal, a preflight, an error, a stream. Every reply goes out through sendResponseHeaders (send,
+            // the 204 below, EventStream), which writes the headers set by then, and nothing removes one
+            if (verdict.answer() != null) ex.getResponseHeaders().set(Attestation.ANSWER, verdict.answer());
             if (verdict.refusal() != null) {
                 // the caller's address alone: never the header, the token, any of it or its hash
                 if (verdict.badKey()) log.accept("refused: invalid API key from " + remote(ex));
