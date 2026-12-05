@@ -447,9 +447,9 @@ What is left: a request that carries the key on a new connection (the old one cl
 its connection) can still reach an impostor that took the port after the probe; the client sees it only from the
 missing answer, after the key has gone. That is why the probe comes right before, on the same connection.
 
-- **Every response is answered**: 401s, 403s, 404s, 405s, 413s, 503s, other error bodies, streams, CORS preflights,
+- **Every response is answered**: 401s, 404s, 405s, 413s, 503s, other error bodies, streams, CORS preflights,
   `/health` and `/v1/models`. The answer is set as soon as the request passes the `Host` and `Origin` checks, before
-  anything else is written.
+  anything else is written; the server's only 403s are those checks' refusals, which get none (below).
 - **No answer**, and the request is served as if it carried no challenge, when the challenge is missing, malformed
   (not 22 base64url characters, a dot, and 43), sent twice, or made with no key the server has. A request refused for
   its `Host` or `Origin` gets no answer: it was meant for some other server, or sent from a web page. A server with no

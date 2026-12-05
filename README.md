@@ -500,7 +500,7 @@ images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/i
 models and catalogue models already downloaded (with `--allow-downloads`, any model Fornax loads: alias,
 `org/name:TAG` or path, downloaded on first use), kept loaded in a `ModelPool` within `--budget-gb`. It listens on 127.0.0.1, refuses a foreign `Host` (DNS rebinding) and web pages unless `--cors`
 allows their origin, and with `--keys` (named keys, made with `fornax server keys add`) or `--api-key` needs
-`Authorization: Bearer`. See
+`Authorization: Bearer`, and answers a key holder's challenge so a client can tell it's the real server. See
 [OpenAI-compatible server](https://fornax4j.org/docs/guides/openai-server/).
 
 ## Examples
