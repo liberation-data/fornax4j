@@ -116,6 +116,8 @@ class LlamaProviderTest {
             javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png);
             var look = ChatRequest.of(List.of(Message.user("What is it?", List.of(Image.of(png.toByteArray())))));
             assertEquals(Capability.VISION, assertThrows(UnsupportedCapabilityException.class, () -> chat.chatAsync(look, d -> {})).asked());
+            assertEquals(Capability.VISION, assertThrows(UnsupportedCapabilityException.class, () -> chat.chat(look.messages())).asked());
+            assertThrows(UnsupportedCapabilityException.class, () -> chat.chatAsync(look.messages()));
             String wide = "{\"type\":\"object\",\"properties\":{" + java.util.stream.IntStream.range(0, 300)
                     .mapToObj(i -> "\"p" + i + "\":{\"type\":\"string\"}").collect(java.util.stream.Collectors.joining(",")) + "}}";
             assertTrue(assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ChatRequest.of(hi).withResponseSchema(wide), d -> {}))

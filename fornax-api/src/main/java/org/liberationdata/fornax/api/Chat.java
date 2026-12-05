@@ -24,7 +24,10 @@ public interface Chat extends Model {
      * The model's answer to the conversation so far: its text, finish reason and token counts.
      *
      * @throws IllegalArgumentException for no messages, before anything is sent or loaded; and for a conversation longer
-     *         than the model's context, the request's fault in-process as on a server
+     *         than the model's context, the request's fault in-process as on a server; and for images refused as
+     *         {@link #chat(ChatRequest, Consumer)} refuses them
+     * @throws UnsupportedCapabilityException before anything is sent or loaded, for images to a model without
+     *         {@link Capability#VISION}
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
      *         be sent again as it is; the same message in-process and from a server. The next call loads the model
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
