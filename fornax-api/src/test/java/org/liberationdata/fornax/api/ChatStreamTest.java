@@ -537,6 +537,16 @@ class ChatStreamTest {
         }
     }
 
+    /** An Error from the callback fails the call with it too, rather than leaving the future never done. */
+    @Test
+    void aCallbackThatThrowsAnErrorStopsTheReply() {
+        try (Fornax fornax = remote()) {
+            var error = new AssertionError("a callback's Error");
+            assertSame(error, assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(AssertionError.class,
+                    () -> fornax.chat("talk").chat(ChatRequest.of(ASK), d -> { throw error; }))));
+        }
+    }
+
     @Test
     void aServerThatRefusesTheKeySaysSoWithoutIt() {
         try (Fornax fornax = remote()) {
