@@ -22,10 +22,14 @@ class DiffusionProgressIT {
 
     final List<Step> heard = new CopyOnWriteArrayList<>();
 
+    boolean listening;
+
+    /** Only after a test set the sink: a skipped one (no model, or no natives on CI) must not load the library. */
     @AfterEach
-    void quiet() { DiffusionModel.onProgress((s, n, t) -> {}); }
+    void quiet() { if (listening) DiffusionModel.onProgress((s, n, t) -> {}); }
 
     void listen() {
+        listening = true;
         DiffusionModel.onProgress((step, steps, seconds) -> {
             assertTrue(seconds >= 0, "a step took " + seconds + " s");
             heard.add(new Step(step, steps));
