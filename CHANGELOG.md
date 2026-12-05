@@ -18,7 +18,8 @@
   early exit. A missing, malformed, doubled or wrong challenge gets no answer and the request is served as usual, as
   does one refused for its `Host` or `Origin`, or sent to a server with no keys or a keys file it can't read, or made
   with a revoked key. It isn't authentication: a request still needs its bearer token, and a client can check the
-  server before sending its key, as a request with the challenge alone is refused and answered. Since K is the hash
+  server before sending its key, as a request with the challenge alone is refused and answered, then send the key on
+  that kept-open connection, which a process that took the port can't be on. Since K is the hash
   the keys file stores, a leaked keys file still grants no access, but lets its reader impersonate the server to
   clients that check attestation: keep it private. The guide's "Checking it's your server" has the scheme and test
   vectors. Every server-sent-events stream, Fornax4j Server's and Fornax Studio's, answered or not, now says

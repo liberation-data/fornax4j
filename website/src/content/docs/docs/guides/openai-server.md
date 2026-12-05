@@ -430,8 +430,22 @@ named key needs nothing new, and the server never holds a key itself.
 
 The client takes a response as its server's only if it carries exactly one `X-Desk-Attestation`, equal to the answer
 for the nonce it sent on that request. A response with no answer, two, or a wrong one is from something else (or a
-server that no longer has the key): drop it, and don't send the key there. Treating a missing answer as "this server
+server that no longer has the key): drop it, and stop using the server. Treating a missing answer as "this server
 doesn't attest" would let any process that took the port pass, as it only has to leave the header out.
+
+The answer protects responses, not the key a request carries, which has gone out before the answer comes back. So:
+
+1. **Put a challenge on every request**, each with a new nonce, not only on the first.
+2. **Probe right before the key's first request**: `GET /health` with the challenge and no `Authorization` is
+   refused (401) and answered, and the key hasn't left the client.
+3. **Send the key on the connection that answer came on**, where the client can pin one (keep-alive; the 401 leaves
+   it open). A process that took the port after a crash can only be reached on a new connection.
+4. **Drop any response without the right answer, and stop using the server**: no more requests, and no key, until
+   the client has started it again or probed it anew.
+
+What is left: a request that carries the key on a new connection (the old one closed, or a client that can't choose
+its connection) can still reach an impostor that took the port after the probe; the client sees it only from the
+missing answer, after the key has gone. That is why the probe comes right before, on the same connection.
 
 - **Every response is answered**: 401s, 403s, 404s, 405s, 413s, 503s, other error bodies, streams, CORS preflights,
   `/health` and `/v1/models`. The answer is set as soon as the request passes the `Host` and `Origin` checks, before
@@ -457,9 +471,8 @@ What it proves, and what it doesn't:
   answer, so it proves nothing to anyone else. A fresh nonce on every request means an answer copied from one
   response is useless for the next.
 - **It isn't authentication.** A request still needs `Authorization: Bearer <key>`: a challenge can't make a refused
-  request succeed. A client learns the server is genuine even from a 401, so it can check before it sends its key:
-  a first request with the challenge and no `Authorization` (`GET /health`, say) is refused, and answered. A
-  revoked key's challenge gets no answer, as the server no longer holds its hash.
+  request succeed. A client learns the server is genuine even from a 401, so it can check before it sends its key
+  (the probe above). A revoked key's challenge gets no answer, as the server no longer holds its hash.
 - **Answered responses carry `Cache-Control: no-store`**, so no cache keeps an answer to a nonce already used.
 - **A leaked keys file grants no access, but lets its reader impersonate the server** to clients that check
   attestation, since the stored hash is K. That follows from storing hashes and not keys. Keep the file private: the

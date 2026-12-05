@@ -7,6 +7,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.api.ModelFailedException;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -294,6 +298,56 @@ class AttestationTest {
         assertEquals(401, GuardTest.status(probe));
         assertAnswered(ANSWER, probe);
         assertTrue(engines.requests.isEmpty(), "nothing reached the engine");
+    }
+
+    /**
+     * The guide's recipe: the probe's 401 keeps the connection open, so the key goes on the connection the answer came
+     * on, which a process that took the port after a crash can't be on; each request carries its own nonce.
+     */
+    @Test void theKeyGoesOnTheConnectionTheProbeWasAnsweredOn() throws Exception {
+        start(FornaxServer.builder().apiKey(KEY));
+        String nonce = "EBESExQVFhcYGRobHB0eHw";   // bytes 0x10 to 0x1f
+        byte[] k = ApiKeys.digest(KEY);
+        String second = nonce + "." + new String(Attestation.mac(Attestation.hmac(), k, Attestation.CHALLENGE_LABEL,
+                nonce), StandardCharsets.US_ASCII);
+        String secondAnswer = new String(Attestation.mac(Attestation.hmac(), k, Attestation.ANSWER_LABEL, nonce),
+                StandardCharsets.US_ASCII);
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+            OutputStream out = s.getOutputStream();
+            InputStream in = s.getInputStream();
+            out.write(ask("GET", "/health", "", Attestation.CHALLENGE + ": " + CHALLENGE));
+            String probe = reply(in);
+            assertEquals(401, GuardTest.status(probe));
+            assertAnswered(ANSWER, probe);
+            assertNull(GuardTest.header(probe, "Connection"), probe);
+            out.write(ask("POST", "/v1/chat/completions", CHAT, "Authorization: Bearer " + KEY,
+                    Attestation.CHALLENGE + ": " + second));
+            String served = reply(in);
+            assertEquals(200, GuardTest.status(served), "the same connection carries the key");
+            assertAnswered(secondAnswer, served);
+        }
+    }
+
+    /** A request that keeps its connection open. */
+    byte[] ask(String method, String path, String body, String... headers) {
+        StringBuilder req = new StringBuilder(method + " " + path + " HTTP/1.1\r\n" + host() + "\r\n");
+        for (String h : headers) req.append(h).append("\r\n");
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        req.append("Content-Length: ").append(b.length).append("\r\n\r\n").append(body);
+        return req.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** One reply read off a kept-open connection: its head, then as many bytes of body as its Content-Length says. */
+    static String reply(InputStream in) throws IOException {
+        var head = new java.io.ByteArrayOutputStream();
+        while (!head.toString(StandardCharsets.ISO_8859_1).endsWith("\r\n\r\n")) {
+            int c = in.read();
+            if (c < 0) throw new IOException("closed after: " + head);
+            head.write(c);
+        }
+        String text = head.toString(StandardCharsets.ISO_8859_1);
+        String length = GuardTest.header(text, "Content-Length");
+        return text + new String(in.readNBytes(length == null ? 0 : Integer.parseInt(length)), StandardCharsets.UTF_8);
     }
 
     @Test void namedKeysOverHttpAnswerWithTheMatchingKey() throws Exception {
