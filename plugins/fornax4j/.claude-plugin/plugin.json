@@ -1,6 +1,6 @@
 {
   "name": "fornax4j",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Find and try local models for what you're building; draw, speak, transcribe, read images and make songs on your own machine, with Fornax4j",
   "author": { "name": "Liberation Data", "url": "https://liberation-data.com" },
   "homepage": "https://fornax4j.org",

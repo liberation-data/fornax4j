@@ -10,8 +10,8 @@ needs no native build of its own.
 For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax):
 a standalone Gradle and Maven project that streams a chat reply from Qwen3 4B. Fetch the model, then run
 `./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax4j you built, `./gradlew publishToMavenLocal`
-in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.5-SNAPSHOT` (Gradle) or
-`-Dfornax.version=0.3.5-SNAPSHOT` (Maven).
+in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.6-SNAPSHOT` (Gradle) or
+`-Dfornax.version=0.3.6-SNAPSHOT` (Maven).
 
 ## The artifacts
 
@@ -32,7 +32,7 @@ The Java modules, each with sources and javadoc jars:
 | `fornax-core` | what they share; each engine module brings it in, and it brings in `fornax-api` |
 | `fornax-api` | ask for a capability (`Fornax.open()`, `Chat`, `Embedder`, `Transcriber`, `ImageMaker`, `Speaker`), JDK only. A preview ([#324](https://github.com/liberation-data/fornax4j/issues/324)): on a Fornax4j Server, or in-process with the engine modules here (`fornax-llama` for chat and embeddings, `fornax-whisper` for transcription, `fornax-sd` for images, `fornax-tts` for speech) |
 | `fornax` | every engine at once, for `Fornax.open()` in-process: `fornax-api`, `fornax-core`, `fornax-llama`, `fornax-whisper`, `fornax-tts`, `fornax-sd`, `fornax-acestep`, `fornax-yue2` and `fornax-demucs`, with no code of its own. Not `fornax-jitllm` (TornadoVM) or `fornax-onnx` (ONNX Runtime's natives); add those, and the natives jar, yourself |
-| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.3.4`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
+| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.3.5`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
 | `fornax-bom` | the versions of all of these and the natives below, to import once |
 
 The natives, one jar per platform and GPU backend, each with all seven engines' libraries:
@@ -57,7 +57,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.4"))  // versions for everything below
+    implementation(platform("org.fornax4j:fornax-bom:0.3.5"))  // versions for everything below
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -77,7 +77,7 @@ that builds: Maven activates its profiles by the OS and arch, so your POM needs 
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.3.4</version>
+            <version>0.3.5</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>

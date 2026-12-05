@@ -3,10 +3,10 @@ name: Skills plugin
 
 on:
   pull_request:
-    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml']
+    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml', '.github/scripts/on-central.sh']
   push:
     branches: [main]
-    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml']
+    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml', '.github/scripts/on-central.sh']
   workflow_dispatch:
 
 permissions:
@@ -47,5 +47,11 @@ jobs:
         run: |
           v=$(sed -n 's/^VERSION=${FORNAX_SKILLS_VERSION:-\([0-9][0-9.]*\)}$/\1/p' plugins/fornax4j/scripts/fornax)
           [ -n "$v" ] || { echo "::error::no version in plugins/fornax4j/scripts/fornax"; exit 1; }
-          curl -sSfI --retry 3 --max-time 30 "https://repo1.maven.org/maven2/org/fornax4j/fornax-cli/$v/fornax-cli-$v.jar" \
-            || { echo "::error::Fornax $v isn't on Maven Central"; exit 1; }
+          # repo1 throttles runners (429s, 403s, 404s with retry-after); the script tells that from a missing version.
+          rc=0; out=$(.github/scripts/on-central.sh org.fornax4j fornax-cli "$v") || rc=$?
+          echo "$out"
+          case $rc in
+            0) ;;
+            1) echo "::error::Fornax $v isn't on Maven Central"; exit 1 ;;
+            *) echo "::error::Couldn't check that Fornax $v is on Maven Central: throttled. Re-run the job"; exit 1 ;;
+          esac

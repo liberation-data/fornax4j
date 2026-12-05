@@ -245,28 +245,28 @@ class Scripts(unittest.TestCase):
         if jbang: exe(b/"jbang", 'n=no; case "$*" in *-R--enable-native-access=ALL-UNNAMED*) n=--enable;; esac; echo "native=$n proxy=$https_proxy,$http_proxy,$HTTPS_PROXY,$no_proxy,$NO_PROXY jbang off=$HF_HUB_OFFLINE $*"')
         for t in ("sh", "awk", "grep"): os.symlink(shutil.which(t), b/t)
         if javac: exe(b/"javac", "")
-        j = d/"org/fornax4j/fornax-cli/0.3.4/fornax-cli-0.3.4.jar"
+        j = d/"org/fornax4j/fornax-cli/0.3.5/fornax-cli-0.3.5.jar"
         if jar: j.parent.mkdir(parents=True); j.touch()
         p = subprocess.run([ROOT/"scripts/fornax", *args], env={"PATH": str(b), "HOME": str(d), "JBANG_REPO": str(d), **env}, capture_output=True, text=True)
         return p.returncode, p.stdout.strip()
     def test_versions(self):
-        for v in ("0.3.3", "0.3.3-SNAPSHOT", "0.3.4", "0.3.4-SNAPSHOT", "0.4.0", "0.10.0", "1.0.0", "1.0"): self.assertEqual(self.wrap(["chat", "a b"], v), (0, "path off=1 chat a b"), v)
-        for v in ("0.3.2", "0.3.2-SNAPSHOT", "0.3.1", "0.3.0", "0.2.0-SNAPSHOT", "0.2.9", "dev", "", "0.3"): self.assertEqual(self.wrap(["chat"], v)[0], 64, v)
+        for v in ("0.3.5", "0.3.5-SNAPSHOT", "0.3.6", "0.3.6-SNAPSHOT", "0.4.0", "0.10.0", "1.0.0", "1.0"): self.assertEqual(self.wrap(["chat", "a b"], v), (0, "path off=1 chat a b"), v)
+        for v in ("0.3.4", "0.3.4-SNAPSHOT", "0.3.3", "0.3.2", "0.3.1", "0.3.0", "0.2.0-SNAPSHOT", "0.2.9", "dev", "", "0.3"): self.assertEqual(self.wrap(["chat"], v)[0], 64, v)
     def test_jbang(self):
         self.assertEqual(self.wrap(["list"], jbang=True)[0], 65)
         self.assertIn("off=1 --offline", self.wrap(["list"], jbang=True, jar=True)[1])
         o = self.wrap(["--allow-downloads", "list"], jbang=True)[1]
-        self.assertIn("off= --java", o); self.assertTrue(o.endswith("org.fornax4j:fornax-cli:0.3.4 list"))
+        self.assertIn("off= --java", o); self.assertTrue(o.endswith("org.fornax4j:fornax-cli:0.3.5 list"))
     def test_dev_build(self): self.assertEqual(self.wrap(["list"], "(development build)")[1], "path off=1 list")
-    def test_name_fornax4j(self): self.assertEqual(self.wrap(["list"], "0.3.4", name="Fornax4j")[1], "path off=1 list")
-    def test_odd_versions(self): self.assertEqual(self.wrap(["list"], "0.3.4.1")[0], 0)
+    def test_name_fornax4j(self): self.assertEqual(self.wrap(["list"], "0.3.5", name="Fornax4j")[1], "path off=1 list")
+    def test_odd_versions(self): self.assertEqual(self.wrap(["list"], "0.3.5.1")[0], 0)
     def test_jbang_shim_is_not_run(self):
         d = pathlib.Path(tempfile.mkdtemp()); exe(d/"fornax", f": > {d}/ran; exec jbang run fornax@fornax4j")
         for t in ("sh", "awk", "grep"): os.symlink(shutil.which(t), d/t)
         p = subprocess.run([ROOT/"scripts/fornax", "list"], env={"PATH": str(d), "HOME": str(d)}, capture_output=True)
         self.assertEqual(p.returncode, 64); self.assertFalse((d/"ran").exists())
     def test_hand_made_jbang_launchers_are_not_run(self):
-        for line in ('exec jbang fornax@fornax4j "$@"', 'exec jbang --quiet run fornax@fornax4j "$@"', '"/opt/bin/jbang" --java 22+ org.fornax4j:fornax-cli:0.3.4 "$@"', "jbang.sh x"):
+        for line in ('exec jbang fornax@fornax4j "$@"', 'exec jbang --quiet run fornax@fornax4j "$@"', '"/opt/bin/jbang" --java 22+ org.fornax4j:fornax-cli:0.3.5 "$@"', "jbang.sh x"):
             d = pathlib.Path(tempfile.mkdtemp()); exe(d/"fornax", f": > {d}/ran; {line}\n")
             for t in ("sh", "awk", "grep"): os.symlink(shutil.which(t), d/t)
             p = subprocess.run([ROOT/"scripts/fornax", "list"], env={"PATH": str(d), "HOME": str(d)}, capture_output=True)
@@ -277,7 +277,7 @@ class Scripts(unittest.TestCase):
         p = subprocess.run([ROOT/"scripts/fornax", "list"], env={"PATH": str(d), "HOME": str(d)}, capture_output=True)
         self.assertEqual(p.returncode, 64); self.assertEqual((d/"n").read_text(), "x\n")
     def test_maven_settings_repository(self):
-        d = pathlib.Path(tempfile.mkdtemp()); (d/".m2").mkdir(); j = d/"else/org/fornax4j/fornax-cli/0.3.4/fornax-cli-0.3.4.jar"; j.parent.mkdir(parents=True); j.touch()
+        d = pathlib.Path(tempfile.mkdtemp()); (d/".m2").mkdir(); j = d/"else/org/fornax4j/fornax-cli/0.3.5/fornax-cli-0.3.5.jar"; j.parent.mkdir(parents=True); j.touch()
         for path in ("${user.home}/else", "${env.HOME}/else", "\n/else\n"):
             (d/".m2/settings.xml").write_text(f"<settings>\n<!-- <localRepository>/path/to</localRepository> -->\n<localRepository>{path}</localRepository></settings>")
             o = self.wrap(["list"], jbang=True, env={"HOME": str(d), "JBANG_REPO": str(d/"no")}); self.assertIn("--offline", o[1], path)
@@ -287,7 +287,7 @@ class Scripts(unittest.TestCase):
     def test_agreed_download_goes_online(self):
         self.assertIn("off= --java", self.wrap(["--allow-downloads", "list"], jbang=True, env={"HF_HUB_OFFLINE": "1"})[1])
     def test_launcher_mentioning_jbang_is_run(self):
-        d = pathlib.Path(tempfile.mkdtemp()); exe(d/"fornax", '# see jbang docs\nif [ "$1" = info ]; then echo "Fornax 0.3.4"; else echo real; fi')
+        d = pathlib.Path(tempfile.mkdtemp()); exe(d/"fornax", '# see jbang docs\nif [ "$1" = info ]; then echo "Fornax 0.3.5"; else echo real; fi')
         for t in ("sh", "awk", "grep"): os.symlink(shutil.which(t), d/t)
         self.assertEqual(subprocess.run([ROOT/"scripts/fornax", "list"], env={"PATH": str(d), "HOME": str(d)}, capture_output=True, text=True).stdout, "real\n")
     def test_offline_has_dead_proxies(self):
@@ -295,15 +295,15 @@ class Scripts(unittest.TestCase):
         o = self.wrap(["list"], jbang=True, jar=True, env={"no_proxy": "*", "NO_PROXY": "*"})[1]
         self.assertIn(f"proxy={dead},{dead},{dead},,", o); self.assertIn("native=--enable", o)
         self.assertIn("proxy=,,,,", self.wrap(["--allow-downloads", "list"], jbang=True)[1])
-    def test_path_before_jbang(self): self.assertEqual(self.wrap(["list"], "0.3.4", jbang=True, jar=True)[1], "path off=1 list")
+    def test_path_before_jbang(self): self.assertEqual(self.wrap(["list"], "0.3.5", jbang=True, jar=True)[1], "path off=1 list")
     def test_version_override(self): self.assertIn("fornax-cli:9.9.9 list", self.wrap(["--allow-downloads", "list"], jbang=True, env={"FORNAX_SKILLS_VERSION": "9.9.9"})[1])
     def test_wrapper_passes_argument_files_on_unread(self):
         d = pathlib.Path(tempfile.mkdtemp()); (d/"f").write_text("rm x")
-        self.assertEqual(self.wrap([f"@{d}/f"], "0.3.4")[1], f"path off=1 @{d}/f")
+        self.assertEqual(self.wrap([f"@{d}/f"], "0.3.5")[1], f"path off=1 @{d}/f")
     def test_never_deletes(self):
         for a in (["rm", "x"], ["--allow-downloads", "rm", "x"], ["rm"]):
-            for kw in ({"jbang": True, "jar": True}, {}): self.assertEqual(self.wrap(a, "0.3.4", **kw)[:2], (67, ""))
-        self.assertEqual(self.wrap(["--allow-downloads", "--allow-downloads", "rm", "x"], "0.3.4")[1], "path off= --allow-downloads rm x")   # which the CLI refuses
+            for kw in ({"jbang": True, "jar": True}, {}): self.assertEqual(self.wrap(a, "0.3.5", **kw)[:2], (67, ""))
+        self.assertEqual(self.wrap(["--allow-downloads", "--allow-downloads", "rm", "x"], "0.3.5")[1], "path off= --allow-downloads rm x")   # which the CLI refuses
     def test_none(self): self.assertEqual(self.wrap(["list"])[0], 64)
     def search(self, *args, status="200", body='[{"id":"a/b"}]', code=0, env={}):
         d = pathlib.Path(tempfile.mkdtemp()); (d/"body").write_bytes(body.encode() if isinstance(body, str) else body)
