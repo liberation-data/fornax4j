@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- stable-diffusion.cpp is pinned at 6f3aac6 (#315). `DiffusionModel.onProgress` now hears the sampling steps only, one
+  call per step: loading the weights no longer comes through it as hundreds of "steps" with their own count.
+
 - `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
   process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed
   ([#383](https://github.com/liberation-data/fornax4j/issues/383)). What is written to stdin is ignored. At the end of

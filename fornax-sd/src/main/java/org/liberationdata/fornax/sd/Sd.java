@@ -45,6 +45,8 @@ public final class Sd {
     static final MethodHandle upscaler_free = fn("sd_upscaler_free", FunctionDescriptor.ofVoid(ADDRESS));
     static final MethodHandle upscale = fn("sd_upscale", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
     static final MethodHandle upscaler_get_scale = fn("sd_upscaler_get_scale", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    static final MethodHandle upscaler_set_progress_callback =   // patch 0027
+            fn("sd_upscaler_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
     // context + generation
     static final MethodHandle ctx_create = fn("sd_ctx_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle ctx_set_file_access_callback = fn("sd_ctx_set_file_access_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
@@ -184,5 +186,14 @@ public final class Sd {
     static void watchProgress(MemorySegment ctx) throws Throwable {
         check((int) ctx_set_progress_callback.invokeExact(ctx, PROGRESS_STUB, MemorySegment.NULL, PROGRESS_OPTIONS_ZERO),
                 "sd_ctx_set_progress_callback");
+    }
+
+    /**
+     * Gives an upscaler this progress callback, which keeps the library from drawing its own progress bars on stdout
+     * (an upscaler with no callback draws them). An upscale has no sampling steps, so nothing reaches the sink.
+     */
+    static void watchUpscalerProgress(MemorySegment upscaler) throws Throwable {
+        check((int) upscaler_set_progress_callback.invokeExact(upscaler, PROGRESS_STUB, MemorySegment.NULL, PROGRESS_OPTIONS_ZERO),
+                "sd_upscaler_set_progress_callback");
     }
 }

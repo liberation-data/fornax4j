@@ -17,16 +17,17 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * A JVM that used stable-diffusion.cpp exits. Since its #2535 the library logs from a console thread and joins that
  * thread at exit; when the thread called the log upcall, the JVM had attached it, and the join and its detach waited
  * on each other for ever (patch 0026 calls the log callback on the thread that logs instead). Shown in a forked JVM,
- * since a test JVM that hangs at exit takes its results with it. RealESRGAN_x4plus, when in the Hugging Face cache;
- * skipped otherwise.
+ * since a test JVM that hangs at exit takes its results with it. The fork's output also shows the library drew no
+ * progress bars of its own on stdout, which an upscaler without a progress callback does (patch 0027).
+ * RealESRGAN_x4plus, when in the Hugging Face cache; skipped otherwise.
  */
 class ExitAfterUseIT {
 
-    /** Loads the upscaler (which logs), upscales once, closes it and exits, as Gradle's test worker does. */
+    /** Loads the upscaler (which logs), upscales once over several tiles, closes it and exits, as Gradle's test worker does. */
     public static final class UseAndExit {
         public static void main(String[] args) {
             try (var up = new Upscaler(Path.of(args[0]), 16)) {
-                up.upscale(new BufferedImage(16, 16, BufferedImage.TYPE_INT_RGB));
+                up.upscale(new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB));
             }
             System.out.println("used");
             System.exit(0);
@@ -52,6 +53,8 @@ class ExitAfterUseIT {
             assertTrue(log.contains("used"), "the forked JVM didn't get through the upscale:\n" + log);
             assertTrue(exited, "the forked JVM used the library and then hung at exit:\n" + log);
             assertEquals(0, p.exitValue(), log);
+            // Every bar starts with a carriage return; Windows ends each line with one too, so only a lone one counts.
+            assertFalse(log.replace("\r\n", "\n").contains("\r") || log.contains("|="), "the library drew its own progress bars:\n" + log);
         } finally {
             Files.deleteIfExists(out);
         }

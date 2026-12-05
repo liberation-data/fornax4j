@@ -124,4 +124,18 @@ class SdCallbacksTest {
         Sd.onProgress(step(20, 20, 0.25f), MemorySegment.NULL);
         assertEquals(List.of("1/20 0.5", "20/20 0.25"), seen);
     }
+
+    @Test
+    void anEventWithoutAStageOrItsDataIsSkipped() {
+        requireNatives();
+        List<String> seen = new ArrayList<>();
+        Sd.setProgressSink((step, steps, time) -> seen.add(step + "/" + steps));
+        MemorySegment noStage = step(1, 20, 0.5f);
+        noStage.set(ADDRESS, Sd.GENERATION_PROGRESS.byteOffset(groupElement("stage")), MemorySegment.NULL);
+        MemorySegment noData = step(2, 20, 0.5f);
+        noData.set(ADDRESS, Sd.GENERATION_PROGRESS.byteOffset(groupElement("stage_data")), MemorySegment.NULL);
+        Sd.onProgress(noStage, MemorySegment.NULL);
+        Sd.onProgress(noData, MemorySegment.NULL);
+        assertEquals(List.of(), seen);
+    }
 }

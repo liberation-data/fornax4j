@@ -58,6 +58,12 @@ public final class Upscaler implements AutoCloseable {
             } finally {
                 Sd.opt_free.invokeExact(opt);
             }
+            try {
+                Sd.watchUpscalerProgress(upscaler);
+            } catch (Throwable t) {
+                Sd.upscaler_free.invokeExact(upscaler);
+                throw t;
+            }
             scale = (int) Sd.upscaler_get_scale.invokeExact(upscaler);
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         MemorySegment u = upscaler;

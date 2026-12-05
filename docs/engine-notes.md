@@ -157,6 +157,8 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
 - **Progress is per context, and reports stages.** Since sd.cpp's #2531 the progress callback is set on each context
   (`sd_ctx_set_progress_callback`) and reports every stage, loading the weights included. Fornax passes only the
   "sampling" stage's steps to the progress sink. Loading doesn't check for a cancel; sampling does, at every step.
+  A context with no callback draws progress bars on stdout itself, and an upscaler had no way to set one:
+  `native/patches/stable-diffusion.cpp/0027` adds `sd_upscaler_set_progress_callback`, which `Upscaler` calls.
 - **The log callback runs on the thread that logs: a Fornax patch.** Since sd.cpp's #2535 every log line went through a
   console output thread, which called the log callback. The JVM attached that thread, and at exit the library's static
   console object joined it while the JVM shut down, so the two waited on each other and the process never exited.
