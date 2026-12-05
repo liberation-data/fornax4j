@@ -38,10 +38,11 @@ public interface Chat extends Model {
     CompletableFuture<Reply> chatAsync(List<Message> messages);
 
     /**
-     * The model's answer to {@code request}, its pieces given to {@code onDelta} as they are generated, and the whole
-     * reply returned: its text (the answer's pieces, joined), reasoning (the reasoning's pieces, joined), tool calls,
-     * finish reason, token counts and times. What it does is {@link #chatAsync(ChatRequest, Consumer)}'s, waited for:
-     * the pieces arrive on another thread. Interrupting the calling thread stops the reply and throws a
+     * The model's answer to {@code request}, its pieces given to {@code onDelta} as they are generated (after the
+     * model's load, {@link ChatDelta.Kind#LOADING} and {@link ChatDelta.Kind#LOADED}, when the call loads it), and the
+     * whole reply returned: its text (the answer's pieces, joined), reasoning (the reasoning's pieces, joined), tool
+     * calls, finish reason, token counts and times. What it does is {@link #chatAsync(ChatRequest, Consumer)}'s, waited
+     * for: the pieces arrive on another thread. Interrupting the calling thread stops the reply and throws a
      * {@link CancellationException}, keeping the interrupt.
      *
      * @param onDelta takes each piece, in order and one at a time; quickly, as the model waits for it. An exception it

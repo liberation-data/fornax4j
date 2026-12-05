@@ -9,10 +9,10 @@ import java.util.concurrent.CancellationException;
  * A streamed reply as OpenAI sends one: server-sent events of {@code data: <json>}, ending with {@code data: [DONE]},
  * written through an {@link EventStream} (shared with fornax-studio-server, as are its keep-alives).
  *
- * <p>The status and headers go out with the first event, so a request that fails before anything is streamed (a model
- * that won't load) still gets an error status. A write that fails means the client has gone: {@code onGone} runs once
- * (it stops the generation), and {@link #data} throws a CancellationException, which from a model's callback stops the
- * generation too.
+ * <p>The status and headers go out with the first event or comment, so a request that fails before anything is
+ * streamed (a model the server won't load) still gets an error status. A write that fails means the client has gone:
+ * {@code onGone} runs once (it stops the generation), and {@link #data} throws a CancellationException, which from a
+ * model's callback stops the generation too.
  */
 final class Sse implements AutoCloseable {
     /** How often a silent stream is kept alive, and a client that has gone noticed (a test shortens it). */
@@ -32,6 +32,14 @@ final class Sse implements AutoCloseable {
     void data(Object json) {
         if (!stream.write("data: " + Json.write(json) + "\n\n")) throw new CancellationException("the client has gone");
     }
+
+    /**
+     * A comment ({@code : text}), which OpenAI's clients skip, as server-sent events have them: for what only Fornax's
+     * own client reads. Unlike {@link #data} it doesn't throw for a client that has gone: {@code onGone} has stopped the
+     * work already, and a comment is written from where an exception would be taken for the work's own failure (a
+     * model's load).
+     */
+    void comment(String text) { stream.write(": " + text + "\n\n"); }
 
     /** The end of the stream. */
     void done() { stream.write("data: [DONE]\n\n"); }

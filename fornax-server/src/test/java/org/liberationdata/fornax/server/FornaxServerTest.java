@@ -248,6 +248,29 @@ class FornaxServerTest {
         assertEquals("Greet back.", get(json(plain), "choices", 0, "message", "reasoning_content"));
     }
 
+    /**
+     * A streamed chat that loads its model says so in comments, before any data, with the load's seconds: what other
+     * clients skip, as they do keep-alives. One on the model loaded already says nothing, nor does a reply that isn't
+     * streamed, which is unchanged.
+     */
+    @Test void aStreamedChatThatLoadsItsModelSaysSoInComments() throws Exception {
+        String ask = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+        engines.coldLoad = java.time.Duration.ofMillis(214);
+        var cold = post("/v1/chat/completions", ask);
+        assertEquals(200, cold.statusCode());
+        assertTrue(cold.body().startsWith(": fornax loading\n\n: fornax loaded 0.214\n\ndata: "), cold.body());
+        StringBuilder text = new StringBuilder();
+        for (Object e : events(cold.body())) if (get(e, "choices", 0, "delta", "content") instanceof String c) text.append(c);
+        assertEquals("Hello!", text.toString(), "the data as ever, after the comments");
+        var warm = post("/v1/chat/completions", ask);
+        assertFalse(warm.body().contains(": fornax load"), warm.body());
+
+        engines.coldLoad = java.time.Duration.ofMillis(1);
+        var plain = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals("Hello!", get(json(plain), "choices", 0, "message", "content"));
+        assertFalse(plain.body().contains("loading"), plain.body());
+    }
+
     @Test void stopSequencesEndTheReplyAndStopTheModel() throws Exception {
         engines.pieces = List.of("one, ", "tw", "o, th", "ree");
         var r = post("/v1/chat/completions", "{\"stop\": [\"two\", \"xyz\"], \"messages\": [{\"role\": \"user\", \"content\": \"Count\"}]}");

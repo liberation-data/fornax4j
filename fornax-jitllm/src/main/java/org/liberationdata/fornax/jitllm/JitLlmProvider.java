@@ -12,6 +12,7 @@ import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.llama.LlamaModel;
 
@@ -110,8 +111,10 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
     }
 
     /** The model's {@code cancel()} stops it: one request at a time, so it stops only this one. */
-    @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop) {
-        return call(model, Capability.CHAT, (JitLlmModel m) -> stop.during(m::cancel, () -> m.chatJson(requestJson, onContent)));
+    @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
+            LoadListener loads) {
+        return call(model, Capability.CHAT, loads,
+                (JitLlmModel m) -> stop.during(m::cancel, () -> m.chatJson(requestJson, onContent)));
     }
 
     @Override public Embeddings embed(String model, List<String> texts) {

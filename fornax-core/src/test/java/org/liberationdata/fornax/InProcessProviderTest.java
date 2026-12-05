@@ -14,14 +14,17 @@ import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.internal.LoadListener;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -497,6 +500,53 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A streamed call that loads its model says so before its answer, and times its answer from the load's end; one on
+     * the model loaded already says nothing, and has no load time.
+     */
+    @Test
+    void aCallThatLoadsItsModelSaysSoAndOneOnALoadedModelDoesnt() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            p.onLoad = () -> LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(60));
+            Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply cold = chat.chat(ChatRequest.of(List.of(Message.user("hi"))), deltas::add);
+            assertEquals(List.of(ChatDelta.Kind.LOADING, ChatDelta.Kind.LOADED, ChatDelta.Kind.TEXT),
+                    deltas.stream().map(ChatDelta::kind).toList());
+            assertTrue(deltas.get(1).load().compareTo(Duration.ofMillis(60)) >= 0, "the load, as it was timed: " + deltas);
+            assertTrue(cold.load().compareTo(Duration.ofMillis(60)) >= 0, cold.toString());
+            assertTrue(cold.firstToken().compareTo(Duration.ofMillis(60)) < 0, "from the load's end: " + cold);
+
+            deltas.clear();
+            Reply warm = chat.chat(ChatRequest.of(List.of(Message.user("again"))), deltas::add);
+            assertEquals(List.of(new ChatDelta("again", false)), deltas);
+            assertEquals(Duration.ZERO, warm.load());
+            assertEquals(1, p.loaded.size());
+        }
+    }
+
+    /**
+     * A listener that throws as the load begins fails the call as a failed load, before anything is loaded; one that
+     * throws once the model has loaded fails it too, and gives the model back, loaded, for the next call.
+     */
+    @Test
+    void aLoadListenerThatThrowsFailsTheCall() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String path = chatGguf("model.gguf").toString();
+            var early = new IllegalStateException("not now");
+            assertSame(early, assertThrows(IllegalStateException.class, () -> p.call(path, Capability.CHAT,
+                    LoadListener.of(() -> { throw early; }, took -> {}), (Engine e) -> fail("ran"))));
+            assertTrue(p.loaded.isEmpty(), "nothing loaded");
+
+            var late = new IllegalStateException("too late");
+            assertSame(late, assertThrows(IllegalStateException.class, () -> p.call(path, Capability.CHAT,
+                    LoadListener.of(() -> {}, took -> { throw late; }), (Engine e) -> fail("ran"))));
+            assertEquals(1, p.loaded.size());
+            assertEquals("hi", p.open(path).as(Chat.class).chat(List.of(Message.user("hi"))).text(), "the lease given back");
+            assertEquals(1, p.loaded.size(), "kept loaded");
+        }
+    }
+
     /** An engine whose chat answers with the last message, and whose embeddings are an engine call for each text. */
     static final class Echo extends InProcessProvider {
         final List<Engine> loaded = new CopyOnWriteArrayList<>();
@@ -568,9 +618,16 @@ class InProcessProviderTest {
                 });
             }
 
-            /** {@link #chatAsync(List)}'s answer, untimed and unstreamed: the provider's part is the same. */
+            /** As fornax-llama's: the model's load told through the pool, then the answer, as one piece. */
             @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
-                return chatAsync(request.messages());
+                var into = new ChatAssembly(onDelta);
+                return callAsync(id(), Capability.CHAT, LoadListener.of(into::loading, into::loaded),
+                        (Engine e, CompletableFuture<Reply> out) -> {
+                            into.rethrow();
+                            into.content(answer(e, request.messages()).text());
+                            into.finish("stop");
+                            return into.reply();
+                        });
             }
 
             /** An engine call for each text, as fornax-sd draws one image after another: checked open between them. */

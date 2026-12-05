@@ -3,6 +3,7 @@ package org.liberationdata.fornax.contract;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.ThrowingConsumer;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.server.FornaxServer;
@@ -30,6 +31,14 @@ class RemoteChatIT extends ChatContract {
     }
 
     @Override Fornax fornax() { return fornax; }
+
+    /** A server started without the model, which loads it on its first request. */
+    @Override void withAColdModel(ThrowingConsumer<Fornax> work) throws Throwable {
+        try (var cold = FornaxServer.builder().port(0).budgetBytes(8L << 30).log(s -> {}).build().start();
+             Fornax client = Sides.client(cold)) {
+            work.accept(client);
+        }
+    }
 
     /** A server with a key refuses a client with another, saying so without either key; no retry. */
     @Test

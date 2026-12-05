@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.contract;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.ThrowingConsumer;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.ChatDelta;
@@ -17,6 +18,7 @@ import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.ToolCall;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -36,6 +38,9 @@ abstract class ChatContract {
     abstract Fornax fornax();
 
     Chat chat() { return fornax().chat(Sides.CHAT); }
+
+    /** Runs {@code work} on a Fornax of its own whose chat model isn't loaded yet, closed after it. */
+    abstract void withAColdModel(ThrowingConsumer<Fornax> work) throws Throwable;
 
     static final List<Message> SUM = List.of(Message.user("What is 2+2? Answer with the number only."));
 
@@ -114,6 +119,33 @@ abstract class ChatContract {
         assertEquals(r.reasoning(), reasoning.toString());
         assertTrue(r.promptTokens() > 0 && r.completionTokens() > 0, r.toString());
         assertTrue(r.firstToken().compareTo(r.elapsed()) <= 0 && r.elapsed().isPositive(), r.toString());
+    }
+
+    /**
+     * A call that loads its model says so, LOADING then LOADED, before any piece, and times the generation from the
+     * load's end; a call on the model loaded already gives neither, and no load time. As Fornax4j Studio shows it.
+     */
+    @Test
+    void aColdModelSaysItIsLoadingThenLoadedAndAWarmOneNeither() throws Throwable {
+        withAColdModel(cold -> {
+            Chat chat = cold.chat(Sides.CHAT);
+            var request = ChatRequest.of(SUM).withThinking(false).withTemperature(0);
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply first = chat.chat(request, deltas::add);
+            assertEquals(List.of(ChatDelta.Kind.LOADING, ChatDelta.Kind.LOADED),
+                    deltas.subList(0, 2).stream().map(ChatDelta::kind).toList(), deltas.toString());
+            assertTrue(deltas.subList(2, deltas.size()).stream().allMatch(d -> d.kind() == ChatDelta.Kind.TEXT), deltas.toString());
+            Duration load = deltas.get(1).load();
+            assertTrue(load.isPositive(), deltas.toString());
+            assertTrue(first.load().plusMillis(1).compareTo(load) >= 0, "the wait, the load in it: " + first + " " + load);
+            assertTrue(first.load().plus(first.firstToken()).compareTo(first.elapsed()) <= 0, first.toString());
+            assertTrue(first.text().contains("4"), first.text());
+
+            deltas.clear();
+            Reply warm = chat.chat(request, deltas::add);
+            assertTrue(deltas.stream().allMatch(d -> d.kind() == ChatDelta.Kind.TEXT), deltas.toString());
+            assertEquals(Duration.ZERO, warm.load());
+        });
     }
 
     @Test

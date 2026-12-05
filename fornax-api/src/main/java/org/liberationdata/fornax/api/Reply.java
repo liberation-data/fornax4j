@@ -7,11 +7,14 @@ import java.util.Objects;
 /**
  * A chat's answer: its text, why it ended ({@code stop}, {@code length}, {@code tool_calls}, ...) and the tokens the
  * prompt and the answer took; and, from {@link Chat#chat(ChatRequest, java.util.function.Consumer)}, the model's
- * reasoning, the tools it called, and how long the reply took.
+ * reasoning, the tools it called, and how long loading its model and the reply took.
  *
- * <p>The times are measured where the call is made, from the call to the first piece and to the end, in-process and
- * for a Fornax4j Server alike: what an application's user waits for, a model's loading and a server's network
- * included. They are zero for {@link Chat#chat(java.util.List)}, which streams nothing to time the first piece by.
+ * <p>The times are measured where the call is made, in-process and for a Fornax4j Server alike, as Fornax4j Studio
+ * measures them: what an application's user waits for, a server's network included. A call that loads its model
+ * ({@link ChatDelta.Kind#LOADED}) is timed in two parts, the wait for the model ({@link #load()}) and then the
+ * generation, from when the model is ready: so that the first token's time and the tokens a second say how fast the
+ * model answers, the same on its first call as on the next, and the load is told apart. Every time is zero for
+ * {@link Chat#chat(java.util.List)}, which streams nothing to time the first piece by.
  *
  * @param text             the answer, without the reasoning
  * @param reasoning        what the model reasoned before answering, or empty
@@ -19,23 +22,30 @@ import java.util.Objects;
  * @param finishReason     why it ended: {@code stop}, {@code length} (out of tokens), {@code tool_calls}, ...
  * @param promptTokens     the tokens the conversation took, its images' included
  * @param completionTokens the tokens generated, the reasoning's included
- * @param firstToken       from the call to the first piece of reasoning or answer (to the end, for a reply with none)
- * @param elapsed          from the call to the end of the reply
+ * @param load             from the call until its model was ready, when the call loaded it: the load, and whatever
+ *                         came before it (a first download, a server's network); zero when the model was loaded
+ *                         already. The load alone, as the engine timed it, is the {@link ChatDelta.Kind#LOADED}
+ *                         delta's
+ * @param firstToken       from when generating began (the call, or the end of {@link #load()}) to the first piece of
+ *                         reasoning or answer (to the end, for a reply with none): the prompt's time
+ * @param elapsed          from the call to the end of the reply: the whole wait, {@link #load()} included
  */
 public record Reply(String text, String reasoning, List<ToolCall> toolCalls, String finishReason, int promptTokens,
-                    int completionTokens, Duration firstToken, Duration elapsed) {
+                    int completionTokens, Duration load, Duration firstToken, Duration elapsed) {
 
     public Reply {
         Objects.requireNonNull(text, "text");
         Objects.requireNonNull(reasoning, "reasoning");
         toolCalls = List.copyOf(toolCalls);
+        Objects.requireNonNull(load, "load");
         Objects.requireNonNull(firstToken, "firstToken");
         Objects.requireNonNull(elapsed, "elapsed");
     }
 
     /** An answer of text alone, untimed: what {@link Chat#chat(java.util.List)} gives. */
     public Reply(String text, String finishReason, int promptTokens, int completionTokens) {
-        this(text, "", List.of(), finishReason, promptTokens, completionTokens, Duration.ZERO, Duration.ZERO);
+        this(text, "", List.of(), finishReason, promptTokens, completionTokens,
+                Duration.ZERO, Duration.ZERO, Duration.ZERO);
     }
 
     /**
@@ -46,10 +56,11 @@ public record Reply(String text, String reasoning, List<ToolCall> toolCalls, Str
 
     /**
      * Tokens generated a second once the first came, as Fornax4j Studio shows it: the first token's time is the
-     * prompt's, so it and its token are left out. 0 when there is nothing to measure (one token, or an untimed reply).
+     * prompt's, and the load's isn't generating, so they and the first token are left out. 0 when there is nothing to
+     * measure (one token, or an untimed reply).
      */
     public double tokensPerSecond() {
-        double seconds = elapsed.minus(firstToken).toNanos() / 1e9;
+        double seconds = elapsed.minus(load).minus(firstToken).toNanos() / 1e9;
         return completionTokens > 1 && seconds > 0 ? (completionTokens - 1) / seconds : 0;
     }
 }
