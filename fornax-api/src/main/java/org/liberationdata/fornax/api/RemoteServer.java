@@ -210,7 +210,9 @@ final class RemoteServer {
      * The reply that a stream of chat completion chunks makes, put together by {@code into}: the content and reasoning
      * ({@code reasoning_content}) deltas in order, the tool calls' pieces by their index, the finish reason, and the
      * usage chunk's token counts, up to {@code data: [DONE]}. An event's data may span lines, which it joins, as
-     * server-sent events do; it ends at a blank line, and other lines (comments, other fields) are passed over. An error
+     * server-sent events do; it ends at a blank line. A Fornax4j Server's load comments ({@link ChatAssembly#comment})
+     * are the load's deltas; other lines (other comments, keep-alives among them, and other fields) are
+     * passed over, as other clients pass these over. An error
      * event is the exception its type stands for, as an error status is; data that isn't JSON is the server's fault;
      * and a stream that ends before {@code [DONE]} lost its connection, rather than being an answer.
      */
@@ -223,7 +225,11 @@ final class RemoteServer {
                 event = event == null ? new StringBuilder(d) : event.append('\n').append(d);
                 continue;
             }
-            if (!line.isEmpty() || event == null) continue;   // keep-alive comments and other fields; a blank line ends an event
+            if (line.startsWith(":")) {
+                if (into.comment(line.substring(1).strip())) into.rethrow();   // the callback's exception stops it here
+                continue;
+            }
+            if (!line.isEmpty() || event == null) continue;   // other fields; a blank line ends an event
             String data = event.toString().strip();
             event = null;
             if (data.equals("[DONE]")) return into.reply();

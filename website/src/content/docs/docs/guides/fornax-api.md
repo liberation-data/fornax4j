@@ -49,9 +49,36 @@ Reply r = chat.chat(request, piece -> {
 System.out.printf("%n%.1f tokens/s, first token after %d ms%n", r.tokensPerSecond(), r.firstToken().toMillis());
 ```
 
-The reply has its finish reason (`stop`, `length`, `tool_calls`), the prompt's and the reply's tokens, and two times,
-taken where you call: to the first piece (`firstToken()`) and to the end (`elapsed()`). They include loading the model
-on its first call, and a server's network. `tokensPerSecond()` counts the tokens after the first, over the time after it.
+The reply has its finish reason (`stop`, `length`, `tool_calls`), the prompt's and the reply's tokens, and its times,
+taken where you call, a server's network included: to the first piece (`firstToken()`) and to the end (`elapsed()`).
+`tokensPerSecond()` counts the tokens after the first, over the time after it.
+
+### While the model loads
+
+A model is loaded on its first call, which can take seconds before anything is generated. When a call loads its
+model, the callback hears so first: a `LOADING` delta as the load begins, and a `LOADED` one with how long it took
+(`d.load()`), both before any piece; a call on a model already loaded gets neither. The pieces and the load come through
+the same callback, so one `switch` on `d.kind()` handles them all; a load's `text()` is empty, so a callback that only
+prints the text needs no change.
+
+<!-- snippet: FornaxApi#load -->
+```java
+Reply r = chat.chat(ChatRequest.of(List.of(Message.user("Hello"))), d -> {
+    switch (d.kind()) {
+        case LOADING -> System.out.println("loading the model...");
+        case LOADED -> System.out.printf("loaded in %.1f s%n", d.load().toMillis() / 1000.0);
+        case REASONING -> {}                     // the model thinking, shown apart or not at all
+        case TEXT -> System.out.print(d.text());
+    }
+});
+// r.load() is the wait for the model (zero once it is loaded); firstToken() and tokensPerSecond() start after it
+```
+
+The reply then times the wait for the model (`load()`) apart from the generation: `firstToken()` and
+`tokensPerSecond()` are measured from when the model is ready, so they say how fast the model answers, the same on its
+first call as on the next. `elapsed()` is still the whole call. It is the same in-process and on a Fornax4j Server,
+which says so in its stream as comments that other OpenAI clients skip. Only the call that loads the model hears of
+it: another call that waits for that load meanwhile gets no `LOADING`, and its `firstToken()` includes the wait.
 
 The pieces arrive in order, one at a time, on a thread of Fornax4j's, so take them quickly. `chatAsync` gives a
 `CompletableFuture` instead. Cancelling it stops the reply: in-process the engine stops after the token under way, and
@@ -146,5 +173,4 @@ The same exceptions in-process and from a server, with the same messages:
 
 Not there yet: OpenAI's `stop` sequences, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, logprobs, `n`
 above 1, `top_k`, other `chat_template_kwargs` than thinking, and JPEG images (convert to PNG); a Fornax4j Server
-takes them all but logprobs and `n` from other clients. Nor does a reply say while its model is loading, or how long
-that took: `firstToken()` includes it.
+takes them all but logprobs and `n` from other clients.

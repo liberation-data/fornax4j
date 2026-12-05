@@ -21,6 +21,7 @@ import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 
 import java.util.EnumSet;
@@ -113,8 +114,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * {@code cancel()} stops it. The engine's failures are thrown as they are, not as {@link #chatError} gives them: the
      * server reads their code.
      */
-    @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop) {
-        return call(model, Capability.CHAT, (LlamaModel m) -> chatJsonOn(m, requestJson, onContent, stop));
+    @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
+            LoadListener loads) {
+        return call(model, Capability.CHAT, loads, (LlamaModel m) -> chatJsonOn(m, requestJson, onContent, stop));
     }
 
     /** A request on a leased model, stopped by {@code stop} alone: the server's chat and fornax-api's streamed one. */
@@ -209,11 +211,13 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * caused is an {@link IllegalArgumentException}, as {@link #chatError} has it; one that the caller's callback threw is
      * thrown as it is, rather than what the engine made of it (a slot's chat ends with the text so far). A reply
      * cancelled before it starts (while its model loaded) isn't started: a serial model's {@code cancel()} stops only
-     * the generation under way, so the stop would be lost and the whole reply generated for nobody.
+     * the generation under way, so the stop would be lost and the whole reply generated for nobody. Nor is one whose
+     * callback threw for its model's load, which {@link ChatAssembly} kept until now.
      *
      * @param engine runs the request, giving each piece to the consumer, and returns {@code chatJson}'s reply
      */
     static Reply streamed(ChatAssembly into, Function<Consumer<String>, String> engine) {
+        into.rethrow();
         if (into.cancelled()) throw new CancellationException("cancelled before it started");
         String json;
         try { json = engine.apply(ChatRequests.demux(into::content, into::reasoning)); }
@@ -277,7 +281,8 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         /**
          * The engine's own future isn't used, as {@link #chatAsync(List)} uses it: the request runs on a thread of the
          * pool's, attached to a {@link Stopper} that cancelling the future stops, which on a model with slots ends just
-         * this request, as a server's client that hangs up ends it.
+         * this request, as a server's client that hangs up ends it. The model's load is told to {@code onDelta} as the
+         * pool runs it; cancelling while it loads tells nothing more, not even that it has loaded.
          */
         @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
             need(Capability.CHAT);
@@ -285,15 +290,15 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             if (Requests.hasImages(request)) need(Capability.VISION);
             String engineRequest = request(request);
             var into = new ChatAssembly(onDelta);
-            return callAsync(id(), Capability.CHAT, (LlamaModel m, CompletableFuture<Reply> out) -> {
-                Stopper stop = new Stopper();
-                out.whenComplete((r, e) -> {
-                    if (!out.isCancelled()) return;
-                    into.cancel();
-                    stop.stop();
-                });
-                return streamed(into, onContent -> chatJsonOn(m, engineRequest, onContent, stop));
-            });
+            LoadListener loads = LoadListener.of(into::loading, into::loaded);
+            CompletableFuture<Reply> reply = callAsync(id(), Capability.CHAT, loads,
+                    (LlamaModel m, CompletableFuture<Reply> out) -> {
+                        Stopper stop = new Stopper();
+                        out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
+                        return streamed(into, onContent -> chatJsonOn(m, engineRequest, onContent, stop));
+                    });
+            reply.whenComplete((r, e) -> { if (reply.isCancelled()) into.cancel(); });
+            return reply;
         }
 
         /** A text longer than the context is the request's fault, as on a server: every engine failure here is. */

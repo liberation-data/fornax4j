@@ -23,6 +23,7 @@ import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 
 import java.nio.file.Files;
@@ -193,6 +194,16 @@ class LlamaProviderTest {
                 () -> LlamaProvider.streamed(into, onContent -> fail("the engine was asked")));
     }
 
+    /** Its callback threw for the model's load, which was kept, as the load was the pool's: not started, and thrown. */
+    @Test
+    void aStreamedChatWhoseCallbackThrewForTheLoadIsntStarted() {
+        var gone = new IllegalStateException("the page has gone");
+        var into = new ChatAssembly(d -> { throw gone; });
+        into.loading();
+        assertSame(gone, assertThrows(IllegalStateException.class,
+                () -> LlamaProvider.streamed(into, onContent -> fail("the engine was asked"))));
+    }
+
     @Test
     void asksTheEngineWhatTheServerWould() {
         Object r = Json.parse(LlamaProvider.request(List.of(Message.system("Be brief."), Message.user("Why is the sky blue?"))));
@@ -320,7 +331,7 @@ class LlamaProviderTest {
         try (var p = provider()) {
             String embedding = gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
             assertEquals(Set.of(Capability.EMBEDDING), p.open(embedding).capabilities());
-            try { p.chatJson(embedding, "{}", null, new Stopper()); }
+            try { p.chatJson(embedding, "{}", null, new Stopper(), LoadListener.NONE); }
             catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
             assertTrue(LocalRuntime.in(shared).models().found(Capability.CHAT, embedding).isPresent(), "found for chat");
             String chat = gguf("chat.gguf", "general.architecture", "qwen3");
@@ -333,11 +344,11 @@ class LlamaProviderTest {
     /** A name that names nothing, and any call once it is closed, fail before anything is loaded. */
     @Test void theServersCallsFailAsTheProvidersDoBeforeLoading() {
         var p = provider();
-        assertThrows(org.liberationdata.fornax.UnknownModelException.class, () -> p.chatJson("no-such-model", "{}", null, new Stopper()));
-        assertThrows(org.liberationdata.fornax.ModelRefusedException.class, () -> p.chatJson("flux2-klein", "{}", null, new Stopper()));
+        assertThrows(org.liberationdata.fornax.UnknownModelException.class, () -> p.chatJson("no-such-model", "{}", null, new Stopper(), LoadListener.NONE));
+        assertThrows(org.liberationdata.fornax.ModelRefusedException.class, () -> p.chatJson("flux2-klein", "{}", null, new Stopper(), LoadListener.NONE));
         p.close();
         assertEquals("this Fornax is closed",
-                assertThrows(IllegalStateException.class, () -> p.chatJson("qwen3-4b", "{}", null, new Stopper())).getMessage());
+                assertThrows(IllegalStateException.class, () -> p.chatJson("qwen3-4b", "{}", null, new Stopper(), LoadListener.NONE)).getMessage());
         assertEquals("this Fornax is closed",
                 assertThrows(IllegalStateException.class, () -> p.embed("qwen3-embedding-0.6b", List.of("a"))).getMessage());
     }

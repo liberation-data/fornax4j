@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.whisper.Transcript;
@@ -45,10 +46,25 @@ class StubEngines implements Engines {
     /** Thrown by transcribe, or null for none. */
     volatile RuntimeException transcribeFailure;
 
-    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop) {
+    /**
+     * When set, the next chat loads its model, taking this long (it sleeps), and tells its listener as a provider does;
+     * then the model is loaded.
+     */
+    volatile java.time.Duration coldLoad;
+
+    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop,
+            LoadListener loads) {
         checkChat(model, images);
         requests.add(requestJson);
         models.add(model);
+        java.time.Duration load = coldLoad;
+        coldLoad = null;
+        if (load != null) {
+            loads.loading();
+            try { Thread.sleep(load); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            loads.loaded(load);
+        }
         boolean[] cancelled = {false};
         stop.attach(() -> { cancelled[0] = true; stopped.countDown(); });
         StringBuilder sent = new StringBuilder();

@@ -58,12 +58,14 @@ public interface JsonChat {
      *                    the call with that exception
      * @param stop        attached to this request while it runs: a stop ends it with the text so far, and stops only it,
      *                    never another request on the same model's other slots
+     * @param loads       told when this call loads the model, and when it is ready ({@link LoadListener#NONE} for a
+     *                    caller who doesn't stream): what a server's stream says in its load comments
      * @throws IllegalStateException the engine's failure as it is, its code in the message; "this Fornax is closed" if
      *                               the provider closes; and as {@code InProcessProvider.call} throws (a
      *                               {@code ModelRefusedException} for a model the lookup refuses, fornax-api's
      *                               {@code ModelFailedException} for a model that failed)
      */
-    String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop);
+    String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop, LoadListener loads);
 
     /**
      * One embedding per text, normalised, and the tokens they took, the model found for embeddings whatever its name

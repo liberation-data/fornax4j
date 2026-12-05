@@ -10,13 +10,28 @@
   schema, thinking on or off, and `temperature`, `topP`, `minP`, `maxTokens` and `seed`. `Message` grows tool calls
   (`assistant(text, toolCalls)`), tool results (`tool(callId, result)`) and images for a vision model
   (`user(text, images)`, PNGs; `Image.of(png)` reads one's size); `Reply` grows `reasoning()`, `toolCalls()`,
-  `firstToken()`, `elapsed()`, `tokensPerSecond()` and `message()`. Cancelling the future, or throwing from the callback,
-  stops the reply: in-process the engine stops, and on a server the request is hung up. In-process and remote check a
-  request alike, before anything is sent or loaded, and fail with the same exceptions and messages. `chat(messages)` and
-  `chatAsync(messages)` are unchanged; `Message` and `Reply` keep their old constructors. Two breaks, as fornax-api is
-  a preview: code that takes a `Message` or `Reply` apart with a record pattern (`case Reply(var text, var finish,
-  var prompt, var completion)`) no longer compiles, as they have more components now; and a class of your own that
-  implements `Chat` must implement `chatAsync(ChatRequest, onDelta)` too.
+  `load()`, `firstToken()`, `elapsed()`, `tokensPerSecond()` and `message()`. Cancelling the future, or throwing from
+  the callback, stops the reply: in-process the engine stops, and on a server the request is hung up. In-process and
+  remote check a request alike, before anything is sent or loaded, and fail with the same exceptions and messages.
+  `chat(messages)` and `chatAsync(messages)` are unchanged; `Message` and `Reply` keep their old constructors. Two
+  breaks, as fornax-api is a preview: code that takes a `Message` or `Reply` apart with a record pattern
+  (`case Reply(var text, var finish, var prompt, var completion)`) no longer compiles, as they have more components
+  now; and a class of your own that implements `Chat` must implement `chatAsync(ChatRequest, onDelta)` too.
+
+- A streamed chat says when its model is loading, as Fornax4j Studio does, in-process and from a Fornax4j Server alike.
+  A call that loads its model gives the callback a `ChatDelta` of kind `LOADING` as the load begins and `LOADED`, with
+  how long it took (`load()`), once it is done, both before any piece; a call on a model loaded already gets neither.
+  `ChatDelta` has a `kind()` (`TEXT`, `REASONING`, `LOADING`, `LOADED`) for one `switch`; `text()` and `reasoning()`
+  keep their meaning, and a load's text is empty. `Reply` grows `load()`, the wait for the model, and its
+  `firstToken()` and `tokensPerSecond()` are now measured from when the model is ready, so a cold model's first call
+  no longer shows the load as a slow first token; `elapsed()` is still the whole call.
+
+- Fornax4j Server's streamed chat says when a request loads its model, in SSE comments before any data:
+  `: fornax loading` as the load begins, and `: fornax loaded 3.214` (its seconds) once it is done. OpenAI's clients
+  skip comments, so they see no change; fornax-api's client reads them as the load's deltas. The stream's status now
+  goes out as the load begins, so a model that fails as it loads is an error event in the stream, as one whose load
+  took longer than the first keep-alive already was; a model the server won't load at all is still refused with a
+  status. Replies that aren't streamed are unchanged.
 
 - Fornax4j Server streams a reasoning model's thinking as it is generated, as `reasoning_content` deltas before the
   content, rather than whole after it (jitllm, which doesn't stream it, still sends it whole). The streamed reply's

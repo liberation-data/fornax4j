@@ -19,6 +19,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -75,6 +76,39 @@ class ApiChatTest {
         assertEquals(7, r.promptTokens());
         assertEquals(3, r.completionTokens());
         assertTrue(r.elapsed().compareTo(r.firstToken()) >= 0 && !r.firstToken().isZero(), r.toString());
+    }
+
+    /**
+     * The server's load comments are the client's load deltas, before any piece, with the server's load time; the reply
+     * times the generation from them, apart from the load. A model loaded already gives neither, and no load time.
+     */
+    @Test void aLoadOnTheServerIsTheLoadsDeltasAndTimedApart() {
+        engines.coldLoad = Duration.ofMillis(300);
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        Reply cold = fornax.chat("qwen3-4b").chat(ChatRequest.of(ASK), deltas::add);
+        assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(Duration.ofMillis(300)), new ChatDelta("Hel", false),
+                new ChatDelta("lo", false), new ChatDelta("!", false)), deltas);
+        assertEquals("Hello!", cold.text());
+        assertTrue(cold.load().compareTo(Duration.ofMillis(300)) >= 0, cold.toString());
+        assertTrue(cold.firstToken().compareTo(Duration.ofMillis(300)) < 0, "from the load's end: " + cold);
+        assertTrue(cold.load().plus(cold.firstToken()).compareTo(cold.elapsed()) <= 0, cold.toString());
+
+        deltas.clear();
+        Reply warm = fornax.chat("qwen3-4b").chat(ChatRequest.of(ASK), deltas::add);
+        assertEquals(List.of(new ChatDelta("Hel", false), new ChatDelta("lo", false), new ChatDelta("!", false)), deltas);
+        assertEquals(Duration.ZERO, warm.load());
+    }
+
+    /** A callback that throws for the load stops the reply, as one that throws for a piece does, and the call throws it. */
+    @Test void aCallbackThatThrowsForTheLoadStopsTheReply() {
+        engines.coldLoad = Duration.ofMillis(1);
+        var gone = new IllegalStateException("the page has gone");
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        assertSame(gone, assertThrows(IllegalStateException.class, () -> fornax.chat("qwen3-4b").chat(ChatRequest.of(ASK), d -> {
+            deltas.add(d);
+            if (d.kind() == ChatDelta.Kind.LOADING) throw gone;
+        })));
+        assertEquals(List.of(ChatDelta.loading()), deltas, "nothing after it");
     }
 
     @Test void sendsWhatTheEngineTakes() {

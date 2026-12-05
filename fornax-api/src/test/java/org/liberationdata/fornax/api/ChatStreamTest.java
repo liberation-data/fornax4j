@@ -350,13 +350,123 @@ class ChatStreamTest {
     }
 
     @Test
-    void aReplysSpeedLeavesOutItsFirstToken() {
-        var r = new Reply("x", "", List.of(), "stop", 10, 11, Duration.ofSeconds(1), Duration.ofSeconds(3));
+    void aReplysSpeedLeavesOutItsFirstTokenAndItsLoad() {
+        var r = new Reply("x", "", List.of(), "stop", 10, 11, Duration.ZERO, Duration.ofSeconds(1), Duration.ofSeconds(3));
         assertEquals(5.0, r.tokensPerSecond(), 1e-9);
+        var loaded = new Reply("x", "", List.of(), "stop", 10, 11, Duration.ofSeconds(4), Duration.ofSeconds(1), Duration.ofSeconds(7));
+        assertEquals(5.0, loaded.tokensPerSecond(), 1e-9, "the same model, the same speed, its load apart");
         assertEquals(0, new Reply("x", "stop", 1, 11).tokensPerSecond(), "untimed");
         assertEquals(Message.assistant("x"), r.message());
         var calls = List.of(new ToolCall("call_1", "f", "{}"));
-        assertEquals(calls, new Reply("", "", calls, "tool_calls", 1, 1, Duration.ZERO, Duration.ZERO).message().toolCalls());
+        assertEquals(calls, new Reply("", "", calls, "tool_calls", 1, 1, Duration.ZERO, Duration.ZERO, Duration.ZERO).message().toolCalls());
+    }
+
+    // ---- a model's load ----
+
+    @Test
+    void aDeltaIsAPieceOrALoad() {
+        var piece = new ChatDelta("Hi", false);
+        assertEquals(ChatDelta.Kind.TEXT, piece.kind());
+        assertFalse(piece.reasoning());
+        assertTrue(new ChatDelta("Hm", true).reasoning());
+        assertEquals(ChatDelta.Kind.REASONING, new ChatDelta("Hm", true).kind());
+        var loaded = ChatDelta.loaded(Duration.ofMillis(3214));
+        assertEquals(ChatDelta.Kind.LOADED, loaded.kind());
+        assertEquals("", loaded.text(), "a load joins to nothing, for a caller that only joins the text");
+        assertFalse(loaded.reasoning());
+        assertEquals(Duration.ZERO, ChatDelta.loading().load());
+        assertEquals("a piece can't be empty",
+                assertThrows(IllegalArgumentException.class, () -> new ChatDelta("", false)).getMessage());
+        assertEquals("LOADING has no text", assertThrows(IllegalArgumentException.class,
+                () -> new ChatDelta(ChatDelta.Kind.LOADING, "x", Duration.ZERO)).getMessage());
+        assertEquals("load can't be negative",
+                assertThrows(IllegalArgumentException.class, () -> ChatDelta.loaded(Duration.ofSeconds(-1))).getMessage());
+        assertEquals("only LOADED has a load time", assertThrows(IllegalArgumentException.class,
+                () -> new ChatDelta(ChatDelta.Kind.TEXT, "x", Duration.ofSeconds(1))).getMessage());
+        assertThrows(NullPointerException.class, () -> new ChatDelta(null, "x", Duration.ZERO));
+    }
+
+    /** A load is told, and the generation is timed from its end: the load is the reply's load(), not its first token's. */
+    @Test
+    void aLoadIsToldAndTimedApart() throws Exception {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(deltas::add);
+        into.loading();
+        Thread.sleep(50);
+        into.loaded(Duration.ofMillis(40));
+        into.content("a");
+        Reply r = into.reply();
+        assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(Duration.ofMillis(40)), new ChatDelta("a", false)), deltas);
+        assertTrue(r.load().compareTo(Duration.ofMillis(50)) >= 0, r.toString());
+        assertTrue(r.firstToken().compareTo(Duration.ofMillis(50)) < 0, "from the load's end: " + r);
+        assertTrue(r.load().plus(r.firstToken()).compareTo(r.elapsed()) <= 0, r.toString());
+
+        var warm = new ChatAssembly(d -> {});
+        warm.content("a");
+        assertEquals(Duration.ZERO, warm.reply().load());
+
+        var late = new ChatAssembly(d -> {});
+        late.content("a");
+        late.loaded(Duration.ofMillis(1));   // out of order: a first token before generating began is no time at all
+        assertEquals(Duration.ZERO, late.reply().firstToken());
+    }
+
+    /**
+     * The callback's exception for a load is kept, not thrown, as the load is the pool's, which would take it for the
+     * model's; the work throws it. Once cancelled, no load is told.
+     */
+    @Test
+    void aLoadsCallbackExceptionIsKeptAndNoLoadIsToldOnceCancelled() {
+        var boom = new IllegalStateException("the page has gone");
+        var into = new ChatAssembly(d -> { throw boom; });
+        assertDoesNotThrow(into::loading);
+        assertSame(boom, assertThrows(IllegalStateException.class, into::rethrow));
+        var error = new AssertionError("a callback's Error");
+        var errs = new ChatAssembly(d -> { throw error; });
+        errs.loaded(Duration.ZERO);
+        assertSame(error, assertThrows(AssertionError.class, errs::reply));
+
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var cancelled = new ChatAssembly(deltas::add);
+        cancelled.cancel();
+        cancelled.loading();
+        cancelled.loaded(Duration.ofSeconds(1));
+        assertEquals(List.of(), deltas);
+    }
+
+    /** A server's load comments, as it writes them and the client reads them; any other comment is no load's. */
+    @Test
+    void aServersLoadCommentsAreTheLoadsDeltas() {
+        assertEquals("fornax loaded 3.214", ChatAssembly.loadedComment(Duration.ofMillis(3214)));
+        assertEquals("fornax loaded 0.000", ChatAssembly.loadedComment(Duration.ZERO));
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(deltas::add);
+        assertTrue(into.comment(ChatAssembly.LOADING_COMMENT));
+        assertTrue(into.comment(ChatAssembly.loadedComment(Duration.ofMillis(3214))));
+        assertTrue(into.comment("fornax loaded 12"));
+        for (String other : List.of("keep-alive", "fornax loaded", "fornax loaded ", "fornax loaded soon", "fornax loaded -1",
+                "fornax loaded 1e3", "fornax loaded 1.", "fornax loading now", "fornax loaded 1234567890"))
+            assertFalse(into.comment(other), other);
+        assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(Duration.ofMillis(3214)), ChatDelta.loaded(Duration.ofSeconds(12))),
+                deltas);
+    }
+
+    /** In a stream, before the pieces, as a Fornax4j Server sends them; a keep-alive and an unreadable one are passed over. */
+    @Test
+    void readsTheLoadFromAStreamsComments() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply r = server.events(stream(":fornax loading\n\n: keep-alive\n\n: fornax loaded 1.500\n\n: fornax loaded soon\n\n" + STREAM),
+                    new ChatAssembly(deltas::add));
+            assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(Duration.ofMillis(1500))), deltas.subList(0, 2));
+            assertEquals(6, deltas.size(), "then the pieces alone");
+            assertEquals("Let me look.", r.text());
+
+            var gone = new IllegalStateException("the page has gone");
+            assertSame(gone, assertThrows(IllegalStateException.class, () -> server.events(stream(": fornax loading\n\n" + STREAM),
+                    new ChatAssembly(d -> { throw gone; }))), "the callback's exception for the load stops the stream");
+        } finally { server.close(); }
     }
 
     @Test
