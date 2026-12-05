@@ -34,7 +34,10 @@
   `firstToken()`, `elapsed()`, `tokensPerSecond()` and `message()`. Cancelling the future, or throwing from the callback,
   stops the reply: in-process the engine stops, and on a server the request is hung up. In-process and remote check a
   request alike, before anything is sent or loaded, and fail with the same exceptions and messages. `chat(messages)` and
-  `chatAsync(messages)` are unchanged; `Message` and `Reply` keep their old constructors.
+  `chatAsync(messages)` are unchanged; `Message` and `Reply` keep their old constructors. Two breaks, as fornax-api is
+  a preview: code that takes a `Message` or `Reply` apart with a record pattern (`case Reply(var text, var finish,
+  var prompt, var completion)`) no longer compiles, as they have more components now; and a class of your own that
+  implements `Chat` must implement `chatAsync(ChatRequest, onDelta)` too.
 
 - Fornax4j Server streams a reasoning model's thinking as it is generated, as `reasoning_content` deltas before the
   content, rather than whole after it (jitllm, which doesn't stream it, still sends it whole). The streamed reply's

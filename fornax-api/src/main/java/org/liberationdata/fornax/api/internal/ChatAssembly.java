@@ -21,7 +21,8 @@ import java.util.function.Consumer;
  *
  * <p>An exception from the callback is kept, as well as thrown on: an engine that swallows it (a model with slots
  * cancels the subscription and returns the text so far) can't then pass a reply off as whole, as {@link #reply} throws
- * it. Once {@link #cancel}led, no piece goes on.
+ * it. Once {@link #cancel}led, no new piece goes on; one already being given to the callback, on the engine's or the
+ * stream's thread, may still arrive.
  *
  * <p>Internal: it is public only so Fornax's own modules can share it, and may change in any release.
  */
@@ -39,7 +40,10 @@ public final class ChatAssembly {
     /** Times the reply from now. */
     public ChatAssembly(Consumer<ChatDelta> onDelta) { this.onDelta = Objects.requireNonNull(onDelta, "onDelta"); }
 
-    /** No piece goes on from now: the caller has cancelled. */
+    /**
+     * No new piece goes on from now: the caller has cancelled. One already being given to the callback may still arrive,
+     * as this takes no lock (the thread giving it holds it, and a callback that blocks would hold the canceller too).
+     */
     public void cancel() { cancelled = true; }
 
     /** Whether the caller has cancelled: work not yet started needn't be. */

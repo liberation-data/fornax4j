@@ -55,8 +55,9 @@ on its first call, and a server's network. `tokensPerSecond()` counts the tokens
 
 The pieces arrive in order, one at a time, on a thread of Fornax4j's, so take them quickly. `chatAsync` gives a
 `CompletableFuture` instead. Cancelling it stops the reply: in-process the engine stops after the token under way, and
-on a server the request is hung up, which stops the generation there. No piece comes after that. An exception thrown
-from the callback (a page that has gone away) stops the reply the same way, and the call throws it.
+on a server the request is hung up, which stops the generation there. No new piece comes after that, though one
+already on its way to the callback may still arrive. An exception thrown from the callback (a page that has gone away)
+stops the reply the same way, and the call throws it.
 
 <!-- snippet: FornaxApi#cancel -->
 ```java
@@ -145,4 +146,5 @@ The same exceptions in-process and from a server, with the same messages:
 
 Not there yet: OpenAI's `stop` sequences, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, logprobs, `n`
 above 1, `top_k`, other `chat_template_kwargs` than thinking, and JPEG images (convert to PNG); a Fornax4j Server
-takes them all but logprobs and `n` from other clients.
+takes them all but logprobs and `n` from other clients. Nor does a reply say while its model is loading, or how long
+that took: `firstToken()` includes it.
