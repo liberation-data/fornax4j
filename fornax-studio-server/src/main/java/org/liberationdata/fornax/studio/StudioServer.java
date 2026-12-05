@@ -62,14 +62,17 @@ import java.util.regex.Pattern;
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "local": "on" | "off"} ({@link Placement#status})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off"} ({@link Placement#status})
  * POST /api/placement/check {url, key?}  asks a Fornax4j Server for its models: status, reachable, ok, models, message, warning ({@link Placement#check})
  * </pre>
  *
  * Where models run ({@link Placement}): chat, the tool-calling demo and inspect run a model on the Fornax4j Server
- * {@code FORNAX_SERVER} names (with {@code FORNAX_API_KEY}) when it serves it, and here otherwise; their status and done
- * events say where ({@code ranOn}: "this computer" or the server's URL). A server that can't be reached or refuses the
- * key is the request's error (a 502 before the stream), and nothing runs here instead. {@code FORNAX_LOCAL=off} refuses
+ * {@code FORNAX_SERVER} names (with {@code FORNAX_API_KEY}; {@code FORNAX_STUDIO_PLACEMENT} says whether the app
+ * provided it or Studio's settings chose it) when it serves it, and here otherwise; their status and done events say
+ * where ({@code ranOn}: "this computer" or the server's URL). A server that can't be reached or refuses the key is the
+ * request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that can't be used
+ * (not a URL, or a key for plain http to another computer) leaves the backend running, the status saying why, and
+ * those requests a 409 naming the problem, while what runs only here still runs. {@code FORNAX_LOCAL=off} refuses
  * every model that would run here. Images, songs, video and transcription run here.
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
@@ -231,7 +234,9 @@ public final class StudioServer {
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
                 + ", budget " + budget / (1L << 30) + " GB" + (stubs.isEmpty() ? "" : ", stubs " + stubs)
-                + (server.placement.server() == null ? "" : ", server " + server.placement.server()) + ")");
+                + (server.placement.server() == null ? "" : ", server " + server.placement.server())
+                + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
+                + ")");
     }
 
     /** {@code ~/.fornax-studio}, or {@code ~/.kiln-studio} from before the rename when only that one exists, so earlier outputs stay. */
@@ -1158,6 +1163,8 @@ public final class StudioServer {
             tryJson(ex, 413, e);
         } catch (Placement.ServerFailure e) {   // the Fornax4j Server failed, not this one: its message names it
             tryJson(ex, 502, e);
+        } catch (Placement.InvalidServer e) {   // the server set in Settings can't be used: never asked, nothing run
+            tryJson(ex, 409, e);
         } catch (RuntimeException | IOException | Error e) {
             System.err.println("[fornax-studio] " + ex.getRequestMethod() + " " + ex.getRequestURI() + ": " + e);
             tryJson(ex, 500, e);

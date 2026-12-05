@@ -11,6 +11,8 @@ import java.net.ServerSocket;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,26 +37,121 @@ class PlacementTest {
 
     // ---- where it runs ----
 
-    @Test void theEnvironmentsServerIsProvidedAndAPropertysIsStudiosOwnChoice() {
-        Map<String, String> env = Map.of("FORNAX_SERVER", server.url() + "/", "FORNAX_API_KEY", "fxk_secret");
-        try (var p = Placement.of(n -> null, env::get)) {
-            assertEquals(Map.of("placement", "server", "server", server.url(), "provided", true, "local", "on"), p.status());
+    private static Placement of(String... kv) {
+        Map<String, String> env = new HashMap<>();
+        for (int i = 0; i < kv.length; i += 2) env.put(kv[i], kv[i + 1]);
+        return Placement.of(env::get);
+    }
+
+    /** {@code status}'s placement, server and provided, and that it is valid. */
+    private static List<Object> said(Placement p) {
+        assertEquals(List.of(true, "on"), Arrays.asList(p.status().get("valid"), p.status().get("local")));
+        assertNull(p.status().get("problem"));
+        return Arrays.asList(p.status().get("placement"), p.status().get("server"), p.status().get("provided"));
+    }
+
+    /** FORNAX_SERVER alone is provided: the safe default for an app that embeds Studio, and for a headless run. */
+    @Test void aServerWithNoMarkerIsProvided() {
+        try (var p = of("FORNAX_SERVER", server.url() + "/", "FORNAX_API_KEY", "fxk_secret")) {
+            assertEquals(Json.obj("placement", "server", "server", server.url(), "provided", true, "valid", true,
+                    "problem", null, "local", "on"), p.status());
         }
-        try (var p = Placement.of(Map.of("fornax.server", server.url())::get, Map.of("FORNAX_API_KEY", "fxk_secret")::get)) {
-            assertEquals(false, p.status().get("provided"));
-            assertEquals(server.url(), p.server());
+        try (var p = of("FORNAX_SERVER", "local")) { assertEquals(Arrays.asList("local", null, true), said(p)); }
+    }
+
+    @Test void eachMarkerSaysWhoChoseTheServer() {
+        try (var p = of("FORNAX_SERVER", server.url(), Placement.MARKER, "provided")) {
+            assertEquals(Arrays.asList("server", server.url(), true), said(p));
         }
-        try (var p = Placement.of(Map.of("fornax.server", "https://elsewhere")::get, env::get)) {
-            assertEquals(server.url(), p.server(), "the app that started the backend decides over Studio's settings");
+        try (var p = of("FORNAX_SERVER", server.url(), Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
+            assertEquals(Arrays.asList("server", server.url(), false), said(p), "chosen in Studio's settings");
         }
-        try (var p = Placement.of(n -> null, Map.of("FORNAX_SERVER", "local", "FORNAX_LOCAL", "on")::get)) {
-            assertEquals(Map.of("placement", "local", "provided", true, "local", "on"),
-                    Map.of("placement", p.status().get("placement"), "provided", p.status().get("provided"), "local", p.status().get("local")));
-            assertNull(p.status().get("server"));
+        try (var p = of("FORNAX_SERVER", server.url(), Placement.MARKER, " Settings ")) {
+            assertEquals(Arrays.asList("server", server.url(), false), said(p), "case and spaces aside, as FORNAX_LOCAL's");
         }
-        try (var p = Placement.of(n -> null, n -> null)) {
-            assertEquals("local", p.status().get("placement"));
-            assertEquals(false, p.status().get("provided"));
+    }
+
+    /** A marker with no server: every model here, the marker still saying whose choice that is. */
+    @Test void aMarkerWithNoServerIsLocalAndSaysWhoseChoiceItIs() {
+        try (var p = of(Placement.MARKER, "provided", "FORNAX_API_KEY", "fxk_secret")) {
+            assertEquals(Arrays.asList("local", null, true), said(p), "the app chose this computer");
+        }
+        try (var p = of(Placement.MARKER, "settings", "FORNAX_SERVER", " ")) {
+            assertEquals(Arrays.asList("local", null, false), said(p));
+        }
+        try (var p = of(Placement.MARKER, "settings", "FORNAX_SERVER", "local")) {
+            assertEquals(Arrays.asList("local", null, false), said(p));
+        }
+        try (var p = of()) { assertEquals(Arrays.asList("local", null, false), said(p), "nothing set: Studio's to change"); }
+    }
+
+    @Test void anyOtherMarkerStopsTheBackend() {
+        for (String marker : List.of("worlds", "true", "provided,settings")) {
+            var e = assertThrows(IllegalArgumentException.class, () -> of(Placement.MARKER, marker, "FORNAX_SERVER", server.url()));
+            assertEquals("FORNAX_STUDIO_PLACEMENT is provided or settings", e.getMessage());
+        }
+    }
+
+    /** Provided, with or without the marker: a server that can't be used stops the backend, never saying the key. */
+    @Test void aProvidedServerThatCantBeUsedStopsTheBackend() {
+        for (String marker : Arrays.asList(null, "provided")) {
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> of("FORNAX_SERVER", "http://gpu-box:8080", "FORNAX_API_KEY", "fxk_secret", Placement.MARKER, marker));
+            assertTrue(e.getMessage().contains("in the clear") && !e.getMessage().contains("fxk_secret"), e.getMessage());
+            for (String url : List.of("ftp://x", "not a url", "gpu-box:8080"))
+                assertThrows(IllegalArgumentException.class, () -> of("FORNAX_SERVER", url, Placement.MARKER, marker), url);
+        }
+    }
+
+    /** Set in Settings, a URL that isn't one starts the backend invalid: shown as far as it is a URL, and never asked. */
+    @Test void aSettingsServerThatIsntAUrlStartsInvalid() {
+        Map<String, Object> notShown = Json.obj("placement", "server", "server", null, "provided", false, "valid", false,
+                "problem", Placement.NOT_A_URL, "local", "on");
+        for (String url : List.of("not a url", "gpu-box:8080", "http://"))
+            try (var p = of("FORNAX_SERVER", url, Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
+                assertEquals(notShown, p.status(), url);
+                assertFalse(p.valid());
+            }
+        try (var p = of("FORNAX_SERVER", "ftp://someone:pw@files/x?token=t", Placement.MARKER, "settings")) {
+            assertEquals("ftp://files/x", p.status().get("server"), "no user info or query");
+            assertEquals(Placement.NOT_A_URL, p.problem());
+        }
+        assertEquals(0, server.requests.get());
+    }
+
+    /** Set in Settings, a key that would go over plain http to another computer starts the backend invalid. */
+    @Test void aSettingsKeyForPlainHttpToAnotherComputerStartsInvalid() {
+        try (var p = of("FORNAX_SERVER", "http://me:pw@gpu-box:8080/v1?k=fxk_secret", Placement.MARKER, "settings",
+                "FORNAX_API_KEY", "fxk_secret")) {
+            assertEquals(Json.obj("placement", "server", "server", "http://gpu-box:8080/v1", "provided", false, "valid", false,
+                    "problem", Placement.KEY_IN_CLEAR, "local", "on"), p.status());
+            assertFalse(Json.write(p.status()).contains("fxk_secret"));
+        }
+        try (var p = of("FORNAX_SERVER", "http://gpu-box:8080", Placement.MARKER, "settings")) {
+            assertTrue(p.valid(), "no key, nothing to keep from the network");
+        }
+        try (var p = of("FORNAX_SERVER", server.url(), Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
+            assertTrue(p.valid(), "plain http on this computer");
+        }
+    }
+
+    /**
+     * While invalid, nothing is placed, not even a model the server mightn't serve: it never answered, so a run here
+     * would be a silent fallback. What runs only here still does, unless models here are off.
+     */
+    @Test void whileInvalidNoModelIsPlacedAndWhatRunsOnlyHereStillDoes() {
+        try (var p = of("FORNAX_SERVER", "http://gpu-box:8080", Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
+            var e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, Set.of(Capability.CHAT)));
+            assertEquals(Placement.KEY_IN_CLEAR + "; nothing ran on this computer instead (change the server in Settings)",
+                    e.getMessage());
+            assertFalse(e.getMessage().contains("fxk_secret"));
+            p.requireLocal(QWEN);
+        }
+        try (var p = of("FORNAX_SERVER", "nope", Placement.MARKER, "settings", "FORNAX_LOCAL", "off")) {
+            var e = assertThrows(IllegalArgumentException.class, () -> p.requireLocal(QWEN));
+            assertEquals("Qwen3-0.6B-Q8_0.gguf would run on this computer, and models here are off (FORNAX_LOCAL=off); "
+                    + Placement.NOT_A_URL, e.getMessage());
+            assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, Set.of(Capability.CHAT)), "the server's problem first");
         }
     }
 
@@ -74,9 +171,8 @@ class PlacementTest {
         var e = assertThrows(IllegalArgumentException.class, () -> new Placement("http://gpu-box:8080", "fxk_secret", true, true));
         assertTrue(e.getMessage().contains("in the clear") && !e.getMessage().contains("fxk_secret"), e.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new Placement("ftp://x", null, true, true));
-        assertEquals("FORNAX_LOCAL is on or off",
-                assertThrows(IllegalArgumentException.class, () -> Placement.of(n -> null, Map.of("FORNAX_LOCAL", "no")::get)).getMessage());
-        try (var p = Placement.of(n -> null, Map.of("FORNAX_LOCAL", "OFF")::get)) { assertEquals("off", p.status().get("local")); }
+        assertEquals("FORNAX_LOCAL is on or off", assertThrows(IllegalArgumentException.class, () -> of("FORNAX_LOCAL", "no")).getMessage());
+        try (var p = of("FORNAX_LOCAL", "OFF")) { assertEquals("off", p.status().get("local")); }
     }
 
     @Test void aModelTheServerServesRunsThereAndAnotherHere() {

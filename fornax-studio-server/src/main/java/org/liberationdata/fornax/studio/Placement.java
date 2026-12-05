@@ -38,18 +38,31 @@ import java.util.function.UnaryOperator;
  * Where the studio's models run: on this computer, as they always have, or on a Fornax4j Server, through fornax-api.
  *
  * <p>Set by the environment, as {@link FornaxConfig} reads it: {@code FORNAX_SERVER} (a URL, or {@code local}) and
- * {@code FORNAX_API_KEY}. A server set so is <i>provided</i>: an app that embeds Studio and runs a server of its own
- * (Worlds) chose it, so Studio shows it and doesn't offer to change it. The {@code fornax.server} system property is a
- * server chosen in Studio's own settings, which the app starts the backend with; the environment's wins over it. The
- * key is read from the environment only, as the studio's secret is, so that {@code ps} doesn't show it; it is held by
- * fornax-api's client alone, never reported, logged or given to a process the backend starts ({@link Mp4}).
- * {@code FORNAX_LOCAL=off} (an app that provides the server, so that Studio doesn't load models beside it) makes
- * every model that would run on this computer refuse instead.
+ * {@code FORNAX_API_KEY}, with {@code FORNAX_STUDIO_PLACEMENT} saying who chose them, as there is one way in and two
+ * choosers ({@link #of}):
+ * <ul>
+ * <li>{@code provided} (the default when only {@code FORNAX_SERVER} is set): an app that embeds Studio and runs a
+ *     server of its own (Worlds), or a headless run, chose it, so Studio shows it and doesn't offer to change it. One
+ *     that can't be used stops the backend at start with {@link FornaxConfig}'s message, which never holds the key,
+ *     so that the app sees an exit rather than a studio that can't do what it was started for.</li>
+ * <li>{@code settings}: Studio's own settings chose it, and the app started the backend with it, so the status says
+ *     it isn't provided. One that can't be used (a URL that isn't one, or a key for plain http to another computer)
+ *     doesn't stop the backend: a server mistyped in Settings mustn't leave Studio unable to start and so to fix it.
+ *     The backend starts {@linkplain #valid() invalid} instead, with a fixed problem in the status, and what would ask
+ *     the server fails naming it ({@link #place}).</li>
+ * </ul>
+ * Without {@code FORNAX_SERVER} every model runs here; the marker still says who chose that ({@code provided}: the app
+ * chose this computer, so Studio doesn't offer to change it; {@code settings} or none: Studio's to change). Any other
+ * marker stops the backend at start. The key is read from the environment only, as the studio's secret is, so that
+ * {@code ps} doesn't show it; it is held by fornax-api's client alone, never reported, logged or given to a process
+ * the backend starts ({@link Mp4}). {@code FORNAX_LOCAL=off} (an app that provides the server, so that Studio doesn't
+ * load models beside it) makes every model that would run on this computer refuse instead.
  *
  * <p>Each chat, tool-calling and vision request is placed on its own ({@link #place}): a model the server serves,
  * with the traits the request needs, runs there, and any other runs here. Never a fallback: the server is asked first,
  * and a server that can't be reached, refuses the key or fails is the request's error, naming it, and nothing runs
- * here instead. Images, songs, video and transcription run here, as fornax-api's remote side doesn't cover what the
+ * here instead; with a server set in Settings that can't be used, which was never asked, every such request is an
+ * error naming the problem, as only a server that answered can say it doesn't serve a model. Images, songs, video and transcription run here, as fornax-api's remote side doesn't cover what the
  * studio asks of them yet.
  *
  * <p>The studio knows a model by its own id ({@link Catalog}); a server by the names Fornax gives it in
@@ -66,6 +79,16 @@ final class Placement implements AutoCloseable {
      */
     static final String REFUSED = " refused the request (";
 
+    /** Who chose the server: the app that started the backend ({@code provided}), or Studio's ({@code settings}). */
+    static final String MARKER = "FORNAX_STUDIO_PLACEMENT";
+
+    /** The problem of a server set in Settings that isn't an http(s) URL: fixed words, as a URL may hold a password. */
+    static final String NOT_A_URL = "the server set in Settings isn't an http(s) URL";
+
+    /** The problem of a server set in Settings that a key would reach in the clear, as {@link FornaxConfig} refuses. */
+    static final String KEY_IN_CLEAR =
+            "a key isn't sent over plain http to another computer: use https, or http on this computer";
+
     /** A request's model runs here: nothing to ask the server for. */
     static final Where HERE = new Where(null, THIS_COMPUTER);
 
@@ -73,7 +96,8 @@ final class Placement implements AutoCloseable {
     private final String shown;    // the server as reported: no user info, query or fragment
     private final boolean provided;
     private final boolean local;
-    private final Fornax fornax;   // null without a server
+    private final Fornax fornax;   // null without a server, or with one that can't be used
+    private final String problem;  // why the server set in Settings can't be used, in fixed words; null when it can
 
     /**
      * @param server   the server's URL, null or {@code local} for none
@@ -91,23 +115,71 @@ final class Placement implements AutoCloseable {
         this.provided = provided;
         this.local = local;
         this.fornax = this.server == null ? null : Fornax.open(config);
+        this.problem = null;
+    }
+
+    /** A server set in Settings that can't be used, for {@code problem}: shown as far as it is a URL, never asked. */
+    private Placement(String server, boolean local, String problem) {
+        this.server = null;
+        this.shown = shownOrNull(server);
+        this.provided = false;
+        this.local = local;
+        this.fornax = null;
+        this.problem = problem;
     }
 
     /** Every model here. */
     static Placement here() { return new Placement(null, null, false, true); }
 
-    /** From this backend's system properties and environment, as the class comment says. */
-    static Placement fromEnvironment() { return of(System::getProperty, System::getenv); }
+    /** From this backend's environment, as the class comment says. */
+    static Placement fromEnvironment() { return of(System::getenv); }
 
-    /** From these properties and environment variables, for tests. */
-    static Placement of(UnaryOperator<String> properties, UnaryOperator<String> environment) {
-        String provided = blankToNull(environment.apply("FORNAX_SERVER"));
-        String server = provided != null ? provided : blankToNull(properties.apply("fornax.server"));
+    /**
+     * From these environment variables, as the class comment says.
+     *
+     * @throws IllegalArgumentException for a marker that is neither {@code provided} nor {@code settings}, a
+     *                                  {@code FORNAX_LOCAL} that is neither on nor off, or a provided server that can't
+     *                                  be used: each stops the backend at start
+     */
+    static Placement of(UnaryOperator<String> environment) {
+        String server = blankToNull(environment.apply("FORNAX_SERVER"));
+        String marker = blankToNull(environment.apply(MARKER));
+        if (marker != null && !marker.equalsIgnoreCase("provided") && !marker.equalsIgnoreCase("settings"))
+            throw new IllegalArgumentException(MARKER + " is provided or settings");
         String local = blankToNull(environment.apply("FORNAX_LOCAL"));
         if (local != null && !local.equalsIgnoreCase("on") && !local.equalsIgnoreCase("off"))
             throw new IllegalArgumentException("FORNAX_LOCAL is on or off");
-        return new Placement(server, blankToNull(environment.apply("FORNAX_API_KEY")), provided != null,
-                local == null || local.equalsIgnoreCase("on"));
+        boolean here = local == null || local.equalsIgnoreCase("on");
+        String key = blankToNull(environment.apply("FORNAX_API_KEY"));
+        if (marker == null || marker.equalsIgnoreCase("provided"))
+            return new Placement(server, key, marker != null || server != null, here);
+        String problem = problem(server, key);
+        return problem == null ? new Placement(server, key, false, here) : new Placement(server, here, problem);
+    }
+
+    /**
+     * Why a server set in Settings can't be used, in fixed words ({@link #NOT_A_URL}, {@link #KEY_IN_CLEAR}), or null
+     * when it can: {@link FornaxConfig}'s own checks, made here so that its words, which repeat the URL, aren't shown.
+     */
+    static String problem(String server, String key) {
+        if (server == null || server.equalsIgnoreCase("local")) return null;
+        URI u;
+        try { u = new URI(server); }
+        catch (URISyntaxException e) { return NOT_A_URL; }
+        if (u.getHost() == null || !("http".equalsIgnoreCase(u.getScheme()) || "https".equalsIgnoreCase(u.getScheme())))
+            return NOT_A_URL;
+        if (key != null && !"https".equalsIgnoreCase(u.getScheme()) && !loopback(u.getHost())) return KEY_IN_CLEAR;
+        return null;
+    }
+
+    /** {@code s} as {@link #shown} shows it, or null when it hasn't a scheme and a host to show. */
+    private static String shownOrNull(String s) {
+        try {
+            URI u = s == null ? null : new URI(s);
+            return u == null || u.getScheme() == null || u.getHost() == null ? null : shown(u);
+        } catch (URISyntaxException | IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static String blankToNull(String s) { return s == null || s.isBlank() ? null : s.strip(); }
@@ -127,17 +199,24 @@ final class Placement implements AutoCloseable {
         }
     }
 
-    /** The server's URL as shown, or null when every model runs here. */
+    /** The server's URL as shown, or null when every model runs here or the server set can't be shown. */
     String server() { return shown; }
+
+    /** Whether the server can be used: false for one set in Settings that can't be ({@link #problem()}). */
+    boolean valid() { return problem == null; }
+
+    /** Why the server set in Settings can't be used, in fixed words, or null when it can. */
+    String problem() { return problem; }
 
     /**
      * What {@code GET /api/placement} answers: {@code placement} ({@code local} or {@code server}), {@code server} (its
-     * URL, or null), {@code provided} (set by the app that started the backend, so not Studio's to change) and
-     * {@code local} ({@code on} or {@code off}). Never the key.
+     * URL without user info, query or fragment, or null), {@code provided} (set by the app that started the backend,
+     * so not Studio's to change), {@code valid} and {@code problem} (false, and why in fixed words, for a server set in
+     * Settings that can't be used) and {@code local} ({@code on} or {@code off}). Never the key.
      */
     Map<String, Object> status() {
-        return Json.obj("placement", server == null ? "local" : "server", "server", shown, "provided", provided,
-                "local", local ? "on" : "off");
+        return Json.obj("placement", server == null && problem == null ? "local" : "server", "server", shown,
+                "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off");
     }
 
     /** Where one request's model runs: the server, under its name there, or here ({@link #HERE}). */
@@ -149,10 +228,18 @@ final class Placement implements AutoCloseable {
      * Where {@code m} runs for a request that needs {@code needs}: on the server when it serves the model with those
      * traits, else here. The server is asked each time, so a model it starts serving is used from the next request.
      *
+     * <p>With a server set in Settings that can't be used, no model is placed, even one that isn't served there and
+     * would have run here: only a server that answered can say it doesn't serve a model, and this one was never
+     * asked, so running it here would be the silent fallback this class never makes. What runs only here (an explicit
+     * load, images, songs, video, transcription) doesn't come here, and still works.
+     *
      * @throws ServerFailure            when the server can't be reached, refuses the key, or fails: never run here instead
+     * @throws InvalidServer            when the server set in Settings can't be used: never run here instead
      * @throws IllegalArgumentException when it would run here and models here are off ({@code FORNAX_LOCAL=off})
      */
     Where place(Catalog.Model m, Set<Capability> needs) {
+        if (problem != null)
+            throw new InvalidServer(problem + "; nothing ran on this computer instead (change the server in Settings)");
         if (fornax == null) {
             requireLocal(m);
             return HERE;
@@ -179,6 +266,9 @@ final class Placement implements AutoCloseable {
      */
     void requireLocal(Catalog.Model m) {
         if (local) return;
+        if (problem != null)
+            throw new IllegalArgumentException(m.name()
+                    + " would run on this computer, and models here are off (FORNAX_LOCAL=off); " + problem);
         throw new IllegalArgumentException(server == null
                 ? m.name() + " would run on this computer, and models here are off (FORNAX_LOCAL=off) with no server set"
                 : m.name() + " is not served by " + shown + ", and models here are off (FORNAX_LOCAL=off)");
@@ -236,6 +326,7 @@ final class Placement implements AutoCloseable {
         if (e instanceof UncheckedIOException)
             return new ServerFailure("can't reach the server (" + shown + "); nothing ran on this computer instead", e);
         if (e.getClass() != IllegalStateException.class) return e;
+        // TODO(fornax4j#387): match fornax-api's typed ServerRefusedException once it has one, not the client's words.
         if (e.getMessage() != null && e.getMessage().contains(REFUSED))
             return new ServerFailure("the server refused the key (" + shown + ")", e);
         return new ServerFailure(e.getMessage(), e);
@@ -246,6 +337,16 @@ final class Placement implements AutoCloseable {
         private static final long serialVersionUID = 1L;
 
         ServerFailure(String message, Throwable cause) { super(message, cause); }
+    }
+
+    /**
+     * The server set in Settings can't be used ({@link #problem()}): a 409, as the request conflicts with how the
+     * backend was started, not a fault of the request nor of a server, which was never asked.
+     */
+    static final class InvalidServer extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        InvalidServer(String message) { super(message); }
     }
 
     // ---- the studio's models by the server's names ----

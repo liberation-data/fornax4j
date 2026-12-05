@@ -551,8 +551,15 @@ is set in its environment (the app makes one each launch), every route but `/api
 
 **Where models run.** Each model runs on this computer, or on a Fornax4j Server, which the backend reads from the
 environment as `Fornax.open()` does: `FORNAX_SERVER` (its URL) and `FORNAX_API_KEY` (its key, from the environment
-only). An app that embeds Studio and runs a server of its own sets them; Studio then shows the server as provided, and
-not for its settings to change (`GET /api/placement` says where models run, and never the key). Chat, the tool-calling
+only), with `FORNAX_STUDIO_PLACEMENT` saying who chose them. `provided`, the default when only `FORNAX_SERVER` is set,
+is an app that embeds Studio and runs a server of its own, or a headless run: Studio shows the server as provided, and
+not for its settings to change, and a server that can't be used stops the backend at start, saying why. `settings` is a
+server chosen in Studio's Settings: one that can't be used (a URL that isn't one, or a key for plain http to another
+computer) doesn't stop the backend, which starts saying why (`valid: false` and a `problem`), and chat, the
+tool-calling demo and Inspect are then an error naming the problem (a 409), never a run here, as the server never
+answered to say it doesn't serve the model; what runs only here, such as loading a model or making an image, still
+runs. Without `FORNAX_SERVER` every model runs here, the marker still saying whose choice that was; any other marker
+stops the backend. `GET /api/placement` says where models run, and never the key. Chat, the tool-calling
 demo and Inspect run a model on the server when it serves it (by the catalogue's name, such as `qwen3-4b` or
 `qwen3-vl-4b`, or the Hugging Face reference the server was started with), and on this computer otherwise; each
 reply says where it ran (`ranOn`), and a load on the server streams the same status as a load here. It is never a

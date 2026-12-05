@@ -597,6 +597,7 @@ project(':fornax-studio-server') {
         environment 'FORNAX_API_KEY', 'fxk_not-a-key'
         environment.remove('FORNAX_SERVER')
         environment.remove('FORNAX_LOCAL')
+        environment.remove('FORNAX_STUDIO_PLACEMENT')
     }
     application {
         mainClass = 'org.liberationdata.fornax.studio.StudioServer'
