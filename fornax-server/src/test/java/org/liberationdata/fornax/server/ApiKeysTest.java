@@ -655,6 +655,60 @@ class ApiKeysTest {
     }
 
     /**
+     * The walk resolves a path as the kernel does, so it checks the directories the kernel would go through: the same
+     * real path as {@code toRealPath} for a relative link, {@code ..} after a link (the link's target's parent, not the
+     * link's), {@code .}, an absolute link, a chain of links and the root; a loop of links is refused, not followed for
+     * ever.
+     */
+    @Test void theWalkResolvesAsTheKernelDoes() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX links");
+        int me = ApiKeys.processUid();
+        Path real = Files.createDirectories(dir.resolve("a").resolve("b").resolve("c"));
+        Path links = Files.createDirectories(dir.resolve("links"));
+        Files.createSymbolicLink(links.resolve("rel"), Path.of("../a/b/c"));
+        Files.createSymbolicLink(links.resolve("abs"), real);
+        Files.createSymbolicLink(links.resolve("chain"), Path.of("rel"));
+        Files.createSymbolicLink(real.resolve("up"), Path.of(".."));
+        for (Path p : List.of(links.resolve("rel"), links.resolve("abs"), links.resolve("chain"), links.resolve("rel/.."),
+                links.resolve("chain/../../b"), links.resolve("./abs/."), real.resolve("up/c/up"), links.resolve("abs/up/c/up"),
+                dir.getRoot()))
+            assertEquals(p.toRealPath(), ApiKeys.walk(p, me), p.toString());
+        Files.createSymbolicLink(links.resolve("loop1"), Path.of("loop2"));
+        Files.createSymbolicLink(links.resolve("loop2"), Path.of("loop1"));
+        assertThrows(java.nio.file.FileSystemException.class, () -> ApiKeys.walk(links.resolve("loop1"), me));
+    }
+
+    /**
+     * A FIFO put in the keys file's place after the check, before the read, is refused, never opened: with no writer
+     * the open would wait for ever.
+     */
+    @Test void aFifoPutThereAfterTheCheckIsRefusedNotOpened() throws Exception {
+        Path f = dir.resolve("keys");
+        ApiKeys.add(f, "a");
+        mkfifo(dir.resolve("probe"));   // skipped here, not in the seam, where there is no mkfifo
+        String why = "the keys file " + f + " isn't a regular file (a directory, a FIFO or a device, say): pass the keys file "
+                + "itself";
+        ApiKeys.afterCheck = () -> {
+            try {
+                Files.delete(f);
+                mkfifo(f);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        };
+        try {
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+                assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.add(f, "b")).getMessage());
+                Files.delete(f);
+                Files.writeString(f, line("a", "k") + "\n");
+                assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.revoke(f, "a")).getMessage());
+            });
+        } finally {
+            ApiKeys.afterCheck = () -> {};
+        }
+    }
+
+    /**
      * A directory on the path renamed after the check, and another put in its place, before the write: the write still
      * lands in the directory checked, held open, never in the one put there. (By path, as before, add would have made
      * a new keys file in the directory put in its place.) Without a SecureDirectoryStream, the look after the lock

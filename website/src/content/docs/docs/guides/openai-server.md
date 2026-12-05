@@ -294,7 +294,8 @@ fornax server keys revoke laptop --file ~/.config/fornax/keys  # refused within 
 
 `add` makes `~/.config/fornax` (0700) if it is missing, but not inside a directory its group may write: under a
 umask of 002 (Ubuntu's, for a user with a group of their own), `~/.config` is 0775, so run `chmod g-w ~/.config`
-first, which `add` tells you to do if it is needed.
+first, which `add` tells you to do if it is needed. The server, and `add` and `revoke` on a file already there, refuse
+it too, as they refuse any directory on the path that group or others may write.
 
 `--file` defaults to `FORNAX_KEYS_FILE`; with neither, `keys` refuses rather than guess a place. A client sends its
 key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key="fxk_..."`.
