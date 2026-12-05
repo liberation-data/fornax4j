@@ -167,7 +167,7 @@ public final class ChatAssembly {
         List<Object> toolCalls = Json.list(Json.get(r, "message", "tool_calls"));
         if (toolCalls != null) for (int i = 0; i < toolCalls.size(); i++) toolCall(i, toolCalls.get(i));
         finish(Json.get(r, "finish_reason") instanceof String f ? f : null);
-        usage(whole(Json.get(r, "usage", "prompt_tokens")), whole(Json.get(r, "usage", "completion_tokens")));
+        usage(Json.whole(Json.get(r, "usage", "prompt_tokens")), Json.whole(Json.get(r, "usage", "completion_tokens")));
     }
 
     /** A call's arguments as the model wrote them: a string, or (from an engine that parsed them) an object, written. */
@@ -199,5 +199,4 @@ public final class ChatAssembly {
         if (t instanceof Error e) throw e;
     }
 
-    private static int whole(Object n) { return n instanceof Number x ? x.intValue() : 0; }
 }
