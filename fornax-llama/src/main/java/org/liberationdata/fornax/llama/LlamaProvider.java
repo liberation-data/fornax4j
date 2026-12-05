@@ -186,10 +186,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         Map<String, Object> usage = Json.map(Json.get(r, "usage"));
         return new Reply(Json.get(r, "message", "content") instanceof String s ? s : "",
                 Json.get(r, "finish_reason") instanceof String f ? f : null,
-                usage == null ? 0 : whole(usage.get("prompt_tokens")), usage == null ? 0 : whole(usage.get("completion_tokens")));
+                usage == null ? 0 : Json.whole(usage.get("prompt_tokens")), usage == null ? 0 : Json.whole(usage.get("completion_tokens")));
     }
 
-    private static int whole(Object n) { return n instanceof Number x ? x.intValue() : 0; }
 
     /**
      * The request {@code chatJson} takes for a {@link ChatRequest}: what a Fornax4j Server makes of the one fornax-api

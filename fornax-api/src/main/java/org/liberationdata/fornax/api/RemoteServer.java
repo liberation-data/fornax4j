@@ -251,7 +251,7 @@ final class RemoteServer {
                 for (Object c : calls) into.toolCall(Json.get(c, "index") instanceof Number n ? n.intValue() : 0, c);
             into.finish(Json.get(chunk, "choices", 0, "finish_reason") instanceof String f ? f : null);
             Map<String, Object> usage = Json.map(chunk.get("usage"));
-            if (usage != null) into.usage(whole(usage.get("prompt_tokens")), whole(usage.get("completion_tokens")));
+            if (usage != null) into.usage(Json.whole(usage.get("prompt_tokens")), Json.whole(usage.get("completion_tokens")));
         }
         throw new IOException("the reply ended before data: [DONE]");
     }
@@ -345,7 +345,7 @@ final class RemoteServer {
             Map<String, Object> usage = Json.map(r.get("usage"));
             return new Reply(message.get("content") instanceof String s ? s : "",
                     choice.get("finish_reason") instanceof String f ? f : null,
-                    usage == null ? 0 : whole(usage.get("prompt_tokens")), usage == null ? 0 : whole(usage.get("completion_tokens")));
+                    usage == null ? 0 : Json.whole(usage.get("prompt_tokens")), usage == null ? 0 : Json.whole(usage.get("completion_tokens")));
         }
 
         @Override public Embeddings embed(List<String> texts) {
@@ -358,10 +358,10 @@ final class RemoteServer {
                 List<Object> e = Json.list(d.get("embedding"));
                 float[] v = new float[e.size()];
                 for (int i = 0; i < v.length; i++) v[i] = ((Number) e.get(i)).floatValue();
-                vectors[whole(d.get("index"))] = v;
+                vectors[Json.whole(d.get("index"))] = v;
             }
             Map<String, Object> usage = Json.map(r.get("usage"));
-            return new Embeddings(vectors, usage == null ? 0 : whole(usage.get("prompt_tokens")));
+            return new Embeddings(vectors, usage == null ? 0 : Json.whole(usage.get("prompt_tokens")));
         }
 
         @Override public Transcription transcribe(float[] samples, int sampleRate, String language) {
@@ -462,7 +462,6 @@ final class RemoteServer {
         catch (IllegalArgumentException e) { throw new IllegalStateException(base + " answered with an image that isn't a PNG"); }
     }
 
-    private static int whole(Object n) { return n instanceof Number x ? x.intValue() : 0; }
 
     private static byte[] randomBytes() {
         byte[] b = new byte[12];

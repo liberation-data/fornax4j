@@ -130,6 +130,9 @@ public final class Json {
     @SuppressWarnings("unchecked")
     public static List<Object> list(Object v) { return v instanceof List<?> l ? (List<Object>) l : null; }
 
+    /** A JSON number as an int, or 0 for none: counts in an answer (tokens, an index) are read so, a missing one as 0. */
+    public static int whole(Object n) { return n instanceof Number x ? x.intValue() : 0; }
+
     private static final class Parser {
         final String s;
         int i;
