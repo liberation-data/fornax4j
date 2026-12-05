@@ -42,6 +42,9 @@ public final class ChatAssembly {
     /** No piece goes on from now: the caller has cancelled. */
     public void cancel() { cancelled = true; }
 
+    /** Whether the caller has cancelled: work not yet started needn't be. */
+    public boolean cancelled() { return cancelled; }
+
     /** A piece of the answer. */
     public synchronized void content(String piece) { give(piece, false, text); }
 

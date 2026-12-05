@@ -7,7 +7,6 @@ import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.ToolCall;
 
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -95,14 +94,18 @@ public final class Requests {
         if (r.responseSchema() != null) schema(r.responseSchema());
         long pixels = 0;
         for (Message m : r.messages()) for (Image i : m.images()) {
-            // a server reads each image's header for its size, and the engine decodes it: only a PNG is sent as one
-            if (i.png().length < 8 || ByteBuffer.wrap(i.png()).getLong(0) != 0x89504E470D0A1A0AL)
+            // the size its header gives, as a server reads it and the engine decodes it, not the Image's own, which a
+            // caller can set to anything: only a PNG is sent as one
+            Image header;
+            try { header = Image.of(i.png()); }
+            catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("an image must be a PNG's bytes (Image.of reads one)");
-            pixels += (long) i.width() * i.height();
+            }
+            pixels += (long) header.width() * header.height();
+            if (pixels > MAX_CHAT_PIXELS)
+                throw new IllegalArgumentException("the images can have at most " + MAX_CHAT_PIXELS / 1_000_000
+                        + " megapixels in all; scale them down");
         }
-        if (pixels > MAX_CHAT_PIXELS)
-            throw new IllegalArgumentException("the images can have at most " + MAX_CHAT_PIXELS / 1_000_000
-                    + " megapixels in all; scale them down");
         return r;
     }
 

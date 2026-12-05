@@ -143,4 +143,6 @@ The same exceptions in-process and from a server, with the same messages:
   fails otherwise; and calls once the `Fornax` is closed.
 - `UncheckedIOException`: a server that can't be reached, named in the message.
 
-Not there yet: OpenAI's `stop` sequences, `tool_choice`, logprobs, `n` above 1, and JPEG images (convert to PNG).
+Not there yet: OpenAI's `stop` sequences, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, logprobs, `n`
+above 1, `top_k`, other `chat_template_kwargs` than thinking, and JPEG images (convert to PNG); a Fornax4j Server
+takes them all but logprobs and `n` from other clients.
