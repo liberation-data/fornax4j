@@ -6,6 +6,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ChatRequest;
 import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
@@ -30,6 +32,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -563,6 +566,11 @@ class InProcessProviderTest {
                     out.whenComplete((r, x) -> { if (out.isCancelled()) stop(e); });
                     return answer(e, messages);
                 });
+            }
+
+            /** {@link #chatAsync(List)}'s answer, untimed and unstreamed: the provider's part is the same. */
+            @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
+                return chatAsync(request.messages());
             }
 
             /** An engine call for each text, as fornax-sd draws one image after another: checked open between them. */

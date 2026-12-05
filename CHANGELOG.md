@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- fornax-api's `Chat` streams, calls tools, follows a JSON schema and reads images (#335), so that a chat application
+  (Fornax4j Studio's chat and Inspect windows first) runs against a local model or a Fornax4j Server through one
+  interface. `chat(ChatRequest, onDelta)` and `chatAsync(ChatRequest, onDelta)` give each piece of the reply to a
+  callback as it is generated (a `ChatDelta`: the answer's, or the reasoning's apart from it), then the whole `Reply`.
+  A `ChatRequest` has the messages, `tools` (`Tool`: a name, a description, parameters as a JSON schema), a response
+  schema, thinking on or off, and `temperature`, `topP`, `minP`, `maxTokens` and `seed`. `Message` grows tool calls
+  (`assistant(text, toolCalls)`), tool results (`tool(callId, result)`) and images for a vision model
+  (`user(text, images)`, PNGs; `Image.of(png)` reads one's size); `Reply` grows `reasoning()`, `toolCalls()`,
+  `firstToken()`, `elapsed()`, `tokensPerSecond()` and `message()`. Cancelling the future, or throwing from the callback,
+  stops the reply: in-process the engine stops, and on a server the request is hung up. In-process and remote check a
+  request alike, before anything is sent or loaded, and fail with the same exceptions and messages. `chat(messages)` and
+  `chatAsync(messages)` are unchanged; `Message` and `Reply` keep their old constructors.
+
+- Fornax4j Server streams a reasoning model's thinking as it is generated, as `reasoning_content` deltas before the
+  content, rather than whole after it (jitllm, which doesn't stream it, still sends it whole). The streamed reply's
+  content, tool calls and the rest are unchanged.
+
 - Fornax4j Server runs chat and embeddings on the in-process providers too: fornax-llama's `LlamaProvider`, or, when
   its language engine is jitllm, fornax-jitllm's new `JitLlmProvider` (which only the server makes: jitllm has no
   `Fornax.open()` plan yet, so it isn't found through `ServiceLoader`). The server now loads no model itself, and every

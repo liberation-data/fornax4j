@@ -3,17 +3,24 @@ package org.liberationdata.fornax.contract;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ChatRequest;
 import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.Tool;
+import org.liberationdata.fornax.api.ToolCall;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -91,6 +98,95 @@ abstract class ChatContract {
             assertEquals(ModelFailedException.FAILED, async.getCause().getMessage());
         } finally { LlamaTestBuild.throwAt(0); }
         assertTrue(chat().chatAsync(SUM).get(5, TimeUnit.MINUTES).text().contains("4"), "loaded again");
+    }
+
+    // ---- the streamed, tools-capable chat ----
+
+    @Test
+    void streamedPiecesJoinToTheReply() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        Reply r = chat().chat(ChatRequest.of(SUM).withTemperature(0), deltas::add);
+        assertTrue(r.text().contains("4"), r.text());
+        assertEquals("stop", r.finishReason());
+        StringBuilder text = new StringBuilder(), reasoning = new StringBuilder();
+        for (ChatDelta d : deltas) (d.reasoning() ? reasoning : text).append(d.text());
+        assertEquals(r.text(), text.toString());
+        assertEquals(r.reasoning(), reasoning.toString());
+        assertTrue(r.promptTokens() > 0 && r.completionTokens() > 0, r.toString());
+        assertTrue(r.firstToken().compareTo(r.elapsed()) <= 0 && r.elapsed().isPositive(), r.toString());
+    }
+
+    @Test
+    void thinkingOffGivesNoReasoning() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        Reply r = chat().chat(ChatRequest.of(SUM).withThinking(false).withTemperature(0), deltas::add);
+        assertEquals("", r.reasoning());
+        assertTrue(deltas.stream().noneMatch(ChatDelta::reasoning), deltas.toString());
+        assertTrue(r.text().contains("4"), r.text());
+    }
+
+    static final Tool WEATHER = new Tool("get_weather", "The weather in a city now",
+            "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+
+    /** The model calls the tool; its answer goes back as a tool message; the model answers with it, in words. */
+    @Test
+    void aToolCallRoundTrip() {
+        List<Message> conversation = new ArrayList<>(List.of(
+                Message.system("Use the tools for anything they can tell you."), Message.user("What is the weather in Oslo now?")));
+        var request = ChatRequest.of(conversation).withTools(List.of(WEATHER)).withTemperature(0);
+        Reply first = chat().chat(request, d -> {});
+        assertEquals("tool_calls", first.finishReason(), first.toString());
+        ToolCall call = first.toolCalls().getFirst();
+        assertEquals("get_weather", call.name());
+        assertTrue(call.arguments().contains("Oslo"), call.arguments());
+        assertFalse(call.id().isBlank());
+
+        conversation.add(first.message());
+        conversation.add(Message.tool(call.id(), "{\"city\":\"Oslo\",\"sky\":\"sunny\",\"celsius\":21}"));
+        Reply second = chat().chat(request.withMessages(conversation), d -> {});
+        assertEquals("stop", second.finishReason(), second.toString());
+        assertTrue(second.toolCalls().isEmpty(), second.toString());
+        assertTrue(second.text().contains("21") || second.text().toLowerCase(java.util.Locale.ROOT).contains("sunny"), second.text());
+    }
+
+    @Test
+    void aReplyToASchemaParses() {
+        String schema = "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"integer\"}},\"required\":[\"answer\"]}";
+        Reply r = chat().chat(ChatRequest.of(SUM).withResponseSchema(schema).withTemperature(0), d -> {});
+        Object parsed = org.liberationdata.fornax.Json.parse(r.text());
+        assertEquals(4L, org.liberationdata.fornax.Json.get(parsed, "answer"), r.text());
+    }
+
+    /** Cancelling stops the reply, no piece comes after it, and the model is free for the next request soon. */
+    @Test
+    void cancellingAStreamedChatStopsIt() throws Exception {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var counting = chat().chatAsync(ChatRequest.of(List.of(Message.user("Count from 1 to 2000, one number per line."))), deltas::add);
+        for (int i = 0; i < 6000 && deltas.isEmpty(); i++) Thread.sleep(10);
+        assertFalse(deltas.isEmpty(), "under way");
+        assertTrue(counting.cancel(true));
+        int after = deltas.size();
+        Reply next = chat().chatAsync(ChatRequest.of(SUM), d -> {}).get(60, TimeUnit.SECONDS);
+        assertTrue(next.text().contains("4"), next.text());
+        assertTrue(deltas.size() <= after + 1, "at most the piece under way: " + (deltas.size() - after));
+    }
+
+    /** An image shown to a vision model: the PNG goes in-process as to a server, and the model sees it. */
+    @Test
+    void aVisionModelSeesAnImage() throws Exception {
+        Sides.assumeDownloaded(Sides.VISION);
+        var red = new java.awt.image.BufferedImage(64, 64, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var g = red.createGraphics();
+        g.setColor(java.awt.Color.RED);
+        g.fillRect(0, 0, 64, 64);
+        g.dispose();
+        var png = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(red, "png", png);
+        var look = ChatRequest.of(List.of(Message.user("What colour is this image? One word.", List.of(Image.of(png.toByteArray())))))
+                .withTemperature(0);
+        Reply r = fornax().chat(Sides.VISION).chat(look, d -> {});
+        assertTrue(r.text().toLowerCase(java.util.Locale.ROOT).contains("red"), r.text());
+        assertThrows(UnsupportedCapabilityException.class, () -> chat().chat(look, d -> {}), "not to a model without vision");
     }
 
     @Test

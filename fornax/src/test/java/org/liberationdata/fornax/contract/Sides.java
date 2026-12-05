@@ -24,6 +24,8 @@ final class Sides {
     private Sides() {}
 
     static final String CHAT = "qwen3-4b";
+    /** The smallest catalogue vision model, for a chat that shows the model an image. */
+    static final String VISION = "qwen3-vl-4b";
     static final String EMBEDDING = "qwen3-embedding-0.6b";
     static final String TRANSCRIPTION = "whisper-base.en";
     /** The smallest catalogue image set (4B, fp8), run tiny in the contract so that it runs on a CPU. */
@@ -36,6 +38,8 @@ final class Sides {
     static void assumeDownloaded(String model) {
         switch (model) {
             case CHAT -> assumeTrue(LlamaModel.Weights.QWEN3_4B.downloaded(), "not downloaded: " + LlamaModel.Weights.QWEN3_4B.downloadCommand());
+            case VISION -> assumeTrue(LlamaModel.Weights.QWEN3_VL_4B.downloaded(),
+                    "not downloaded: " + LlamaModel.Weights.QWEN3_VL_4B.downloadCommand());
             case EMBEDDING -> assumeTrue(LlamaModel.Weights.QWEN3_EMBEDDING_0_6B.downloaded(),
                     "not downloaded: " + LlamaModel.Weights.QWEN3_EMBEDDING_0_6B.downloadCommand());
             case TRANSCRIPTION -> {

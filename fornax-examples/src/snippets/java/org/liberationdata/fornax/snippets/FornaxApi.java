@@ -1,0 +1,95 @@
+package org.liberationdata.fornax.snippets;
+
+// --8<-- [start:open]
+import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.Reply;
+
+import java.util.List;
+// --8<-- [end:open]
+// --8<-- [start:stream]
+import org.liberationdata.fornax.api.ChatRequest;
+// --8<-- [end:stream]
+// --8<-- [start:tools]
+import org.liberationdata.fornax.api.Tool;
+import org.liberationdata.fornax.api.ToolCall;
+
+import java.util.ArrayList;
+// --8<-- [end:tools]
+// --8<-- [start:image]
+import org.liberationdata.fornax.api.Image;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+// --8<-- [end:image]
+
+/** The snippets of website/src/content/docs/docs/guides/fornax-api.md: compiled, never run. */
+class FornaxApi {
+    void open() {
+        // --8<-- [start:open]
+        try (Fornax fornax = Fornax.open()) {   // in-process, or on the Fornax4j Server that fornax.server names
+            Chat chat = fornax.chat("qwen3-4b");
+            Reply r = chat.chat(List.of(Message.user("Why is the sky blue? One sentence.")));
+            System.out.println(r.text());
+        }
+        // --8<-- [end:open]
+    }
+
+    void stream(Chat chat) {
+        // --8<-- [start:stream]
+        var request = ChatRequest.of(List.of(Message.user("Write a haiku about a kiln.")))
+                .withThinking(false).withTemperature(0.7).withMaxTokens(256);
+        Reply r = chat.chat(request, piece -> {
+            if (!piece.reasoning()) System.out.print(piece.text());   // the answer as it comes; the reasoning apart
+        });
+        System.out.printf("%n%.1f tokens/s, first token after %d ms%n", r.tokensPerSecond(), r.firstToken().toMillis());
+        // --8<-- [end:stream]
+    }
+
+    void cancel(Chat chat) {
+        // --8<-- [start:cancel]
+        var reply = chat.chatAsync(ChatRequest.of(List.of(Message.user("Tell me a long story."))), piece -> {});
+        reply.cancel(true);   // in-process the engine stops; on a server the request is hung up, and it stops there
+        // --8<-- [end:cancel]
+    }
+
+    void tools(Chat chat) {
+        // --8<-- [start:tools]
+        var weather = new Tool("get_weather", "The weather in a city now", """
+                {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}""");
+        List<Message> conversation = new ArrayList<>(List.of(Message.user("What's the weather in Nashville?")));
+        var request = ChatRequest.of(conversation).withTools(List.of(weather)).withTemperature(0);
+
+        Reply reply = chat.chat(request, piece -> {});
+        while (!reply.toolCalls().isEmpty()) {
+            conversation.add(reply.message());                        // the model's turn, with its calls
+            for (ToolCall call : reply.toolCalls()) {
+                String result = call.name().equals("get_weather")     // call.arguments() is the model's JSON
+                        ? "{\"temp_c\": 24, \"sky\": \"clear\"}" : "{\"error\": \"unknown tool\"}";
+                conversation.add(Message.tool(call.id(), result));
+            }
+            reply = chat.chat(request.withMessages(conversation), piece -> {});
+        }
+        System.out.println(reply.text());
+        // --8<-- [end:tools]
+    }
+
+    void schema(Chat chat) {
+        // --8<-- [start:schema]
+        var request = ChatRequest.of(List.of(Message.user("Invent a country song: its title and tempo.")))
+                .withResponseSchema("""
+                        {"type": "object", "properties": {"title": {"type": "string"}, "bpm": {"type": "integer"}},
+                         "required": ["title", "bpm"]}""");
+        String json = chat.chat(request, piece -> {}).text();   // JSON that follows the schema
+        // --8<-- [end:schema]
+    }
+
+    void image(Fornax fornax) throws Exception {
+        // --8<-- [start:image]
+        Image invoice = Image.of(Files.readAllBytes(Path.of("invoice.png")));
+        var request = ChatRequest.of(List.of(Message.user("What is the total?", List.of(invoice))));
+        System.out.println(fornax.chat("qwen3-vl-4b").chat(request, piece -> {}).text());
+        // --8<-- [end:image]
+    }
+}
