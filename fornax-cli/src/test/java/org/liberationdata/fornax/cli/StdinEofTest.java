@@ -5,13 +5,10 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -30,31 +27,14 @@ class StdinEofTest {
 
     /** {@code fornax args} in its own JVM, offline, with an empty cache, its stderr in its stdout. */
     Process start(ProcessBuilder.Redirect stdin, String... args) throws Exception {
-        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-                Main.class.getName()));
-        cmd.addAll(List.of(args));
-        var pb = new ProcessBuilder(cmd).redirectErrorStream(true).redirectInput(stdin);
-        pb.environment().keySet().removeAll(List.of("FORNAX_API_KEY", "FORNAX_KEYS_FILE", "FORNAX_LIBRARY_PATH",
-                "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"));
-        pb.environment().put("HF_HUB_CACHE", Files.createDirectories(tmp.resolve("hub")).toString());
-        pb.environment().put("HF_HUB_OFFLINE", "1");
+        var pb = ChildJvm.builder(tmp, Main.class.getName()).redirectInput(stdin);
+        pb.command().addAll(List.of(args));
         return pb.start();
     }
 
     /** Collects p's output, completing {@code serving} when the server says it is serving. */
     static Thread read(Process p, StringBuffer out, CompletableFuture<Void> serving) {
-        return Thread.ofVirtual().start(() -> {
-            try (var r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                for (String l; (l = r.readLine()) != null; ) {
-                    out.append(l).append('\n');
-                    if (l.contains(SERVING)) serving.complete(null);
-                }
-            } catch (Exception ignored) {
-                // the process has gone
-            }
-            serving.complete(null);
-        });
+        return ChildJvm.read(p, out, SERVING, serving);
     }
 
     @Test
@@ -74,6 +54,27 @@ class StdinEofTest {
             assertTrue(reader.join(java.time.Duration.ofSeconds(10)), out::toString);
             assertEquals(0, p.exitValue(), out::toString);
             assertEquals(1, out.toString().split(CLOSED, -1).length - 1, out::toString);   // logged once
+        } finally {
+            p.destroyForcibly();
+        }
+    }
+
+    /**
+     * A parent that goes as the server starts: stdin ends before, or while, it begins serving. However the two meet, it
+     * exits with status 0 and no error (stdin ending between start() and the shutdown hook once printed one).
+     */
+    @Test
+    void stdinEndingAsTheServerStartsStopsItWithStatus0() throws Exception {
+        Process p = start(ProcessBuilder.Redirect.PIPE, "server", "--port", "0", "--exit-on-stdin-eof");
+        try {
+            var out = new StringBuffer();
+            Thread reader = read(p, out, new CompletableFuture<>());
+            p.getOutputStream().close();
+            assertTrue(p.waitFor(1, TimeUnit.MINUTES), out::toString);
+            assertTrue(reader.join(java.time.Duration.ofSeconds(10)), out::toString);
+            assertEquals(0, p.exitValue(), out::toString);
+            assertTrue(out.toString().contains(CLOSED), out::toString);
+            assertFalse(out.toString().contains("fornax server:"), out::toString);
         } finally {
             p.destroyForcibly();
         }

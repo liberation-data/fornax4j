@@ -149,7 +149,10 @@ final class Server {
             }
         } catch (IOException | RuntimeException e) { server.close(); throw e; }
         server.start();
-        Runtime.getRuntime().addShutdownHook(new Thread(server::close, "fornax-server-shutdown"));
+        // "Shutdown in progress" when stdin ended just as it started: the exit under way ends the server, and this
+        // isn't an error to print
+        try { Runtime.getRuntime().addShutdownHook(new Thread(server::close, "fornax-server-shutdown")); }
+        catch (IllegalStateException ignored) { }
         err.println("[fornax] serving an OpenAI-compatible API at " + server.url() + (key != null && !key.isBlank() || keys != null ? " (API key required)" : "")
                 + "; Ctrl-C stops");
         out.println(server.url());
