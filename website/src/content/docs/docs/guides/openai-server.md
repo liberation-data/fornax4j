@@ -92,14 +92,21 @@ tool-call format, with llama-server's templates and parsers. A request takes:
   `none` or `minimal` turns thinking off, as `enable_thinking: false` does, when the request has no `enable_thinking`
   of its own (which wins): for an OpenAI client that can't send `enable_thinking` or `chat_template_kwargs`
 
-A reasoning model's thinking comes back in `reasoning_content`, apart from `content`. When streaming, the content
-arrives as it is generated; the thinking and the tool calls (each call with its `index`) come at the end, before the finish reason. A tool
-call's `id` is unique to it, for the `tool` message that answers it.
+A reasoning model's thinking comes back in `reasoning_content`, apart from `content`. When streaming, the content and
+the thinking (as `reasoning_content` deltas) arrive as they are generated; the tool calls (each call with its `index`)
+come at the end, before the finish reason. With jitllm as the language engine, the thinking comes whole after the
+content. A tool call's `id` is unique to it, for the `tool` message that answers it.
 `n` must be 1, and there are no logprobs.
 
-A stream's status goes out with its first event, or with a keep-alive comment (`: keep-alive`, every 3 seconds while
-the model loads or thinks), so a failure after that (a model that won't load, an engine error) can't be a status: it
-comes as OpenAI's error event, `data: {"error": {...}}`, with no `[DONE]`, which the OpenAI clients raise as an error.
+A request that loads its model says so first, in comments, before any data: `: fornax loading` as the load begins
+and `: fornax loaded 3.214` (the seconds it took) once it is done. OpenAI's clients skip comments, as server-sent events
+have them; fornax-api's client gives them to its caller ([While the model loads](/docs/guides/fornax-api/#while-the-model-loads)).
+
+A stream's status goes out with its first event or comment: a load's, or a keep-alive (`: keep-alive`, every 3 seconds
+while the model loads or thinks). So a failure after that (a model that fails as it loads, an engine error) can't be a
+status: it comes as OpenAI's error event, `data: {"error": {...}}`, with no `[DONE]`, which the OpenAI clients raise as
+an error. A model the server won't load at all (one it doesn't serve, or one that won't fit) is still refused with a
+status.
 
 When a client disconnects mid-stream, the generation stops, so the model is free for the next request. A
 non-streaming request runs to the end.

@@ -28,6 +28,7 @@ import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.LlamaProvider;
@@ -170,7 +171,7 @@ class ProviderEnginesTest {
                 .offline(false).endpoint(java.net.URI.create("http://127.0.0.1:9")).token(token, "/home/someone/private/token").build();
         try (var e = engines(hub, List.of(REF, "qwen3-4b"), 0, 1, PullListener.NONE, s -> {}, false)) {
             for (String model : List.of(REF, "qwen3-4b")) {   // a reference, and a catalogue model
-                ApiError x = assertThrows(ApiError.class, () -> e.chat(model, "{}", false, null, new Stopper()), model);
+                ApiError x = assertThrows(ApiError.class, () -> e.chat(model, "{}", false, null, new Stopper(), LoadListener.NONE), model);
                 assertEquals(500, x.status, model);
                 String sent = x.body().toString();
                 assertTrue(sent.contains("can't be sent"), sent);
@@ -191,7 +192,7 @@ class ProviderEnginesTest {
         Path gguf = Files.write(dir.resolve("model.gguf"), new byte[]{0});
         try (var e = engines(false)) {
             notServed(() -> e.checkChat("qwen3-4b", false));
-            notServed(() -> e.chat("qwen3-4b", "{}", false, null, new Stopper()));
+            notServed(() -> e.chat("qwen3-4b", "{}", false, null, new Stopper(), LoadListener.NONE));
             notServed(() -> e.checkChat(REF, false));
             notServed(() -> e.checkChat(gguf.toString(), false));
             notServed(() -> e.embed(e.defaultModel(Capability.EMBEDDING), List.of("a")));
@@ -305,7 +306,7 @@ class ProviderEnginesTest {
             e.checkChat("qwen3-4b", false);
             e.checkChat(REF, false);
             // and it is downloaded: here the offline hub says it can't be
-            ApiError a = assertThrows(ApiError.class, () -> e.chat("qwen3-4b", "{}", false, null, new Stopper()));
+            ApiError a = assertThrows(ApiError.class, () -> e.chat("qwen3-4b", "{}", false, null, new Stopper(), LoadListener.NONE));
             assertEquals(500, a.status);
             assertTrue(a.getMessage().contains("HF_HUB_OFFLINE"), a.getMessage());
             ApiError b = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
@@ -694,8 +695,9 @@ class ProviderEnginesTest {
 
         @Override public void check(Found f, boolean images) { if (refusal != null) throw refusal; }
 
-        @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop) {
-            return call(model, Capability.CHAT, (Engine e) -> stop.during(() -> e.stopped = true, () -> {
+        @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
+                LoadListener loads) {
+            return call(model, Capability.CHAT, loads, (Engine e) -> stop.during(() -> e.stopped = true, () -> {
                 if (onContent != null) onContent.accept("Hi.");
                 return run(e, REPLY);
             }));
@@ -756,7 +758,7 @@ class ProviderEnginesTest {
     @Test void everyRouteRunsOnTheProvidersOverTheRuntimesPool() throws Exception {
         try (var e = faked(List.of(), s -> {})) {
             List<String> streamed = new CopyOnWriteArrayList<>();
-            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, streamed::add, new Stopper()));
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, streamed::add, new Stopper(), LoadListener.NONE));
             assertEquals(List.of("Hi."), streamed);
             var embedded = e.embed(embedding(), List.of("a", "b"));
             assertEquals(2, embedded.vectors().length);
@@ -776,12 +778,28 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A chat that loads its model tells its listener, before the engine runs: what a stream's load comments say. One on
+     * the model loaded already, and one that doesn't stream, tell it nothing.
+     */
+    @Test void aChatThatLoadsItsModelSaysSo() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            List<String> told = new CopyOnWriteArrayList<>();
+            var loads = LoadListener.of(() -> told.add("loading " + fake.loaded), took -> told.add("loaded " + fake.loaded));
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, told::add, new Stopper(), loads));
+            assertEquals(List.of("loading []", "loaded [CHAT:qwen3-0.6b]", "Hi."), told, "before the load, after it, then the reply");
+            told.clear();
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, told::add, new Stopper(), loads));
+            assertEquals(List.of("Hi."), told, "loaded already");
+        }
+    }
+
     /** A chat's Stopper reaches the provider: a stop (a client that has gone) ends the engine's run, with its reply. */
     @Test void aStopEndsTheChatUnderWay() throws Exception {
         try (var e = faked(List.of(), s -> {})) {
             fake.block = true;
             Stopper stop = new Stopper();
-            var running = CompletableFuture.supplyAsync(() -> e.chat("qwen3-0.6b", "{}", false, null, stop));
+            var running = CompletableFuture.supplyAsync(() -> e.chat("qwen3-0.6b", "{}", false, null, stop, LoadListener.NONE));
             assertTrue(fake.started.await(10, TimeUnit.SECONDS));
             stop.stop();
             assertEquals(Fake.REPLY, running.get(10, TimeUnit.SECONDS));
@@ -796,27 +814,27 @@ class ProviderEnginesTest {
     @Test void theEnginesChatFailuresAreTheServersErrors() throws Exception {
         try (var e = faked(List.of(), s -> {})) {
             fake.failure = new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192");
-            ApiError tooLong = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper()));
+            ApiError tooLong = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE));
             assertEquals(400, tooLong.status);
             assertEquals("context_length_exceeded", tooLong.code);
             assertEquals("messages", tooLong.param);
             assertEquals("prompt (9000 tokens) exceeds context 8192", tooLong.getMessage());
             fake.failure = new IllegalStateException("llama chat failed (rc=6): bad schema");
-            ApiError schema = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper()));
+            ApiError schema = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE));
             assertEquals(400, schema.status);
             assertNull(schema.code);
             assertNull(schema.param);
             assertEquals("bad schema", schema.getMessage());
             var other = new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1");
             fake.failure = other;
-            assertSame(other, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper())));
+            assertSame(other, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE)));
             var failed = new ModelFailedException("the model failed (rc=17): the GPU device was lost");
             fake.failure = failed;
-            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper())));
+            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE)));
             var gone = new java.util.concurrent.CancellationException("the client has gone");
             fake.failure = gone;
             assertSame(gone, assertThrows(java.util.concurrent.CancellationException.class,
-                    () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper())));
+                    () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE)));
         }
     }
 
@@ -829,7 +847,7 @@ class ProviderEnginesTest {
             fake.refusal = new ModelRefusedException(new IllegalArgumentException("qwen3-0.6b is a vision model"));
             assertEquals("model", assertThrows(ApiError.class, () -> e.checkChat("qwen3-0.6b", false)).param);
             fake.refusal = new IllegalArgumentException("qwen3-0.6b takes no images");
-            ApiError images = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", true, null, new Stopper()));
+            ApiError images = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", true, null, new Stopper(), LoadListener.NONE));
             assertEquals(400, images.status);
             assertEquals("messages", images.param);
             assertEquals("qwen3-0.6b takes no images", images.getMessage());
@@ -845,7 +863,7 @@ class ProviderEnginesTest {
     @Test void aModelTheLanguageEngineWontLoadIsA400OnModel() throws Exception {
         try (var e = faked(List.of(), s -> {})) {
             fake.loadFailure = new IllegalArgumentException("qwen3-0.6b: unsupported architecture qwen3vl");
-            ApiError chat = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper()));
+            ApiError chat = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE));
             assertEquals(400, chat.status);
             assertEquals("model", chat.param);
             assertEquals("qwen3-0.6b: unsupported architecture qwen3vl", chat.getMessage());
@@ -854,7 +872,7 @@ class ProviderEnginesTest {
             assertEquals("model", embed.param);
             var engine = new IllegalStateException("jitllm ran out of GPU memory");
             fake.loadFailure = engine;
-            assertSame(engine, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper())));
+            assertSame(engine, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE)));
         }
     }
 
@@ -920,7 +938,7 @@ class ProviderEnginesTest {
      */
     @Test void closeStopsWhatIsUnderWay() throws Exception {
         List<java.util.function.Function<ProviderEngines, Object>> calls = List.of(
-                e -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper()), e -> e.embed(embedding(), List.of("a")),
+                e -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE), e -> e.embed(embedding(), List.of("a")),
                 e -> e.images("flux2-klein", JOB),
                 e -> e.speak("kokoro", "Hi", null, 0), e -> e.transcribe("whisper-base.en", AUDIO, null, null));
         for (var call : calls) {

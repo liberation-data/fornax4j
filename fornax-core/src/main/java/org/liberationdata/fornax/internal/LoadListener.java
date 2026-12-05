@@ -1,0 +1,36 @@
+package org.liberationdata.fornax.internal;
+
+import java.time.Duration;
+import java.util.function.Consumer;
+
+/**
+ * Told when a call's model has to be loaded before the call can run, and when it is ready: what fornax-api's streamed
+ * chat gives its caller as {@code LOADING} and {@code LOADED} deltas, in-process and, through Fornax4j Server's stream
+ * comments, remotely. {@code InProcessProvider} tells it only when the call itself loads the model: not for a model
+ * loaded already, nor for one another call is loading, which the call waits for as it waits for a free slot.
+ *
+ * <p>Here, in fornax-core, because the server and the engine modules' providers both pass it ({@link JsonChat#chatJson}).
+ *
+ * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because they are several modules.
+ * Don't build on it: it may change or go in any release.
+ */
+public interface LoadListener {
+
+    /** Nothing to tell: a call whose caller doesn't stream. */
+    LoadListener NONE = of(() -> {}, took -> {});
+
+    /** The model isn't loaded, and loading it begins now. On the thread that loads it, which the call waits on. */
+    void loading();
+
+    /** The model has loaded, in {@code took}, and the call runs on it next. */
+    void loaded(Duration took);
+
+    /** One of the two methods' lambdas: what a caller has, as a stream's two callbacks. */
+    static LoadListener of(Runnable loading, Consumer<Duration> loaded) {
+        return new LoadListener() {
+            @Override public void loading() { loading.run(); }
+
+            @Override public void loaded(Duration took) { loaded.accept(took); }
+        };
+    }
+}

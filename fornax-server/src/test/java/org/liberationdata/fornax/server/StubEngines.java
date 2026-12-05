@@ -6,6 +6,8 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.internal.JsonChat;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.whisper.Transcript;
@@ -22,6 +24,9 @@ class StubEngines implements Engines {
     /** The chat reply's content, streamed piece by piece, and the rest of its message. */
     volatile List<String> pieces = List.of("Hel", "lo", "!");
     volatile String toolCalls;      // the message's tool_calls JSON, or null
+    /** The reasoning, before the content: streamed marked when the request asks for it and streamsReasoning, as llama.cpp does. */
+    volatile List<String> reasoning = List.of();
+    volatile boolean streamsReasoning = true;
     volatile String finish = "stop";
     volatile long pieceDelayMillis;
     /** Thrown by chat after this many pieces have been sent (a model failing mid-reply), or null for none. */
@@ -41,15 +46,45 @@ class StubEngines implements Engines {
     /** Thrown by transcribe, or null for none. */
     volatile RuntimeException transcribeFailure;
 
-    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop) {
+    /**
+     * When set, the next chat loads its model, taking this long (it sleeps), and tells its listener as a provider does;
+     * then the model is loaded.
+     */
+    volatile java.time.Duration coldLoad;
+    /** Thrown by a {@link #coldLoad} once it has begun (a model that fails as it loads), or null for none. */
+    volatile RuntimeException loadFailure;
+    /** Counted down when a {@link #coldLoad} ends, loaded or not; {@link #generated} counts the chats that went on. */
+    final CountDownLatch loadEnded = new CountDownLatch(1);
+    final java.util.concurrent.atomic.AtomicInteger generated = new java.util.concurrent.atomic.AtomicInteger();
+
+    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop,
+            LoadListener loads) {
         checkChat(model, images);
         requests.add(requestJson);
         models.add(model);
+        java.time.Duration load = coldLoad;
+        coldLoad = null;
+        if (load != null) {
+            try {
+                loads.loading();
+                try { Thread.sleep(load); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                if (loadFailure != null) throw loadFailure;
+                loads.loaded(load);
+                generated.incrementAndGet();
+            } finally { loadEnded.countDown(); }
+        }
         boolean[] cancelled = {false};
         stop.attach(() -> { cancelled[0] = true; stopped.countDown(); });
         StringBuilder sent = new StringBuilder();
         int done = 0;
+        boolean markReasoning = streamsReasoning && onContent != null
+                && Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(org.liberationdata.fornax.Json.parse(requestJson), "stream_reasoning"));
         try {
+            for (String r : reasoning) {
+                if (cancelled[0]) break;
+                if (markReasoning) onContent.accept(JsonChat.REASONING_MARK + r);
+            }
             for (String p : pieces) {
                 if (cancelled[0]) break;
                 if (pieceDelayMillis > 0) Thread.sleep(pieceDelayMillis);
@@ -64,6 +99,7 @@ class StubEngines implements Engines {
             stop.detach();
         }
         return "{\"message\": {\"role\": \"assistant\", \"content\": " + org.liberationdata.fornax.Json.quote(sent.toString())
+                + (reasoning.isEmpty() ? "" : ", \"reasoning_content\": " + org.liberationdata.fornax.Json.quote(String.join("", reasoning)))
                 + (toolCalls == null ? "" : ", \"tool_calls\": " + toolCalls) + "}, \"finish_reason\": \"" + finish
                 + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size() + "}}";
     }

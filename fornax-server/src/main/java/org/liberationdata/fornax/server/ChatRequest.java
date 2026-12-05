@@ -17,6 +17,8 @@ import java.util.Set;
  * {@code max_completion_tokens}, a {@code tool_choice} naming one function, {@code chat_template_kwargs} (passed to
  * the template, and its {@code enable_thinking} mapped to what the engine calls it) and {@code reasoning_effort} ("none"
  * or "minimal" turning thinking off when the request has no enable_thinking of its own). {@code stop} sequences are applied by the server ({@link Stops}).
+ * A streamed request asks the engine for its reasoning as it comes too ({@code stream_reasoning}), to stream as
+ * {@code reasoning_content} deltas.
  *
  * @param model        the model asked for
  * @param engineJson   the request for chatJson
@@ -37,9 +39,10 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
     private static final Set<String> EFFORTS = new java.util.TreeSet<>(Set.of("none", "minimal", "low", "medium", "high"));
     /**
      * The most pixels a request's images may have in all (8192 x 8192): the engine decodes each to RGB before scaling it
-     * down, and a small compressed image can say it is enormous.
+     * down, and a small compressed image can say it is enormous. fornax-api's, so that in-process and remote refuse
+     * the same images.
      */
-    static final long MAX_PIXELS = 1L << 26;
+    static final long MAX_PIXELS = org.liberationdata.fornax.api.internal.Requests.MAX_CHAT_PIXELS;
 
     /** {@code body} as a request for chatJson; {@code defaultModel} (or null) when it names none. */
     static ChatRequest of(Map<String, Object> body, String defaultModel) {
@@ -102,6 +105,7 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         }
 
         boolean stream = body.get("stream") instanceof Boolean b && b;
+        if (stream) req.put("stream_reasoning", true);   // the reasoning as it comes, marked apart (JsonChat.REASONING_MARK)
         boolean usage = Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(body.get("stream_options"), "include_usage"));
         return new ChatRequest(model, Json.write(req), stream, usage, stops(body.get("stop")), images);
     }
