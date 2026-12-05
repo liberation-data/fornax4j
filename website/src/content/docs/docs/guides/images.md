@@ -360,7 +360,7 @@ The engine reports each sampling step. `onProgress` and `onLog` are process-wide
 <!-- snippet: Images#progress -->
 ```java
 DiffusionModel.onProgress((step, steps, seconds) -> System.out.printf("step %d/%d (%.2f s/it)%n", step, steps, seconds));
-DiffusionModel.onLog((level, text) -> System.err.print(text));    // levels: 0 debug, 1 info, 2 warn, 3 error
+DiffusionModel.onLog((level, text) -> System.err.print(text));    // levels: 0 debug, 1 verbose, 2 info, 3 warn, 4 error
 ```
 
 `modelVersion()` names the model stable-diffusion.cpp detected, which is a quick check that the files are the ones

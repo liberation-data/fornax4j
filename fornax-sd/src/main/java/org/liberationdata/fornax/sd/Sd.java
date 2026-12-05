@@ -96,6 +96,8 @@ public final class Sd {
     static final int SD_STATUS_CANCELLED = 10;
     /** sd_cancel_mode_t: stop the current generation as soon as possible. */
     static final int SD_CANCEL_ALL = 0;
+    /** sd_log_level_t, the level a log sink gets: debug, verbose, info, warn, error, numbered from 0. */
+    public static final int SD_LOG_DEBUG = 0, SD_LOG_VERBOSE = 1, SD_LOG_INFO = 2, SD_LOG_WARN = 3, SD_LOG_ERROR = 4;
 
     private Sd() {}
 

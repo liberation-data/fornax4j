@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- stable-diffusion.cpp's engine log printed warnings by default, and `FORNAX_VERBOSE` printed its verbose lines too:
+  Fornax read its levels as 0 debug, 1 info, 2 warn, 3 error, where they are 0 debug, 1 verbose, 2 info, 3 warn,
+  4 error. By default only errors print now, and `FORNAX_VERBOSE` shows info and up. `Sd.SD_LOG_DEBUG` to
+  `Sd.SD_LOG_ERROR` name the levels a log sink gets (#376).
+
 - stable-diffusion.cpp is pinned at 6f3aac6 (#315). `DiffusionModel.onProgress` now hears the sampling steps only, one
   call per step: loading the weights no longer comes through it as hundreds of "steps" with their own count.
 

@@ -3,10 +3,14 @@ package org.liberationdata.fornax.sd;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * What Sd's default log sink prints of a line stable-diffusion.cpp logged, which may name a file or carry text from a
@@ -19,7 +23,7 @@ class EngineLogTest {
         PrintStream err = System.err;
         var out = new ByteArrayOutputStream();
         System.setErr(new PrintStream(out, true, StandardCharsets.UTF_8));
-        try { EngineLog.print(3, text); } finally { System.setErr(err); }
+        try { EngineLog.print(Sd.SD_LOG_ERROR, text); } finally { System.setErr(err); }
         return out.toString(StandardCharsets.UTF_8);
     }
 
@@ -55,5 +59,25 @@ class EngineLogTest {
     void whatIsntValidUtf8IsAQuestionMark() {
         // The upcall's text is decoded from UTF-8, which turns a byte that isn't part of it into U+FFFD.
         assertEquals("a?b", printed("a\ufffdb"));
+    }
+
+    @Test
+    void quietPrintsErrorsOnlyVerboseAddsInfoAndDebugEverything() {
+        assertEquals(Sd.SD_LOG_ERROR, EngineLog.threshold(null));       // a warning isn't printed
+        assertEquals(Sd.SD_LOG_INFO, EngineLog.threshold("1"));         // nor a verbose line
+        assertEquals(Sd.SD_LOG_DEBUG, EngineLog.threshold("DEBUG"));
+    }
+
+    /** sd_log_level_t's order in the header native/build.sh fetched, when there is one: Sd's numbers follow it. */
+    @Test
+    void theLevelsAreNumberedAsStableDiffusionCppNumbersThem() throws Exception {
+        Path header = Path.of(System.getProperty("user.dir")).resolveSibling("engines-src/stable-diffusion.cpp/include/stable-diffusion.h");
+        assumeTrue(Files.exists(header), "stable-diffusion.cpp not fetched");
+        String h = Files.readString(header);
+        int start = h.indexOf("enum sd_log_level_t");
+        String body = h.substring(h.indexOf('{', start) + 1, h.indexOf('}', start));
+        List<String> names = java.util.Arrays.stream(body.split(",")).map(String::strip).filter(n -> !n.isEmpty()).toList();
+        assertEquals(List.of("SD_LOG_DEBUG", "SD_LOG_VERBOSE", "SD_LOG_INFO", "SD_LOG_WARN", "SD_LOG_ERROR"), names);
+        assertEquals(List.of(0, 1, 2, 3, 4), List.of(Sd.SD_LOG_DEBUG, Sd.SD_LOG_VERBOSE, Sd.SD_LOG_INFO, Sd.SD_LOG_WARN, Sd.SD_LOG_ERROR));
     }
 }
