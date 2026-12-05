@@ -27,6 +27,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Flow;
@@ -206,11 +207,14 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * The reply {@code engine} gives, its pieces streamed into {@code into} as it runs ({@link ChatRequests#demux}: the
      * reasoning's apart from the answer's), then the rest of it from the engine's whole reply. A failure the request
      * caused is an {@link IllegalArgumentException}, as {@link #chatError} has it; one that the caller's callback threw is
-     * thrown as it is, rather than what the engine made of it (a slot's chat ends with the text so far).
+     * thrown as it is, rather than what the engine made of it (a slot's chat ends with the text so far). A reply
+     * cancelled before it starts (while its model loaded) isn't started: a serial model's {@code cancel()} stops only
+     * the generation under way, so the stop would be lost and the whole reply generated for nobody.
      *
      * @param engine runs the request, giving each piece to the consumer, and returns {@code chatJson}'s reply
      */
     static Reply streamed(ChatAssembly into, Function<Consumer<String>, String> engine) {
+        if (into.cancelled()) throw new CancellationException("cancelled before it started");
         String json;
         try { json = engine.apply(ChatRequests.demux(into::content, into::reasoning)); }
         catch (RuntimeException e) {

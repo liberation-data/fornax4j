@@ -184,6 +184,15 @@ class LlamaProviderTest {
         })));
     }
 
+    /** Cancelled while its model loaded: not started, as a serial model's cancel() reaches only a generation under way. */
+    @Test
+    void aStreamedChatCancelledBeforeItStartsIsntStarted() {
+        var into = new ChatAssembly(d -> {});
+        into.cancel();
+        assertThrows(java.util.concurrent.CancellationException.class,
+                () -> LlamaProvider.streamed(into, onContent -> fail("the engine was asked")));
+    }
+
     @Test
     void asksTheEngineWhatTheServerWould() {
         Object r = Json.parse(LlamaProvider.request(List.of(Message.system("Be brief."), Message.user("Why is the sky blue?"))));

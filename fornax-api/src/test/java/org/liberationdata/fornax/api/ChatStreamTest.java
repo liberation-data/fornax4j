@@ -178,13 +178,26 @@ class ChatStreamTest {
                 .startsWith("the response schema isn't JSON"));
         assertRefused("an image must be a PNG's bytes (Image.of reads one)",
                 ok.withMessages(List.of(Message.user("look", List.of(new Image("GIF89a..".getBytes(StandardCharsets.UTF_8), 1, 1))))));
-        var big = new Image(FornaxTest.png(1, 1), 8192, 8193);
+        var big = Image.of(header(FornaxTest.png(1, 1), 8192, 8193));
         assertRefused("the images can have at most 67 megapixels in all; scale them down",
                 ok.withMessages(List.of(Message.user("look", List.of(big)))));
+        // the size its header gives, as the server and the engine read it, whatever the Image says
+        var lying = new Image(header(FornaxTest.png(1, 1), 10_000, 10_000), 1, 1);
+        assertRefused("the images can have at most 67 megapixels in all; scale them down",
+                ok.withMessages(List.of(Message.user("look", List.of(lying)))));
+        assertDoesNotThrow(() -> Requests.chat(ok.withMessages(List.of(Message.user("look",
+                List.of(new Image(FornaxTest.png(1, 1), 8192, 8193)))))), "a small image that says it is big is small");
         assertSame(ok, Requests.chat(ok));
         assertDoesNotThrow(() -> Requests.chat(ok.withTemperature(0).withTopP(1).withMinP(0).withMaxTokens(1)));
         assertTrue(Requests.hasImages(ok.withMessages(List.of(Message.user("look", List.of(Image.of(FornaxTest.png(1, 1))))))));
         assertFalse(Requests.hasImages(ok));
+    }
+
+    /** A PNG's bytes with its header (IHDR) saying another size: how big an image is, to whoever reads it. */
+    private static byte[] header(byte[] png, int width, int height) {
+        byte[] out = png.clone();
+        java.nio.ByteBuffer.wrap(out).putInt(16, width).putInt(20, height);
+        return out;
     }
 
     private static void assertRefused(String message, ChatRequest r) {

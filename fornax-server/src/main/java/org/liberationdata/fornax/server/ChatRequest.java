@@ -39,9 +39,10 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
     private static final Set<String> EFFORTS = new java.util.TreeSet<>(Set.of("none", "minimal", "low", "medium", "high"));
     /**
      * The most pixels a request's images may have in all (8192 x 8192): the engine decodes each to RGB before scaling it
-     * down, and a small compressed image can say it is enormous.
+     * down, and a small compressed image can say it is enormous. fornax-api's, so that in-process and remote refuse
+     * the same images.
      */
-    static final long MAX_PIXELS = 1L << 26;
+    static final long MAX_PIXELS = org.liberationdata.fornax.api.internal.Requests.MAX_CHAT_PIXELS;
 
     /** {@code body} as a request for chatJson; {@code defaultModel} (or null) when it names none. */
     static ChatRequest of(Map<String, Object> body, String defaultModel) {
