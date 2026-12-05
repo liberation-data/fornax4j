@@ -247,12 +247,8 @@ final class RemoteServer {
             if (Json.get(delta, "reasoning_content") instanceof String thought) into.reasoning(thought);
             if (Json.get(delta, "content") instanceof String piece) into.content(piece);
             List<Object> calls = Json.list(Json.get(delta, "tool_calls"));
-            if (calls != null) for (Object c : calls) {
-                into.toolCall(Json.get(c, "index") instanceof Number n ? n.intValue() : 0,
-                        Json.get(c, "id") instanceof String id ? id : null,
-                        Json.get(c, "function", "name") instanceof String name ? name : null,
-                        ChatAssembly.arguments(Json.get(c, "function", "arguments")));
-            }
+            if (calls != null)
+                for (Object c : calls) into.toolCall(Json.get(c, "index") instanceof Number n ? n.intValue() : 0, c);
             into.finish(Json.get(chunk, "choices", 0, "finish_reason") instanceof String f ? f : null);
             Map<String, Object> usage = Json.map(chunk.get("usage"));
             if (usage != null) into.usage(whole(usage.get("prompt_tokens")), whole(usage.get("completion_tokens")));

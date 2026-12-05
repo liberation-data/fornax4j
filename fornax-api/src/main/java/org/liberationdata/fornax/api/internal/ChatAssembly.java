@@ -133,13 +133,15 @@ public final class ChatAssembly {
     public synchronized String text() { return text.toString(); }
 
     /**
-     * A piece of tool call {@code index}: its id and name, where this piece has them, and more of its arguments (any of
-     * them null where the piece hasn't it).
+     * A piece of tool call {@code index}, in OpenAI's shape ({@code {"id", "function": {"name", "arguments"}}}), as a
+     * stream's delta and an engine's whole reply both have it: its id and name, where this piece has them, and more of
+     * its arguments.
      */
-    public synchronized void toolCall(int index, String id, String name, String arguments) {
+    public synchronized void toolCall(int index, Object call) {
         String[] c = calls.computeIfAbsent(index, i -> new String[] {null, null, ""});
-        if (id != null && !id.isEmpty()) c[0] = id;
-        if (name != null && !name.isEmpty()) c[1] = name;
+        if (Json.get(call, "id") instanceof String id && !id.isEmpty()) c[0] = id;
+        if (Json.get(call, "function", "name") instanceof String name && !name.isEmpty()) c[1] = name;
+        String arguments = arguments(Json.get(call, "function", "arguments"));
         if (arguments != null) c[2] += arguments;
     }
 
@@ -163,17 +165,13 @@ public final class ChatAssembly {
             content(content.substring(text.length()));
         if (!reasoningStreamed() && Json.get(r, "message", "reasoning_content") instanceof String thought) reasoning(thought);
         List<Object> toolCalls = Json.list(Json.get(r, "message", "tool_calls"));
-        if (toolCalls != null) for (int i = 0; i < toolCalls.size(); i++) {
-            Object c = toolCalls.get(i);
-            toolCall(i, Json.get(c, "id") instanceof String id ? id : null,
-                    Json.get(c, "function", "name") instanceof String n ? n : null, arguments(Json.get(c, "function", "arguments")));
-        }
+        if (toolCalls != null) for (int i = 0; i < toolCalls.size(); i++) toolCall(i, toolCalls.get(i));
         finish(Json.get(r, "finish_reason") instanceof String f ? f : null);
         usage(whole(Json.get(r, "usage", "prompt_tokens")), whole(Json.get(r, "usage", "completion_tokens")));
     }
 
     /** A call's arguments as the model wrote them: a string, or (from an engine that parsed them) an object, written. */
-    public static String arguments(Object arguments) {
+    private static String arguments(Object arguments) {
         return arguments == null ? null : arguments instanceof String s ? s : Json.write(arguments);
     }
 
