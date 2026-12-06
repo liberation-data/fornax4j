@@ -172,6 +172,7 @@ fornax speak --list-voices
 fornax transcribe speech.wav                              # whisper-base.en: the text
 fornax transcribe interview.wav --model whisper-large-v3-turbo --words   # start, end and word, a line each
 fornax transcribe interview.wav --model qwen3-asr-0.6b    # text only, about twice large-v3-turbo's speed
+fornax transcribe interview.wav --vad                     # only the speech: silence isn't heard as words
 fornax see qwen3-vl-4b kiln.png                           # "Describe this image."
 fornax see qwen3-vl-4b receipt.jpg "What is the total?"
 ```
@@ -201,13 +202,16 @@ chat model and names the image models.
 - **transcribe** reads a WAV at any rate (convert other formats first: `ffmpeg -i in.mp3 in.wav`) and prints the
   text, or with `--words` each word's start and end in seconds and the word, tab-separated. `whisper-base.en` hears
   English only; `whisper-large-v3-turbo` hears 99 languages (`--language` names one, else it is detected).
-  `--model` also takes `org/name:file.bin` or a path to a whisper.cpp model. Or, for text alone, `qwen3-asr-0.6b`
+  `--model` also takes `org/name:file.bin` or a path to a whisper.cpp model. `--vad` has Whisper hear only the speech
+  that voice activity detection (`silero-vad`, pulled first if need be) finds, so long silences are skipped rather
+  than heard as words ([Silence, music and repeated lines](/docs/guides/speech-to-text/#silence-music-and-repeated-lines)).
+  Or, for text alone, `qwen3-asr-0.6b`
   (30 languages, detected; about twice large-v3-turbo's speed at a slightly higher word error rate) or
-  `qwen3-asr-1.7b`, through llama.cpp: they time no words, so `--words` and `--language` are refused with them, and
+  `qwen3-asr-1.7b`, through llama.cpp: they time no words, so `--words`, `--language` and `--vad` are refused with them, and
   audio over 4 minutes is cut at pauses and heard a piece at a time
   ([Which to use](/docs/guides/speech-to-text/#which-to-use)).
 - **see** takes a vision alias (`qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`,
-  `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `inkling-2-mini`), or a GGUF by reference or path with
+  `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`), or a GGUF by reference or path with
   its `--mmproj`, an image (PNG, JPEG, BMP or GIF) and a question, and streams the answer as `chat` does, with
   `chat`'s options. Without a question it asks "Describe this image.", or for `paddleocr-vl` "OCR:" and for `glm-ocr`
   "Text Recognition:", which read the image's text out; `lightonocr-2-1b` is given the page alone and writes it as

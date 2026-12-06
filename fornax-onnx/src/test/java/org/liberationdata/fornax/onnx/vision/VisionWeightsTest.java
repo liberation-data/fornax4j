@@ -50,7 +50,7 @@ class VisionWeightsTest {
     void theDownloadCommandFetchesTheWholeSetAtItsPin() {
         assertEquals("hf download onnx-community/sam2.1-hiera-tiny-ONNX onnx/vision_encoder.onnx onnx/vision_encoder.onnx_data"
                         + " onnx/prompt_encoder_mask_decoder.onnx onnx/prompt_encoder_mask_decoder.onnx_data"
-                        + " --revision 814a066640debee5a91e70aa401fb8e17e030503",
+                        + " --revision b9034919d2d898944252ac8984061e0efa48ed21",
                 VisionWeights.SAM2_1_TINY.downloadCommand());
         assertEquals("hf download onnx-community/grounding-dino-tiny-ONNX onnx/model.onnx tokenizer.json"
                         + " --revision ff690b0a8050566c290287545bd059350f3e9096",

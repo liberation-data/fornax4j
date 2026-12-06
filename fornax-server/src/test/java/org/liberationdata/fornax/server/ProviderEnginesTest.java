@@ -171,7 +171,7 @@ class ProviderEnginesTest {
                 .offline(false).endpoint(java.net.URI.create("http://127.0.0.1:9")).token(token, "/home/someone/private/token").build();
         try (var e = engines(hub, List.of(REF, "qwen3-4b"), 0, 1, PullListener.NONE, s -> {}, false)) {
             for (String model : List.of(REF, "qwen3-4b")) {   // a reference, and a catalogue model
-                ApiError x = assertThrows(ApiError.class, () -> e.chat(model, "{}", false, null, new Stopper(), LoadListener.NONE), model);
+                ApiError x = assertThrows(ApiError.class, () -> e.chat(model, "{}", false, false, null, new Stopper(), LoadListener.NONE), model);
                 assertEquals(500, x.status, model);
                 String sent = x.body().toString();
                 assertTrue(sent.contains("can't be sent"), sent);
@@ -191,16 +191,16 @@ class ProviderEnginesTest {
     @Test void byDefaultARequestCantNameAModelToDownload() throws Exception {
         Path gguf = Files.write(dir.resolve("model.gguf"), new byte[]{0});
         try (var e = engines(false)) {
-            notServed(() -> e.checkChat("qwen3-4b", false));
-            notServed(() -> e.chat("qwen3-4b", "{}", false, null, new Stopper(), LoadListener.NONE));
-            notServed(() -> e.checkChat(REF, false));
-            notServed(() -> e.checkChat(gguf.toString(), false));
+            notServed(() -> e.checkChat("qwen3-4b", false, false));
+            notServed(() -> e.chat("qwen3-4b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
+            notServed(() -> e.checkChat(REF, false, false));
+            notServed(() -> e.checkChat(gguf.toString(), false, false));
             notServed(() -> e.embed(e.defaultModel(Capability.EMBEDDING), List.of("a")));
             notServed(() -> e.embed(REF, List.of("a")));
             notServed(() -> e.images("flux2-klein", new Engines.ImageJob("p", 64, 64, 1, null, 0, 1)));
             notServed(() -> e.speak(e.defaultModel(Capability.SPEECH), "Hi", null, 0));
-            assertThrows(ApiError.class, () -> e.checkChat("flux2-klein", false), "the wrong kind is still a 400");
-            assertEquals(400, assertThrows(ApiError.class, () -> e.checkChat("flux2-klein", false)).status);
+            assertThrows(ApiError.class, () -> e.checkChat("flux2-klein", false, false), "the wrong kind is still a 400");
+            assertEquals(400, assertThrows(ApiError.class, () -> e.checkChat("flux2-klein", false, false)).status);
         }
     }
 
@@ -237,9 +237,9 @@ class ProviderEnginesTest {
 
     @Test void theModelsItWasStartedWithAndThoseDownloadedAreServed() throws Exception {
         try (var e = engines(false, "qwen3-4b", REF)) {
-            e.checkChat("qwen3-4b", false);
-            e.checkChat("Qwen3-4B", false);
-            e.checkChat(REF, false);
+            e.checkChat("qwen3-4b", false, false);
+            e.checkChat("Qwen3-4B", false, false);
+            e.checkChat(REF, false, false);
         }
         var set = ModelCatalog.byName("qwen3-0.6b").orElseThrow();
         for (var p : set.parts()) {
@@ -248,10 +248,10 @@ class ProviderEnginesTest {
             Files.write(f, new byte[]{0});
         }
         try (var e = engines(false)) {
-            e.checkChat("qwen3-0.6b", false);
+            e.checkChat("qwen3-0.6b", false, false);
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b")));
             assertTrue(e.models().stream().allMatch(m -> m.facts().equals(ModelFacts.NONE)), "a file that isn't a GGUF says nothing");
-            notServed(() -> e.checkChat("qwen3-4b", false));
+            notServed(() -> e.checkChat("qwen3-4b", false, false));
         }
     }
 
@@ -293,7 +293,7 @@ class ProviderEnginesTest {
                 .offline(false).endpoint(java.net.URI.create("someone:" + password + "@hub.example")).build();
         try (var e = engines(hub, List.of(), 0, 1, PullListener.NONE, s -> {}, true)) {
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b")));
-            e.checkChat("qwen3-0.6b", false);
+            e.checkChat("qwen3-0.6b", false, false);
             ApiError a = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
             assertEquals(400, a.status, a.getMessage());
             assertEquals("a Hub's URL has a host, as https://huggingface.co has", a.getMessage());
@@ -303,10 +303,10 @@ class ProviderEnginesTest {
 
     @Test void allowDownloadsLetsARequestNameAnyModel() {
         try (var e = engines(true)) {
-            e.checkChat("qwen3-4b", false);
-            e.checkChat(REF, false);
+            e.checkChat("qwen3-4b", false, false);
+            e.checkChat(REF, false, false);
             // and it is downloaded: here the offline hub says it can't be
-            ApiError a = assertThrows(ApiError.class, () -> e.chat("qwen3-4b", "{}", false, null, new Stopper(), LoadListener.NONE));
+            ApiError a = assertThrows(ApiError.class, () -> e.chat("qwen3-4b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
             assertEquals(500, a.status);
             assertTrue(a.getMessage().contains("HF_HUB_OFFLINE"), a.getMessage());
             ApiError b = assertThrows(ApiError.class, () -> e.embed(REF, List.of("a")));
@@ -429,11 +429,11 @@ class ProviderEnginesTest {
 
     @Test void jitllmRefusesWhatItCantRunBeforeLoadingAnything() {
         try (var e = jitllm(true)) {
-            e.checkChat("qwen3-4b", false);
-            ApiError vision = assertThrows(ApiError.class, () -> e.checkChat("qwen3-vl-4b", false));
+            e.checkChat("qwen3-4b", false, false);
+            ApiError vision = assertThrows(ApiError.class, () -> e.checkChat("qwen3-vl-4b", false, false));
             assertEquals(400, vision.status);
             assertTrue(vision.getMessage().contains("vision model"), vision.getMessage());
-            ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true));
+            ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true, false));
             assertEquals(400, images.status);
             assertTrue(images.getMessage().contains("jitllm"), images.getMessage());
         }
@@ -451,16 +451,16 @@ class ProviderEnginesTest {
      */
     @Test void theLanguageEnginesRefusalsAreTheServersErrors() {
         try (var e = jitllm(true)) {
-            ApiError vision = assertThrows(ApiError.class, () -> e.checkChat("qwen3-vl-4b", false));
+            ApiError vision = assertThrows(ApiError.class, () -> e.checkChat("qwen3-vl-4b", false, false));
             assertEquals("model", vision.param);
             assertEquals("qwen3-vl-4b is a vision model, which this server's language engine (jitllm) doesn't run", vision.getMessage());
-            ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true));
+            ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true, false));
             assertEquals("messages", images.param);
             assertEquals("this server's language engine (jitllm) takes no images", images.getMessage());
         }
         try (var e = engines(true)) {
-            e.checkChat("qwen3-vl-4b", true);
-            ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true));
+            e.checkChat("qwen3-vl-4b", true, false);
+            ApiError images = assertThrows(ApiError.class, () -> e.checkChat("qwen3-4b", true, false));
             assertEquals(400, images.status);
             assertEquals("messages", images.param);
             assertEquals("qwen3-4b takes no images; use a vision model (" + LocalModels.ids(ModelSet.Kind.VISION) + ")",
@@ -622,6 +622,69 @@ class ProviderEnginesTest {
         }
     }
 
+    /** Qwen3's template, by its GGUF's name: it calls tools and thinks. Any other model's does neither. */
+    static Set<Capability> qwen3Template(Path gguf) {
+        return gguf.getFileName().toString().startsWith("Qwen3-")
+                ? Set.of(Capability.TOOLS, Capability.THINKING) : Set.of();
+    }
+
+    /**
+     * A chat model lists what its template can do, read from its GGUF on disk by the language engine; a plain one lists
+     * chat alone, and an embedding model never more than embedding. jitllm runs no tools, so it never lists them, whatever
+     * the template.
+     */
+    @Test void aChatModelListsWhatItsTemplateCanDo() throws Exception {
+        downloaded("qwen3-vl-4b");
+        try (var e = faked(List.of(), s -> {})) {
+            fake.template = gguf -> gguf.getFileName().toString().startsWith("e5") ? Set.of(Capability.TOOLS) : qwen3Template(gguf);
+            var byId = e.models().stream().collect(java.util.stream.Collectors.toMap(Engines.Listed::id, Engines.Listed::capabilities));
+            assertEquals(List.of("chat", "tools", "thinking"), byId.get("qwen3-0.6b"));
+            assertEquals(List.of("chat", "vision"), byId.get("qwen3-vl-4b"), "a plain one");
+            assertEquals(List.of("embedding"), byId.get(embedding()), "never more for an embedding model");
+        }
+        try (var e = jitllm(false)) {
+            assertEquals(List.of("chat"), e.models().stream().filter(m -> m.id().equals("qwen3-0.6b")).findFirst().orElseThrow()
+                    .capabilities(), "jitllm's own provider: no tools");
+        }
+    }
+
+    /**
+     * Qwen3 4B Instruct 2507's template takes thinking, as llama.cpp reads it, but the catalogue knows the model doesn't
+     * think: /v1/models lists it without, its tools kept, as the in-process providers do. The same file by its path,
+     * which the server was started with, isn't the catalogue's set, so it keeps llama.cpp's answer.
+     */
+    @Test void theCataloguesQwen3Instruct2507IsListedWithoutThinking() throws Exception {
+        downloaded("qwen3-4b");
+        Path path = gguf("Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "general.architecture", "qwen3");
+        try (var e = faked(List.of(path.toString()), s -> {})) {
+            fake.template = gguf -> Set.of(Capability.TOOLS, Capability.THINKING);   // every chat template, as Qwen3's
+            var byId = e.models().stream().collect(java.util.stream.Collectors.toMap(Engines.Listed::id, Engines.Listed::capabilities));
+            assertEquals(List.of("chat", "tools"), byId.get("qwen3-4b"));
+            assertEquals(List.of("chat", "tools", "thinking"), byId.get("qwen3-0.6b"), "a model that thinks");
+            assertEquals(List.of("chat", "tools", "thinking"), byId.get(path.toString()), "by its path: llama.cpp's answer");
+        }
+    }
+
+    /**
+     * A request with tools for a model that can't call them is a 400 on tools, before anything loads, from the check a
+     * stream makes before its status and from the chat itself (which checks again once the model is downloaded).
+     */
+    @Test void toolsForAModelThatCantCallThemAreABadRequest() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            fake.toolsRefusal = new IllegalArgumentException("qwen3-0.6b can't call tools: no tool-call format");
+            e.checkChat("qwen3-0.6b", false, false);   // without tools: not asked
+            for (var call : List.<org.junit.jupiter.api.function.Executable>of(() -> e.checkChat("qwen3-0.6b", false, true),
+                    () -> e.chat("qwen3-0.6b", "{}", false, true, null, new Stopper(), LoadListener.NONE))) {
+                ApiError x = assertThrows(ApiError.class, call);
+                assertEquals(400, x.status);
+                assertEquals("tools", x.param);
+                assertEquals("qwen3-0.6b can't call tools: no tool-call format", x.getMessage());
+            }
+            assertTrue(fake.loaded.isEmpty(), "refused before loading");
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
+        }
+    }
+
     @Test void aVisionModelHasNoCapabilitiesWhereTheEngineDoesntRunIt() throws Exception {
         downloaded("qwen3-0.6b", "qwen3-vl-4b");
         try (var e = jitllm(false)) {
@@ -695,6 +758,10 @@ class ProviderEnginesTest {
         volatile RuntimeException refusal;
         /** Thrown by load, or null. */
         volatile RuntimeException loadFailure;
+        /** Thrown by checkTools, or null. */
+        volatile RuntimeException toolsRefusal;
+        /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
+        volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
 
         Fake(Shared shared) {
             this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION));
@@ -729,6 +796,10 @@ class ProviderEnginesTest {
         }
 
         @Override public void check(Found f, boolean images) { if (refusal != null) throw refusal; }
+
+        @Override public void checkTools(Found f) { if (toolsRefusal != null) throw toolsRefusal; }
+
+        @Override public Set<Capability> templateTraits(Path gguf) { return template.apply(gguf); }
 
         @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
                 LoadListener loads) {
@@ -793,7 +864,7 @@ class ProviderEnginesTest {
     @Test void everyRouteRunsOnTheProvidersOverTheRuntimesPool() throws Exception {
         try (var e = faked(List.of(), s -> {})) {
             List<String> streamed = new CopyOnWriteArrayList<>();
-            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, streamed::add, new Stopper(), LoadListener.NONE));
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, false, streamed::add, new Stopper(), LoadListener.NONE));
             assertEquals(List.of("Hi."), streamed);
             var embedded = e.embed(embedding(), List.of("a", "b"));
             assertEquals(2, embedded.vectors().length);
@@ -821,10 +892,10 @@ class ProviderEnginesTest {
         try (var e = faked(List.of(), s -> {})) {
             List<String> told = new CopyOnWriteArrayList<>();
             var loads = LoadListener.of(() -> told.add("loading " + fake.loaded), took -> told.add("loaded " + fake.loaded));
-            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, told::add, new Stopper(), loads));
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, false, told::add, new Stopper(), loads));
             assertEquals(List.of("loading []", "loaded [CHAT:qwen3-0.6b]", "Hi."), told, "before the load, after it, then the reply");
             told.clear();
-            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, told::add, new Stopper(), loads));
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, false, told::add, new Stopper(), loads));
             assertEquals(List.of("Hi."), told, "loaded already");
         }
     }
@@ -834,7 +905,7 @@ class ProviderEnginesTest {
         try (var e = faked(List.of(), s -> {})) {
             fake.block = true;
             Stopper stop = new Stopper();
-            var running = CompletableFuture.supplyAsync(() -> e.chat("qwen3-0.6b", "{}", false, null, stop, LoadListener.NONE));
+            var running = CompletableFuture.supplyAsync(() -> e.chat("qwen3-0.6b", "{}", false, false, null, stop, LoadListener.NONE));
             assertTrue(fake.started.await(10, TimeUnit.SECONDS));
             stop.stop();
             assertEquals(Fake.REPLY, running.get(10, TimeUnit.SECONDS));
@@ -849,27 +920,27 @@ class ProviderEnginesTest {
     @Test void theEnginesChatFailuresAreTheServersErrors() throws Exception {
         try (var e = faked(List.of(), s -> {})) {
             fake.failure = new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192");
-            ApiError tooLong = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE));
+            ApiError tooLong = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
             assertEquals(400, tooLong.status);
             assertEquals("context_length_exceeded", tooLong.code);
             assertEquals("messages", tooLong.param);
             assertEquals("prompt (9000 tokens) exceeds context 8192", tooLong.getMessage());
             fake.failure = new IllegalStateException("llama chat failed (rc=6): bad schema");
-            ApiError schema = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE));
+            ApiError schema = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
             assertEquals(400, schema.status);
             assertNull(schema.code);
             assertNull(schema.param);
             assertEquals("bad schema", schema.getMessage());
             var other = new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1");
             fake.failure = other;
-            assertSame(other, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE)));
+            assertSame(other, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE)));
             var failed = new ModelFailedException("the model failed (rc=17): the GPU device was lost");
             fake.failure = failed;
-            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE)));
+            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE)));
             var gone = new java.util.concurrent.CancellationException("the client has gone");
             fake.failure = gone;
             assertSame(gone, assertThrows(java.util.concurrent.CancellationException.class,
-                    () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE)));
+                    () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE)));
         }
     }
 
@@ -880,9 +951,9 @@ class ProviderEnginesTest {
     @Test void theLanguageEnginesCheckIsMappedToItsField() throws Exception {
         try (var e = faked(List.of(), s -> {})) {
             fake.refusal = new ModelRefusedException(new IllegalArgumentException("qwen3-0.6b is a vision model"));
-            assertEquals("model", assertThrows(ApiError.class, () -> e.checkChat("qwen3-0.6b", false)).param);
+            assertEquals("model", assertThrows(ApiError.class, () -> e.checkChat("qwen3-0.6b", false, false)).param);
             fake.refusal = new IllegalArgumentException("qwen3-0.6b takes no images");
-            ApiError images = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", true, null, new Stopper(), LoadListener.NONE));
+            ApiError images = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", true, false, null, new Stopper(), LoadListener.NONE));
             assertEquals(400, images.status);
             assertEquals("messages", images.param);
             assertEquals("qwen3-0.6b takes no images", images.getMessage());
@@ -898,7 +969,7 @@ class ProviderEnginesTest {
     @Test void aModelTheLanguageEngineWontLoadIsA400OnModel() throws Exception {
         try (var e = faked(List.of(), s -> {})) {
             fake.loadFailure = new IllegalArgumentException("qwen3-0.6b: unsupported architecture qwen3vl");
-            ApiError chat = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE));
+            ApiError chat = assertThrows(ApiError.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
             assertEquals(400, chat.status);
             assertEquals("model", chat.param);
             assertEquals("qwen3-0.6b: unsupported architecture qwen3vl", chat.getMessage());
@@ -907,7 +978,7 @@ class ProviderEnginesTest {
             assertEquals("model", embed.param);
             var engine = new IllegalStateException("jitllm ran out of GPU memory");
             fake.loadFailure = engine;
-            assertSame(engine, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE)));
+            assertSame(engine, assertThrows(IllegalStateException.class, () -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE)));
         }
     }
 
@@ -973,7 +1044,7 @@ class ProviderEnginesTest {
      */
     @Test void closeStopsWhatIsUnderWay() throws Exception {
         List<java.util.function.Function<ProviderEngines, Object>> calls = List.of(
-                e -> e.chat("qwen3-0.6b", "{}", false, null, new Stopper(), LoadListener.NONE), e -> e.embed(embedding(), List.of("a")),
+                e -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE), e -> e.embed(embedding(), List.of("a")),
                 e -> e.images("flux2-klein", JOB),
                 e -> e.speak("kokoro", "Hi", null, 0), e -> e.transcribe("whisper-base.en", AUDIO, null, null));
         for (var call : calls) {

@@ -51,11 +51,14 @@ interface Engines extends AutoCloseable {
      * {@code onContent} (null for none) as it is generated. {@code stop} is attached to the request while it runs, and
      * stops only it. {@code loads} is told when the call loads the model, and when it is ready.
      */
-    String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop,
+    String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent, Stopper stop,
                 LoadListener loads);
 
-    /** Throws as {@link #chat} would for the model's name, before anything is loaded: for a stream's status. */
-    void checkChat(String model, boolean images);
+    /**
+     * Throws as {@link #chat} would for the model's name, before anything is loaded: for a stream's status. {@code images}
+     * and {@code tools}: whether the request has images, and tools the model may call (a 400 for a model that can't).
+     */
+    void checkChat(String model, boolean images, boolean tools);
 
     /** One embedding per text, normalised, and the tokens they took. */
     Embeddings embed(String model, List<String> texts);

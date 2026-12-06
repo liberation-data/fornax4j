@@ -42,7 +42,7 @@ a 1000×1300 invoice is about 1,200 Qwen3-VL tokens. With images, `chat` formats
 (Jinja) chat template, as `chatJson` does, and `Result.promptTokens()` includes the image's tokens.
 
 `supportsVision()` tells you whether a loaded model takes images. An mmproj can hold an audio encoder instead, or as
-well: `supportsAudio()` says so, and `Message.user(text, audio...)` sends `Audio` the same way
+well (Gemma 4 E4B's has both): `supportsAudio()` says so, and `Message.user(text, audio...)` sends `Audio` the same way
 ([Speech to text](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp)).
 
 ### Images
@@ -74,7 +74,9 @@ which `downloadCommand()` also gives you.
 | `GLM_OCR` | GLM-OCR (0.9B): reading documents, with task prompts: `Text Recognition:`, `Table Recognition:`, `Formula Recognition:` | MIT |
 | `LIGHTONOCR_2_1B` | LightOnOCR-2 1B: a document page to markdown, tables as HTML | Apache-2.0 |
 | `QWEN3_5_4B`, `QWEN3_5_9B` | Qwen3.5 4B and 9B: images and chat; [ask them with thinking off](#what-the-models-are-good-at) | Apache-2.0 |
+| `GEMMA4_E4B` | Gemma 4 E4B: images, audio and chat, for 16 GB machines (about 10 GB); [it hears audio](/docs/guides/speech-to-text/#gemma-4-e4b-chat-about-a-recording) | Apache-2.0 |
 | `GEMMA4_26B` | Gemma 4 26B-A4B: images and chat, for 32 GB machines (about 22 GB) | Apache-2.0 |
+| `QWEN3_8_27B` | Qwen3.8 27B: images and chat, dense, for 32 GB machines (about 20 GB); reasons before it answers | Apache-2.0 |
 | `INKLING_2_MINI` | Inkling-2-Mini 26B: images and chat, a 1M-token context (about 32 GB) | Apache-2.0 |
 | `MEDGEMMA_4B` | MedGemma 1.5 4B: medical images and text. Using it to diagnose or treat patients may need a health regulator's authorization | Health AI Developer Foundations terms |
 | `OCRIA_1` | OCRia-1 4B: a document page to markdown, tables as HTML; [run it with thinking off](#ocria-1) | OCRia-1 license, not open source: [read it first](#ocria-1) |

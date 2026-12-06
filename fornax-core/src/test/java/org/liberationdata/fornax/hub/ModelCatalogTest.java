@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.hub;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.ModelSet.Part;
 import org.liberationdata.fornax.hub.ModelSet.Source;
@@ -97,7 +98,7 @@ class ModelCatalogTest {
     }
 
     @Test void theLargerChatAndVisionModelsAreThereAndQwen35DefaultsToNoThinking() {
-        for (String v : List.of("qwen3.5-4b", "qwen3.5-9b", "gemma4-26b", "inkling-2-mini")) {
+        for (String v : List.of("qwen3.5-4b", "qwen3.5-9b", "gemma4-e4b", "gemma4-26b", "qwen3.8-27b", "inkling-2-mini")) {
             ModelSet m = ModelCatalog.require("vision:" + v);
             assertEquals(Kind.VISION, m.kind());
             assertEquals(List.of("gguf", "mmproj"), roles(v));
@@ -107,12 +108,34 @@ class ModelCatalogTest {
         assertEquals(Kind.CHAT, ModelCatalog.require("gpt-oss-20b").kind());
         assertNull(ModelCatalog.require("gpt-oss-20b").license());   // Apache-2.0: nothing to flag
         assertFalse(ModelCatalog.thinksTooLong("gpt-oss-20b"));     // its effort, not thinking, says how long
+        assertEquals(Kind.CHAT, ModelCatalog.require("qwen3-coder-30b").kind());
+        assertNull(ModelCatalog.require("qwen3-coder-30b").license());   // Apache-2.0: nothing to flag
+        for (String mt : List.of("hy-mt3-1.8b", "hy-mt3-7b")) {   // translation models are chat models asked to translate
+            assertEquals(Kind.CHAT, ModelCatalog.require(mt).kind(), mt);
+            assertNull(ModelCatalog.require(mt).license(), mt);   // plain Apache-2.0 (the repos' LICENSE.txt): nothing to flag
+        }
         assertTrue(ModelCatalog.thinksTooLong("qwen3.5-4b"));
         assertTrue(ModelCatalog.thinksTooLong("vision:qwen3.5-9b"));
         assertTrue(ModelCatalog.thinksTooLong("ocria-1"));
         assertFalse(ModelCatalog.thinksTooLong("gemma4-26b"));
+        assertFalse(ModelCatalog.thinksTooLong("qwen3-coder-30b"));   // no reasoning to turn off
+        assertFalse(ModelCatalog.thinksTooLong("qwen3.8-27b"));   // with thinking on, it reasons briefly, then answers
         assertFalse(ModelCatalog.thinksTooLong(null));
         assertFalse(ModelCatalog.thinksTooLong("nope"));
+    }
+
+    /**
+     * Qwen3 4B Instruct 2507's template takes thinking, but the model doesn't think; the catalogue's other chat models
+     * that llama.cpp says think do. A set that isn't the catalogue's, even under its id, isn't known.
+     */
+    @Test void onlyTheCataloguesQwen3Instruct2507IsKnownNotToThink() {
+        assertEquals(Set.of(Capability.THINKING), ModelCatalog.withoutTraits(ModelCatalog.require("qwen3-4b")));
+        for (String id : List.of("qwen3-0.6b", "gpt-oss-120b", "qwen3-vl-4b", "ocria-1", "qwen3.5-4b", "gemma4-26b",
+                "inkling-2-mini"))
+            assertEquals(Set.of(), ModelCatalog.withoutTraits(ModelCatalog.require(id)), id);
+        ModelSet qwen = ModelCatalog.require("qwen3-4b");
+        var lookalike = ModelSet.of(qwen.id(), Kind.CHAT, qwen.title(), qwen.engine(), Part.of("gguf", "someone/else", "q.gguf"));
+        assertEquals(Set.of(), ModelCatalog.withoutTraits(lookalike), "not the catalogue's set");
     }
 
     @Test void licensesThatLimitUseAreSaid() {
@@ -165,8 +188,8 @@ class ModelCatalogTest {
     }
 
     /** The kinds the server has no endpoint for: these run from Java, so the server neither lists nor loads them. */
-    @Test void songsVideoDetectionAndSegmentationHaveNoServerEndpoint() {
-        assertEquals(Set.of(Kind.SONG, Kind.VIDEO, Kind.DETECTION, Kind.SEGMENTATION),
+    @Test void songsVideoDetectionSegmentationAndVadHaveNoServerEndpoint() {
+        assertEquals(Set.of(Kind.SONG, Kind.VIDEO, Kind.DETECTION, Kind.SEGMENTATION, Kind.VAD),
                 Set.copyOf(java.util.Arrays.stream(Kind.values()).filter(k -> !ModelCatalog.hasServerEndpoint(k)).toList()));
     }
 }

@@ -16,11 +16,14 @@ class ChatCatalogTest {
     @Test void eachChatAndVisionSetHasItsWeightsFiles() {
         Map<String, Weights> sets = Map.ofEntries(Map.entry("qwen3-4b", Weights.QWEN3_4B), Map.entry("gpt-oss-120b", Weights.GPT_OSS_120B),
                 Map.entry("gpt-oss-20b", Weights.GPT_OSS_20B),
+                Map.entry("qwen3-coder-30b", Weights.QWEN3_CODER_30B),
+                Map.entry("hy-mt3-1.8b", Weights.HY_MT3_1_8B), Map.entry("hy-mt3-7b", Weights.HY_MT3_7B),
                 Map.entry("qwen3-vl-4b", Weights.QWEN3_VL_4B), Map.entry("paddleocr-vl", Weights.PADDLEOCR_VL),
                 Map.entry("glm-ocr", Weights.GLM_OCR), Map.entry("lightonocr-2-1b", Weights.LIGHTONOCR_2_1B),
                 Map.entry("medgemma-4b", Weights.MEDGEMMA_4B), Map.entry("ocria-1", Weights.OCRIA_1),
                 Map.entry("qwen3.5-4b", Weights.QWEN3_5_4B), Map.entry("qwen3.5-9b", Weights.QWEN3_5_9B),
-                Map.entry("gemma4-26b", Weights.GEMMA4_26B), Map.entry("inkling-2-mini", Weights.INKLING_2_MINI));
+                Map.entry("gemma4-e4b", Weights.GEMMA4_E4B), Map.entry("gemma4-26b", Weights.GEMMA4_26B),
+                Map.entry("qwen3.8-27b", Weights.QWEN3_8_27B), Map.entry("inkling-2-mini", Weights.INKLING_2_MINI));
         sets.forEach((id, w) -> {
             ModelSet m = ModelCatalog.require(id);
             assertEquals(w.vision() ? ModelSet.Kind.VISION : ModelSet.Kind.CHAT, m.kind(), id);

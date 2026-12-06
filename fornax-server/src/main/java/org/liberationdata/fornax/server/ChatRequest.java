@@ -26,8 +26,11 @@ import java.util.Set;
  * @param includeUsage {@code stream_options.include_usage}: a last chunk with the token counts
  * @param stops        the stop sequences, possibly none
  * @param images       whether a message has an image (the model must take them)
+ * @param tools        whether the model may call tools: some given, and a tool_choice other than "none" (the model must
+ *                     have a tool-call format, or the engine would drop them)
  */
-record ChatRequest(String model, String engineJson, boolean stream, boolean includeUsage, List<String> stops, boolean images) {
+record ChatRequest(String model, String engineJson, boolean stream, boolean includeUsage, List<String> stops, boolean images,
+                   boolean tools) {
 
     /** Message content part types the engine reads. */
     private static final Set<String> PARTS = Set.of("text", "image_url");
@@ -107,7 +110,8 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         boolean stream = body.get("stream") instanceof Boolean b && b;
         if (stream) req.put("stream_reasoning", true);   // the reasoning as it comes, marked apart (JsonChat.REASONING_MARK)
         boolean usage = Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(body.get("stream_options"), "include_usage"));
-        return new ChatRequest(model, Json.write(req), stream, usage, stops(body.get("stop")), images);
+        boolean callsTools = req.get("tools") != null && !"none".equals(req.get("tool_choice"));
+        return new ChatRequest(model, Json.write(req), stream, usage, stops(body.get("stop")), images, callsTools);
     }
 
     /** The model the body names, else the default, else a 400. */

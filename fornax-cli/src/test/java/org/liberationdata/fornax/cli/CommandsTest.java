@@ -186,6 +186,7 @@ class CommandsTest {
         assertEquals("Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.",
                 Pull.tryIt(ModelCatalog.require("grounding-dino-tiny")));
         assertTrue(Pull.tryIt(ModelCatalog.require("sam2.1-tiny")).contains("fornax-onnx"));
+        assertEquals("Try it: fornax transcribe --vad speech.wav", Pull.tryIt(ModelCatalog.require("silero-vad")));
     }
 
     @Test
@@ -247,6 +248,9 @@ class CommandsTest {
                 + "(whisper-large-v3-turbo, whisper-base.en)"), err.toString());
         assertEquals(2, run("transcribe", wav.toString(), "--model", "qwen3-asr-1.7b", "--language", "de"));
         assertTrue(err.toString().contains("detects the language itself: --language is for a Whisper model"), err.toString());
+        assertEquals(2, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b", "--vad"));
+        assertTrue(err.toString().contains("qwen3-asr-0.6b hears each piece of the audio whole: --vad is for a Whisper model"),
+                err.toString());
         assertFalse(err.toString().contains("downloading"), err.toString());
         // the refusals come first: no file needed to be told
         assertEquals(2, run("transcribe", tmp.resolve("none.wav").toString(), "--model", "qwen3-asr-0.6b", "--words"));
