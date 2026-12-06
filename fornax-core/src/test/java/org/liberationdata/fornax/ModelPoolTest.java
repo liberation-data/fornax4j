@@ -54,9 +54,9 @@ class ModelPoolTest {
     @Test
     void neverEvictsAModelInUse() {
         List<String> log = new ArrayList<>();
-        try (var pool = new ModelPool(50, null)) {
+        try (var pool = roomy(50)) {
             var held = pool.acquire("a", 40, () -> new Fake("a", log));
-            pool.acquire("b", 40, () -> new Fake("b", log)).close();  // over budget, but a is busy
+            pool.acquire("b", 40, () -> new Fake("b", log)).close();  // over budget, but a is busy, and the floor holds
             assertFalse(held.model().closed);
             assertEquals(80, pool.loadedBytes());
             held.close();
@@ -202,7 +202,7 @@ class ModelPoolTest {
     @Test @org.junit.jupiter.api.Timeout(20)
     void aModelWithAnyUserLeftIsNeverEvictedOrUnloadedUnderIt() throws Exception {
         List<String> log = new ArrayList<>();
-        try (var pool = new ModelPool(50, null)) {
+        try (var pool = roomy(50)) {
             var one = pool.acquire("a", 40, 2, () -> new Fake("a", log));
             Fake a = one.model();
             pool.acquire("a", 40, 2, () -> new Fake("a", log)).close();   // the other user has gone; one remains
@@ -348,6 +348,559 @@ class ModelPoolTest {
             assertTrue(pool.entries().stream().noneMatch(ModelPool.Entry::loading));
         }
     }
+
+    // ---- pins, admission and the free-memory floor (#397) ----
+
+    /** A machine whose free memory a test sets as it goes; null when it can't be read. */
+    static final class Machine implements SystemReader {
+        volatile Long free;
+
+        Machine(Long free) { this.free = free; }
+
+        @Override public java.util.Optional<Reading> read() {
+            Long f = free;
+            return f == null ? java.util.Optional.empty() : java.util.Optional.of(new Reading(new Memory.Room(f, 1L << 40)));
+        }
+
+        @Override public java.util.OptionalLong installed() { return java.util.OptionalLong.of(1L << 40); }
+
+        @Override public Memory.Trust trust() { return Memory.Trust.FIRM; }
+    }
+
+    /** A pool on that machine, whose floor is 500 bytes, and whose pinned models may take {@code pinCap}. */
+    static ModelPool on(Machine machine, long budget, long pinCap, Duration idleTimeout) {
+        return new ModelPool(budget, idleTimeout, 500, pinCap, new MemoryReader(machine, GpuReader.UNKNOWN), new Stranded());
+    }
+
+    static ModelPool on(Machine machine, long budget) { return on(machine, budget, budget, null); }
+
+    @Test
+    void idleUnpinnedModelsMakeRoomOldestFirstAndAPinnedOneNever() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(1000L), 100)) {
+            assertTrue(pool.pin("pinned", 40, () -> new Fake("pinned", log)));
+            pool.acquire("b", 30, () -> new Fake("b", log)).close();
+            pool.acquire("c", 30, () -> new Fake("c", log)).close();
+            pool.acquire("b", 30, () -> new Fake("b", log)).close();   // c is now the one used longest ago
+            pool.acquire("d", 30, () -> new Fake("d", log)).close();   // pinned is older still, but stays
+            assertEquals(List.of("load pinned", "load b", "load c", "close c", "load d"), log);
+        }
+    }
+
+    @Test
+    void aPinnedIdleModelIsNeverEvictedEvenWhenThatMeansRefusing() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(550L), 100)) {   // a's 50 leaves the floor; b's 60 wouldn't
+            pool.pin("a", 50, () -> new Fake("a", log));
+            var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 60, () -> new Fake("b", log)));
+            assertEquals(List.of("load a"), log, "a stays, and b isn't loaded");
+            assertEquals(List.of(new NoRoomException.Holder("a", 50, true, false)), e.holders());
+            assertTrue(e.getMessage().contains("a (pinned, "), e.getMessage());
+        }
+    }
+
+    @Test
+    void overTheBudgetGoesAheadWhileTheFloorHolds() {
+        var machine = new Machine(1000L);
+        try (var pool = on(machine, 100)) {
+            try (var held = pool.acquire("a", 80, () -> new Fake("a", new ArrayList<>()))) {
+                pool.acquire("b", 40, () -> new Fake("b", new ArrayList<>())).close();   // 1000 - 40 leaves the 500
+                assertEquals(120, pool.loadedBytes());
+                assertFalse(held.model().closed);
+            }
+        }
+    }
+
+    /** Refused, it says what it needs, what is free and which models hold the rest, pinned ones too; nothing is unloaded. */
+    @Test
+    void overTheBudgetIsRefusedWhenTheFloorWouldBreakNamingTheHolders() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(515L);
+        try (var pool = on(machine, 100)) {
+            pool.pin("p", 10, () -> new Fake("p", log));
+            pool.acquire("idle", 20, () -> new Fake("idle", log)).close();
+            try (var held = pool.acquire("a", 70, () -> new Fake("a", log))) {
+                // 100 held, 20 of it idle: even with idle gone, 80 + 40 is over the budget, and 515 + 20 - 40 < 500
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", log)));
+                assertEquals(List.of("load p", "load idle", "load a"), log, "idle isn't unloaded for a load refused");
+                assertEquals(40, e.needed());
+                assertEquals(20, e.available(), "what idle holds counts as free: a request's load would unload it");
+                assertEquals(100, e.budget());
+                assertEquals(500, e.floor());
+                assertEquals(List.of(new NoRoomException.Holder("a", 70, false, true), new NoRoomException.Holder("p", 10, true, false)),
+                        e.holders());
+                machine.free = 600L;   // 600 + 20 - 40 keeps the floor: idle goes, and b goes over the budget
+                pool.acquire("b", 40, () -> new Fake("b", log)).close();
+                assertEquals(List.of("load p", "load idle", "load a", "close idle", "load b"), log);
+                assertFalse(held.model().closed);
+            }
+        }
+    }
+
+    @Test
+    void aRefusalSaysWhatIsNeededFreeAndHeldInWords() {
+        long g = 1L << 30;
+        var machine = new Machine(40 * g);
+        try (var pool = new ModelPool(24 * g, null, 16 * g, 12 * g, new MemoryReader(machine, GpuReader.UNKNOWN), new Stranded())) {
+            pool.pin("llama-8b", 9 * g, () -> new Fake("llama-8b", new ArrayList<>()));
+            machine.free = 20 * g;
+            try (var flux = pool.acquire("flux2", 9 * g, () -> new Fake("flux2", new ArrayList<>()))) {
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("qwen3-30b", (long) (19.2 * g), () -> new Fake("q", new ArrayList<>())));
+                assertEquals("qwen3-30b needs 19.2 GB; 6 GB of the 24 GB budget is free: llama-8b (pinned, 9 GB), flux2 (in use, 9 GB)"
+                        + " hold it. Going over the budget would leave 0.8 GB of the machine's memory free, under the 16 GB kept"
+                        + " for the rest of it", e.getMessage());
+                assertFalse(flux.model().closed);
+            }
+        }
+    }
+
+    /** Where free memory can't be read, the floor can't be known to hold: a load fails safe, within the budget only. */
+    @Test
+    void unreadableFreeMemoryKeepsARequestsLoadWithinTheBudget() {
+        try (var pool = on(new Machine(null), 100)) {
+            try (var held = pool.acquire("a", 80, () -> new Fake("a", new ArrayList<>()))) {
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", new ArrayList<>())));
+                assertTrue(e.getMessage().endsWith("The machine's free memory can't be read, so the pool doesn't go over its budget"),
+                        e.getMessage());
+                pool.acquire("c", 20, () -> new Fake("c", new ArrayList<>())).close();   // within it, as ever
+                assertFalse(held.model().closed);
+            }
+        }
+    }
+
+    @Test
+    void aStrictLoadUnloadsNothingAndIsRefusedNamingTheHolders() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(1000L);
+        try (var pool = on(machine, 100)) {
+            pool.acquire("idle", 60, () -> new Fake("idle", log)).close();
+            var e = assertThrows(NoRoomException.class,
+                    () -> pool.acquire("b", 50, 1, ModelPool.Admission.STRICT, () -> new Fake("b", log)));
+            assertEquals(List.of("load idle"), log, "nothing is unloaded for a strict load");
+            assertEquals(List.of(new NoRoomException.Holder("idle", 60, false, false)), e.holders());
+            assertEquals(40, e.available());
+            assertTrue(e.getMessage().contains("Nothing is unloaded"), e.getMessage());
+
+            machine.free = 520L;   // 40 fits in the budget, but would leave 480 of the machine free
+            var floor = assertThrows(NoRoomException.class,
+                    () -> pool.acquire("c", 40, 1, ModelPool.Admission.STRICT, () -> new Fake("c", log)));
+            assertTrue(floor.getMessage().contains("It fits in the budget, but loading it would leave"), floor.getMessage());
+            machine.free = 540L;
+            pool.acquire("c", 40, 1, ModelPool.Admission.STRICT, () -> new Fake("c", log)).close();
+            assertEquals(List.of("load idle", "load c"), log);
+        }
+    }
+
+    /** The floor is on top of the budget: where it can't be read, a strict load is held to the budget alone. */
+    @Test
+    void aStrictLoadWithUnreadableFreeMemoryGoesByTheBudget() {
+        try (var pool = on(new Machine(null), 100)) {
+            pool.acquire("a", 60, 1, ModelPool.Admission.STRICT, () -> new Fake("a", new ArrayList<>())).close();
+            assertThrows(NoRoomException.class,
+                    () -> pool.acquire("b", 50, 1, ModelPool.Admission.STRICT, () -> new Fake("b", new ArrayList<>())));
+        }
+    }
+
+    /** A pin that doesn't fit is refused as an explicit load is, naming the holders: nothing unloaded, nothing pinned. */
+    @Test
+    void aPinThatDoesntFitUnloadsNothingAndIsRefusedNamingTheHolders() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(1000L);
+        try (var pool = on(machine, 100)) {
+            pool.acquire("idle", 60, () -> new Fake("idle", log)).close();
+            var e = assertThrows(NoRoomException.class, () -> pool.pin("b", 50, () -> new Fake("b", log)));
+            assertEquals(List.of(new NoRoomException.Holder("idle", 60, false, false)), e.holders());
+            assertTrue(e.getMessage().contains("Nothing is unloaded"), e.getMessage());
+            machine.free = 520L;   // 40 fits in the budget, but would leave 480 of the machine free
+            var floor = assertThrows(NoRoomException.class, () -> pool.pin("c", 40, () -> new Fake("c", log)));
+            assertTrue(floor.getMessage().contains("It fits in the budget, but loading it would leave"), floor.getMessage());
+            assertEquals(List.of("load idle"), log, "idle stays, and neither is loaded");
+            assertTrue(pool.entries().stream().noneMatch(ModelPool.Entry::pinned), pool.entries().toString());
+            pool.unload("idle");
+            machine.free = 1000L;
+            assertTrue(pool.pin("b", 50, () -> new Fake("b", log)), "pinned once there is room");
+        }
+    }
+
+    @Test
+    void pinnedModelsStayUnderThePinCap() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(1000L), 100, 50, null)) {
+            assertTrue(pool.pin("a", 30, () -> new Fake("a", log)));
+            var e = assertThrows(NoRoomException.class, () -> pool.pin("b", 30, () -> new Fake("b", log)));
+            assertTrue(e.getMessage().startsWith("b can't be pinned: it needs "), e.getMessage());
+            assertTrue(e.getMessage().contains(" pin cap is free: a (pinned, "), e.getMessage());
+            assertEquals(20, e.available());
+            assertEquals(List.of("load a"), log, "b isn't loaded for a pin refused");
+            pool.acquire("c", 30, () -> new Fake("c", log)).close();
+            assertThrows(NoRoomException.class, () -> pool.pin("c", 30, () -> new Fake("c", log)));
+            var c = pool.entries().stream().filter(x -> x.key().equals("c")).findFirst().orElseThrow();
+            assertTrue(c.loaded() && !c.pinned(), "a loaded model refused a pin stays loaded, unpinned");
+            assertTrue(pool.pin("d", 20, () -> new Fake("d", log)), "what fits under the cap is pinned");
+        }
+    }
+
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void theIdleReaperLeavesPinnedModels() throws Exception {
+        List<String> log = java.util.Collections.synchronizedList(new ArrayList<>());
+        try (var pool = on(new Machine(1000L), 100, 100, Duration.ofSeconds(1))) {
+            pool.pin("pinned", 10, () -> new Fake("pinned", log));
+            pool.acquire("idle", 10, () -> new Fake("idle", log)).close();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!log.contains("close idle") && System.nanoTime() < deadline) Thread.sleep(50);
+            Thread.sleep(1500);   // another round of the reaper, to be sure
+            assertEquals(List.of("load pinned", "load idle", "close idle"), log);
+            assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals("pinned") && e.loaded() && e.pinned()));
+        }
+    }
+
+    @Test
+    void unpinMakesTheModelEvictableAgain() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(1000L);
+        try (var pool = on(machine, 100)) {
+            pool.pin("a", 60, () -> new Fake("a", log));
+            machine.free = 0L;   // b can't go over the budget: it waits for a to be let go
+            assertThrows(NoRoomException.class, () -> pool.acquire("b", 50, () -> new Fake("b", log)));
+            assertTrue(pool.unpin("a"));
+            assertFalse(pool.unpin("a"), "unpinned already");
+            assertFalse(pool.unpin("never"), "nothing there");
+            assertTrue(pool.entries().getFirst().loaded(), "unpinning doesn't unload it");
+            pool.acquire("b", 50, () -> new Fake("b", log)).close();
+            assertEquals(List.of("load a", "close a", "load b"), log);
+        }
+    }
+
+    @Test
+    void unloadingAPinnedModelUnpinsIt() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(1000L);
+        try (var pool = on(machine, 100)) {
+            pool.pin("a", 60, () -> new Fake("a", log));
+            assertTrue(pool.unload("a"));
+            assertFalse(pool.entries().getFirst().pinned());
+            pool.acquire("a", 60, () -> new Fake("a", log)).close();   // loaded again on request: not pinned
+            machine.free = 0L;   // so b makes room rather than go over the budget
+            pool.acquire("b", 50, () -> new Fake("b", log)).close();
+            assertEquals(List.of("load a", "close a", "load a", "close a", "load b"), log);
+        }
+    }
+
+    /** An unload whose close throws has still let the model go: it isn't pinned again when a request loads it. */
+    @Test
+    void anUnloadWhoseCloseThrowsStillUnpins() {
+        try (var pool = on(new Machine(1000L), 100)) {
+            pool.pin("a", 10, () -> () -> { throw new IllegalStateException("its close failed"); });
+            assertThrows(IllegalStateException.class, () -> pool.unload("a"));
+            assertFalse(pool.entries().getFirst().pinned(), "unload");
+            pool.pin("b", 10, () -> () -> { throw new IllegalStateException("its close failed"); });
+            assertThrows(IllegalStateException.class, () -> pool.unloadAll(true));
+            assertTrue(pool.entries().stream().noneMatch(ModelPool.Entry::pinned), pool.entries().toString());
+        }
+    }
+
+    /** A pin is absolute: "unload everything" leaves the pinned models, loaded and pinned, and unloads the rest. */
+    @Test
+    void unloadAllKeepsPinnedModels() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(1000L), 100)) {
+            pool.pin("a", 10, () -> new Fake("a", log));
+            pool.acquire("b", 10, () -> new Fake("b", log)).close();
+            pool.unloadAll();
+            assertEquals(List.of("load a", "load b", "close b"), log);
+            var a = pool.entries().getFirst();
+            assertTrue(a.loaded() && a.pinned(), a.toString());
+            assertEquals(10, pool.loadedBytes());
+        }
+    }
+
+    @Test
+    void unloadAllIncludingPinnedUnloadsAndUnpinsThemToo() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(1000L), 100)) {
+            pool.pin("a", 10, () -> new Fake("a", log));
+            pool.acquire("b", 10, () -> new Fake("b", log)).close();
+            pool.unloadAll(true);
+            assertEquals(List.of("load a", "load b", "close a", "close b"), log);
+            assertTrue(pool.entries().stream().noneMatch(e -> e.loaded() || e.pinned()), pool.entries().toString());
+            assertEquals(0, pool.loadedBytes());
+        }
+    }
+
+    /** Either way, a model in use is left as it is: unloadAll doesn't wait for it. */
+    @Test
+    void unloadAllLeavesAModelInUseEitherWay() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(1000L), 100)) {
+            try (var held = pool.acquire("a", 10, () -> new Fake("a", log))) {
+                pool.unloadAll();
+                pool.unloadAll(true);
+                assertFalse(held.model().closed);
+            }
+            assertEquals(List.of("load a"), log);
+        }
+    }
+
+    /** A budget the floor can't guard is allowed, with a warning; one it can, or on a machine that can't be read, isn't. */
+    @Test
+    void aBudgetOverTheMachineLessTheFloorIsWarnedOf() {
+        long g = 1L << 30;
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var log = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) { said.add(r.getLevel() + " " + r.getMessage()); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        log.addHandler(h);
+        ModelPool.warned.clear();   // another test's pool may have warned of the same budget and floor
+        try {
+            var machine = MadeUp.unified(new Memory.Room(100 * g, 121 * g));
+            new ModelPool(105 * g, null, 16 * g, 0, machine, new Stranded()).close();   // 105 = 121 - 16: the floor holds
+            new ModelPool(1000 * g, null, 16 * g, 0, new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN),
+                    new Stranded()).close();
+            assertEquals(List.of(), said);
+            new ModelPool(120 * g, null, 16 * g, 0, machine, new Stranded()).close();
+            assertEquals(List.of("WARNING the 120 GB budget is over this machine's 121 GB less the 16 GB floor: loads within"
+                    + " the budget can leave less than the floor free"), said);
+            said.clear();
+            long budget = ModelPool.DEFAULT_BUDGET_BYTES;   // 24 GiB
+            var thirtyTwo = MadeUp.unified(new Memory.Room(20 * g, 32 * g));
+            var sixteen = MadeUp.unified(new Memory.Room(10 * g, 16 * g));
+            // the default budget with the default floor: 24 = 32 - 8 holds; 16 - 4 doesn't
+            new ModelPool(budget, null, ModelPool.defaultFloorBytes(thirtyTwo), 0, thirtyTwo, new Stranded()).close();
+            assertEquals(List.of(), said);
+            new ModelPool(budget, null, ModelPool.defaultFloorBytes(sixteen), 0, sixteen, new Stranded()).close();
+            assertEquals(List.of("WARNING the 24 GB budget is over this machine's 16 GB less the 4 GB floor: loads within"
+                    + " the budget can leave less than the floor free"), said);
+        } finally {
+            log.removeHandler(h);
+        }
+    }
+
+    /**
+     * {@code Fornax.open()} makes a pool each time: the same budget and floor are warned of once in the process, not on
+     * every open, while a different budget is warned of in its turn.
+     */
+    @Test
+    void theSameBudgetAndFloorAreWarnedOfOncePerProcess() {
+        long g = 1L << 30;
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var log = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) { said.add(r.getMessage()); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        log.addHandler(h);
+        ModelPool.warned.clear();
+        try {
+            var machine = MadeUp.unified(new Memory.Room(10 * g, 16 * g));
+            new ModelPool(24 * g, null, 4 * g, 0, machine, new Stranded()).close();
+            new ModelPool(24 * g, null, 4 * g, 0, machine, new Stranded()).close();
+            assertEquals(1, said.size(), said.toString());
+            new ModelPool(20 * g, null, 4 * g, 0, machine, new Stranded()).close();
+            assertEquals(2, said.size(), said.toString());
+            assertTrue(said.get(1).startsWith("the 20 GB budget"), said.toString());
+        } finally {
+            log.removeHandler(h);
+        }
+    }
+
+    @Test
+    void pinningIsIdempotent() {
+        AtomicInteger loads = new AtomicInteger();
+        try (var pool = on(new Machine(1000L), 100, 30, null)) {
+            assertTrue(pool.pin("a", 30, () -> { loads.incrementAndGet(); return new Fake("a", new ArrayList<>()); }));
+            assertFalse(pool.pin("a", 30, () -> { loads.incrementAndGet(); return new Fake("a", new ArrayList<>()); }),
+                    "pinned already, and counted once against the cap");
+            assertEquals(1, loads.get());
+            assertTrue(pool.entries().getFirst().pinned());
+        }
+    }
+
+    @Test
+    void aFailedPinsLoadLeavesNothingPinned() {
+        try (var pool = on(new Machine(1000L), 100)) {
+            assertThrows(IllegalStateException.class, () -> pool.pin("a", 30, () -> { throw new IllegalStateException("bad file"); }));
+            assertFalse(pool.entries().getFirst().pinned());
+        }
+    }
+
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void existingLendsOnlyALoadedModelEvenToARequestQueuedBehindAnUnload() throws Exception {
+        try (var pool = on(new Machine(1000L), 100)) {
+            assertThrows(NotLoadedException.class, () -> pool.acquire("a", 10, 1, ModelPool.Admission.EXISTING,
+                    () -> { throw new AssertionError("loaded"); }));
+            var lease = pool.acquire("a", 10, () -> new Fake("a", new ArrayList<>()));
+            Fake a = lease.model();
+            lease.close();
+            try (var again = pool.acquire("a", 10, 1, ModelPool.Admission.EXISTING, () -> { throw new AssertionError("loaded"); })) {
+                assertSame(a, again.model());
+            }
+            var held = pool.acquire("a", 10, () -> new Fake("a", new ArrayList<>()));
+            var unloading = Thread.ofPlatform().start(() -> pool.unload("a"));
+            while (unloading.getState() != Thread.State.WAITING) Thread.sleep(10);   // queued for every lease
+            Throwable[] got = new Throwable[1];
+            var request = Thread.ofPlatform().start(() -> {
+                try { pool.acquire("a", 10, 1, ModelPool.Admission.EXISTING, () -> { throw new AssertionError("loaded"); }).close(); }
+                catch (Throwable t) { got[0] = t; }
+            });
+            while (request.getState() != Thread.State.WAITING) Thread.sleep(10);   // queued behind the unload
+            held.close();
+            unloading.join(5000);
+            request.join(5000);
+            var e = assertInstanceOf(NotLoadedException.class, got[0]);
+            assertEquals("a", e.key());
+            assertEquals(10, e.sizeBytes());
+            assertTrue(a.closed);
+        }
+    }
+
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void aPinWhileTheModelLoadsWaitsForTheLoadAndPinsIt() throws Exception {
+        AtomicInteger loads = new AtomicInteger();
+        try (var pool = on(new Machine(1000L), 100)) {
+            CountDownLatch loading = new CountDownLatch(1), finish = new CountDownLatch(1);
+            var request = Thread.ofPlatform().start(() -> pool.acquire("a", 30, () -> {
+                loads.incrementAndGet();
+                loading.countDown();
+                // bounded: close() waits for a load under way, so a failed assertion mustn't leave it waiting for ever
+                try { finish.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                return new Fake("a", new ArrayList<>());
+            }).close());
+            assertTrue(loading.await(5, TimeUnit.SECONDS));
+            boolean[] pinned = new boolean[1];
+            var pin = Thread.ofPlatform().start(() -> pinned[0] = pool.pin("a", 30, () -> {
+                loads.incrementAndGet();
+                return new Fake("a", new ArrayList<>());
+            }));
+            pin.join(200);
+            assertTrue(pin.isAlive(), "the pin waits for the load under way");
+            finish.countDown();
+            pin.join(5000);
+            request.join(5000);
+            assertTrue(pinned[0]);
+            assertEquals(1, loads.get(), "loaded once");
+            var e = pool.entries().getFirst();
+            assertTrue(e.loaded() && e.pinned());
+        }
+    }
+
+    /**
+     * The decision before unloading counts what unloading idle models would free; once they are unloaded, the memory
+     * then free decides. An unload that gives back less than counted is refused there, the idle models already gone.
+     */
+    @Test
+    void aLoadOverTheBudgetIsCheckedAgainOnTheMemoryFreeOnceIdleModelsAreUnloaded() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(520L), 100)) {   // closing a model frees nothing on this machine
+            pool.acquire("idle", 20, () -> new Fake("idle", log)).close();
+            try (var held = pool.acquire("a", 70, () -> new Fake("a", log))) {
+                // 520 + 20 - 40 keeps the 500 floor, so idle is unloaded; then 520 - 40 doesn't
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", log)));
+                assertEquals(List.of("load idle", "load a", "close idle"), log);
+                assertEquals(30, e.available());
+                assertEquals(List.of(new NoRoomException.Holder("a", 70, false, true)), e.holders());
+                assertFalse(held.model().closed);
+            }
+        }
+    }
+
+    /** Free memory that can't be read once idle models are unloaded keeps the load within the budget, as before them. */
+    @Test
+    void aLoadOverTheBudgetIsRefusedWhereFreeMemoryCantBeReadOnceIdleModelsAreUnloaded() {
+        var machine = new Machine(1000L);
+        try (var pool = on(machine, 100)) {
+            pool.acquire("idle", 20, () -> () -> machine.free = null).close();   // unloading it, the reading goes
+            try (var held = pool.acquire("a", 70, () -> new Fake("a", new ArrayList<>()))) {
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", new ArrayList<>())));
+                assertTrue(e.getMessage().endsWith("The machine's free memory can't be read, so the pool doesn't go over its budget"),
+                        e.getMessage());
+                assertEquals(70, pool.loadedBytes(), "idle was unloaded before the check");
+                assertFalse(held.model().closed);
+            }
+        }
+    }
+
+    /**
+     * A load under way hasn't taken all its memory yet, so the machine's free memory doesn't show it: the floor is held
+     * against what is free less that load's reservation, and once it has loaded, against what is free as read.
+     */
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void theFloorCountsALoadUnderWay() throws Exception {
+        try (var pool = on(new Machine(600L), 100)) {
+            CountDownLatch loading = new CountDownLatch(1), finish = new CountDownLatch(1);
+            var request = Thread.ofPlatform().start(() -> pool.acquire("a", 40, () -> {
+                loading.countDown();
+                // bounded: close() waits for a load under way, so a failed assertion mustn't leave it waiting for ever
+                try { finish.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                return new Fake("a", new ArrayList<>());
+            }).close());
+            assertTrue(loading.await(5, TimeUnit.SECONDS));
+            // 40 reserved + 70 is over the budget, and 600 - 40 - 70 is under the 500 floor
+            // closed if it loads, so a wrong answer fails the test rather than leaving close() waiting on its lease
+            var e = assertThrows(NoRoomException.class,
+                    () -> pool.acquire("b", 70, () -> new Fake("b", new ArrayList<>())).close());
+            assertEquals(List.of(new NoRoomException.Holder("a", 40, false, true)), e.holders(), "named by its reservation");
+            finish.countDown();
+            request.join(5000);
+            // a held, so it isn't evicted to make room: b goes over the budget as 600 - 70 keeps the floor
+            try (var held = pool.acquire("a", 40, () -> { throw new AssertionError("loaded again"); })) {
+                pool.acquire("b", 70, () -> new Fake("b", new ArrayList<>())).close();
+                assertEquals(110, pool.loadedBytes());
+                assertNotNull(held.model(), "a is lent, held through the load");
+            }
+        }
+    }
+
+    @Test
+    void aNegativeFloorOrPinCapIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> new ModelPool(100, null, -1, 50));
+        assertThrows(IllegalArgumentException.class, () -> new ModelPool(100, null, 0, -1));
+    }
+
+    /** A model that was pinned has been idle only since it was let go, not since it was last used while pinned. */
+    @Test
+    void unpinStartsTheIdleClock() {
+        try (var pool = on(new Machine(1000L), 100)) {
+            pool.pin("a", 10, () -> new Fake("a", new ArrayList<>()));
+            sleep(20);
+            java.time.Instant unpinning = java.time.Instant.now();
+            assertTrue(pool.unpin("a"));
+            assertFalse(pool.entries().getFirst().lastUsed().isBefore(unpinning));
+        }
+    }
+
+    /** Pinning a loaded model only marks it: it doesn't wait for the request using it. */
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void pinningALoadedModelInUseDoesntWaitForItsUser() {
+        try (var pool = on(new Machine(1000L), 100);
+             var held = pool.acquire("a", 10, () -> new Fake("a", new ArrayList<>()))) {
+            assertTrue(pool.pin("a", 10, () -> { throw new AssertionError("loaded"); }));
+            var e = pool.entries().getFirst();
+            assertTrue(e.pinned() && e.inUse());
+            assertFalse(held.model().closed);
+        }
+    }
+
+    /**
+     * The default floor is an eighth of the machine and at least 16 GiB, as heavy-lock reserves, but at most a quarter,
+     * so that a laptop can still load; 16 GiB where the machine can't be read.
+     */
+    @Test
+    void theDefaultFloorIsAnEighthOfTheMachineAtLeast16GiBAndAtMostAQuarter() {
+        long g = 1L << 30;
+        assertEquals(4 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 16 * g))));
+        assertEquals(8 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 32 * g))));
+        assertEquals(16 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 64 * g))));
+        assertEquals(16 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 128 * g))));
+        assertEquals(32 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 256 * g))));
+        assertEquals(16 * g, ModelPool.defaultFloorBytes(new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN)));
+    }
+
+    /** A pool with this budget on a machine with plenty free, so that going over the budget is up to the floor alone. */
+    static ModelPool roomy(long budget) { return new ModelPool(budget, null, 0, budget / 2, MadeUp.roomy(), new Stranded()); }
 
     static void sleep(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); }

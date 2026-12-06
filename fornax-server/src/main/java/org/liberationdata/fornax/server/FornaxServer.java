@@ -794,6 +794,8 @@ public final class FornaxServer implements AutoCloseable {
             if (ex.getResponseCode() == -1) {
                 if (!drained(ex)) ex.getResponseHeaders().set("Connection", "close");
                 if ("model_failed".equals(e.code)) ex.getResponseHeaders().set("x-should-retry", "false");   // it may fail the next one too
+                // OpenAI's SDKs send a 409 again by themselves; this one waits for a person to free memory, not a second
+                else if ("insufficient_memory".equals(e.code)) ex.getResponseHeaders().set("x-should-retry", "false");
                 else if (e.status == 503) ex.getResponseHeaders().set("Retry-After", "1");
                 json(ex, e.status, e.body());
             }

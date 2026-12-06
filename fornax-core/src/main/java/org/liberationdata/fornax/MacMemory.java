@@ -30,7 +30,10 @@ record MacMemory(Function<String, Long> sysctl) implements SystemReader {
         Long total = sysctl.apply("hw.memsize"), level = sysctl.apply("kern.memorystatus_level"), page = sysctl.apply("hw.pagesize");
         Long unused = sysctl.apply("vm.page_free_count"), files = sysctl.apply("vm.page_pageable_external_count"),
                 purgeable = sysctl.apply("vm.page_purgeable_count");
-        // the level: the percentage that isn't wired down or holding what has been compressed
+        // the level: the percentage that isn't wired down or holding what has been compressed. It is macOS's own
+        // memory-pressure figure, the one the OS goes by when it kills processes, so it answers whether a load will get
+        // us killed. The pages counted "available" (free, inactive, speculative and purgeable) leave the compressor
+        // out, and would refuse loads the machine handles fine: on two Macs they read about half the level.
         if (total == null || total <= 0 || level == null || level < 0 || level > 100) return Optional.empty();
         long free = total / 100 * level;
         // A Mac compresses other programs' memory: much more is free than is had without squeezing them.

@@ -1,6 +1,11 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.NoRoomException;
 import org.liberationdata.fornax.api.ModelFailedException;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -39,6 +44,23 @@ final class ApiError extends RuntimeException {
     }
 
     /**
+     * A 409: the model won't load in the memory the server has now ({@link NoRoomException}), which names what it needs
+     * and the models holding the rest. The request is fine, and goes through once a model is unloaded or unpinned, so it
+     * is a conflict with the server's state, not a 4xx of the request's or a 5xx of the server's. The message names
+     * models by their pool keys ({@code CHAT:qwen3-4b}, {@code CHAT:/models/m.gguf}), which are said as the model's id
+     * instead, a path cut to its file name as a 500's are: the caller has no business knowing the directories.
+     */
+    static ApiError insufficientMemory(NoRoomException e) {
+        List<String> keys = new ArrayList<>();
+        keys.add(e.key());
+        for (var h : e.holders()) keys.add(h.key());
+        keys.sort(Comparator.comparingInt(String::length).reversed());   // a key inside a longer one is replaced after it
+        String message = e.getMessage();
+        for (String key : keys) message = message.replace(key, withoutPaths(key.substring(key.indexOf(':') + 1)));
+        return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory");
+    }
+
+    /**
      * A 500. Its {@link #body} cuts each local path in the message to its file name ({@link #withoutPaths}); its
      * message keeps them, for whoever runs the server ({@link FornaxServer#start} fails with it; a request's is logged).
      */
@@ -47,7 +69,8 @@ final class ApiError extends RuntimeException {
     /**
      * A 500 for an unexpected exception: its message (or its class, without one), whose body has each local path cut
      * to its file name, since engine errors name model and cache files and a caller has no business knowing the
-     * directories.
+     * directories. Two aren't 500s: a failed model's 503, and the pool's refusal for want of memory, a 409
+     * ({@link #insufficientMemory}), which reach here from any route, streaming or not.
      */
     static ApiError server(Throwable e) {
         // a model that can't be used any more: the request may be sent again, and then the model is loaded anew, or it
@@ -55,6 +78,7 @@ final class ApiError extends RuntimeException {
         // never the engine's, which may name a pool key (a path), a worker's pid or the backend: the log has that.
         if (e instanceof ModelFailedException)
             return new ApiError(503, "server_error", ModelFailedException.of(e).getMessage(), null, "model_failed");
+        if (e instanceof NoRoomException n) return insufficientMemory(n);
         return server(e.getMessage() != null ? e.getMessage() : e.toString());
     }
 

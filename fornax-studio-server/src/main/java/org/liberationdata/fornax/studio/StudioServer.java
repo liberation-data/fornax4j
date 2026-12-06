@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
 import org.liberationdata.fornax.NativeLibrary;
+import org.liberationdata.fornax.NoRoomException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.Reply;
@@ -47,7 +48,8 @@ import java.util.regex.Pattern;
  * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", ...}; those two null when not known (yet)
  * GET  /api/models                 the catalogue, what is loaded, and the memory in use
  * POST /api/models/load   {id}     loads a model into the pool
- * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use)
+ * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
+ *                                  {"id": "*", "includePinned": true} those too, unpinning them)
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error)
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
  * POST /api/image                  generates an image, from reference images too (status, progress, done | error)
@@ -297,11 +299,17 @@ public final class StudioServer {
         json(ex, 200, Json.obj("id", id, "loaded", true, "loadSeconds", studio.loadSeconds(id)));
     }
 
+    /**
+     * {"id"} unloads that model. {"id": "*"} unloads every model not in use but the pinned ones, which a pin is for;
+     * "includePinned": true unloads and unpins those too, once the app has asked whoever pinned them.
+     */
     private void unload(HttpExchange ex) throws IOException {
-        String id = Json.str(body(ex), "id", "");
+        Map<String, Object> req = body(ex);
+        String id = Json.str(req, "id", "");
         if (id.equals("*")) {
-            studio.unloadAll();
-            json(ex, 200, Json.obj("id", id, "unloaded", true));
+            boolean includePinned = Json.bool(req, "includePinned", false);
+            studio.unloadAll(includePinned);
+            json(ex, 200, Json.obj("id", id, "unloaded", true, "includePinned", includePinned));
         } else {
             json(ex, 200, Json.obj("id", id, "unloaded", studio.unload(id)));
         }
@@ -1173,6 +1181,8 @@ public final class StudioServer {
         } catch (Placement.ServerFailure e) {   // the Fornax4j Server failed, not this one: its message names it
             tryJson(ex, 502, e);
         } catch (Placement.InvalidServer e) {   // the server set in Settings can't be used: never asked, nothing run
+            tryJson(ex, 409, e);
+        } catch (NoRoomException e) {   // the pool's memory is held: its message says by what
             tryJson(ex, 409, e);
         } catch (RuntimeException | IOException | Error e) {
             System.err.println("[fornax-studio] " + ex.getRequestMethod() + " " + ex.getRequestURI() + ": " + e);

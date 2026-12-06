@@ -68,6 +68,27 @@
   prompt's first `<` with a space its SentencePiece tokenizer adds. A llama.cpp patch keeps that character, so the
   request answers. Other models whose tokenizer adds a space prefix and whose generation prompt starts with plain text
   may have failed the same way ([#403](https://github.com/liberation-data/fornax4j/issues/403)).
+- `ModelPool` pins models, and refuses a load it can't make room for instead of going over its budget blindly
+  ([#397](https://github.com/liberation-data/fornax4j/issues/397)). `pin(key, sizeBytes, loader)` loads a model if need
+  be and keeps it loaded, idle or not, until `unpin(key)` or `unload(key)` (which unpins it); pinned models may take at
+  most the pin cap, half the budget by default. `acquire` takes an `Admission`: `ON_DEMAND`, as before, `STRICT` (an
+  explicit load: nothing is unloaded for it, and it must fit in the budget and keep the floor) or `EXISTING` (a loaded
+  model only, else `NotLoadedException`). `ModelPool.Entry` has one more component, `pinned`, so code that constructs
+  one needs it. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the floor and the cap. Fornax4j
+  Server answers a load that doesn't fit with a `409`, code `insufficient_memory`, and Studio with a `409` too.
+  **Behaviour change:** pinned models are never unloaded to make room or for being idle, and a load that doesn't fit
+  once idle unpinned models are unloaded now goes over the budget only if the machine's free memory, less the model,
+  stays at or above the free-memory floor: an eighth of its memory and at least 16 GiB, but at most a quarter of it
+  (`ModelPool.defaultFloorBytes()`: 4 GiB on a 16 GiB machine, 8 on 32, 16 on 64 and 128, 32 on 256).
+  Otherwise, or where free memory can't be read, it throws `NoRoomException`, which says what is needed, what is free
+  and which models hold the rest, pinned ones included. Before, it went over the budget whatever the machine had left.
+  **Behaviour change:** `unloadAll()` leaves pinned models loaded and pinned; `unloadAll(true)` unloads and unpins them
+  too, as `unloadAll()` did. Closing a pool still unloads everything. Studio's `POST /api/models/unload` with
+  `{"id": "*"}` keeps pinned models, and takes `"includePinned": true` to unload them too. A pool whose budget is over
+  the machine's memory less the floor logs a warning when it is created, once per process for a budget and floor
+  (Fornax4j Server's at start, for its `--budget-gb`): loads within the budget aren't held to the floor, so they can
+  leave less than it free.
+
 - `sam2.1-tiny` and `sam2.1-small` are pinned at onnx-community's commits that add a model card stating Apache-2.0
   (`b903491` and `e0218ac`); every model file is the same as at the old commits, so nothing downloads again.
   `grounding-dino-tiny`'s pinned commit already stated it. `ModelCatalog.ONNX_COMMUNITY_LICENSE` now says the
