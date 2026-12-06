@@ -160,9 +160,8 @@ final class GenericTools {
     /** The tool results gathered so far as one user message, if there are any. */
     private static void flush(List<String> results, List<Object> out) {
         if (results.isEmpty()) return;
-        String body = results.size() == 1 ? "Tool result: " + results.getFirst()
-                : results.stream().map(r -> "Tool result: " + r).collect(Collectors.joining("\n\n"));
-        out.add(Json.obj("role", "user", "content", body));
+        out.add(Json.obj("role", "user", "content",
+                results.stream().map(r -> "Tool result: " + r).collect(Collectors.joining("\n\n"))));
         results.clear();
     }
 

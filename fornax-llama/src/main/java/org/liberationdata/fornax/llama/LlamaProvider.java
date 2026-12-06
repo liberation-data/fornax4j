@@ -84,8 +84,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     }
 
     /**
-     * {@code TOOLS} for a template with a tool-call format, {@code THINKING} for one that can be told to think, read from
-     * the GGUF's header ({@link ChatTemplates}); the server's listing and {@code Fornax.models()} both read it here.
+     * {@code TOOLS} for a template with a tool-call format, {@code TOOLS} and {@code GENERIC_TOOLS} for one with none
+     * ({@link GenericTools}), {@code THINKING} for one that can be told to think, read from the GGUF's header
+     * ({@link ChatTemplates}); the server's listing and {@code Fornax.models()} both read it here.
      */
     @Override public Set<Capability> templateTraits(Path gguf) { return templates.traits(gguf); }
 

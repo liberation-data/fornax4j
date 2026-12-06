@@ -67,8 +67,8 @@ it is left out for them, as it is for a model loaded in a worker process (`-Dfor
 `context_length` is what the model was trained for, not what the server loads it with: that is `--ctx`. A field the
 file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is
 `dimensions` for a model with dense layers after its pooling, which may change its width. A chat model lists `tools`
-when its chat template has a tool-call format, and `thinking` when the template accepts thinking on or off
-(`enable_thinking`), as llama.cpp reads the template from the GGUF's header, without loading the model. That is what
+when its chat template has a tool-call format (or has none: see `generic_tools` below), and `thinking` when the
+template accepts thinking on or off (`enable_thinking`), as llama.cpp reads the template from the GGUF's header, without loading the model. That is what
 the template takes, not always what the model does, so where Fornax4j's catalogue knows better it says so: `qwen3-4b`
 (Qwen3 4B Instruct 2507) has a template that takes `enable_thinking` but never thinks, so it doesn't list `thinking`.
 Any other GGUF lists what llama.cpp says. They are listed once the GGUF is downloaded: until then a model isn't known to call tools, so their absence doesn't mean it can't. With

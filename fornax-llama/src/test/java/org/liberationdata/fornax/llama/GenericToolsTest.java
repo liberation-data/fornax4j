@@ -90,6 +90,30 @@ class GenericToolsTest {
         assertEquals(4, ((List<?>) Json.get(req, "messages")).size());
     }
 
+    /**
+     * Arguments that aren't JSON stay the string they were, and ones already an object are kept; a result with no text
+     * parts, or no content, is still written; a run of results ends at the next message; and an empty system message
+     * becomes the note alone.
+     */
+    @Test void oddCallsAndResultsStillBecomeText() {
+        Object req = request("""
+            {"messages":[{"role":"system","content":""},{"role":"user","content":"x"},
+              {"role":"assistant","tool_calls":[
+                {"id":"a","type":"function","function":{"name":"get_weather","arguments":"Paris"}}]},
+              {"role":"tool","tool_call_id":"a","content":[{"type":"image_url","image_url":{"url":"u"}}]},
+              {"role":"user","content":"And the time?"},
+              {"role":"assistant","tool_calls":[
+                {"id":"b","type":"function","function":{"name":"get_time","arguments":{"zone":"UTC"}}}]},
+              {"role":"tool","tool_call_id":"b"}],"tools":%s}""".formatted(TOOLS));
+        assertTrue(((String) Json.get(req, "messages", 0, "content")).startsWith("You have these tools:"));
+        assertEquals("{\"tool_call\":{\"name\":\"get_weather\",\"arguments\":\"Paris\"}}", Json.get(req, "messages", 2, "content"));
+        assertEquals("Tool result: {\"type\":\"image_url\",\"image_url\":{\"url\":\"u\"}}", Json.get(req, "messages", 3, "content"));
+        assertEquals("And the time?", Json.get(req, "messages", 4, "content"), "the run ends before the next message");
+        assertEquals("{\"tool_call\":{\"name\":\"get_time\",\"arguments\":{\"zone\":\"UTC\"}}}", Json.get(req, "messages", 5, "content"));
+        assertEquals("Tool result: ", Json.get(req, "messages", 6, "content"));
+        assertEquals(7, ((List<?>) Json.get(req, "messages")).size());
+    }
+
     @Test void toolsAndAResponseSchemaTogetherAreRefused() {
         var x = assertThrows(IllegalArgumentException.class, () -> GenericTools.request("gemma-2-2b", """
             {"messages":[{"role":"user","content":"x"}],"tools":%s,"json_schema":{"type":"object"}}""".formatted(TOOLS)));
