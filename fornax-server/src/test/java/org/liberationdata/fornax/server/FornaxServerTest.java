@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
@@ -1219,6 +1220,27 @@ class FornaxServerTest {
                 e.getMessage());
         assertEquals(10, FornaxServer.builder().budgetBytes(10).pinCapBytes(10).settings().pinCapBytes());
         assertEquals(5, FornaxServer.builder().budgetBytes(10).settings().pinCapBytes(), "half the budget, not given");
+    }
+
+    /**
+     * Models load on request unless the builder says they load only when told to, which its runtime's settings carry;
+     * /health says which, as the words {@code fornax server --load} takes.
+     */
+    @Test void theBuilderSaysWhetherARequestLoadsItsModel() throws Exception {
+        assertEquals(LocalRuntime.Loading.ON_REQUEST, FornaxServer.builder().settings().loading(), "the default");
+        assertEquals(LocalRuntime.Loading.EXPLICIT,
+                FornaxServer.builder().loading(LocalRuntime.Loading.EXPLICIT).settings().loading());
+        assertThrows(NullPointerException.class, () -> FornaxServer.builder().loading(null));
+        assertEquals("on-request", FornaxServer.loadWord(LocalRuntime.Loading.ON_REQUEST));
+        assertEquals("explicit", FornaxServer.loadWord(LocalRuntime.Loading.EXPLICIT));
+        assertEquals("on-request", get(json(getPath("/health")), "load"), "this test's server: the default");
+        try (var s = FornaxServer.builder().port(0).engines(new StubEngines()).loading(LocalRuntime.Loading.EXPLICIT).build().start()) {
+            var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + "/health")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals("ok", get(json(r), "status"));
+            assertEquals("explicit", get(json(r), "load"));
+        }
     }
 
     @Test void verboseJsonNamesTheLanguageAsOpenAiDoes() {

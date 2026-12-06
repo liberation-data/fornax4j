@@ -494,6 +494,64 @@ class InProcessProviderTest {
         }
     }
 
+    /** {@link #settings}, with models loaded only when told to ({@link LocalRuntime.Loading#EXPLICIT}). */
+    static LocalRuntime.Settings explicit(FornaxHub hub, boolean allowDownloads, String... models) {
+        var d = settings(hub, allowDownloads, models);
+        return new LocalRuntime.Settings(d.hub(), d.budgetBytes(), d.pinCapBytes(), d.idleTimeout(), d.contextSize(),
+                d.parallel(), d.models(), d.allowDownloads(), LocalRuntime.Loading.EXPLICIT, d.embeddings(),
+                d.embeddingSha256(), d.wording(), d.pulls(), d.log());
+    }
+
+    /**
+     * Where the runtime loads models only when told to, a call for a model not loaded is refused with its size, and
+     * nothing is loaded; once the runtime loads it, calls run on it, and once it is unloaded, they are refused again.
+     */
+    @Test
+    void aRuntimeThatLoadsOnlyWhenToldRefusesACallForAModelNotLoaded() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        shared.put(LocalRuntime.class, new LocalRuntime(explicit(hub(), false, path)));
+        try (var p = new Echo(shared, hub())) {
+            LocalRuntime runtime = LocalRuntime.in(shared);
+            Chat chat = p.open(path).as(Chat.class);
+            var refused = assertThrows(NotLoadedException.class, () -> chat.chat(List.of(Message.user("hi"))));
+            assertEquals("CHAT:" + path, refused.key());
+            assertEquals(Files.size(Path.of(path)), refused.sizeBytes(), "its size: its file");
+            assertTrue(refused.getMessage().contains("is not loaded; load it first"), refused.getMessage());
+            assertEquals(List.of(), p.loaded, "nothing loaded for it");
+            var async = assertThrows(ExecutionException.class, () -> chat.chatAsync(List.of(Message.user("hi")))
+                    .get(10, TimeUnit.SECONDS));
+            assertInstanceOf(NotLoadedException.class, async.getCause(), "async too");
+            assertEquals(List.of(), p.loaded);
+
+            runtime.load(runtime.models().findDownloaded(path, Capability.CHAT));
+            assertEquals("hi", chat.chat(List.of(Message.user("hi"))).text());
+            assertEquals("again", chat.chatAsync(List.of(Message.user("again"))).get(10, TimeUnit.SECONDS).text());
+            assertEquals(1, p.loaded.size(), "loaded once, by the runtime");
+
+            assertTrue(runtime.pool().unload("CHAT:" + path));
+            assertThrows(NotLoadedException.class, () -> chat.chat(List.of(Message.user("hi"))), "refused again");
+            assertEquals(1, p.loaded.size());
+        }
+    }
+
+    /**
+     * Where the runtime loads models only when told to, a call never downloads, even with downloads allowed: a model
+     * not on disk is an UnknownModelException that says to download it, and the offline Hub is never asked.
+     */
+    @Test
+    void aRuntimeThatLoadsOnlyWhenToldNeverDownloadsForACall() {
+        shared.put(LocalRuntime.class, new LocalRuntime(explicit(hub(), true)));
+        try (var p = new Echo(shared, hub())) {
+            for (String name : List.of("qwen3-4b", "org/model-GGUF:Q4_K_M", "tiny-embedding")) {
+                Capability use = name.contains("embedding") ? Capability.EMBEDDING : Capability.CHAT;
+                var e = assertThrows(UnknownModelException.class, () -> p.call(name, use, (Engine x) -> "no"), name);
+                assertTrue(e.getMessage().contains("isn't downloaded"), e.getMessage());
+                assertTrue(e.getMessage().contains("fornax pull"), e.getMessage());
+            }
+            assertEquals(List.of(), p.loaded);
+        }
+    }
+
     /**
      * With downloads off (a server's runtime), a model of its own that isn't here is an UnknownModelException (a 404),
      * not a refusal; open() says so with the runtime's wording rather than returning null, which Fornax would turn into

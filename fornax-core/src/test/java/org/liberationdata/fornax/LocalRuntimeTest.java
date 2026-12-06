@@ -74,6 +74,7 @@ class LocalRuntimeTest {
         assertEquals(1, d.parallel());
         assertEquals(List.of(), d.models());
         assertTrue(d.allowDownloads());
+        assertEquals(LocalRuntime.Loading.ON_REQUEST, d.loading(), "a call loads the model it names");
         assertEquals(Map.of("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf",
                 "bge-m3", "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf"), d.embeddings());
         assertEquals(LocalRuntime.EMBEDDING_SHA256, d.embeddingSha256());
@@ -98,13 +99,18 @@ class LocalRuntimeTest {
                 Map.of(), Map.of(), d.wording(), d.pulls(), d.log()));
         for (long cap : new long[] {-1, 101}) {
             var c = assertThrows(IllegalArgumentException.class, () -> new LocalRuntime.Settings(d.hub(), 100, cap, null, 2048,
-                    1, List.of(), false, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()), "a pin cap of " + cap);
+                    1, List.of(), false, LocalRuntime.Loading.ON_REQUEST, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()), "a pin cap of " + cap);
             assertEquals("pinCapBytes must be from 0 to the budget (100), not " + cap, c.getMessage());
         }
-        assertEquals(100, new LocalRuntime.Settings(d.hub(), 100, 100, null, 2048, 1, List.of(), false, Map.of(), Map.of(),
-                d.wording(), d.pulls(), d.log()).pinCapBytes(), "all of the budget");
-        assertEquals(50, new LocalRuntime.Settings(d.hub(), 100, null, 2048, 1, List.of(), false, Map.of(), Map.of(),
-                d.wording(), d.pulls(), d.log()).pinCapBytes(), "half of it, not given");
+        assertEquals(100, new LocalRuntime.Settings(d.hub(), 100, 100, null, 2048, 1, List.of(), false,
+                LocalRuntime.Loading.ON_REQUEST, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()).pinCapBytes(),
+                "all of the budget");
+        var given = new LocalRuntime.Settings(d.hub(), 100, null, 2048, 1, List.of(), false, Map.of(), Map.of(),
+                d.wording(), d.pulls(), d.log());
+        assertEquals(50, given.pinCapBytes(), "half of it, not given");
+        assertEquals(LocalRuntime.Loading.ON_REQUEST, given.loading(), "loaded on request, not given");
+        assertThrows(NullPointerException.class, () -> new LocalRuntime.Settings(d.hub(), 100, 50, null, 2048, 1, List.of(),
+                false, null, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()), "no loading");
         var models = new java.util.ArrayList<>(List.of("qwen3-4b"));
         var s = settings(models);
         models.add("kokoro");
@@ -446,7 +452,7 @@ class LocalRuntimeTest {
         Path a = chatGguf("a.gguf");   // a few bytes; with 100 more besides its files, over a 64-byte cap
         var d = settings(List.of());
         try (var r = new LocalRuntime(new LocalRuntime.Settings(d.hub(), 1L << 30, 64, null, 2048, 1, List.of(a.toString()), false,
-                d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()), MadeUp.small())) {
+                LocalRuntime.Loading.ON_REQUEST, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()), MadeUp.small())) {
             Found f = r.models().findDownloaded(a.toString(), Capability.CHAT);
             var e = assertThrows(NoRoomException.class, () -> r.models().pin(f, 100, 1, x -> () -> {}));
             assertTrue(e.getMessage().contains("can't be pinned"), e.getMessage());

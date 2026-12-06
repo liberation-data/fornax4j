@@ -503,9 +503,12 @@ final class ProviderEngines implements Engines {
     /**
      * The model a request names, for use ({@link LocalModels#find}), its refusals as the HTTP errors they are: a name
      * that names nothing here a 404, a request about a model that is there a 400, the Hub or the disk failing a 500.
+     * With {@code fetch}, its files as the request's call takes them ({@link LocalRuntime#forCall}): downloaded first if
+     * need be, or, where models load only when told to, only if on disk already (else a 404), the call then refused if
+     * the model isn't loaded ({@link ApiError#notLoaded}).
      */
     Found find(String model, Capability use, boolean fetch) {
-        try { return models.find(model, use, fetch); }
+        try { return fetch ? runtime.forCall(model, use) : models.find(model, use, false); }
         catch (RuntimeException e) { throw apiError(e); }
     }
 
