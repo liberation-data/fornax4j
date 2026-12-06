@@ -16,7 +16,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -178,7 +180,37 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
-        return models.here(uses, this::templateTraits).stream().map(h -> new ModelInfo(h.id(), h.traits())).toList();
+        Map<String, ModelPool.Entry> pooled = new HashMap<>();
+        for (ModelPool.Entry e : pool().entries()) pooled.put(e.key(), e);
+        return models.here(uses, this::templateTraits).stream()
+                .map(h -> LocalRuntime.info(h.id(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id())))).toList();
+    }
+
+    /**
+     * Loads, unloads, pins or unpins the model through its runtime ({@link LocalRuntime#manage}), as a Fornax4j Server's
+     * model routes do, if it is one of the uses this provider runs; else null, as {@link #open} gives. Its failures are
+     * fornax-api's, as a server's are: a model not on disk an {@link UnknownModelException}, one refused a
+     * {@link ModelRefusedException}, one that doesn't fit fornax-api's
+     * {@link org.liberationdata.fornax.api.NoRoomException} naming the models by id ({@link NoRoomException#told}), and
+     * a model that failed as a call's is ({@link #told}).
+     *
+     * @throws IllegalStateException if this provider is closed, or closes meanwhile
+     */
+    @Override public final ModelInfo manage(String id, Action action) {
+        checkOpen();
+        if (ModelReferences.isPath(id) && models.onDisk(id).isEmpty()) return null;   // no file there: names nothing
+        Capability use = models.use(id);
+        if (!uses.contains(use)) return null;
+        Found f;
+        try { f = runtime.manage(id, action, found -> {}); }
+        catch (RuntimeException e) {
+            if (closed || runtime.closed()) throw closed(e);
+            if (e instanceof NoRoomException n) throw n.told();
+            throw told(e);
+        }
+        // its traits as models() lists a model in the pool ({@link LocalModels#here}): by its catalogue set, if any
+        Set<Capability> traits = models.traits(f.id(), use, ModelCatalog.byName(f.id()).orElse(null), this::templateTraits);
+        return runtime.info(f.id(), use, traits);
     }
 
     /**

@@ -6,6 +6,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
@@ -164,10 +165,10 @@ class StubEngines implements Engines {
     final List<String> managed = new CopyOnWriteArrayList<>();
 
     /** Records it; the model is listed loaded, and pinned if it was pinned. "missing" names nothing. */
-    @Override public Listed manage(String model, Action action) {
+    @Override public Listed manage(String model, LocalProvider.Action action) {
         if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
         managed.add(action + " " + model);
-        return new Listed(model, "chat", State.LOADED, ModelFacts.NONE, List.of("chat"), 2500, action == Action.PIN);
+        return new Listed(model, "chat", State.LOADED, ModelFacts.NONE, List.of("chat"), 2500, action == LocalProvider.Action.PIN);
     }
 
     @Override public boolean pinned(String model) { return false; }

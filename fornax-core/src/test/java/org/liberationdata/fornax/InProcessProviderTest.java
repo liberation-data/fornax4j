@@ -12,6 +12,7 @@ import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
@@ -115,7 +116,37 @@ class InProcessProviderTest {
             assertEquals("hi", chat.chat(List.of(Message.user("hi"))).text());
             assertEquals("again", chat.chat(List.of(Message.user("again"))).text());
             assertEquals(1, p.loaded.size(), "kept in the pool between calls");
-            assertEquals(List.of(new ModelInfo(path, Set.of(Capability.CHAT))), p.models());
+            var listed = p.models();
+            assertEquals(List.of(path), listed.stream().map(ModelInfo::id).toList());
+            assertEquals(Set.of(Capability.CHAT), listed.getFirst().capabilities());
+            assertEquals(ModelInfo.State.LOADED, listed.getFirst().state());
+            assertEquals(p.pool().entries().getFirst().sizeBytes(), listed.getFirst().residentBytes(), "what it holds of the budget");
+            assertFalse(listed.getFirst().pinned());
+        }
+    }
+
+    /**
+     * A load, unload, pin or unpin goes through the runtime for a model of its uses, and answers with it as models()
+     * lists it; a model of another use is null, for Fornax to ask the next provider, and a file not there is unknown. (A load
+     * of a model not loaded is held to the machine's free memory, so the contract, on a made-up machine, tests that:
+     * fornax-server's ModelsContract.)
+     */
+    @Test
+    void managesTheModelsOfItsUsesAndNoOthers() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            assertNull(p.manage("kokoro", LocalProvider.Action.LOAD), "speech: not one of its uses");
+            assertThrows(org.liberationdata.fornax.api.UnknownModelException.class,
+                    () -> p.manage(dir.resolve("none.gguf").toString(), LocalProvider.Action.PIN), "no file there");
+            p.open(path).as(Chat.class).chat(List.of(Message.user("hi")));   // loaded by a call
+            ModelInfo pinned = p.manage(path, LocalProvider.Action.PIN);
+            assertTrue(pinned.pinned());
+            assertEquals(ModelInfo.State.LOADED, pinned.state());
+            assertEquals(List.of(pinned), p.models());
+            ModelInfo unloaded = p.manage(path, LocalProvider.Action.UNLOAD);
+            assertEquals(new ModelInfo(path, Set.of(Capability.CHAT)), unloaded, "unloaded, and so unpinned");
+            assertTrue(p.loaded.getFirst().closed);
+            assertEquals(1, p.loaded.size(), "nothing loaded for it");
         }
     }
 
@@ -187,8 +218,8 @@ class InProcessProviderTest {
         try (var p = new Echo(shared, hub())) {
             p.template = InProcessProviderTest::qwen3Template;
             p.open(path).as(Chat.class).chat(List.of(Message.user("hi")));
-            assertEquals(List.of(new ModelInfo(path, Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING))),
-                    p.models());
+            assertEquals(List.of(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING)),
+                    p.models().stream().map(ModelInfo::capabilities).toList());
         }
     }
 
@@ -240,7 +271,10 @@ class InProcessProviderTest {
         }
         String path = chatGguf("model.gguf").toString();
         a.open(path).as(Chat.class).chat(List.of(Message.user("hi")));
-        assertEquals(List.of(new ModelInfo(path, Set.of(Capability.CHAT))), b.models(), "loaded by a, in the pool b lists");
+        var listed = b.models();
+        assertEquals(List.of(path), listed.stream().map(ModelInfo::id).toList(), "loaded by a, in the pool b lists");
+        assertEquals(ModelInfo.State.LOADED, listed.getFirst().state(), "listed loaded, as it is in the pool");
+        assertTrue(listed.getFirst().residentBytes() > 0, listed.toString());
         a.close();
         assertEquals("still", b.open(path).as(Chat.class).chat(List.of(Message.user("still"))).text(), "a's close stops only a");
         assertEquals(1, a.loaded.size() + b.loaded.size(), "loaded once for both");

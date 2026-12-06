@@ -1,6 +1,8 @@
 package org.liberationdata.fornax;
 
 import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
@@ -64,6 +66,27 @@ public final class NoRoomException extends IllegalStateException {
 
     /** The models holding the pool's memory, largest first, pinned ones included. */
     public List<Holder> holders() { return List.of(holders); }
+
+    /**
+     * This refusal as fornax-api's callers are told it, in-process and by a server alike: the models named by their ids
+     * rather than their pool keys ({@code CHAT:qwen3-4b} is {@code qwen3-4b}), in the message and the holders, with this
+     * as its cause.
+     */
+    public org.liberationdata.fornax.api.NoRoomException told() {
+        List<String> keys = new ArrayList<>();
+        keys.add(key);
+        for (Holder h : holders) keys.add(h.key());
+        keys.sort(Comparator.comparingInt(String::length).reversed());   // a key inside a longer one is replaced after it
+        String message = getMessage();
+        for (String k : keys) message = message.replace(k, id(k));
+        List<org.liberationdata.fornax.api.NoRoomException.Holder> told = new ArrayList<>();
+        for (Holder h : holders)
+            told.add(new org.liberationdata.fornax.api.NoRoomException.Holder(id(h.key()), h.bytes(), h.pinned(), h.inUse()));
+        return new org.liberationdata.fornax.api.NoRoomException(message, id(key), needed, available, told, this);
+    }
+
+    /** The model's id in its pool key ({@link LocalModels#key}: its use, a colon, its id), or the key if it has none. */
+    static String id(String key) { return key.substring(key.indexOf(':') + 1); }
 
     /**
      * Bytes as the message says them, in GiB as {@code --budget-gb} counts them, so that a 24 GB budget reads "24 GB":

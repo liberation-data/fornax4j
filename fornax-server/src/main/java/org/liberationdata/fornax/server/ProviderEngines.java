@@ -407,40 +407,33 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * The model as listed: its state, its resident bytes and its pin from the pool's entry for it. A model loading holds
-     * its size of the budget already, as the pool counts it (and a 409 names it holding it), so its resident bytes are
-     * that size, not 0.
+     * The model as listed: its state, its resident bytes and its pin from the pool's entry for it, as fornax-api's
+     * in-process providers list them ({@link LocalRuntime#info}), and how far a load under way has got.
      */
     private Listed listed(String id, Capability use, Map<String, ModelPool.Entry> pooled) {
         ModelPool.Entry e = pooled.get(LocalModels.key(use, id));
-        State state = e == null ? State.NOT_LOADED : e.loaded() ? State.LOADED
-                : e.loading() ? State.loading(e.loadFraction()) : State.NOT_LOADED;
-        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use),
-                e != null && (e.loaded() || e.loading()) ? e.sizeBytes() : 0, e != null && e.pinned());
+        var info = LocalRuntime.info(id, Set.of(), e);
+        State state = switch (info.state()) {
+            case LOADED -> State.LOADED;
+            case LOADING -> State.loading(e.loadFraction());
+            case NOT_LOADED -> State.NOT_LOADED;
+        };
+        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use), info.residentBytes(), info.pinned());
     }
 
     // ---- load, unload, pin ----
 
     /**
-     * Through the runtime the requests load with ({@link LocalRuntime#load}, {@link LocalRuntime#pin}), so a model loads
-     * as a request's load does (its provider's loader, size and slots, its "loading" state and log lines), but strictly:
-     * nothing is unloaded to make room. A load or pin takes only a model already downloaded
-     * ({@link LocalModels#findDownloaded}), checked first as {@link #warm} checks it; an unload or unpin, one in memory
-     * as well. An unload waits for the model's requests to finish ({@link ModelPool#unload}).
+     * Through the runtime ({@link LocalRuntime#manage}), as fornax-api's {@code Fornax.load} and the rest do in-process:
+     * a model loads as a request's load does (its provider's loader, size and slots, its "loading" state and log lines),
+     * but strictly, nothing unloaded to make room, and only if it is on disk and a route here runs it
+     * ({@link #runnable}). What the lookup or the load refuses is a 404 or a 400, as for a request ({@link #apiError}).
      */
-    @Override public Listed manage(String model, Action action) {
-        Capability use = models.use(model);
-        Found f = switch (action) {
-            case LOAD, PIN -> runnable(downloaded(model, use));
-            case UNLOAD, UNPIN -> inMemoryOrDownloaded(model, use);
-        };
-        switch (action) {
-            case LOAD -> runtime.load(f);
-            case PIN -> runtime.pin(f);
-            case UNLOAD -> pool.unload(f.key());
-            case UNPIN -> pool.unpin(f.key());
-        }
-        return listed(f.id(), use, pooled());
+    @Override public Listed manage(String model, LocalProvider.Action action) {
+        Found f;
+        try { f = runtime.manage(model, action, this::runnable); }
+        catch (IllegalArgumentException e) { throw apiError(e); }
+        return listed(f.id(), f.use(), pooled());
     }
 
     @Override public boolean pinned(String model) {
@@ -456,29 +449,16 @@ final class ProviderEngines implements Engines {
         catch (RuntimeException e) { return model; }   // a name that names nothing is its own id
     }
 
-    private Found downloaded(String model, Capability use) {
-        try { return models.findDownloaded(model, use); }
-        catch (RuntimeException e) { throw apiError(e); }
-    }
-
-    /** The model, if it is loaded, loading or pinned; else as {@link #downloaded}: a 404 for one that isn't on disk. */
-    private Found inMemoryOrDownloaded(String model, Capability use) {
-        Found f = find(model, use, false);
-        ModelPool.Entry e = pooled().get(f.key());
-        return e != null && (e.loaded() || e.loading() || e.pinned()) ? f : downloaded(model, use);
-    }
-
     /**
      * The model, if a route here runs it: a chat or embedding model the language engine refuses, or an image set that
      * edits an image ({@link #checkImage}), is a 400 on {@code model}.
      */
-    private Found runnable(Found f) {
+    private void runnable(Found f) {
         if (f.use() == Capability.CHAT) {
             try { chats.check(f, false); }
             catch (RuntimeException e) { throw provided(e, "model"); }
         } else if (f.use() == Capability.EMBEDDING) checkEmbedding(f);
         else if (f.use() == Capability.IMAGE) checkImage(f);
-        return f;
     }
 
     /**
