@@ -203,6 +203,8 @@ class CommandsTest {
         assertEquals("Describe this image.", See.question("qwen3-vl-4b"));
         assertEquals("Describe this image.", See.question(null));   // a reference or path
         assertEquals("OCR:", See.question("paddleocr-vl"));
+        assertEquals("Text Recognition:", See.question("glm-ocr"));
+        assertEquals("", See.question("lightonocr-2-1b"));   // it reads the page from the image alone
         assertEquals("Transcribe this page in markdown.", See.question("ocria-1"));
         assertTrue(See.isOcria("ocria-1"));
         assertFalse(See.isOcria(null));

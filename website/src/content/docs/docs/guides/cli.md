@@ -210,11 +210,12 @@ chat model and names the image models.
   `qwen3-asr-1.7b`, through llama.cpp: they time no words, so `--words`, `--language` and `--vad` are refused with them, and
   audio over 4 minutes is cut at pauses and heard a piece at a time
   ([Which to use](/docs/guides/speech-to-text/#which-to-use)).
-- **see** takes a vision alias (`qwen3-vl-4b`, `paddleocr-vl`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`,
-  `gemma4-e4b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`), or a GGUF by reference or path with
+- **see** takes a vision alias (`qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`,
+  `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`), or a GGUF by reference or path with
   its `--mmproj`, an image (PNG, JPEG, BMP or GIF) and a question, and streams the answer as `chat` does, with
-  `chat`'s options. Without a question it asks "Describe this image.", or for `paddleocr-vl` "OCR:", which reads
-  the image's text out. For `ocria-1` it asks "Transcribe this page in markdown.", and turns its thinking off, which
+  `chat`'s options. Without a question it asks "Describe this image.", or for `paddleocr-vl` "OCR:" and for `glm-ocr`
+  "Text Recognition:", which read the image's text out; `lightonocr-2-1b` is given the page alone and writes it as
+  markdown. For `ocria-1` it asks "Transcribe this page in markdown.", and turns its thinking off, which
   OCRia-1 needs.
 
 `image`, `song` and `speak` write to `--out`: a file, which is written over, or a folder (an existing one, or a

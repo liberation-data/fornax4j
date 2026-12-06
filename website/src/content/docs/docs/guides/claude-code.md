@@ -45,7 +45,7 @@ Ask in your own words and Claude picks the skill, or name it, as in `/fornax4j:i
 | **image** | "Draw a hero image for this page, locally." | `flux2-klein`; `qwen-image-edit` for edits |
 | **speech** | "Read this README aloud into a WAV." | `kokoro` |
 | **transcribe** | "What's said in this recording?" | `whisper-base.en` |
-| **see** | "Read the totals off these receipts without uploading them." | `qwen3-vl-4b`; `paddleocr-vl` or `ocria-1` for text |
+| **see** | "Read the totals off these receipts without uploading them." | `qwen3-vl-4b`; `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b` or `ocria-1` for text |
 | **song** | "Write a 30-second jingle for the demo." | `ace-step-turbo` |
 
 Claude can look at an image it made, but it can't hear speech or songs, so listen to those yourself. Check numbers and

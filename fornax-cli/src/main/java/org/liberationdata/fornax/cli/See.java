@@ -29,8 +29,9 @@ final class See {
             usage: fornax see <model> <image> ["question"] [options]
 
             Asks a vision language model about an image (PNG, JPEG, BMP or GIF) and streams its answer.
-            The question defaults to "%s" ("OCR:" for paddleocr-vl; for ocria-1, "%s",
-            and thinking is always off for ocria-1, which needs it so).
+            The question defaults to "%s" ("OCR:" for paddleocr-vl, "Text Recognition:" for glm-ocr, none
+            for lightonocr-2-1b, which reads the page alone; for ocria-1, "%s", and thinking is always off
+            for ocria-1, which needs it so).
             <model> is a vision alias (%s), or a GGUF by org/name:TAG or path
             with its --mmproj. A model that isn't downloaded yet is pulled first.
 
@@ -79,12 +80,19 @@ final class See {
     }
 
     /**
-     * The question when none is given: PaddleOCR-VL is trained to read text out ("OCR:"), OCRia-1 to transcribe the
-     * page, the others to describe.
+     * The question when none is given: PaddleOCR-VL is trained to read text out ("OCR:"), GLM-OCR the same with its
+     * own task prompt ("Text Recognition:"), LightOnOCR-2 from the page alone (no text), OCRia-1 to transcribe the page,
+     * the others to describe.
      */
     static String question(String alias) {
-        return alias != null && alias.startsWith("paddleocr") ? "OCR:" : isOcria(alias) ? TRANSCRIBE : QUESTION;
+        if (alias != null && alias.startsWith("paddleocr")) return "OCR:";
+        if ("glm-ocr".equals(alias)) return GLM_OCR_TEXT;
+        if ("lightonocr-2-1b".equals(alias)) return "";
+        return isOcria(alias) ? TRANSCRIBE : QUESTION;
     }
+
+    /** GLM-OCR's task prompt for a page's text, as its model card gives it. */
+    static final String GLM_OCR_TEXT = "Text Recognition:";
 
     static boolean isOcria(String alias) { return "ocria-1".equals(alias); }
 

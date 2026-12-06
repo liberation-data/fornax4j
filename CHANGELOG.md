@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Two small document OCR models are in the catalogue (#360), about 1.4 GB and 1.1 GB with their mmproj, both from ggml-org:
+  `glm-ocr` (GLM-OCR 0.9B, MIT, `LlamaModel.Weights.GLM_OCR`), which takes a task prompt such as "Text Recognition:",
+  and `lightonocr-2-1b` (LightOnOCR-2 1B, Apache-2.0, `LlamaModel.Weights.LIGHTONOCR_2_1B`), which writes a page as
+  markdown with its tables as HTML. `fornax see` gives GLM-OCR "Text Recognition:" and LightOnOCR the page alone when
+  no question is given.
 - Tencent's Hy-MT3 translation models are in the catalogue as `hy-mt3-1.8b` and `hy-mt3-7b`
   (`LlamaModel.Weights.HY_MT3_1_8B`, `HY_MT3_7B`, #352): 102 languages, Q4_K_M, about 1.3 and 5 GB, Apache-2.0.
   They are chat models asked to translate in their card's form; the Language models guide shows it.

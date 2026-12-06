@@ -46,7 +46,7 @@ class ModelCatalogTest {
     @Test void fornaxStudiosIdsAndTheClisNamesBothFindASet() {
         for (String studio : List.of("image:flux2-klein", "image:qwen-image-2512", "song:acestep-turbo", "song:acestep-turbo-lm4b",
                 "song:acestep-xl-turbo", "song:yue2-3b", "video:ltx-2.5-distilled", "video:ltx-2.5-dev", "vision:qwen3-vl-4b",
-                "vision:paddleocr-vl", "vision:medgemma-4b", "vision:ocria-1"))
+                "vision:paddleocr-vl", "vision:medgemma-4b", "vision:ocria-1", "vision:glm-ocr", "vision:lightonocr-2-1b"))
             assertTrue(ModelCatalog.byName(studio).isPresent(), studio);
         for (String cli : List.of("qwen3-0.6b", "qwen3-4b", "ace-step", "ace-step-xl", "yue2", "flux2-klein", "qwen-image", "qwen-image-edit"))
             assertTrue(ModelCatalog.byName(cli).isPresent(), cli);
@@ -59,6 +59,14 @@ class ModelCatalogTest {
         assertEquals(List.of("lm", "text_encoder", "dit", "vae"), roles("ace-step"));
         assertEquals(List.of("text_encoder", "dit", "vae"), roles("song:acestep-turbo"));
         assertEquals("acestep-v15-xl-turbo-Q8_0.gguf", ModelCatalog.require("ace-step-xl").part("dit").orElseThrow().primary().file());
+    }
+
+    @Test void theSmallOcrModelsAreVisionSetsWithNothingToFlag() {
+        for (String ocr : List.of("glm-ocr", "lightonocr-2-1b")) {
+            assertEquals(Kind.VISION, ModelCatalog.require(ocr).kind(), ocr);
+            assertEquals(List.of("gguf", "mmproj"), roles(ocr), ocr);
+            assertNull(ModelCatalog.require(ocr).license(), ocr);   // MIT and Apache-2.0
+        }
     }
 
     @Test void ltxIsFiveGatedPartsAndCanDropItsAudioVae() {
