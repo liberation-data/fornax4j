@@ -377,13 +377,17 @@ final class ProviderEngines implements Engines {
         return out;
     }
 
-    /** The model as listed: its state, its resident bytes and its pin from the pool's entry for it. */
+    /**
+     * The model as listed: its state, its resident bytes and its pin from the pool's entry for it. A model loading holds
+     * its size of the budget already, as the pool counts it (and a 409 names it holding it), so its resident bytes are
+     * that size, not 0.
+     */
     private Listed listed(String id, Capability use, Map<String, ModelPool.Entry> pooled) {
         ModelPool.Entry e = pooled.get(LocalModels.key(use, id));
         State state = e == null ? State.NOT_LOADED : e.loaded() ? State.LOADED
                 : e.loading() ? State.loading(e.loadFraction()) : State.NOT_LOADED;
         return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use),
-                e != null && e.loaded() ? e.sizeBytes() : 0, e != null && e.pinned());
+                e != null && (e.loaded() || e.loading()) ? e.sizeBytes() : 0, e != null && e.pinned());
     }
 
     // ---- load, unload, pin ----

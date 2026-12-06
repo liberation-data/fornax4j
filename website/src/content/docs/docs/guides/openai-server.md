@@ -62,8 +62,8 @@ context it was trained for, and, for an embedding model, `dimensions`, the width
  "context_length": 32768, "capabilities": ["embedding"]}
 ```
 
-`resident_bytes` is what a loaded model holds of `--budget-gb`, as the pool counts it (its files' size, plus the KV
-cache of a model with slots), and 0 when it isn't loaded, so a host can show what is using the memory. `pinned` says
+`resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,
+plus the KV cache of a model with slots), and 0 otherwise, so a host can show what is using the memory. `pinned` says
 whether it is [pinned](#load-unload-and-pin).
 
 `state.status` is `loaded`, `loading` or `not_loaded`. A model is `loading` from when any request, or the server's

@@ -314,7 +314,7 @@ class ModelRoutesTest {
         }
     }
 
-    /** /v1/models gives each model's resident bytes (0 unless loaded) and whether it is pinned. */
+    /** /v1/models gives each model's resident bytes (0 unless loading or loaded) and whether it is pinned. */
     @Test void theListingSaysEachModelsResidentBytesAndPin() throws Exception {
         assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
         assertEquals(200, post("/v1/models/" + IMAGE + "/load").statusCode());
@@ -331,5 +331,29 @@ class ModelRoutesTest {
         assertEquals(0L, ((Number) byId.get(SPEECH).get("resident_bytes")).longValue());
         assertEquals(false, byId.get(SPEECH).get("pinned"));
         assertEquals("not_loaded", get(byId.get(SPEECH), "state", "status"));
+    }
+
+    /**
+     * While a model loads, its listing says the memory it holds of the budget already, as the pool counts its
+     * reservation and a 409 names it holding it: not 0, so a host sees what is taking the memory.
+     */
+    @Test void aLoadingModelsResidentBytesAreWhatItHoldsOfTheBudget() throws Exception {
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        fake.loadGate = gate;
+        CompletableFuture<HttpResponse<String>> load = http.sendAsync(request("/v1/models/" + CHAT + "/load")
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        try {
+            assertTrue(fake.loadStarted.await(10, TimeUnit.SECONDS), "the load is under way");
+            fake.loadGate = null;   // the other loads go straight through
+            var r = send("GET", "/v1/models/" + CHAT);
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals("loading", get(json(r), "state", "status"));
+            assertTrue(((Number) get(json(r), "resident_bytes")).longValue() >= 300 * MB, r.body());
+            for (String m : List.of(IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+            var r409 = post("/v1/models/" + TRANSCRIPTION + "/load");   // the 1 GB budget holds three
+            assertEquals(409, r409.statusCode(), r409.body());
+            assertTrue(((String) get(json(r409), "error", "message")).contains(CHAT + " (in use, 0.3 GB)"), r409.body());
+        } finally { gate.countDown(); }
+        assertEquals(200, load.get(10, TimeUnit.SECONDS).statusCode());
     }
 }

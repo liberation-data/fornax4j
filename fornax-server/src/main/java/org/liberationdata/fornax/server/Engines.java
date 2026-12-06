@@ -22,8 +22,8 @@ interface Engines extends AutoCloseable {
 
     /**
      * One served model, for {@code GET /v1/models}. Its capabilities are what this server does with it.
-     * {@code residentBytes} is what it holds of the memory budget while loaded (its pool size: its files, and a language
-     * model's KV cache), else 0; {@code pinned} whether it is kept loaded until unpinned or unloaded ({@link Action#PIN}).
+     * {@code residentBytes} is what it holds of the memory budget while loading or loaded (its pool size: its files,
+     * and a language model's KV cache), else 0; {@code pinned} whether it is kept loaded until unpinned or unloaded ({@link Action#PIN}).
      */
     record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
                   boolean pinned) {
