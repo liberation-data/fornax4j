@@ -55,6 +55,8 @@ final class RemoteServer {
     private static final String MODEL_FAILED = "model_failed";
 
     private final URI base;   // ends in /v1
+    /** {@link #base} as messages show it: never its user info, query or fragment ({@link FornaxConfig#shown}). */
+    private final String shown;
     private final String apiKey;
     private final HttpClient http;
     private volatile boolean closed;
@@ -62,6 +64,7 @@ final class RemoteServer {
     RemoteServer(URI server, String apiKey) {
         String s = server.toString().replaceAll("/+$", "");
         this.base = URI.create(s.endsWith("/v1") ? s : s + "/v1");
+        this.shown = FornaxConfig.shown(base.toString());
         this.apiKey = apiKey;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     }
@@ -92,11 +95,11 @@ final class RemoteServer {
     List<ModelInfo> models() {
         List<ModelInfo> out = new ArrayList<>();
         List<Object> data = Json.list(Json.get(json(get("models")), "data"));
-        if (data == null) throw new IllegalStateException(base + " answered with something that isn't a list of models");
+        if (data == null) throw new IllegalStateException(shown + " answered with something that isn't a list of models");
         for (Object o : data) {
             Map<String, Object> m = Json.map(o);
             if (m == null || !(m.get("id") instanceof String id))
-                throw new IllegalStateException(base + " answered with something that isn't a list of models");
+                throw new IllegalStateException(shown + " answered with something that isn't a list of models");
             out.add(new ModelInfo(id, traits(m)));
         }
         return out;
@@ -135,7 +138,7 @@ final class RemoteServer {
         catch (IOException e) { throw unreachable(e); }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new CancellationException("interrupted while waiting for " + base);
+            throw new CancellationException("interrupted while waiting for " + shown);
         }
         return reply(res);
     }
@@ -148,7 +151,7 @@ final class RemoteServer {
         catch (IOException e) { throw unreachable(e); }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new CancellationException("interrupted while waiting for " + base);
+            throw new CancellationException("interrupted while waiting for " + shown);
         }
         if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(res.body(), StandardCharsets.UTF_8));
         return res.body();
@@ -243,13 +246,13 @@ final class RemoteServer {
             if (data.equals("[DONE]")) return into.reply();
             Map<String, Object> chunk;
             try { chunk = Json.map(Json.parse(data)); }
-            catch (IllegalArgumentException e) { throw new IllegalStateException(base + " streamed something that isn't JSON: " + e.getMessage()); }
+            catch (IllegalArgumentException e) { throw new IllegalStateException(shown + " streamed something that isn't JSON: " + e.getMessage()); }
             if (chunk == null) continue;
             if (chunk.get("error") instanceof Map<?, ?> error) {
                 String message = error.get("message") instanceof String m ? m : "an error mid-stream";
                 if (MODEL_FAILED.equals(error.get("code"))) throw new ModelFailedException(message);
                 if ("invalid_request_error".equals(error.get("type"))) throw new IllegalArgumentException(message);
-                throw new IllegalStateException(base + ": " + message);
+                throw new IllegalStateException(shown + ": " + message);
             }
             Object delta = Json.get(chunk, "choices", 0, "delta");
             if (Json.get(delta, "reasoning_content") instanceof String thought) into.reasoning(thought);
@@ -271,7 +274,7 @@ final class RemoteServer {
     private RuntimeException unreachable(IOException e) {
         if (closed) return new IllegalStateException("this Fornax is closed", e);
         String what = e instanceof ConnectException ? "can't connect to " : "lost the connection to ";
-        return new UncheckedIOException(what + base + (e.getMessage() == null ? "" : ": " + e.getMessage()), e);
+        return new UncheckedIOException(what + shown + (e.getMessage() == null ? "" : ": " + e.getMessage()), e);
     }
 
     private Object reply(HttpResponse<String> res) { return reply(res.statusCode(), res.body()); }
@@ -280,7 +283,7 @@ final class RemoteServer {
     private Object reply(int status, String body) {
         if (status / 100 == 2) {
             try { return Json.parse(body); }
-            catch (IllegalArgumentException e) { throw new IllegalStateException(base + " answered with something that isn't JSON: " + e.getMessage()); }
+            catch (IllegalArgumentException e) { throw new IllegalStateException(shown + " answered with something that isn't JSON: " + e.getMessage()); }
         }
         String message = "HTTP " + status;
         Object code = null;
@@ -291,9 +294,9 @@ final class RemoteServer {
         } catch (RuntimeException notJson) { /* the status says it */ }
         if (status == 503 && MODEL_FAILED.equals(code)) throw new ModelFailedException(message);
         if (status == 400 || status == 404) throw new IllegalArgumentException(message);
-        if (status == 401 || status == 403) throw new IllegalStateException(base + " refused the request (" + message + "): check its key "
+        if (status == 401 || status == 403) throw new IllegalStateException(shown + " refused the request (" + message + "): check its key "
                 + "(fornax.api.key for fornax.server, fornax.model.<id>.api.key for a model's own server)");
-        throw new IllegalStateException(base + ": " + message);
+        throw new IllegalStateException(shown + ": " + message);
     }
 
     // ---- the capabilities ----
@@ -430,7 +433,7 @@ final class RemoteServer {
             byte[] wav = bytes(post("audio/speech", body));
             try { return Wav.speech(wav); }
             catch (IllegalArgumentException e) {
-                throw new IllegalStateException(base + " answered with something that isn't speech: " + e.getMessage());
+                throw new IllegalStateException(shown + " answered with something that isn't speech: " + e.getMessage());
             }
         }
     }
@@ -445,17 +448,17 @@ final class RemoteServer {
         Map<String, Object> reply = Json.map(json);
         List<Object> data = reply == null ? null : Json.list(reply.get("data"));
         int count = data == null ? 0 : data.size();
-        if (count != n) throw new IllegalStateException(base + " answered with " + (count == 0 ? "no images"
+        if (count != n) throw new IllegalStateException(shown + " answered with " + (count == 0 ? "no images"
                 : count < n ? count + " of the " + n + " images asked for" : count + " images, not the " + n + " asked for"));
         List<Image> out = new ArrayList<>();
         for (Object o : data) {
             Map<String, Object> image = Json.map(o);
             if (image == null || !(image.get("b64_json") instanceof String b64))
-                throw new IllegalStateException(base + " answered with an image that isn't b64_json");
+                throw new IllegalStateException(shown + " answered with an image that isn't b64_json");
             byte[] png;
             try { png = Base64.getDecoder().decode(b64); }
             catch (IllegalArgumentException e) {
-                throw new IllegalStateException(base + " answered with an image that isn't base64: " + e.getMessage());
+                throw new IllegalStateException(shown + " answered with an image that isn't base64: " + e.getMessage());
             }
             out.add(png(png));
         }
@@ -465,7 +468,7 @@ final class RemoteServer {
     /** A PNG with its size, from its header ({@link Image#of}): the server sends no size of its own for each image. */
     private Image png(byte[] png) {
         try { return Image.of(png); }
-        catch (IllegalArgumentException e) { throw new IllegalStateException(base + " answered with an image that isn't a PNG"); }
+        catch (IllegalArgumentException e) { throw new IllegalStateException(shown + " answered with an image that isn't a PNG"); }
     }
 
 

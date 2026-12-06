@@ -98,7 +98,7 @@ public final class FornaxConfig {
         String k = where == null ? null : setting(settings, key);   // a key for no server goes nowhere
         if (k != null && fromProperty != null && blankToNull(settings.apply(key)) == null && fromEnv != null
                 && !sameServer(where, where(fromEnv, serverEnv)))
-            throw new IllegalArgumentException(server + " (" + fromProperty + ") and " + serverEnv + " (" + fromEnv + ") name different "
+            throw new IllegalArgumentException(server + " (" + shown(fromProperty) + ") and " + serverEnv + " (" + shown(fromEnv) + ") name different "
                     + "servers, and " + keyEnv + " was set beside " + serverEnv + ": set " + key + " for " + server
                     + "'s server, or make the two agree");
         try { return new Target(where, k); }
@@ -111,7 +111,7 @@ public final class FornaxConfig {
      */
     static void checkKeyCanGoTo(URI server) {
         if (server == null || "https".equalsIgnoreCase(server.getScheme()) || loopback(server.getHost())) return;
-        throw new IllegalArgumentException("a key would go in the clear to " + server + ": use https, or http on this machine "
+        throw new IllegalArgumentException("a key would go in the clear to " + shown(server.toString()) + ": use https, or http on this machine "
                 + "(localhost, 127.0.0.1, ::1)");
     }
 
@@ -129,9 +129,9 @@ public final class FornaxConfig {
         if (value == null || value.equalsIgnoreCase("local")) return null;
         URI u;
         try { u = URI.create(value); }
-        catch (IllegalArgumentException e) { throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + value); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + shown(value)); }
         if (!"http".equalsIgnoreCase(u.getScheme()) && !"https".equalsIgnoreCase(u.getScheme()) || u.getHost() == null)
-            throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + value);
+            throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + shown(value));
         return u;
     }
 
@@ -160,7 +160,29 @@ public final class FornaxConfig {
 
     private static String describe(Target t) {
         if (t.server() == null || t.server() == LOCAL) return "local";
-        return t.server() + (t.key() == null ? "" : " (with a key)");
+        return shown(t.server().toString()) + (t.key() == null ? "" : " (with a key)");
+    }
+
+    /**
+     * A server as a message or {@link #toString} shows it: without user info, a query or a fragment, any of which may
+     * hold a password or a token, so that one never reaches a log or a start-up failure. Taken from the text, as the
+     * value may not parse as a URI: the user info is what comes before the last {@code @} in the authority, and for a
+     * form without {@code //} (such as {@code http:me:pw@host}) in what follows the scheme.
+     */
+    static String shown(String value) {
+        String s = value;
+        int end = s.length();
+        for (char c : new char[] {'?', '#'}) {
+            int i = s.indexOf(c);
+            if (i >= 0) end = Math.min(end, i);
+        }
+        s = s.substring(0, end);
+        int slashes = s.indexOf("//");
+        int start = slashes >= 0 ? slashes + 2 : s.indexOf(':') + 1;
+        int authorityEnd = s.indexOf('/', start);
+        if (authorityEnd < 0) authorityEnd = s.length();
+        int at = s.lastIndexOf('@', authorityEnd - 1);
+        return at >= start ? s.substring(0, start) + s.substring(at + 1) : s;
     }
 
     /** To set where models run in code rather than through properties or the environment. */
