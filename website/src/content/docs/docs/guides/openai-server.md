@@ -88,7 +88,8 @@ with OpenAI's code, `context_length_exceeded`.
 ### Chat completions
 
 Chat runs [`LlamaModel.chatJson`](/docs/guides/language-models/) underneath: the model's own chat template and
-tool-call format, with llama-server's templates and parsers. A request takes:
+tool-call format, with llama-server's templates and parsers (or Fornax4j's generic format for tools, where the template
+has none). A request takes:
 
 - `messages`, with `system`, `user`, `assistant` and `tool` roles, as OpenAI sends them
 - `tools` and `tool_choice` (`auto`, `none`, `required`, or a function by name); the reply's `tool_calls` and
