@@ -75,9 +75,23 @@ final class Mp4 {
         }
     }
 
+    /**
+     * What this backend's environment holds that a process it starts isn't given: the key to the Fornax4j Server
+     * ({@link Placement}) and the studio's secret. ffmpeg needs neither, and a process that has no secret can't leak it
+     * (in a crash report, or to a filter that reads its environment).
+     */
+    static final List<String> NOT_FOR_CHILDREN = List.of("FORNAX_API_KEY", "FORNAX_STUDIO_SECRET");
+
+    /** The command, to start with this backend's environment but {@link #NOT_FOR_CHILDREN}. */
+    static ProcessBuilder process(List<String> cmd) {
+        var b = new ProcessBuilder(cmd);
+        b.environment().keySet().removeAll(NOT_FOR_CHILDREN);
+        return b;
+    }
+
     /** null when the command succeeded; else what it said. */
     private static String run(List<String> cmd) throws IOException {
-        var p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        var p = process(cmd).redirectErrorStream(true).start();
         String said = new String(p.getInputStream().readAllBytes()).trim();
         try {
             int rc = p.waitFor();

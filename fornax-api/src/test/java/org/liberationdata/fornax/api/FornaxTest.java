@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -473,6 +474,27 @@ class FornaxTest {
         assertNull(FornaxConfig.fromSettings(k -> null).server());
         var e = assertThrows(IllegalArgumentException.class, () -> FornaxConfig.fromSettings(Map.of("fornax.server", "gpu-box:8080")::get));
         assertEquals("fornax.server must be local or an http(s) URL, not gpu-box:8080", e.getMessage());
+    }
+
+    @Test
+    void aModelListThatIsntOneIsTheServersFaultNotAnEmptyList() throws IOException {
+        HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var body = new AtomicReference<String>();
+        b.createContext("/", ex -> send(ex, 200, body.get()));
+        b.start();
+        try {
+            URI bUrl = URI.create("http://127.0.0.1:" + b.getAddress().getPort());
+            try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(bUrl, null).build())) {
+                for (String reply : List.of("{}", "[]", "null", "{\"data\": 5}", "{\"data\": [5]}",
+                        "{\"data\": [{\"id\": \"a\"}, {\"name\": \"b\"}]}")) {
+                    body.set(reply);
+                    var e = assertThrows(IllegalStateException.class, fornax::models, reply);
+                    assertEquals(bUrl + "/v1 answered with something that isn't a list of models", e.getMessage());
+                }
+                body.set("{\"data\": []}");
+                assertEquals(List.of(), fornax.models());
+            }
+        } finally { b.stop(0); }
     }
 
     @Test
