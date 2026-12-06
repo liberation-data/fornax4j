@@ -79,8 +79,8 @@ class ModelRoutesTest {
         LocalProvider.Factory factory = (config, shared) -> fake = new ProviderEnginesTest.Fake(shared);
         var d = ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, logged::add, allowDownloads);
         var settings = new LocalRuntime.Settings(d.hub(), d.budgetBytes(), d.pinCapBytes(), d.idleTimeout(), d.contextSize(),
-                d.parallel(), d.models(), d.allowDownloads(), loading, d.embeddings(), d.embeddingSha256(), d.wording(),
-                d.pulls(), d.log());
+                d.parallel(), d.models(), d.allowDownloads(), loading, d.embeddings(), d.embeddingSha256(),
+                ProviderEngines.wording(loading), d.pulls(), d.log());
         engines = new ProviderEngines(settings, FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory),
                 MemoryReader.linux(dir.resolve("machine")));
         fake.extra = f -> 300 * MB;
@@ -563,6 +563,45 @@ class ModelRoutesTest {
         }
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "the load's own, and nothing for the failed one");
         assertEquals(Set.of("CHAT:" + CHAT), loaded());
+    }
+
+    /** With models loaded only when told to, the models the server starts with load at start and serve requests. */
+    @Test void explicitLoadsTheModelsItStartsWith() throws Exception {
+        start(LocalRuntime.Loading.EXPLICIT, List.of(CHAT), false);
+        engines.warm();   // what start() runs for a server that makes its own engines
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
+        for (boolean stream : List.of(false, true)) {
+            var r = chat(CHAT, stream);
+            assertEquals(200, r.statusCode(), r.body());
+        }
+        assertThrows(org.liberationdata.fornax.NotLoadedException.class, () -> use(IMAGE), "the others aren't loaded");
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "loaded once, at start");
+    }
+
+    /**
+     * With models loaded only when told to and no downloads, a 404 for a model this server won't serve says what does
+     * work: a catalogue model is pulled, then loaded or pinned; another is named at start or with --allow-downloads.
+     * Neither says a request downloads it, as none does here; with models loaded on request, it says so as ever.
+     */
+    @Test void explicitSaysToPullAndLoadAModelNotServed() throws Exception {
+        explicit();
+        var catalogue = chat("qwen3-4b", false);
+        assertEquals(404, catalogue.statusCode(), catalogue.body());
+        String message = (String) get(json(catalogue), "error", "message");
+        assertTrue(message.contains("Download it first (fornax pull qwen3-4b), then load or pin it: POST "
+                + "/v1/models/{id}/load or /pin"), message);
+        assertFalse(message.contains("on first use"), message);
+        var reference = chat("someone/some-model-GGUF:Q4_K_M", false);
+        assertEquals(404, reference.statusCode(), reference.body());
+        message = (String) get(json(reference), "error", "message");
+        assertTrue(message.contains("Start it with -m someone/some-model-GGUF:Q4_K_M (loaded at start), or with "
+                + "--allow-downloads to let one on disk be loaded or pinned"), message);
+        assertFalse(message.contains("on first use"), message);
+        assertEquals(List.of(), fake.loaded);
+
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        message = (String) get(json(chat("qwen3-4b", false)), "error", "message");
+        assertTrue(message.contains("--allow-downloads to let requests name any model (downloaded on first use)"), message);
     }
 
     /**

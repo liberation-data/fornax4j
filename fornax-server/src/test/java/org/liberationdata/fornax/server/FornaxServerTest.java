@@ -1231,6 +1231,9 @@ class FornaxServerTest {
         assertEquals(LocalRuntime.Loading.EXPLICIT,
                 FornaxServer.builder().loading(LocalRuntime.Loading.EXPLICIT).settings().loading());
         assertThrows(NullPointerException.class, () -> FornaxServer.builder().loading(null));
+        assertSame(ProviderEngines.WORDING, FornaxServer.builder().settings().wording());
+        assertSame(ProviderEngines.EXPLICIT_WORDING,
+                FornaxServer.builder().loading(LocalRuntime.Loading.EXPLICIT).settings().wording(), "no request loads");
         assertEquals("on-request", FornaxServer.loadWord(LocalRuntime.Loading.ON_REQUEST));
         assertEquals("explicit", FornaxServer.loadWord(LocalRuntime.Loading.EXPLICIT));
         assertEquals("on-request", get(json(getPath("/health")), "load"), "this test's server: the default");
