@@ -582,6 +582,8 @@ computer; it never repeats the key or the server's words. It doesn't follow redi
 server, refuses a URL with user info, a query or a fragment (a 400), as saving one does, and isn't available when the
 server is provided (a 409 with `"code": "server_provided"`), as Settings can't change it then. The key isn't given to ffmpeg, nor to Fornax's worker
 processes.
+A model the memory budget has no room for on this computer is `409 {"error", "code": "insufficient_memory"}`, its
+words naming the models that hold the memory.
 
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's
 error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server's environment.
