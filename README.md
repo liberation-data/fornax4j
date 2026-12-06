@@ -558,14 +558,16 @@ is an app that embeds Studio and runs a server of its own, or a headless run: St
 not for its settings to change, and a server that can't be used stops the backend at start, saying why. `settings` is a
 server chosen in Studio's Settings: one that can't be used (a URL that isn't one, one with user info, a query or a
 fragment, or a key for plain http to another computer) doesn't stop the backend, which starts saying why (`valid: false`
-and a `problem`), and chat, the tool-calling demo and Inspect are then an error naming the problem (a 409), never a run
-here, as the server never answered to say it doesn't serve the model. Without `FORNAX_SERVER` every model runs here, the marker still saying whose choice that
+and a `problem`), and chat, the tool-calling demo and Inspect are then an error naming the problem
+(`409 {"error", "code": "server_unusable"}`), never a run here. Without `FORNAX_SERVER` every model runs here, the marker still saying whose choice that
 was; any other marker stops the backend. `GET /api/placement` says where models run, and never the key. Chat, the
 tool-calling demo and Inspect run a model on the server when it serves it (by the catalogue's name, such as `qwen3-4b`
-or `qwen3-vl-4b`, or the Hugging Face reference the server was started with), and on this computer otherwise; each
-reply says where it ran (`ranOn`), and a load on the server streams the same status as a load here. It is never a
-fallback: a server that can't be reached, or that refuses the key, is the request's error, naming the server, and
-nothing runs here instead. `FORNAX_LOCAL=off` refuses every model that would run on this computer. With a server
+or `qwen3-vl-4b`, or the Hugging Face reference the server was started with); each reply says where it ran (`ranOn`),
+and a load on the server streams the same status as a load here. With a server, nothing runs on this computer,
+whatever `FORNAX_LOCAL` says: a model the server doesn't serve is refused, naming it and the server
+(`409 {"error", "code": "model_not_served"}`), and Inspect's reading model and the model that fills its JSON schema
+must each be served there. A server that can't be reached, or that refuses the key, is the request's error, naming the
+server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
 (provided, or set in Settings, usable or not), what has no remote path yet (images, songs, video, transcription,
 loading, unloading and pinning models, downloading them, and setting the Hugging Face token) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
@@ -577,7 +579,7 @@ being saved in Settings for its models (`<url>/v1/models`, and nothing else) bef
 it, and says whether it answered, refused the key, or how many models it serves, warning of plain http to another
 computer; it never repeats the key or the server's words. It doesn't follow redirects, so the key goes only to that
 server, refuses a URL with user info, a query or a fragment (a 400), as saving one does, and isn't available when the
-server is provided (a 409), as Settings can't change it then. The key isn't given to ffmpeg, nor to Fornax's worker
+server is provided (a 409 with `"code": "server_provided"`), as Settings can't change it then. The key isn't given to ffmpeg, nor to Fornax's worker
 processes.
 
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's

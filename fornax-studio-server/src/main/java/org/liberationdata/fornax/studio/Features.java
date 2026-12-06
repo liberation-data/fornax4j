@@ -35,10 +35,7 @@ final class Features {
 
     /** Where a feature runs. */
     enum Use {
-        /**
-         * Through the server: a model it serves runs there, and one it answered it doesn't serve runs here only while
-         * models here are on ({@code FORNAX_LOCAL}; a hosted Studio has them off), never when it can't be asked.
-         */
+        /** On the server: a model it doesn't serve is refused, never run here instead. */
         SERVER("server"),
         LOCAL("local"),
         UNSUPPORTED("unsupported");

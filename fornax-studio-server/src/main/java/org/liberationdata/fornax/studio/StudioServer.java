@@ -66,19 +66,22 @@ import java.util.regex.Pattern;
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
  * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features"} ({@link Placement#status}, {@link Features})
- * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 when provided
+ * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
  *
- * Where models run ({@link Placement}): chat, the tool-calling demo and inspect run a model on the Fornax4j Server
- * {@code FORNAX_SERVER} names (with {@code FORNAX_API_KEY}; {@code FORNAX_STUDIO_PLACEMENT} says whether the app
- * provided it or Studio's settings chose it) when it serves it, and here otherwise; their status and done events say
- * where ({@code ranOn}: "this computer" or the server's URL). A server that can't be reached or refuses the key is the
- * request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that can't be used
- * (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer) leaves the
- * backend running, the status saying why, and those requests a 409 naming the problem. {@code FORNAX_LOCAL=off}
- * refuses every model that would run here. With a server, usable or not, what has no remote path yet (images, songs,
- * video, transcription, loading models, downloading them, setting the hub token) is refused at its route as
- * {@linkplain Features not supported}, a 409, and never runs here instead.
+ * Where models run ({@link Placement}): with a Fornax4j Server ({@code FORNAX_SERVER}, with {@code FORNAX_API_KEY};
+ * {@code FORNAX_STUDIO_PLACEMENT} says whether the app provided it or Studio's settings chose it), nothing runs on this
+ * computer, whatever {@code FORNAX_LOCAL} says (fornax4j#417). Chat, the tool-calling demo and inspect run a model the
+ * server serves there, their status and done events saying where ({@code ranOn}: the server's URL, or "this computer"
+ * with no server); a model it doesn't serve is a 409 naming it and the server ({@code "code": "model_not_served"}), and
+ * inspect's reading model and schema filler must each be served there. A server that can't be reached or refuses the
+ * key is the request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that
+ * can't be used (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer)
+ * leaves the backend running, the status saying why, and those requests a 409 naming the problem
+ * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
+ * server, usable or not, what has no remote path yet (images, songs, video, transcription, loading models, downloading
+ * them, setting the hub token) is refused at its route as {@linkplain Features not supported}, a 409, and never runs
+ * here instead.
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
@@ -193,7 +196,7 @@ public final class StudioServer {
         route("/api/placement/check", "POST", ex -> {
             // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
             // the body is read, and before anything is asked of any server.
-            if (placement.provided()) throw new Placement.InvalidServer(Placement.CHECK_PROVIDED);
+            if (placement.provided()) throw new Placement.InvalidServer(Placement.CHECK_PROVIDED, Placement.SERVER_PROVIDED);
             var b = body(ex);
             if (b.get("url") != null && !(b.get("url") instanceof String) || b.get("key") != null && !(b.get("key") instanceof String))
                 throw new IllegalArgumentException("url and key are strings");
@@ -1028,8 +1031,8 @@ public final class StudioServer {
     }
 
     /**
-     * Borrows the model here, saying first when it has to be loaded, and how long that took; refused when models here
-     * are off ({@link Placement#requireLocal}).
+     * Borrows the model here, saying first when it has to be loaded, and how long that took; refused with a server, or
+     * with none while models here are off ({@link Placement#requireLocal}).
      */
     private <M extends AutoCloseable> org.liberationdata.fornax.ModelPool.Lease<M> leaseSaying(Sse sse, Catalog.Model m, Class<M> type) {
         placement.requireLocal(m);
@@ -1042,8 +1045,8 @@ public final class StudioServer {
     }
 
     /**
-     * Where a chat or vision request's model runs ({@link Placement#place}): one that runs here needs its files here, as
-     * before; one the server serves needn't be downloaded here at all.
+     * Where a chat or vision request's model runs ({@link Placement#place}): with no server, here, where it needs its
+     * files; with one, on the server, which needn't have it downloaded here at all (one it doesn't serve is refused).
      */
     private Placement.Where place(Catalog.Model m, Capability... needs) {
         var where = placement.place(m, Set.of(needs));
@@ -1193,8 +1196,8 @@ public final class StudioServer {
             tryJson(ex, 413, e);
         } catch (Placement.ServerFailure e) {   // the Fornax4j Server failed, not this one: its message names it
             tryJson(ex, 502, e);
-        } catch (Placement.InvalidServer e) {   // the server set in Settings can't be used: never asked, nothing run
-            tryJson(ex, 409, e);
+        } catch (Placement.InvalidServer e) {   // with a server, what can't go there: nothing run here instead
+            if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", e.code));
         } catch (NoRoomException e) {   // the pool's memory is held: its message says by what
             tryJson(ex, 409, e);
         } catch (Features.NotSupported e) {   // no remote path yet: the page shows the same words

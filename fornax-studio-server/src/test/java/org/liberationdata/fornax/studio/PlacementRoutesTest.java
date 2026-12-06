@@ -26,8 +26,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The routes with a Fornax4j Server: chat, tools and inspect run a model it serves there, and others here (the stubs),
- * each saying where; a server that fails is the request's error and never a run here; and the placement's own routes.
+ * The routes with a Fornax4j Server: chat, tools and inspect run a model it serves there, saying so, and refuse one it
+ * doesn't serve (fornax4j#417: with a server nothing runs here, whatever FORNAX_LOCAL says); a server that fails is
+ * the request's error and never a run here; and the placement's own routes.
  */
 class PlacementRoutesTest {
     @TempDir Path dir;
@@ -39,6 +40,7 @@ class PlacementRoutesTest {
     static final String QWEN = "chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf";
     static final String OTHER = "chat:someone/Other-GGUF/other-Q8_0.gguf";
     static final String VISION = "vision:qwen3-vl-4b";
+    static final String OCR = "vision:paddleocr-vl";
 
     @BeforeEach void start() throws Exception {
         remote = new StubFornaxServer();
@@ -138,12 +140,24 @@ class PlacementRoutesTest {
         assertFalse(studio.isLoaded(QWEN), "nothing loaded here");
     }
 
-    @Test void aModelTheServerDoesntServeRunsHereAndSaysSo() throws Exception {
-        var done = event(chat(OTHER), "done");
-        assertTrue(done.get("text").toString().contains("(stub) You said: Hi"), done.toString());
-        assertEquals("this computer", done.get("ranOn"));
-        assertTrue(remote.chats.isEmpty());
-        assertTrue(studio.isLoaded(OTHER));
+    /**
+     * {@code path} with {@code body} refused as a model the server doesn't serve: a 409 with its code, naming the model
+     * and the server, before any stream, and nothing ran here instead.
+     */
+    private void assertNotServed(String path, String body, String model) throws Exception {
+        var r = call("POST", path, body);
+        assertEquals(409, r.statusCode(), path + ": " + r.body());
+        assertEquals(Json.obj("error", model + " is not served by " + remote.url() + "; nothing ran on this computer instead",
+                "code", Placement.MODEL_NOT_SERVED), Json.object(r.body()), path);
+    }
+
+    /** A model the server doesn't serve, downloaded here and with models here on, is refused: never run here (#417). */
+    @Test void aModelTheServerDoesntServeIsRefusedAndNothingRunsHere() throws Exception {
+        String hi = "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+        assertNotServed("/api/chat", hi, "other-Q8_0");
+        assertNotServed("/api/chat/tools", hi, "other-Q8_0");
+        assertTrue(remote.chats.isEmpty(), "nor asked of the server");
+        assertFalse(studio.isLoaded(OTHER), "nothing loaded here");
     }
 
     /** The server's load is the stream's loading and loaded status, as a load here is, and done is timed without it. */
@@ -159,9 +173,11 @@ class PlacementRoutesTest {
         var done = event(s, "done");
         assertTrue((double) done.get("seconds") >= (double) done.get("firstTokenSeconds"), done.toString());
 
+        serve(Placement.here());   // a load here, with no server: the same two states, saying where
         var local = events(chat(OTHER), "status");
         assertEquals(List.of("loading", "loaded"), local.stream().map(e -> e.get("state")).toList());
         assertEquals("this computer", local.getFirst().get("ranOn"));
+        assertEquals(1, remote.chats.size(), "the server wasn't asked for the load here");
     }
 
     @Test void anUnreachableServerIsAnErrorNamingItAndNothingRunsHere() throws Exception {
@@ -203,13 +219,12 @@ class PlacementRoutesTest {
         assertEquals("the server refused the key (" + remote.url() + ")", Json.object(r.body()).get("error"));
     }
 
+    /** Models here off changes nothing with a server: what it serves runs there, and another is the same 409. */
     @Test void withLocalOffAModelTheServerDoesntServeIsRefusedNamingIt() throws Exception {
         serve(new Placement(remote.url(), null, true, false));
         assertEquals(remote.url(), event(chat(QWEN), "done").get("ranOn"), "what it serves still runs");
-        var r = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
-        assertEquals(400, r.statusCode());
-        assertEquals("other-Q8_0 is not served by " + remote.url() + ", and models here are off (FORNAX_LOCAL=off)",
-                Json.object(r.body()).get("error"));
+        assertNotServed("/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}",
+                "other-Q8_0");
         // what has no remote path yet (a load, an image) isn't supported with a server
         assertNotSupported("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}", "load");
         assertNotSupported("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}", "image");
@@ -234,41 +249,66 @@ class PlacementRoutesTest {
         assertFalse(studio.isLoaded(VISION));
     }
 
-    /** An OCR model here reads, and a filler the server serves fills the schema: each step says where it ran. */
-    @Test void inspectReadsHereAndFillsOnTheServerSayingWhereEachRan() throws Exception {
+    /** An OCR read and a schema filled from it, both on the server, each step saying where it ran. */
+    @Test void inspectReadsAndFillsOnTheServerSayingWhereEachRan() throws Exception {
+        downloadOcrAndFiller();
+        remote.served = Map.of("paddleocr-vl", List.of("chat", "vision"), "qwen3-vl-4b", List.of("chat", "vision"));
+        remote.pieces = List.of("{\"total\": ", "1}");
+        String s = call("POST", "/api/inspect", readTheInvoice()).body();
+        var structuring = events(s, "status").stream().filter(e -> "structuring".equals(e.get("state"))).findFirst().orElseThrow();
+        assertEquals(remote.url(), structuring.get("ranOn"), s);
+        assertEquals(remote.url(), structuring.get("readRanOn"));
+        var done = event(s, "done");
+        assertEquals(List.of(VISION, remote.url(), remote.url(), 1L), List.of(done.get("filledBy"), done.get("ranOn"),
+                done.get("readRanOn"), ((Map<?, ?>) done.get("json")).get("total")), s);
+        assertEquals(2, remote.chats.size(), "the read, then the fill");
+        assertNotNull(remote.chats.get(1).get("response_format"), "the schema went to the server");
+        assertFalse(studio.isLoaded(VISION) || studio.isLoaded(OCR), "nothing loaded here");
+    }
+
+    /**
+     * With a server, an inspect's reader and filler are each placed, and each must be served there: an OCR model it
+     * doesn't serve is refused, though downloaded here and its filler served, and neither step runs (fornax4j#417).
+     */
+    @Test void inspectWithAnOcrModelTheServerDoesntServeIsRefusedThoughItsFillerIsServed() throws Exception {
+        downloadOcrAndFiller();
+        remote.served = Map.of("qwen3-vl-4b", List.of("chat", "vision"));
+        assertNotServed("/api/inspect", readTheInvoice(), studio.catalog().find(OCR).orElseThrow().name());
+        remote.served = Map.of("paddleocr-vl", List.of("chat", "vision"));   // and the other way round
+        assertNotServed("/api/inspect", readTheInvoice(), studio.catalog().find(VISION).orElseThrow().name());
+        assertTrue(remote.chats.isEmpty(), "neither step ran there");
+        assertFalse(studio.isLoaded(VISION) || studio.isLoaded(OCR), "nor here");
+    }
+
+    private void downloadOcrAndFiller() throws Exception {
         Path cache = dir.resolve("hub");
         for (var w : List.of(LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.QWEN3_VL_4B)) {
             put(cache, w.repo, w.modelFile);
             put(cache, w.repo, w.mmprojFile);
         }
-        remote.served = Map.of("qwen3-vl-4b", List.of("chat", "vision"));
-        remote.pieces = List.of("{\"total\": ", "1}");
+    }
+
+    /** An OCR inspect with a schema, so that a filler fills it from what was read. */
+    private static String readTheInvoice() throws Exception {
         var png = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(32, 24, BufferedImage.TYPE_INT_RGB), "png", png);
         String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
-        String s = call("POST", "/api/inspect", "{\"model\": \"vision:paddleocr-vl\", \"prompt\": \"Read the invoice.\","
+        return "{\"model\": \"" + OCR + "\", \"prompt\": \"Read the invoice.\","
                 + "\"schema\": {\"type\": \"object\", \"properties\": {\"total\": {\"type\": \"number\"}}},"
-                + "\"image\": \"" + url + "\"}").body();
-        var structuring = events(s, "status").stream().filter(e -> "structuring".equals(e.get("state"))).findFirst().orElseThrow();
-        assertEquals(remote.url(), structuring.get("ranOn"), s);
-        assertEquals("this computer", structuring.get("readRanOn"));
-        var done = event(s, "done");
-        assertEquals(List.of(VISION, remote.url(), "this computer", 1L), List.of(done.get("filledBy"), done.get("ranOn"),
-                done.get("readRanOn"), ((Map<?, ?>) done.get("json")).get("total")), s);
-        assertNotNull(remote.chats.getFirst().get("response_format"), "the schema went to the server");
-        assertFalse(studio.isLoaded(VISION));
+                + "\"image\": \"" + url + "\"}";
     }
 
-    @Test void inspectWithAVisionModelNotDownloadedOrServedSaysItsFilesAreMissing() throws Exception {
+    /** A vision model the server doesn't serve is refused before its files here are looked for: none are needed. */
+    @Test void inspectWithAVisionModelTheServerDoesntServeIsRefusedNotLookedForHere() throws Exception {
         remote.served = Map.of();
         var r = call("POST", "/api/inspect", "{\"model\": \"" + VISION + "\", \"prompt\": \"x\", \"image\": \"\"}");
-        assertEquals(400, r.statusCode());
+        assertEquals(400, r.statusCode(), "no image is still the request's fault");
         var png = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", png);
         String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
-        r = call("POST", "/api/inspect", "{\"model\": \"" + VISION + "\", \"prompt\": \"x\", \"image\": \"" + url + "\"}");
-        assertEquals(400, r.statusCode());
-        assertTrue(Json.object(r.body()).get("error").toString().contains("missing files"), r.body());
+        assertNotServed("/api/inspect", "{\"model\": \"" + VISION + "\", \"prompt\": \"x\", \"image\": \"" + url + "\"}",
+                studio.catalog().find(VISION).orElseThrow().name());
+        assertFalse(studio.isLoaded(VISION));
     }
 
     /** The tool-calling demo on the server: its tool call is run here and answered, then the model answers in words. */
@@ -320,7 +360,10 @@ class PlacementRoutesTest {
         assertEquals(0, remote.requests.get());
     }
 
-    /** Chat, tools and inspect are each a 409 with {@code problem}, never the key, and nothing runs here instead. */
+    /**
+     * Chat, tools and inspect are each a 409 with {@code problem} and the code {@link Placement#SERVER_UNUSABLE}, never
+     * the key, and nothing runs here instead.
+     */
     private void assertEachPlacedRequestIsRefusedWith(String problem) throws Exception {
         String expected = problem + "; nothing ran on this computer instead (change the server in Settings)";
         var png = new ByteArrayOutputStream();
@@ -331,7 +374,7 @@ class PlacementRoutesTest {
                 call("POST", "/api/chat/tools", "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
                 call("POST", "/api/inspect", "{\"model\": \"" + VISION + "\", \"prompt\": \"x\", \"image\": \"" + url + "\"}"))) {
             assertEquals(409, r.statusCode(), r.body());
-            assertEquals(expected, Json.object(r.body()).get("error"));
+            assertEquals(Json.obj("error", expected, "code", Placement.SERVER_UNUSABLE), Json.object(r.body()));
             assertFalse(r.body().contains("fxk_"), r.body());
         }
         assertFalse(studio.isLoaded(OTHER) || studio.isLoaded(QWEN), "nothing ran here instead");
@@ -430,12 +473,14 @@ class PlacementRoutesTest {
                     var r = call("POST", "/api/placement/check",
                             "{\"url\": \"" + url + "\", \"key\": \"fxk_secret-key\"}");
                     assertEquals(409, r.statusCode(), r.body());
-                    assertEquals(Placement.CHECK_PROVIDED, Json.object(r.body()).get("error"));
+                    assertEquals(Json.obj("error", Placement.CHECK_PROVIDED, "code", Placement.SERVER_PROVIDED),
+                            Json.object(r.body()));
                 }
                 for (String unread : List.of("{\"url\": 7}", "not json")) {   // a 409 before the body is read: never a 400
                     var r = call("POST", "/api/placement/check", unread);
                     assertEquals(409, r.statusCode(), unread + ": " + r.body());
-                    assertEquals(Placement.CHECK_PROVIDED, Json.object(r.body()).get("error"), unread);
+                    assertEquals(Json.obj("error", Placement.CHECK_PROVIDED, "code", Placement.SERVER_PROVIDED),
+                            Json.object(r.body()), unread);
                 }
             }
             assertEquals(0, remote.requests.get() + other.requests.get());

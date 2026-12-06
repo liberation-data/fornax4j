@@ -168,24 +168,26 @@ class PlacementTest {
     }
 
     /**
-     * While invalid, nothing is placed, not even a model the server mightn't serve: it never answered, so a run here
-     * would be a silent fallback. The placement itself doesn't refuse what has no remote path (its routes do,
-     * {@link Features}), unless models here are off.
+     * While invalid, nothing is placed, and nothing runs here either, whatever FORNAX_LOCAL says: the server set in
+     * Settings is still the placement (fornax4j#417), so each refusal is {@link Placement#SERVER_UNUSABLE}, naming the
+     * problem and never the key.
      */
     @Test void whileInvalidNoModelIsPlaced() {
-        try (var p = of("FORNAX_SERVER", "http://gpu-box:8080", Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
-            var e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, Set.of(Capability.CHAT)));
-            assertEquals(Placement.KEY_IN_CLEAR + "; nothing ran on this computer instead (change the server in Settings)",
-                    e.getMessage());
-            assertFalse(e.getMessage().contains("fxk_secret"));
-            p.requireLocal(QWEN);
+        for (String local : List.of("on", "off")) {
+            try (var p = of("FORNAX_SERVER", "http://gpu-box:8080", Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret",
+                    "FORNAX_LOCAL", local)) {
+                var e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, Set.of(Capability.CHAT)), local);
+                assertEquals(Placement.KEY_IN_CLEAR + "; nothing ran on this computer instead (change the server in Settings)",
+                        e.getMessage());
+                assertEquals(Placement.SERVER_UNUSABLE, e.code);
+                assertFalse(e.getMessage().contains("fxk_secret"));
+                e = assertThrows(Placement.InvalidServer.class, () -> p.requireLocal(QWEN), local);
+                assertEquals("Qwen3-0.6B-Q8_0.gguf would run on this computer, and nothing does with a server; "
+                        + Placement.KEY_IN_CLEAR, e.getMessage());
+                assertEquals(Placement.SERVER_UNUSABLE, e.code);
+            }
         }
-        try (var p = of("FORNAX_SERVER", "nope", Placement.MARKER, "settings", "FORNAX_LOCAL", "off")) {
-            var e = assertThrows(IllegalArgumentException.class, () -> p.requireLocal(QWEN));
-            assertEquals("Qwen3-0.6B-Q8_0.gguf would run on this computer, and models here are off (FORNAX_LOCAL=off); "
-                    + Placement.NOT_A_URL, e.getMessage());
-            assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, Set.of(Capability.CHAT)), "the server's problem first");
-        }
+        assertEquals(0, server.requests.get());
     }
 
     /** The status never says the key, nor a URL's user info, query or fragment. */
@@ -276,13 +278,21 @@ class PlacementTest {
         try (var p = of("FORNAX_LOCAL", "OFF")) { assertEquals("off", p.status().get("local")); }
     }
 
-    @Test void aModelTheServerServesRunsThereAndAnotherHere() {
+    /** A model the server serves runs there; another, or one served without the trait asked for, is refused (#417). */
+    @Test void aModelTheServerServesRunsThereAndAnotherIsRefused() {
         try (var p = new Placement(server.url(), null, true, true)) {
             var there = p.place(QWEN, Set.of(Capability.CHAT));
             assertEquals(new Placement.Where("qwen3-0.6b", server.url()), there);
             assertTrue(there.remote());
-            assertSame(Placement.HERE, p.place(chat("someone/Other-GGUF", "other.gguf"), Set.of(Capability.CHAT)));
-            assertSame(Placement.HERE, p.place(QWEN, Set.of(Capability.CHAT, Capability.VISION)), "served, but not with the trait asked for");
+            var e = assertThrows(Placement.InvalidServer.class,
+                    () -> p.place(chat("someone/Other-GGUF", "other.gguf"), Set.of(Capability.CHAT)));
+            assertEquals("other.gguf is not served by " + server.url() + "; nothing ran on this computer instead", e.getMessage());
+            assertEquals(Placement.MODEL_NOT_SERVED, e.code);
+            e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, Set.of(Capability.CHAT, Capability.VISION)),
+                    "served, but not with the trait asked for");
+            assertEquals("Qwen3-0.6B-Q8_0.gguf is not served by " + server.url() + "; nothing ran on this computer instead",
+                    e.getMessage());
+            assertEquals(Placement.MODEL_NOT_SERVED, e.code);
         }
     }
 
@@ -293,16 +303,43 @@ class PlacementTest {
         assertEquals(0, server.requests.get());
     }
 
+    /**
+     * With a server, models here off changes nothing: what it serves runs, and another is the same refusal as with
+     * models here on, naming the server. With no server, models here off refuses every model, as the request's fault.
+     */
     @Test void localOffRefusesWhatWouldRunHereNamingTheServer() {
         try (var p = new Placement(server.url(), null, true, false)) {
             assertEquals("qwen3-0.6b", p.place(QWEN, Set.of(Capability.CHAT)).serverName(), "what the server serves still runs");
-            var e = assertThrows(IllegalArgumentException.class, () -> p.place(chat("someone/Other-GGUF", "other.gguf"), Set.of(Capability.CHAT)));
-            assertEquals("other.gguf is not served by " + server.url() + ", and models here are off (FORNAX_LOCAL=off)", e.getMessage());
+            var e = assertThrows(Placement.InvalidServer.class,
+                    () -> p.place(chat("someone/Other-GGUF", "other.gguf"), Set.of(Capability.CHAT)));
+            assertEquals("other.gguf is not served by " + server.url() + "; nothing ran on this computer instead", e.getMessage());
+            assertEquals(Placement.MODEL_NOT_SERVED, e.code);
         }
         try (var p = new Placement(null, null, false, false)) {
             var e = assertThrows(IllegalArgumentException.class, () -> p.place(QWEN, Set.of(Capability.CHAT)));
-            assertTrue(e.getMessage().contains("FORNAX_LOCAL=off") && e.getMessage().contains("no server"), e.getMessage());
+            assertEquals("Qwen3-0.6B-Q8_0.gguf would run on this computer, and models here are off (FORNAX_LOCAL=off) with no server set",
+                    e.getMessage());
+            assertEquals(e.getMessage(), assertThrows(IllegalArgumentException.class, () -> p.requireLocal(QWEN)).getMessage(),
+                    "with no server, a 400, not a 409");
         }
+    }
+
+    /**
+     * With a server nothing runs here, whatever FORNAX_LOCAL says (fornax4j#417): {@code requireLocal}, the last word
+     * for any path that would run a model here, refuses every one, naming the server; with none and models here on, it
+     * lets it run.
+     */
+    @Test void requireLocalRefusesEveryRunHereWithAServerWhateverLocalSays() {
+        for (boolean local : new boolean[] {true, false}) {
+            try (var p = new Placement(server.url(), null, true, local)) {
+                var e = assertThrows(Placement.InvalidServer.class, () -> p.requireLocal(QWEN), "local " + local);
+                assertEquals("Qwen3-0.6B-Q8_0.gguf would run on this computer, and nothing does with a server ("
+                        + server.url() + ")", e.getMessage());
+                assertEquals(Placement.MODEL_NOT_SERVED, e.code);
+            }
+        }
+        try (var p = Placement.here()) { p.requireLocal(QWEN); }
+        assertEquals(0, server.requests.get(), "the server isn't asked to refuse a run here");
     }
 
     @Test void anUnreachableServerIsAnErrorNamingIt() throws Exception {
