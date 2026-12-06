@@ -52,6 +52,7 @@ public final class ModelCatalog {
     private static final At KOKORO = new At("ggml-org/Kokoro-82M-GGUF", "ed4a98eab16351c7d803ff011e88267a5b036666");
     private static final At ZONOS3 = new At("ggml-org/ZONOS3-Mini-GGUF", "932e429e3c75b5eda8325bf9c21f6c3d2b3059e2");
     private static final At VOXCPM2 = new At("ggml-org/VoxCPM2-GGUF", "7ea3060b0878d56dc14325b24daadd18de7a943c");
+    private static final At WHISPER_VAD = new At("ggml-org/whisper-vad", "9ffd54a1e1ee413ddf265af9913beaf518d1639b");
     private static final At WHISPER = new At("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1");
     private static final At QWEN3_ASR_0_6B = new At("ggml-org/Qwen3-ASR-0.6B-GGUF", "b98bf4381df3b400b929dcaff0dc83b6dafe221b");
     private static final At QWEN3_ASR_1_7B = new At("ggml-org/Qwen3-ASR-1.7B-GGUF", "3b2c29585c2180452ccb14d3b6b58127f352400d");
@@ -142,12 +143,13 @@ public final class ModelCatalog {
     /**
      * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,
      * transcriptions). Songs, video, detection and segmentation have none, so the server neither lists nor loads them,
-     * and {@code fornax server} refuses one before downloading it; they run from Java.
+     * and {@code fornax server} refuses one before downloading it; they run from Java. Nor has a voice activity
+     * detector, which a transcription uses rather than a request naming it.
      */
     public static boolean hasServerEndpoint(Kind kind) {
         return switch (kind) {
             case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE -> true;
-            case SONG, VIDEO, DETECTION, SEGMENTATION -> false;
+            case SONG, VIDEO, DETECTION, SEGMENTATION, VAD -> false;
         };
     }
 
@@ -317,6 +319,10 @@ public final class ModelCatalog {
                 SAM2_1_SMALL.part("decoder", "onnx/prompt_encoder_mask_decoder.onnx", "079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f"),
                 SAM2_1_SMALL.part("decoder data", "onnx/prompt_encoder_mask_decoder.onnx_data", "f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864"))
                 .withLicense(ONNX_COMMUNITY_LICENSE));
+        // voice activity detection (whisper.cpp): WhisperModel.VadWeights.SILERO_V6_2_0, the version whisper.cpp's README
+        // uses. Under 1 MB; WhisperModel.Options.withVad (fornax transcribe --vad) transcribes only the speech it finds
+        l.add(ModelSet.of("silero-vad", Kind.VAD, "Silero VAD v6.2.0", "whisper.cpp",
+                WHISPER_VAD.part("model", "ggml-silero-v6.2.0.bin", "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987")));
         return List.copyOf(l);
     }
 }

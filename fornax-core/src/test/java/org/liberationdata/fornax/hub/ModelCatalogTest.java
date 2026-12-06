@@ -154,8 +154,8 @@ class ModelCatalogTest {
     }
 
     /** The kinds the server has no endpoint for: these run from Java, so the server neither lists nor loads them. */
-    @Test void songsVideoDetectionAndSegmentationHaveNoServerEndpoint() {
-        assertEquals(Set.of(Kind.SONG, Kind.VIDEO, Kind.DETECTION, Kind.SEGMENTATION),
+    @Test void songsVideoDetectionSegmentationAndVadHaveNoServerEndpoint() {
+        assertEquals(Set.of(Kind.SONG, Kind.VIDEO, Kind.DETECTION, Kind.SEGMENTATION, Kind.VAD),
                 Set.copyOf(java.util.Arrays.stream(Kind.values()).filter(k -> !ModelCatalog.hasServerEndpoint(k)).toList()));
     }
 }

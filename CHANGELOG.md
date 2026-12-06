@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Silero VAD v6.2.0 is in the catalogue as `silero-vad` (ggml-org/whisper-vad, under 1 MB, MIT), a new kind,
+  `ModelSet.Kind.VAD` ("voice activity detector"), so `fornax pull silero-vad` fetches it, pinned like the other
+  models. `fornax transcribe --vad` has Whisper hear only the speech it finds, pulling it first if need be, so long
+  silences are skipped and not heard as words; it is refused with Qwen3-ASR. From Java it is
+  `WhisperModel.Options.withVad(VadWeights.SILERO_V6_2_0)`, as before
+  ([#353](https://github.com/liberation-data/fornax4j/issues/353)).
+
 - stable-diffusion.cpp's engine log printed warnings by default, and `FORNAX_VERBOSE` printed its verbose lines too:
   Fornax read its levels as 0 debug, 1 info, 2 warn, 3 error, where they are 0 debug, 1 verbose, 2 info, 3 warn,
   4 error. By default only errors print now, and `FORNAX_VERBOSE` shows info and up. `Sd.SD_LOG_DEBUG` to

@@ -32,6 +32,11 @@ class TranscribeIT {
     @BeforeAll
     static void models() {
         assumeTrue(W.downloaded(), "model not downloaded: " + W.downloadCommand());
+        findNarration();
+    }
+
+    /** Sets {@link #narration}, or skips the test when this checkout hasn't the explainer's narration. */
+    static void findNarration() {
         narration = Stream.of("videos/explainer/narration", "../videos/explainer/narration").map(Path::of)
                 .filter(Files::isDirectory).findFirst().orElse(null);
         assumeTrue(narration != null, "the explainer's narration isn't in this checkout");
