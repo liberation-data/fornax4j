@@ -108,7 +108,7 @@ interface Engines extends AutoCloseable {
      */
     Listed manage(String model, Action action);
 
-    /** Whether the model is pinned now; false for a name that names nothing. For a model route's error. */
+    /** Whether the model is pinned now; false for a name that names nothing. For a model route's error, and the pins saved ({@link SavedPins}). */
     boolean pinned(String model);
 
     /** The model a request for use (chat, embeddings, images, speech or transcription) that names none gets, or null. */
