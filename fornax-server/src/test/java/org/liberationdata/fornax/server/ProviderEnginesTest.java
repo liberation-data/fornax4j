@@ -1483,16 +1483,18 @@ class ProviderEnginesTest {
     }
 
     /**
-     * close() closes the providers before the runtime, so a chat, an embedding, an image, a speech, a transcription or a
-     * separation under way is stopped rather than waited for, and its call fails; then the runtime and its pool close.
+     * close() closes the providers before the runtime, so a chat, an embedding, an image, a speech, a transcription, a
+     * separation or a song under way is stopped rather than waited for, and its call fails; then the runtime and its pool
+     * close.
      */
     @Test void closeStopsWhatIsUnderWay() throws Exception {
         String demucs = htdemucs().toString();
+        downloaded("ace-step-turbo");
         List<java.util.function.Function<ProviderEngines, Object>> calls = List.of(
                 e -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE), e -> e.embed(embedding(), List.of("a")),
                 e -> e.images("flux2-klein", JOB),
                 e -> e.speak("kokoro", "Hi", null, 0), e -> e.transcribe("whisper-base.en", AUDIO, null, null),
-                e -> e.separate(demucs, AUDIO));
+                e -> e.separate(demucs, AUDIO), e -> e.song("ace-step-turbo", SONG));
         for (var call : calls) {
             var e = faked(List.of(demucs), s -> {});   // started with it: a path is served then
             fake.block = true;
@@ -1510,12 +1512,14 @@ class ProviderEnginesTest {
     @Test void aModelThatFailedIsTheEnginesException() throws Exception {
         var failed = new ModelFailedException("ggml: device fault in /home/someone/models/flux.gguf");
         String demucs = htdemucs().toString();
+        downloaded("ace-step-turbo");
         try (var e = faked(List.of(demucs), s -> {})) {
             fake.failure = failed;
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.images("flux2-klein", JOB)));
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.transcribe("whisper-base.en", AUDIO, null, null)));
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.embed(embedding(), List.of("a"))));
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.separate(demucs, AUDIO)), "not a 400 on file");
+            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.song("ace-step-turbo", SONG)), "not a 400");
             ApiError a = ApiError.server(failed);
             assertEquals(503, a.status);
             assertEquals("model_failed", a.code);

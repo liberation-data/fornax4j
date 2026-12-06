@@ -263,7 +263,7 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * Stops answering, waits a moment for requests in flight, stops the generations still running (chats, images,
-     * transcriptions and separations; speech, which the engine decodes in one go, is waited for), and unloads every model.
+     * transcriptions, separations and songs; speech, which the engine decodes in one go, is waited for), and unloads every model.
      */
     @Override public void close() {
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close

@@ -617,7 +617,7 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * Closes the providers, which stops the chat, embedding, image, transcription or separation each is running (speech,
+     * Closes the providers, which stops the chat, embedding, image, transcription, separation or song each is running (speech,
      * which the engine decodes in one go, finishes first), and then the state, which closes the runtime: its pool unloads every
      * model.
      */
