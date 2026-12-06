@@ -208,7 +208,9 @@ public final class FornaxServer implements AutoCloseable {
      * Pins again the models saved as pinned in the {@link Builder#dataDir} (one that can't be is logged and kept, never
      * stopping the start), then downloads and loads the models given to {@link Builder#model}, then answers requests.
      * The pins first: they are absolute, so they win the memory budget, and a model given to start with that doesn't fit
-     * beside them fails the start, its message naming the pinned models that hold the memory. Returns this.
+     * beside them fails the start, its message naming the pinned models that hold the memory; as does one saved as
+     * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
+     * Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      */
@@ -216,6 +218,7 @@ public final class FornaxServer implements AutoCloseable {
         try {
             if (pins != null) pins.restore(engines);
             warm.run();
+            if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
         }
         catch (ApiError e) { close(); throw new IllegalStateException(e.getMessage(), e); }
         catch (RuntimeException | Error e) { close(); throw e; }
@@ -371,6 +374,7 @@ public final class FornaxServer implements AutoCloseable {
         Stopper stopper = new Stopper();
         Stops stops = new Stops(req.stops(), piece -> {});
         String res;
+        pinIfSaved(req.model());
         generating.add(stopper);
         try {
             res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(),
@@ -404,6 +408,7 @@ public final class FornaxServer implements AutoCloseable {
      */
     private void stream(HttpExchange ex, ChatRequest req, String id, long created) {
         engines.checkChat(req.model(), req.images(), req.tools());   // a name it won't serve is still an error status, not a stream
+        pinIfSaved(req.model());   // a pin that fails is an error status too
         Stopper stopper = new Stopper();
         generating.add(stopper);
         Sse sse = new Sse(ex, stopper::stop);
@@ -513,13 +518,36 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * The model as {@code GET /v1/models} lists it: as the engines say, but pinned where it is saved as pinned
-     * ({@link SavedPins}) and not loaded, as a pin kept from a start that couldn't honour it is.
+     * ({@link SavedPins}), as a pin kept from a start that couldn't honour it is: the user's pin, which its next load
+     * honours ({@link #pinned(String)} says the same for a model route's answer).
      */
     private Map<String, Object> listed(Engines.Listed m) {
         Map<String, Object> out = modelJson(m);
-        if (!m.pinned() && m.state().status() == Engines.Status.NOT_LOADED && pins != null && pins.saved(m.id()))
-            out.put("pinned", true);
+        if (!m.pinned() && pins != null && pins.saved(m.id())) out.put("pinned", true);
         return out;
+    }
+
+    /** Whether the model is pinned, as {@link #listed} says it: pinned in the pool, or saved as pinned. */
+    private boolean pinned(String name) {
+        return engines.pinned(name) || pins != null && pins.saved(engines.canonical(name));
+    }
+
+    /**
+     * Before a request's call, where requests load models ({@link LocalRuntime.Loading#ON_REQUEST}): a model saved as
+     * pinned but not pinned now ({@link SavedPins#pinsOnLoad}) is pinned first, through the pin route's path, as its load
+     * is a pin; one that can't be is the pin's error (a 409, nothing unloaded for it). One not on disk is left to the
+     * request, which finds it as ever.
+     */
+    private void pinIfSaved(String model) {
+        if (pins == null || loading != LocalRuntime.Loading.ON_REQUEST || model == null || !pins.pinsOnLoad(engines, model))
+            return;
+        Engines.Listed m;
+        try { m = engines.manage(model, Engines.Action.PIN); }
+        catch (ApiError e) {
+            if (e.status == 404) return;
+            throw e;
+        }
+        pins.changed(engines, m.id(), Engines.Action.PIN);
     }
 
     /**
@@ -545,9 +573,14 @@ public final class FornaxServer implements AutoCloseable {
      * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}). A pin, an unpin, or an unload of a
      * pinned model is saved in the data directory, if there is one ({@link SavedPins}). An unpin or an unload of a model
      * saved as pinned that isn't on disk now, or isn't known here, lets its saved pin go, and is a 200 with the model as
-     * listed, or, as it isn't listed, its id, unpinned and not loaded: not the 404 it is for any other such name.
+     * listed, or, as it isn't listed, its id, unpinned and not loaded: not the 404 it is for any other such name. A load of
+     * a model saved as pinned but not pinned now (a pin kept from a start that couldn't honour it) is a pin, and fails as
+     * one does: pins are absolute. {@code pinned} is as {@code GET /v1/models} lists it, the saved pins included.
      */
-    private void manage(HttpExchange ex, String id, Engines.Action action) throws IOException {
+    private void manage(HttpExchange ex, String id, Engines.Action asked) throws IOException {
+        // a load of a model saved as pinned is a pin: pins are absolute, honoured as soon as the model can be
+        Engines.Action action = asked == Engines.Action.LOAD && pins != null && pins.pinsOnLoad(engines, id)
+                ? Engines.Action.PIN : asked;
         Engines.Listed m;
         try { m = engines.manage(id, action); }
         catch (RuntimeException | Error e) {   // an Error (an engine's native close) too: the unpin it left is saved
@@ -560,10 +593,10 @@ public final class FornaxServer implements AutoCloseable {
                 json(ex, 200, unpinned(id));
                 return;
             }
-            throw told.about(id, engines.pinned(id));
+            throw told.about(id, pinned(id));
         }
         if (pins != null) pins.changed(engines, m.id(), action);
-        json(ex, 200, modelJson(m));
+        json(ex, 200, listed(m));
     }
 
     /** How {@code /health} and {@code fornax server --load} name a loading: {@code on-request} or {@code explicit}. */
@@ -634,6 +667,7 @@ public final class FornaxServer implements AutoCloseable {
         int dimensions = dims == null ? 0 : (int) Math.min(Integer.MAX_VALUE, ChatRequest.whole(dims, "dimensions", 1));
 
         for (String t : texts) noNul(t, "input");
+        pinIfSaved(model);
         var embedded = engines.embed(model, texts);
         float[][] vectors = embedded.vectors();
         List<Object> data = new ArrayList<>();
@@ -669,6 +703,7 @@ public final class FornaxServer implements AutoCloseable {
         Map<String, Object> body = Json.object(body(ex));
         ImageJob job = imageJob(body);
         String model = ChatRequest.model(body, engines.defaultModel(Capability.IMAGE));
+        pinIfSaved(model);
         List<Object> data = new ArrayList<>();
         for (Image img : engines.images(model, job))   // the provider's PNGs, as the server encoded them (ImageGeneration.png)
             data.add(Json.obj("b64_json", Base64.getEncoder().encodeToString(img.png())));
@@ -741,6 +776,7 @@ public final class FornaxServer implements AutoCloseable {
             throw ApiError.badRequest("speed must be from 0.25 to 4", "speed");
         float pace = speed == null ? 0 : ProviderEngines.checkedField("speed", () -> Requests.speed(((Number) speed).floatValue()));
         ProviderEngines.checkField("voice", () -> Requests.voice((String) voice));
+        pinIfSaved(model);
         send(ex, 200, "audio/wav", Wav.stereo16(engines.speak(model, input, (String) voice, pace)));
     }
 
@@ -777,6 +813,7 @@ public final class FornaxServer implements AutoCloseable {
                         + audio.sampleRate(), "file");
             noNul(language, "language");
             noNul(prompt, "prompt");
+            pinIfSaved(model);
             try { t = engines.transcribe(model, audio, language, prompt); }
             catch (IllegalArgumentException e) { throw transcriptionError(e); }
         } finally { transcribing.release(); }
@@ -1007,7 +1044,8 @@ public final class FornaxServer implements AutoCloseable {
          * {@code pins.json} there after every pin and unpin, and every unload of a pinned model, and pinned again at
          * {@link #start}, before the {@link #model} models load (pins win the budget), in either {@link #loading}. A
          * saved pin that can't be honoured then (the model not on disk, or over the pin cap or the budget) is logged and
-         * kept, and the server starts without it: pinned at the next start that can, or let go by an unpin or unload,
+         * kept, and the server starts without it: pinned by the next load of its model (a load of it is a pin, and fails
+         * as one does), or at the next start that can, or let go by an unpin or unload,
          * which answers 200 for it even when the model isn't on disk. An unreadable file is logged, and the server starts
          * with nothing pinned. A save that fails is logged, and the route still answers 200: its pin holds until the
          * server stops. Made when first saved to. Null (the default) saves nothing: pins last until the server stops.

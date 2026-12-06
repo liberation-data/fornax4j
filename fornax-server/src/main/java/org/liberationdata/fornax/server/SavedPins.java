@@ -40,7 +40,9 @@ import java.util.function.Consumer;
  * /v1/models/{id}/pin} pins it, in either way of loading. One that can't be (not on disk now, as on a disk not mounted or
  * during a download again; a name that names nothing here; over the pin cap or the memory budget; a load that throws) is
  * logged with the reason and kept: it is pinned at the next start that can, and until then {@code GET /v1/models} lists
- * it, if it is on disk, as pinned and not loaded. A file that can't be read or isn't a pins file is logged too, and the
+ * it, if it is on disk, as pinned and not loaded, as the model routes' answers do. A load of such a model is a pin
+ * ({@link #pinsOnLoad}, {@link #pinLoaded}), so the pin is honoured as soon as it can be; one that then fails fails the
+ * load, and the pin stays saved. A file that can't be read or isn't a pins file is logged too, and the
  * server starts with nothing pinned; it is left as it is until the next save replaces it. A server closed meanwhile
  * ({@link #close}) stops there and saves nothing.
  */
@@ -125,6 +127,34 @@ final class SavedPins {
 
     /** Whether the model {@code id} (canonical) is saved as pinned. */
     synchronized boolean saved(String id) { return ids.contains(id); }
+
+    /**
+     * Whether a load of the model is to be a pin: it is saved as pinned, but the pool hasn't it pinned (a pin kept from
+     * a start that couldn't honour it). Pins are absolute, so such a model loads only as a pin, and is pinned as soon as
+     * it can be.
+     */
+    boolean pinsOnLoad(Engines engines, String name) {
+        return saved(engines.canonical(name)) && !engines.pinned(name);
+    }
+
+    /**
+     * After the models the server starts with loaded: pins each that is saved as pinned but isn't pinned (its pin
+     * couldn't be honoured at {@link #restore}, as one over the pin cap), as their load is a pin.
+     *
+     * @throws IllegalStateException for one that can't be pinned, which fails the start, as a model it starts with that
+     *                               won't load does
+     */
+    void pinLoaded(Engines engines) {
+        for (var m : engines.models()) {
+            if (closed) return;
+            if (m.state().status() == Engines.Status.NOT_LOADED || m.pinned() || !saved(m.id())) continue;
+            try { changed(engines, engines.manage(m.id(), Engines.Action.PIN).id(), Engines.Action.PIN); }
+            catch (RuntimeException e) {
+                throw new IllegalStateException(m.id() + " is saved as pinned, so it loads only as a pin, and it can't be "
+                        + "pinned: " + e.getMessage(), e);
+            }
+        }
+    }
 
     /** The server is closing: a {@link #restore} under way stops, and saves nothing, nor does a route that fails. */
     void close() { closed = true; }

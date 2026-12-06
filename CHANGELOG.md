@@ -36,7 +36,10 @@
   and before it listens, with either `--load`. Pins are absolute, so the file keeps what was pinned: a saved pin that
   can't be honoured at start (a model not on disk, as on a disk not mounted, a name that names nothing, one over the
   pin cap or the budget, a load that fails) is logged and kept, and the server starts without it; it is pinned at the
-  next start that can, and `GET /v1/models` lists it as `pinned` and `not_loaded` while its model is on disk. Only an
+  next start that can, and `GET /v1/models` lists it as `pinned` and `not_loaded` while its model is on disk, as every
+  model route's answer says `pinned`. A load of it (`POST /load`, a request's load with `--load on-request`, an `-m`
+  model) is a pin, with the pin cap and the budget, so the pin is honoured as soon as it can be; if the pin fails, the
+  load fails (a `409`, or the start for an `-m` model) and the pin stays saved. Only an
   unpin or an unload lets a saved pin go, and for a saved pin whose model isn't on disk or isn't known, either answers
   `200` (the model as listed, else `{"id", "pinned": false, "state": {"status": "not_loaded"}}`) instead of a `404`.
   An unreadable file is logged, and the server starts with nothing pinned. A save that fails is logged as a warning;

@@ -967,4 +967,76 @@ class ModelRoutesTest {
         var r = chat(CHAT, false);
         assertEquals(200, r.statusCode(), r.body());
     }
+
+    /** A server whose saved pins are the image model's, honoured, then the chat model's, kept: over the pin cap beside it. */
+    private void chatPinKeptOverTheCap(LocalRuntime.Loading loading, List<String> models) throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + IMAGE + "\", \"" + CHAT + "\"]}");
+        logged.clear();
+        start(loading, models, false);
+    }
+
+    /**
+     * A load of a model whose saved pin was kept, not honoured, is a pin: refused with the pin's 409 while the pin can't be
+     * honoured (the model not loaded, its pin kept), and pinned once it can be. Each answer's {@code pinned} is the
+     * listing's, a 409 on a pin of it too.
+     */
+    @Test void aLoadOfAModelWithAKeptSavedPinPinsIt() throws Exception {
+        chatPinKeptOverTheCap(LocalRuntime.Loading.ON_REQUEST, List.of());
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        for (String route : List.of("load", "pin")) {
+            var r = post("/v1/models/" + CHAT + "/" + route);
+            assertEquals(409, r.statusCode(), route + ": " + r.body());
+            assertTrue(r.body().contains("pin cap"), r.body());
+            assertEquals(true, get(json(r), "pinned"), route + ": as listed");
+        }
+        assertEquals("not_loaded", get(listed(CHAT), "state", "status"));
+        assertEquals(List.of("IMAGE:" + IMAGE), fake.loaded);
+        assertEquals(List.of(IMAGE, CHAT), saved(), "kept");
+
+        assertEquals(200, send("DELETE", "/v1/models/" + IMAGE + "/pin").statusCode());
+        var r = post("/v1/models/" + CHAT + "/load");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(true, get(json(r), "pinned"));
+        assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
+        assertEquals("loaded", get(listed(CHAT), "state", "status"));
+        assertEquals(List.of(CHAT), saved());
+    }
+
+    /**
+     * A request's own load of a model whose saved pin was kept is a pin too, streaming or not: the pin's 409 while it
+     * can't be honoured, nothing loaded; once it can be, the request loads the model pinned.
+     */
+    @Test void aRequestsLoadOfAModelWithAKeptSavedPinPinsIt() throws Exception {
+        chatPinKeptOverTheCap(LocalRuntime.Loading.ON_REQUEST, List.of());
+        for (boolean stream : List.of(false, true)) {
+            var r = chat(CHAT, stream);
+            assertEquals(409, r.statusCode(), stream + ": " + r.body());
+            assertTrue(r.body().contains("pin cap"), r.body());
+        }
+        assertEquals(List.of("IMAGE:" + IMAGE), fake.loaded);
+        assertEquals(List.of(IMAGE, CHAT), saved());
+
+        assertEquals(200, send("DELETE", "/v1/models/" + IMAGE + "/pin").statusCode());
+        var r = chat(CHAT, false);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        assertEquals(List.of(CHAT), saved());
+    }
+
+    /**
+     * A model the server starts with ({@code -m}) whose saved pin can't be honoured loads as a pin, so one over the pin
+     * cap fails the start, saying why, and the pin stays saved.
+     */
+    @Test void aModelItStartsWithWhosePinCantBeHonouredFailsTheStart() throws Exception {
+        var e = assertThrows(IllegalStateException.class,
+                () -> chatPinKeptOverTheCap(LocalRuntime.Loading.ON_REQUEST, List.of(CHAT)));
+        assertTrue(e.getMessage().contains(CHAT + " is saved as pinned") && e.getMessage().contains("pin cap"),
+                e.getMessage());
+        assertEquals(List.of(IMAGE, CHAT), saved());
+
+        restart(LocalRuntime.Loading.ON_REQUEST);   // without it, for the next test's close
+        assertEquals(true, get(listed(CHAT), "pinned"));
+    }
 }
