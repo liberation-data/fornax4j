@@ -15,8 +15,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Runs bge-m3 (#347) when it's in the Hugging Face cache and the native library is built; skipped otherwise. What it is
- * for: a sentence and its translations embed close together, and unrelated sentences, in any of the languages, don't.
+ * Runs bge-m3 (#347) when its file at the commit it is pinned to is in the Hugging Face cache and the native library is
+ * built; skipped otherwise. What it is for: a sentence and its translations embed close together, and unrelated
+ * sentences, in any of the languages, don't. It prints each pair's cosines.
  */
 class BgeM3IT {
     static final Weights W = Weights.BGE_M3;
@@ -32,7 +33,7 @@ class BgeM3IT {
 
     @BeforeAll
     static void load() {
-        assumeTrue(W.downloaded(), "model not downloaded: " + W.downloadCommand());
+        assumeTrue(W.downloaded(), "bge-m3 at its pinned commit isn't downloaded: " + W.downloadCommand());
         model = new LlamaModel(W, Mode.EMBED);
     }
 

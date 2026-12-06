@@ -29,10 +29,12 @@ import org.liberationdata.fornax.internal.Stopper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /** fornax-llama's provider without a model or the native library: what it opens, refuses and reads. */
 class LlamaProviderTest {
@@ -256,11 +258,39 @@ class LlamaProviderTest {
     void theRuntimesKnownEmbeddingsAreLlamasWeights() {
         var qwen = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
         var bge = LlamaModel.Weights.BGE_M3;
-        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", qwen.repo + ":" + qwen.modelFile,
-                "bge-m3", bge.repo + "@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:" + bge.modelFile), LocalRuntime.EMBEDDINGS);
+        String bgeRef = bge.repo + "@" + bge.revision + ":" + bge.modelFile;
+        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", qwen.repo + ":" + qwen.modelFile, "bge-m3", bgeRef),
+                LocalRuntime.EMBEDDINGS);
+        assertEquals(java.util.Map.of(bgeRef, bge.sha256), LocalRuntime.EMBEDDING_SHA256);
+        assertNull(qwen.revision, "the repo's main, as its reference has it");
         assertEquals(bge, LlamaModel.Weights.named("bge-m3"));
         // in this order every run, so lists and refusals name them the same way (Map.of's order changes run to run)
         assertEquals(List.of("qwen3-embedding-0.6b", "bge-m3"), List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
+    }
+
+    /**
+     * Pinned weights are their commit's file, or the blob of its sha256 under another commit, never another version at
+     * that path; and their download command fetches that commit, as their failure to load says.
+     */
+    @Test
+    void pinnedWeightsAreTheirCommitsFile() throws Exception {
+        var w = LlamaModel.Weights.BGE_M3;
+        assertEquals("hf download " + w.repo + " " + w.modelFile + " --revision " + w.revision, w.downloadCommand());
+        Path repo = dir.resolve("models--" + w.repo.replace("/", "--"));
+        Path other = Files.createDirectories(repo.resolve("snapshots/" + "0".repeat(40))).resolve(w.modelFile);
+        Files.writeString(other, "another version");
+        assertEquals(Optional.empty(), w.find(dir, w.modelFile), "another commit's file at that path");
+        Path blob = Files.createDirectories(repo.resolve("blobs")).resolve(w.sha256);
+        Files.writeString(blob, "gguf");
+        Files.delete(other);
+        Files.createSymbolicLink(other, other.getParent().relativize(blob));
+        assertEquals(Optional.of(other), w.find(dir, w.modelFile), "another commit's link to its blob");
+        Path pinned = Files.createDirectories(repo.resolve("snapshots/" + w.revision)).resolve(w.modelFile);
+        Files.writeString(pinned, "gguf");
+        assertEquals(Optional.of(pinned), w.find(dir, w.modelFile), "its commit's own first");
+        assumeFalse(w.downloaded(), "downloaded here, so model() doesn't fail");
+        var e = assertThrows(IllegalStateException.class, w::model);
+        assertTrue(e.getMessage().endsWith("fetch it with: " + w.downloadCommand()), e.getMessage());
     }
 
     /** A runtime with this context and parallel, over the test's hub, put where a server puts its own. */

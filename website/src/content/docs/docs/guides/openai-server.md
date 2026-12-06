@@ -122,7 +122,8 @@ non-streaming request runs to the end.
 `input` is a string or a list of up to 2048 (as OpenAI's), none empty (token arrays aren't taken). The model is `qwen3-embedding-0.6b` (Qwen3-Embedding
 0.6B, 1024 dimensions) unless a request names another: `bge-m3` (multilingual, 1024 dimensions), or an embedding GGUF
 by `org/name:TAG` or path (one the server was started with, or any with `--allow-downloads`). `dimensions` keeps
-the first n and normalises them again, which Qwen3-Embedding is trained for. `encoding_format: "base64"`, which the
+the first n and normalises them again, which Qwen3-Embedding is trained for; bge-m3 isn't, so leave `dimensions` out
+for it. `encoding_format: "base64"`, which the
 OpenAI clients ask for by default, is supported. Vectors are normalised, so a dot product is the cosine similarity.
 `usage` counts the tokens the texts took, as OpenAI's does (`prompt_tokens` and `total_tokens`, the same).
 
@@ -163,7 +164,9 @@ whisper doesn't know is a 400 naming `language`, and audio too long to resample 
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
-already downloaded (`fornax pull`), as are `qwen3-embedding-0.6b` and `bge-m3`. Any other is refused with a 404 (`model_not_found`, whose message says how to
+already downloaded (`fornax pull`). So are `qwen3-embedding-0.6b` and `bge-m3` once downloaded, which `fornax pull`
+does by their references, not those names: `fornax pull Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf`
+and `fornax pull ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf`. Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that whoever can call the server can't make it download many gigabytes. `--allow-downloads`
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
 or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is

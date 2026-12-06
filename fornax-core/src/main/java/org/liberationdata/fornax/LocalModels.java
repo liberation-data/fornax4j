@@ -82,9 +82,13 @@ public final class LocalModels {
             Objects.requireNonNull(whereListed, "whereListed");
         }
 
-        /** For a model loaded in this process, which loads what is downloaded: fornax pull downloads one. */
+        /**
+         * For a model loaded in this process, which loads what is downloaded: fornax pull downloads one, by its alias,
+         * or an embedding model known by name by its reference ({@link LocalRuntime#EMBEDDINGS}), as pull doesn't know
+         * those names.
+         */
         public static final Wording IN_PROCESS = new Wording("this application",
-                name -> "Download it first: fornax pull " + name,
+                name -> "Download it first: fornax pull " + LocalRuntime.EMBEDDINGS.getOrDefault(name, name),
                 "Fornax.models() lists what is here");
     }
 
@@ -272,9 +276,12 @@ public final class LocalModels {
         if (needsSet)
             throw new IllegalArgumentException(name + ": " + what(use) + " loads a model set from the catalogue ("
                     + ids(KIND.get(use)) + "), not a reference");
-        if (!servable(name) && !(embeddingByName && embeddingFile(name).isPresent()))
+        Optional<Path> downloaded = embeddingByName ? embeddingFile(name) : Optional.empty();
+        if (!servable(name) && downloaded.isEmpty())
             throw notServed(name, embeddingByName ? "isn't downloaded" : "isn't one " + wording.serves() + " was started with");
         if (!fetch) return new Found(key(use, name), name, use, Map.of(), null);
+        // the file found, which may be the pinned one under another commit: fetching the reference would want the Hub
+        if (downloaded.isPresent()) return new Found(key(use, name), name, use, Map.of("gguf", downloaded.get()), null);
         Map<String, Path> files;
         try { files = hub.fetch(ref, pulls); }   // its IllegalArgumentException (a URL, a tag of several files) is the name's
         catch (HubException e) {
@@ -288,15 +295,17 @@ public final class LocalModels {
     }
 
     /**
-     * An embedding model known by name's file, if it is downloaded: at the commit its reference pins ({@code bge-m3}),
-     * as another commit's file isn't the one a load would fetch; else in any snapshot. The name in any case, as
-     * {@link #canonical} takes it; empty for a name that isn't one.
+     * The file of an embedding model known by name, if it is downloaded: at the commit its reference pins, where it
+     * pins one ({@code bge-m3}), as another commit's file isn't the one a load would fetch, or under another commit
+     * as the blob of the sha256 {@link LocalRuntime#EMBEDDING_SHA256} has for that reference; else in any snapshot.
+     * The name may be in any case, as {@link #canonical} takes it; empty for a name that isn't one.
      */
     public Optional<Path> embeddingFile(String name) {
         String ref = embeddings.get(canonical(name, Capability.EMBEDDING));
         if (ref == null) return Optional.empty();
         ModelRef r = ModelRef.parse(ref);
-        return hub.find(new ModelSet.Part("gguf", List.of(new ModelSet.Source(r.repo(), r.tag(), r.revision()))));
+        var source = new ModelSet.Source(r.repo(), r.tag(), r.revision(), LocalRuntime.EMBEDDING_SHA256.get(ref));
+        return hub.find(new ModelSet.Part("gguf", List.of(source)));
     }
 
     /** Whether a name may be served whether or not it is downloaded: downloads are allowed, or this was started with it. */

@@ -383,9 +383,11 @@ public final class LlamaModel implements FailableModel {
         /**
          * BAAI bge-m3 (Q8_0, 0.6 GB): 1024-dimension text embeddings in 100+ languages, so a text and its translation
          * land close together; load it in {@link Mode#EMBED}. Queries and documents take no prefix. It pools the first
-         * token (CLS), as its GGUF says, and gives the dense vectors only. MIT.
+         * token (CLS), as its GGUF says, and gives the dense vectors only. Pinned to the commit it was checked at, as
+         * it isn't in the catalogue, which pins the others. MIT.
          */
-        BGE_M3("ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf", null),
+        BGE_M3("ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf", null, false, false, "9eba04c5d75ba5a1595e45de734d36bef4e5cb98",
+                "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"),
         /** Qwen3-Reranker 0.6B (Q8_0): scores how well a document answers a query; load it in {@link Mode#RERANK}. Apache-2.0. */
         QWEN3_RERANKER_0_6B("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "qwen3-reranker-0.6b-q8_0.gguf", null),
         /**
@@ -409,14 +411,24 @@ public final class LlamaModel implements FailableModel {
         QWEN3_ASR_1_7B("ggml-org/Qwen3-ASR-1.7B-GGUF", "Qwen3-ASR-1.7B-Q8_0.gguf", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf", false, true);
 
         public final String repo, modelFile, mmprojFile;
+        /**
+         * The commit these weights are pinned to and the model file's sha256 there ({@link #BGE_M3}), or null for weights
+         * that aren't pinned here: the catalogue pins its own models' files ({@link HfCache#find}).
+         */
+        public final String revision, sha256;
         private final boolean vision, audio;
 
         /** A text model (mmprojFile null) or a vision language model. */
         Weights(String repo, String modelFile, String mmprojFile) { this(repo, modelFile, mmprojFile, mmprojFile != null, false); }
 
         Weights(String repo, String modelFile, String mmprojFile, boolean vision, boolean audio) {
+            this(repo, modelFile, mmprojFile, vision, audio, null, null);
+        }
+
+        Weights(String repo, String modelFile, String mmprojFile, boolean vision, boolean audio, String revision, String sha256) {
             this.repo = repo; this.modelFile = modelFile; this.mmprojFile = mmprojFile;
             this.vision = vision; this.audio = audio;
+            this.revision = revision; this.sha256 = sha256;
         }
 
         /** Whether these weights take images (their mmproj has a vision encoder). */
@@ -425,18 +437,45 @@ public final class LlamaModel implements FailableModel {
         /** Whether these weights take audio (their mmproj has an audio encoder). */
         public boolean audio() { return audio; }
 
-        public String model() { return HfCache.require(repo, modelFile).toString(); }
+        public String model() { return require(modelFile).toString(); }
 
         /** The mmproj's path, or null for a text-only model. */
-        public String mmproj() { return mmprojFile == null ? null : HfCache.require(repo, mmprojFile).toString(); }
+        public String mmproj() { return mmprojFile == null ? null : require(mmprojFile).toString(); }
 
         public boolean downloaded() {
-            return HfCache.find(repo, modelFile).isPresent() && (mmprojFile == null || HfCache.find(repo, mmprojFile).isPresent());
+            Path root = HfCache.root();
+            return find(root, modelFile).isPresent() && (mmprojFile == null || find(root, mmprojFile).isPresent());
         }
 
-        /** The {@code hf download} command that fetches these weights: at the commit the catalogue pins, for its models. */
+        /**
+         * The {@code hf download} command that fetches these weights: at the commit they are pinned to, or the catalogue
+         * pins, for its models.
+         */
         public String downloadCommand() {
-            return mmprojFile == null ? HfCache.downloadCommand(repo, modelFile) : HfCache.downloadCommand(repo, modelFile, mmprojFile);
+            return mmprojFile == null ? command(modelFile) : command(modelFile, mmprojFile);
+        }
+
+        /**
+         * A file of these weights in the cache at {@code root}: at their {@link #revision}, the model file also as the
+         * blob of its sha256 under another commit, so not another version at that path; else as {@link HfCache#find}
+         * has it.
+         */
+        Optional<Path> find(Path root, String file) {
+            if (revision == null) return HfCache.find(root, repo, file);
+            return new ModelSet.Source(repo, file, revision, file.equals(modelFile) ? sha256 : null).in(root);
+        }
+
+        /** {@link #find}, or {@link HfCache#require}'s failure with the command for this file. */
+        private Path require(String file) {
+            if (revision == null) return HfCache.require(repo, file);
+            return find(HfCache.root(), file).orElseThrow(() -> new IllegalStateException("Not in the Hugging Face cache (" + HfCache.root()
+                    + "): " + repo + " " + file + "\n  fetch it with: " + command(file)));
+        }
+
+        /** The {@code hf download} command for these files of the weights, as {@link #downloadCommand()} has it. */
+        private String command(String... files) {
+            return revision == null ? HfCache.downloadCommand(repo, files)
+                    : "hf download " + repo + " " + String.join(" ", files) + " --revision " + revision;
         }
 
         /** By name, ignoring case and '-' or '.' vs '_': "qwen3-vl-4b", "paddleocr-vl", "qwen3-embedding-0.6b". */

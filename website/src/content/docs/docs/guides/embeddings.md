@@ -120,9 +120,12 @@ Load it as the others, `new LlamaModel(Weights.BGE_M3, Mode.EMBED)`, or by name:
 - **No prefix.** Queries and documents are embedded as they are, with `EmbedOptions.DEFAULT`.
 - **Dense vectors only.** The GGUF pools the first token (CLS), as bge-m3's dense retrieval does; its sparse and
   multi-vector outputs aren't there.
+- **All 1024 numbers.** Unlike Qwen3-Embedding it isn't trained to be cut short (Matryoshka), so keep the whole
+  vector: on Fornax4j Server, leave `dimensions` out.
 
 On a Radeon 8060S (Vulkan), an English sentence scored a cosine of 0.73 with its French translation and 0.80 with its
-German one, against 0.36 or less with unrelated sentences, and it embedded 512 short passages in 2.0 seconds.
+German one, against 0.36 or less with unrelated sentences. `BgeM3IT` prints these cosines
+(`./gradlew :fornax-llama:test --tests '*BgeM3IT' -Pfornax.backend=vulkan`, with the model downloaded).
 
 ## Rerank
 
