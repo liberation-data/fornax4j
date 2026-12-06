@@ -310,6 +310,23 @@ final class ProviderEngines implements Engines {
         return f;
     }
 
+    /**
+     * The reranking provider's scores, found and leased as every route's model is ({@link #find}, through the
+     * runtime's {@link LocalRuntime#forCall}): a model of another kind is a 400 on {@code model}, one not loaded where
+     * models load only when told to a 409. A pair the engine refuses (one longer than the context) is a 400 on
+     * {@code documents}, with the engine's message without its code; the code goes to the server's log.
+     */
+    @Override public JsonChat.Ranking rerank(String model, String query, List<String> documents) {
+        if (reranker == null) checkReranker(find(model, Capability.RERANK, false));   // before anything is downloaded
+        Found f = find(model, Capability.RERANK, true);
+        try { return reranker.rerank(f.id(), query, documents); }
+        catch (RuntimeException e) {
+            if (e instanceof IllegalArgumentException && e.getCause() instanceof IllegalStateException engine)
+                runtime.settings().log().accept("rerank refused: " + engine.getMessage());
+            throw provided(e, "documents");
+        }
+    }
+
     // ---- images ----
 
     /**

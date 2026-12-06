@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fornax4j Server reranks: `POST /v1/rerank` ([#441](https://github.com/liberation-data/fornax4j/issues/441)), in the
+  shape llama-server, Jina and Cohere use, so their clients work unchanged: `model`, `query`, `documents` (strings, or
+  objects with a `text` string) and `top_n` in; `results` (each document's `index` and `relevance_score`, best first) and
+  `usage` (`prompt_tokens`, `total_tokens`) out. `top_n` keeps the best n (all by default, and all for an n past the
+  documents; 0 or less is a 400). At most 1000 documents (Cohere's limit); an empty `documents` or `query` is a 400 on
+  that field. The model is a reranker GGUF by reference or path (the first one the server was started with answers a
+  request that names none; there is no default otherwise, as no reranker is downloaded by default), run by llama.cpp
+  (not `--engine jitllm`); a chat or embedding model is a 400 on `model`. It loads, pins and is refused like any model:
+  `model_not_loaded` under `--load explicit`, `insufficient_memory` when it doesn't fit. `usage` counts the tokens the
+  reranker read: each query and document pair whole, in its prompt template.
 - Fix: a reranker (a GGUF whose header's pooling type is rank, such as Qwen3-Reranker) was listed and run as a chat
   model ([#441](https://github.com/liberation-data/fornax4j/issues/441)). It is now its own use, `Capability.RERANK`:
   `GET /v1/models` and `Fornax.models()` list it with `rerank` (its `kind` `rerank`) and no longer with `chat`, so a

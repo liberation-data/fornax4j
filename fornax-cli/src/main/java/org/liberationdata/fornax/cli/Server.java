@@ -36,6 +36,7 @@ final class Server {
               POST /v1/chat/completions (streaming, tools, JSON schemas, images for a vision model)
               GET  /v1/models
               POST /v1/embeddings          (%s, or an embedding GGUF)
+              POST /v1/rerank              (documents scored against a query by a reranker GGUF, best first)
               POST /v1/images/generations  (b64_json PNGs)
               POST /v1/audio/speech        (WAV)
               POST /v1/audio/transcriptions (a WAV file)
