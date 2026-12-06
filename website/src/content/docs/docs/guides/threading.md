@@ -169,7 +169,7 @@ firing, stops that call only: if it is still queued, it never starts. Cancelling
 
 | Engine | Stops | What the call returns |
 |---|---|---|
-| `LlamaModel` | after the current token, in every call (with or without a callback), and during reasoning and tool calls in `chatJson`; `embed` and `rerank` within the batch being computed on CPU, after it on a GPU | the text so far (`extract`, `embed` and `rerank` throw `CancellationException`: cut-off JSON or a partial list is no use) |
+| `LlamaModel` | after the current token, in every call (with or without a callback), and during reasoning and tool calls in `chatJson`; `embed` and `rerank` within the batch being computed on CPU, after it on a GPU | the text so far (`extract`, `embed` and `rerank` throw `CancellationException`: cut-off JSON or a partial list is no use; so does `chatJson` with tools on a model that takes them through [the generic format](/docs/guides/language-models/#tool-calls), stopped before its call or answer is complete) |
 | `TtsModel` | between chunks, in a streaming call (with `onChunk` or a subscriber) | the audio so far |
 | `DiffusionModel` (images and video) | at the next step, through `sd_cancel_generation` | throws `CancellationException` |
 | `Upscaler` | at the next tile, through `sd_upscaler_cancel` (a Fornax patch to stable-diffusion.cpp) | throws `CancellationException` |

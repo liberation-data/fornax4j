@@ -55,7 +55,8 @@ public interface Chat extends Model {
      *         image that isn't a PNG, or images of more than 67 megapixels in all; and, in-process as from a server, for a tool's parameters or a
      *         response schema the engine's grammar can't take, or a conversation longer than the model's context; and for
      *         tools to a model whose chat template can't be read, which would drop them, or tools with a response schema
-     *         to one that calls them through the generic format ({@link Capability#GENERIC_TOOLS})
+     *         to one that calls them through the generic format ({@link Capability#GENERIC_TOOLS}); and, once it has
+     *         replied, for a reply there cut off by max tokens before its tool call or answer is complete
      * @throws UnsupportedCapabilityException before anything is sent or loaded, for images to a model without
      *         {@link Capability#VISION}
      * @throws ModelFailedException as {@link #chat(List)} does
