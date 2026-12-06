@@ -73,6 +73,7 @@ which `downloadCommand()` also gives you.
 | `PADDLEOCR_VL` | PaddleOCR-VL 1.6 (0.9B): reading documents. It takes task prompts, not questions (below) | Apache-2.0 |
 | `QWEN3_5_4B`, `QWEN3_5_9B` | Qwen3.5 4B and 9B: images and chat; [ask them with thinking off](#what-the-models-are-good-at) | Apache-2.0 |
 | `GEMMA4_26B` | Gemma 4 26B-A4B: images and chat, for 32 GB machines (about 22 GB) | Apache-2.0 |
+| `QWEN3_8_27B` | Qwen3.8 27B: images and chat, dense, for 32 GB machines (about 20 GB); reasons before it answers | Apache-2.0 |
 | `INKLING_2_MINI` | Inkling-2-Mini 26B: images and chat, a 1M-token context (about 32 GB) | Apache-2.0 |
 | `MEDGEMMA_4B` | MedGemma 1.5 4B: medical images and text. Using it to diagnose or treat patients may need a health regulator's authorization | Health AI Developer Foundations terms |
 | `OCRIA_1` | OCRia-1 4B: a document page to markdown, tables as HTML; [run it with thinking off](#ocria-1) | OCRia-1 license, not open source: [read it first](#ocria-1) |

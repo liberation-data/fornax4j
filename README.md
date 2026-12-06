@@ -371,7 +371,7 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 ```
 
 The aliases are Fornax's model catalogue (`ModelCatalog`): `qwen3-0.6b`, `qwen3-4b`, `qwen3-vl-4b`, `paddleocr-vl`,
-`medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `inkling-2-mini`, `gpt-oss-20b`, `gpt-oss-120b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
+`medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`, `gpt-oss-20b`, `gpt-oss-120b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
 `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
 `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`,
 `grounding-dino-tiny`, `sam2.1-tiny` and `sam2.1-small`.

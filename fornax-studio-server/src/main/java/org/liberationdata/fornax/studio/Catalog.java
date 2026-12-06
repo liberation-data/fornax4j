@@ -86,11 +86,11 @@ final class Catalog {
     static final List<LlamaModel.Weights> VISION = List.of(
             LlamaModel.Weights.QWEN3_VL_4B, LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.MEDGEMMA_4B, LlamaModel.Weights.OCRIA_1,
             LlamaModel.Weights.QWEN3_5_4B, LlamaModel.Weights.QWEN3_5_9B, LlamaModel.Weights.GEMMA4_26B,
-            LlamaModel.Weights.INKLING_2_MINI);
+            LlamaModel.Weights.QWEN3_8_27B, LlamaModel.Weights.INKLING_2_MINI);
 
     // GGUFs in the cache that aren't chat models: the song engines' own weights, ERNIE-Image's diffusion model, embedders,
     // VAEs and vision projectors, the vision models that don't also chat, which the Inspect window loads with their
-    // projectors (Qwen3.5, Gemma 4 and Inkling are in both), and Qwen3-ASR (its audio projector keeps it out too, when
+    // projectors (Qwen3.5, Gemma 4, Qwen3.8 and Inkling are in both), and Qwen3-ASR (its audio projector keeps it out too, when
     // its header can be read).
     private static final Set<String> NOT_CHAT_REPOS = Set.of("Serveurperso/ACE-Step-1.5-GGUF", YUE2, "unsloth/ERNIE-Image-Turbo-GGUF",
             LlamaModel.Weights.QWEN3_VL_4B.repo, LlamaModel.Weights.PADDLEOCR_VL.repo, LlamaModel.Weights.MEDGEMMA_4B.repo,
@@ -307,6 +307,7 @@ final class Catalog {
                         case QWEN3_5_4B -> "Qwen3.5 4B";
                         case QWEN3_5_9B -> "Qwen3.5 9B";
                         case GEMMA4_26B -> "Gemma 4 26B-A4B";
+                        case QWEN3_8_27B -> "Qwen3.8 27B";
                         case INKLING_2_MINI -> "Inkling-2-Mini";
                         default -> w.name();
                     }, "llama.cpp", defaults, part("gguf", w.repo, w.modelFile), part("mmproj", w.repo, w.mmprojFile));
