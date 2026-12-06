@@ -382,6 +382,36 @@ class ModelPoolFailedTest {
         }
     }
 
+    /**
+     * While anything is kept, a load that would be over the budget even with every idle model gone is refused before
+     * any goes, counting a failed model whose close is still running, which the first check doesn't.
+     */
+    @Test void whileAnythingIsKeptALoadPastTheBudgetUnloadsNothingWhileAFailedOnesCloseRuns() throws Exception {
+        var go = new CountDownLatch(1);
+        final class Slow extends Fake {
+            @Override public void close() {
+                // bounded: a failed assertion mustn't leave its close waiting for ever
+                try { go.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                super.close();
+            }
+        }
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
+            fail(pool, "x", 100, true);
+            pool.unload("x");
+            Fake idle = use(pool, "c", 200);
+            Slow a;
+            try (var l = pool.<Slow>acquire("a", 500, Slow::new)) { a = l.model(); }
+            a.failure = "the model failed (rc=17): it failed";
+            try {
+                // b meets a, whose close runs on its own thread: 100 kept + 500 closing + 500 is over, c gone or not
+                refused("doesn't fit", () -> use(pool, "b", 500));
+                assertEquals(500, pool.closingBytes());
+                assertEquals(1, idle.closed.getCount(), "c isn't unloaded for a load that is refused");
+            } finally { go.countDown(); }
+            settled(pool);
+        }
+    }
+
     @Test void manySmallKeysCantAddUp() throws Exception {
         try (var pool = new ModelPool(400, null, stranded)) {
             for (String k : new String[] {"a", "b", "c"}) {

@@ -849,6 +849,7 @@ class ModelPoolTest {
             try (var held = pool.acquire("a", 40, () -> { throw new AssertionError("loaded again"); })) {
                 pool.acquire("b", 70, () -> new Fake("b", new ArrayList<>())).close();
                 assertEquals(110, pool.loadedBytes());
+                assertNotNull(held.model(), "a is lent, held through the load");
             }
         }
     }

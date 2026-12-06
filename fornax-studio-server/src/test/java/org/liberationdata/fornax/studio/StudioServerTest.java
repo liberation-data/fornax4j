@@ -270,6 +270,31 @@ class StudioServerTest {
         }
     }
 
+    /** A model the pool has no room for is a 409 saying why, not a 500: the request goes through once memory is freed. */
+    @Test void aModelThatDoesntFitIsA409() throws Exception {
+        // Its file made 8 TiB, sparse: no machine has that free to go over the 1 GiB budget for it, so the pool refuses
+        // before the engine (a real one here, which couldn't load) is asked.
+        try (var files = Files.walk(dir.resolve("hub"))) {
+            Path gguf = files.filter(p -> p.endsWith("Qwen3-0.6B-Q8_0.gguf")).findFirst().orElseThrow();
+            try (var f = new java.io.RandomAccessFile(gguf.toFile(), "rw")) { f.setLength(8L << 40); }
+        }
+        var real = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
+                EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), dir.resolve("outputs"));
+        var bare = new StudioServer(real, 0, null);
+        bare.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + bare.port() + "/api/models/load"))
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"id\": \"" + QWEN + "\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(409, r.statusCode(), r.body());
+            String error = (String) Json.object(r.body()).get("error");
+            assertTrue(error.startsWith(QWEN + " needs 8192 GB; "), error);
+        } finally {
+            bare.stop();
+            real.close();
+        }
+    }
+
     @Test void toolsDemoAnswers() throws Exception {
         String s = call("POST", "/api/chat/tools", "{\"model\": \"chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf\","
                 + "\"messages\": [{\"role\": \"user\", \"content\": \"2+2?\"}]}").body();

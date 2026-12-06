@@ -346,8 +346,7 @@ public final class ModelPool implements AutoCloseable {
                         refuse(key, sizeBytes, slot);   // before anything is unloaded for a load that won't be
                         if (pin && !slot.pinned) checkPinCap(key, sizeBytes, slot);
                         if (admission == Admission.STRICT) admitStrictly(key, sizeBytes, slot);
-                        else makeRoomOrRefuse(key, sizeBytes, slot);
-                        if (stranded.bytes() > 0 && loadedBytes() + reservedBytes() + stranded.bytes() + sizeBytes > budget) throw noRoom(key);
+                        else makeRoomOrRefuse(key, sizeBytes, slot);   // each holds kept memory to the budget
                         slot.reserved = sizeBytes;
                         // pinned from its reservation on, so that a pin or a load meanwhile counts it as pinned
                         if (pin && !slot.pinned) slot.pinned = pinnedNow[0] = true;
@@ -564,6 +563,9 @@ public final class ModelPool implements AutoCloseable {
         long idle = 0;
         for (Slot s : snapshot()) if (evictable(s, requester)) idle += s.size;
         if (held - idle + needed > budget) {   // over the budget even with every idle model gone
+            // kept memory: nothing goes past the budget, as below. refuse() missed it if a failed model's close is
+            // under way, which it doesn't count
+            if (stranded.bytes() > 0) throw noRoom(key);
             OptionalLong left = leftAfter(needed, idle);
             if (left.isEmpty() || left.getAsLong() < floor) throw overBudget(key, needed, left, idle, requester);
         }
