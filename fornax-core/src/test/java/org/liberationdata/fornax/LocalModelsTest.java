@@ -89,6 +89,20 @@ class LocalModelsTest {
     }
 
     /**
+     * With no pooling type, a path's file name says "rerank", not the folder it is in: a chat GGUF kept in a folder
+     * named for reranking is still for chat, and found for it.
+     */
+    @Test void aFolderNamedRerankDoesntMakeAChatModelAReranker() throws Exception {
+        Files.createDirectories(dir.resolve("rerank-tests"));
+        String chat = gguf("rerank-tests/qwen3-0.6b.gguf", "general.architecture", "qwen3").toString();
+        String named = gguf("rerank-tests/old-reranker.gguf", "general.architecture", "bert").toString();
+        var m = models(false, chat, named);
+        assertEquals(Capability.CHAT, m.use(chat));
+        assertEquals("CHAT:" + chat, m.find(chat, Capability.CHAT, false).key());
+        assertEquals(Capability.RERANK, m.use(named), "its own file name still says so");
+    }
+
+    /**
      * A reranker is refused for chat and embeddings, and a chat or embedding model for reranking, as a model of another
      * kind is: by its header once it is on disk (a catalogue alias by its kind, an embedding model known by name by that
      * name), before anything is fetched or loaded. A reranker is found for reranking, keyed for it in the pool.

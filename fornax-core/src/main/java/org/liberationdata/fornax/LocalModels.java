@@ -213,7 +213,9 @@ public final class LocalModels {
         var embedding = header.flatMap(GgufHeader::embedding);
         if (embedding.isPresent()) return embedding.get() ? Capability.EMBEDDING : Capability.CHAT;
         String lower = name.toLowerCase(Locale.ROOT);
-        if (lower.contains("rerank")) return Capability.RERANK;
+        // a path's file name, not its folders: a chat GGUF kept in ~/rerank-tests/ would be refused for chat otherwise
+        String file = ModelReferences.isPath(name) ? String.valueOf(Path.of(name).getFileName()).toLowerCase(Locale.ROOT) : lower;
+        if (file.contains("rerank")) return Capability.RERANK;
         if (lower.contains("embed")) return Capability.EMBEDDING;
         if (lower.contains("whisper") && !lower.endsWith(".gguf")) return Capability.TRANSCRIPTION;
         return Capability.CHAT;
