@@ -833,6 +833,13 @@ class FornaxServerTest {
         var r = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"a kiln\", \"size\": \"512x256\", \"n\": 2, \"seed\": 5, \"steps\": 4}");
         assertEquals(200, r.statusCode(), r.body());
         Object j = json(r);
+        assertEquals("application/json", r.headers().firstValue("Content-Type").orElseThrow());
+        // the shape it had before its PNGs were streamed: these fields in this order, each image b64_json alone
+        assertEquals(List.of("created", "data", "output_format", "size"), List.copyOf(((Map<?, ?>) j).keySet()));
+        assertEquals(System.currentTimeMillis() / 1000, ((Number) get(j, "created")).longValue(), 60);
+        assertEquals("png", get(j, "output_format"));
+        assertEquals("512x256", get(j, "size"));
+        assertEquals(List.of("b64_json"), List.copyOf(((Map<?, ?>) get(j, "data", 1)).keySet()));
         assertEquals(2, ((List<?>) get(j, "data")).size());
         var img = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) get(j, "data", 0, "b64_json"))));
         assertEquals(512, img.getWidth());
@@ -945,6 +952,26 @@ class FornaxServerTest {
         } finally {
             assertTrue(wav.delete());
         }
+    }
+
+    /**
+     * Transcription's own fields as the shared form gives them: language stripped, prompt as sent, either blank as none,
+     * response_format stripped, a blank model the default; a rate no recording has is a 400 on file before whisper runs.
+     */
+    @Test void transcriptionsTakeTheirOwnFieldsAsBefore() throws Exception {
+        byte[] audio = Audio.ofMono(new float[1600], 16000).wav();
+        var r = multipart(Map.of("model", " ", "language", " en ", "prompt", " Kiln, kilns. ", "response_format", " text "), audio);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("Hello there.\n", r.body());
+        assertEquals(200, multipart(Map.of("model", "whisper-base.en", "language", " ", "prompt", "  "), audio).statusCode());
+        assertEquals(List.of("16000|en| Kiln, kilns. ", "16000|null|null"), engines.requests);
+        assertEquals(List.of("whisper-base.en", "whisper-base.en"), engines.models);
+        var slow = multipart(Map.of("model", "whisper-base.en"), Audio.ofMono(new float[400], 4000).wav());
+        assertEquals(400, slow.statusCode(), slow.body());
+        assertEquals("file", get(json(slow), "error", "param"));
+        var format = multipart(Map.of("model", "whisper-base.en", "response_format", "wav"), audio);
+        assertEquals("response_format", get(json(format), "error", "param"));
+        assertEquals(2, engines.requests.size(), "whisper ran for neither");
     }
 
     /** A language whisper doesn't know is the request's fault (a 400), as fornax-api's in-process transcriber has it. */
