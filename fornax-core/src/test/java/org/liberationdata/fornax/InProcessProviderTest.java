@@ -646,7 +646,7 @@ class InProcessProviderTest {
     @Test
     void aCallThatLoadsItsModelSaysSoAndOneOnALoadedModelDoesnt() throws Exception {
         try (var p = new Echo(shared, hub())) {
-            p.onLoad = () -> LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(60));
+            p.onLoad = () -> sleep(60);
             Chat chat = p.open(chatGguf("model.gguf").toString()).as(Chat.class);
             List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
             Reply cold = chat.chat(ChatRequest.of(List.of(Message.user("hi"))), deltas::add);
@@ -729,7 +729,7 @@ class InProcessProviderTest {
             var first = chat.chatAsync(ChatRequest.of(List.of(Message.user("a"))), a::add);
             assertTrue(loading.await(10, TimeUnit.SECONDS));
             var second = chat.chatAsync(ChatRequest.of(List.of(Message.user("b"))), b::add);
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+            sleep(100);
             release.countDown();
             first.get(10, TimeUnit.SECONDS);
             Reply waited = second.get(10, TimeUnit.SECONDS);
@@ -768,6 +768,18 @@ class InProcessProviderTest {
             assertEquals(1, p.loaded.size());
             assertEquals(List.of(ChatDelta.loading()), deltas, "nothing after the cancel");
             assertEquals(1, p.threads.size(), "the cancelled call didn't start");
+        }
+    }
+
+    /**
+     * Waits at least {@code ms} milliseconds, for a test that times what it waited: unlike {@link LockSupport#parkNanos},
+     * which returns at once on a permit left from an earlier unpark of the thread (and may return early anyway).
+     */
+    static void sleep(long ms) {
+        try { Thread.sleep(ms); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
         }
     }
 
