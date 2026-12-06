@@ -393,6 +393,9 @@
   `thinking`) and the server's KV cache sizing. A template is untrusted input, and a parser crash or hang now takes
   down the helper; that file is then unreadable until it changes. The helper opens the engine library without the GPU
   check, so listing models no longer reaches the GPU driver from the application's JVM.
+- The CLI's distribution zip (`fornax-cli-<version>-<platform>.zip`) has the repository's `LICENSE` and `NOTICE` at its
+  top, beside `bin/` and `lib/`, so whoever bundles it has them to pass on, as Apache-2.0 asks
+  ([#325](https://github.com/liberation-data/fornax4j/issues/325)).
 
 ## 0.3.5 (2026-12-05)
 
