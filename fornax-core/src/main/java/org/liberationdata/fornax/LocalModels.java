@@ -390,8 +390,11 @@ public final class LocalModels {
         return Collections.unmodifiableSet(t);
     }
 
-    /** A model's traits for a use, with its template's ({@link #template}) once its GGUF is on disk. */
-    private Set<Capability> traits(String id, Capability use, ModelSet set, Function<Path, Set<Capability>> template) {
+    /**
+     * A model's traits for a use, with its template's ({@link #template}) once its GGUF is on disk: what {@link #here}
+     * lists, and what the server's {@code /v1/models} gives for the models it was started with too, so the two agree.
+     */
+    public Set<Capability> traits(String id, Capability use, ModelSet set, Function<Path, Set<Capability>> template) {
         return traits(use, set, template(id, use, template).orElse(Set.of()));
     }
 
