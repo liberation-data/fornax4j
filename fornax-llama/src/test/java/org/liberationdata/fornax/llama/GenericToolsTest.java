@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -241,7 +242,7 @@ class GenericToolsTest {
         List<String> streamed = new ArrayList<>();
         Object call = Json.parse(GenericTools.reply("""
             {"message":{"role":"assistant","content":"{\\"tool_call\\": {\\"name\\": \\"get_weather\\", \\"arguments\\": {\\"city\\": \\"Paris\\"}}}"},
-             "finish_reason":"stop","usage":{"prompt_tokens":40,"completion_tokens":12}}""", streamed::add));
+             "finish_reason":"stop","usage":{"prompt_tokens":40,"completion_tokens":12}}""", streamed::add, false));
         assertEquals("tool_calls", Json.get(call, "finish_reason"));
         assertEquals("", Json.get(call, "message", "content"));
         assertEquals("get_weather", Json.get(call, "message", "tool_calls", 0, "function", "name"));
@@ -253,13 +254,13 @@ class GenericToolsTest {
     @Test void anAnswerReplyBecomesTheContentStreamedWhole() {
         List<String> streamed = new ArrayList<>();
         Object answer = Json.parse(GenericTools.reply("""
-            {"message":{"role":"assistant","content":"{\\"answer\\": \\"Paris.\\"}"},"finish_reason":"stop"}""", streamed::add));
+            {"message":{"role":"assistant","content":"{\\"answer\\": \\"Paris.\\"}"},"finish_reason":"stop"}""", streamed::add, false));
         assertEquals("Paris.", Json.get(answer, "message", "content"));
         assertEquals("stop", Json.get(answer, "finish_reason"));
         assertNull(Json.get(answer, "message", "tool_calls"));
         assertEquals(List.of("Paris."), streamed);
         assertEquals("Paris.", Json.get(Json.parse(GenericTools.reply("""
-            {"message":{"role":"assistant","content":"{\\"answer\\": \\"Paris.\\"}"},"finish_reason":"stop"}""", null)),
+            {"message":{"role":"assistant","content":"{\\"answer\\": \\"Paris.\\"}"},"finish_reason":"stop"}""", null, false)),
                 "message", "content"), "with no stream");
     }
 
@@ -270,16 +271,29 @@ class GenericToolsTest {
     @Test void aReplyCutOffIsAFailureThatSaysSo() {
         List<String> streamed = new ArrayList<>();
         String cut = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\": \\\"Par\"},\"finish_reason\":\"length\"}";
-        var x = assertThrows(IllegalStateException.class, () -> GenericTools.reply(cut, streamed::add));
+        var x = assertThrows(IllegalStateException.class, () -> GenericTools.reply(cut, streamed::add, false));
         assertTrue(EngineFailure.byRequest(x), "the request's fault: a server's 400, in-process an IllegalArgumentException");
         assertEquals("the reply was cut off at max_tokens (finish_reason \"length\") before its tool call or answer was "
                 + "complete: raise max_tokens", EngineFailure.withoutCode(x));
         assertEquals(List.of(), streamed);
         String call = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"tool_call\\\": {\\\"name\"},\"finish_reason\":\"length\"}";
-        assertThrows(IllegalStateException.class, () -> GenericTools.reply(call, null), "a call cut off too");
+        assertThrows(IllegalStateException.class, () -> GenericTools.reply(call, null, false), "a call cut off too");
         String stopped = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answ\"},\"finish_reason\":\"stop\"}";
         assertEquals("the reply was cut off (finish_reason \"stop\") before its tool call or answer was complete",
-                EngineFailure.withoutCode(assertThrows(IllegalStateException.class, () -> GenericTools.reply(stopped, null))));
+                EngineFailure.withoutCode(assertThrows(IllegalStateException.class, () -> GenericTools.reply(stopped, null, false))));
+    }
+
+    /**
+     * A reply that isn't complete because the call was stopped (cancelled, a client that has gone) is a cancellation,
+     * not the request's fault; one that was complete before the stop is given as it is.
+     */
+    @Test void aReplyStoppedBeforeItIsCompleteIsACancellation() {
+        List<String> streamed = new ArrayList<>();
+        String cut = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answ\"},\"finish_reason\":\"stop\"}";
+        assertThrows(CancellationException.class, () -> GenericTools.reply(cut, streamed::add, true));
+        assertEquals(List.of(), streamed);
+        String whole = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\": \\\"Paris.\\\"}\"},\"finish_reason\":\"stop\"}";
+        assertEquals("Paris.", Json.get(Json.parse(GenericTools.reply(whole, streamed::add, true)), "message", "content"));
     }
 
     /**

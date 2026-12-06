@@ -1168,11 +1168,15 @@ public final class LlamaModel implements FailableModel {
 
     String chatJsonOn(Call call, String requestJson, List<Image> images, List<Audio> audio, Consumer<String> onContent) {
         requireMode(Mode.CHAT, "chat");
-        // tools on a template with no tool-call format, which llama.cpp would drop: Fornax4j's generic format instead
-        String generic = GenericTools.forModel(gguf.toString(), gguf, ChatTemplates.SHARED, requestJson);
+        // tools on a template with no tool-call format, which llama.cpp would drop: Fornax4j's generic format instead.
+        // An isolated model's worker does this (LlamaService calls chatJsonOn there): reading the template loads the
+        // engine library, which this JVM never does for one
+        String generic = remote != null ? null
+                : GenericTools.forModel(gguf.toString(), gguf, ChatTemplates.SHARED, requestJson);
         if (generic != null) {
             if (!GenericTools.callsTools(requestJson)) return chatJsonOn(call, generic, images, audio, onContent);
-            return GenericTools.reply(chatJsonOn(call, generic, images, audio, null), onContent);
+            String reply = chatJsonOn(call, generic, images, audio, null);
+            return GenericTools.reply(reply, onContent, call.stopRequested());
         }
         // before the engine: a schema past what its grammar takes would cost minutes there, or crash it (Schemas)
         Schemas.requireBuildableJson(requestJson, "the request");

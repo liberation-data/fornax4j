@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -270,14 +271,17 @@ final class GenericTools {
     /**
      * The engine's reply to a {@link #request} as the caller asked for it: a {@code tool_call} as one entry of
      * {@code tool_calls} (finish reason {@code tool_calls}), an {@code answer} as the content, given to {@code onContent}
-     * whole. A reply that isn't that JSON, cut off by {@code max_tokens} (finish reason {@code length}) or stopped, is a
-     * failure the request caused rather than JSON passed off as an answer: there is no call or answer to give.
+     * whole. A reply that isn't that JSON, cut off by {@code max_tokens} (finish reason {@code length}) or otherwise, is a
+     * failure the request caused rather than JSON passed off as an answer: there is no call or answer to give. One that
+     * was stopped (cancelled, or a client that has gone) is a cancellation instead, as the request didn't cause it.
      *
      * @param onContent the content's stream, or null
+     * @param stopped   whether the call was asked to stop
      * @throws IllegalStateException with the engine's code for a request's failure (a server's 400, in-process an
      *                               {@code IllegalArgumentException}), saying the call or answer was cut off
+     * @throws CancellationException for a reply that isn't complete because the call was stopped
      */
-    static String reply(String responseJson, Consumer<String> onContent) {
+    static String reply(String responseJson, Consumer<String> onContent, boolean stopped) {
         Map<String, Object> res = new LinkedHashMap<>(Json.map(Json.parse(responseJson)));
         Map<String, Object> msg = new LinkedHashMap<>(Json.map(res.get("message")));
         Object parsed = null;
@@ -292,6 +296,8 @@ final class GenericTools {
             if ("stop".equals(res.get("finish_reason"))) res.put("finish_reason", "tool_calls");
         } else if (Json.get(parsed, "answer") instanceof String answer) {
             msg.put("content", answer);
+        } else if (stopped) {
+            throw new CancellationException("stopped before its tool call or answer was complete");
         } else {
             throw cutOff(res.get("finish_reason"));
         }

@@ -14,10 +14,14 @@ import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.internal.Json;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Gemma 2 2B calls tools through the generic format, in-process as a server runs it: its chat template has no tool-call
@@ -135,26 +139,59 @@ class GenericToolsIT {
         assertTrue(x.getMessage().startsWith("the reply was cut off at max_tokens (finish_reason \"length\")"), x.getMessage());
     }
 
+    /** An engine request for the weather in Paris with get_weather as its tool, and max_tokens to fill in. */
+    static final String WEATHER = """
+            {"messages": [{"role": "user", "content": "What's the weather like in Paris right now?"}],
+             "tools": [{"type": "function", "function": {"name": "get_weather", "description": "The current weather in a city",
+               "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}],
+             "temperature": 0, "seed": 1, "max_tokens": %d}""";
+
     /**
      * {@link LlamaModel#chatJson} on its own takes the generic format too, as Studio's in-process chat calls it: the
      * tools aren't dropped, and a reply cut off by max_tokens fails rather than returning raw JSON.
      */
     @Test void llamaModelsOwnChatJsonCallsTheToolsToo() {
-        String tools = """
-                [{"type": "function", "function": {"name": "get_weather", "description": "The current weather in a city",
-                  "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]""";
         try (var m = new LlamaModel(ChatTemplatesIT.cached(REPO, FILE).toString(), -1, 2048)) {
-            String request = """
-                    {"messages": [{"role": "user", "content": "What's the weather like in Paris right now?"}], "tools": %s,
-                     "temperature": 0, "seed": 1, "max_tokens": %d}""";
-            Object r = Json.parse(m.chatJson(request.formatted(tools, 256), null));
-            System.out.println("LlamaModel.chatJson: " + Json.write(r));
-            assertEquals("tool_calls", Json.get(r, "finish_reason"));
-            assertEquals("get_weather", Json.get(r, "message", "tool_calls", 0, "function", "name"));
-            assertEquals("Paris", Json.get(Json.parse((String) Json.get(r, "message", "tool_calls", 0, "function", "arguments")),
-                    "city"));
-            var x = assertThrows(IllegalStateException.class, () -> m.chatJson(request.formatted(tools, 3), null));
-            assertTrue(x.getMessage().contains("the reply was cut off at max_tokens"), x.getMessage());
+            assertCallsTheToolAndCutOffFails(m);
         }
+    }
+
+    /**
+     * An isolated model's worker takes the generic format, and this JVM never loads the engine library to read the
+     * template, as it loads none for an isolated model. In a JVM of its own, where nothing else has loaded it; Linux,
+     * for {@code /proc/self/maps}.
+     */
+    @Test void anIsolatedModelsWorkerCallsTheToolsAndThisJvmLoadsNoLibrary() throws Exception {
+        String gguf = ChatTemplatesIT.cached(REPO, FILE).toString();
+        assumeTrue(Files.isReadable(Path.of("/proc/self/maps")), "Linux only");
+        List<String> cmd = List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "--enable-native-access=ALL-UNNAMED", "-Dfornax.library.path=" + System.getProperty("fornax.library.path"),
+                "-Dfornax.allowCpu=true", "-cp", System.getProperty("java.class.path"), Isolated.class.getName(), gguf);
+        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes());
+        assertTrue(p.waitFor(5, TimeUnit.MINUTES), "the child ended");
+        System.out.println(out);
+        assertEquals(0, p.exitValue(), out);
+        assertTrue(out.contains("library=false"), "the template was read in the worker: " + out);
+    }
+
+    /** Runs {@link #assertCallsTheToolAndCutOffFails} on the GGUF in args[0], isolated, and says what this JVM loaded. */
+    static final class Isolated {
+        public static void main(String[] args) throws Exception {
+            try (var m = LlamaModel.isolated(args[0], null, -1, 2048)) { assertCallsTheToolAndCutOffFails(m); }
+            boolean loaded = Files.readString(Path.of("/proc/self/maps")).contains(System.mapLibraryName("fornax_llama"));
+            System.out.println("library=" + loaded);
+        }
+    }
+
+    static void assertCallsTheToolAndCutOffFails(LlamaModel m) {
+        Object r = Json.parse(m.chatJson(WEATHER.formatted(256), null));
+        System.out.println("LlamaModel.chatJson: " + Json.write(r));
+        assertEquals("tool_calls", Json.get(r, "finish_reason"));
+        assertEquals("get_weather", Json.get(r, "message", "tool_calls", 0, "function", "name"));
+        assertEquals("Paris", Json.get(Json.parse((String) Json.get(r, "message", "tool_calls", 0, "function", "arguments")),
+                "city"));
+        var x = assertThrows(IllegalStateException.class, () -> m.chatJson(WEATHER.formatted(3), null));
+        assertTrue(x.getMessage().contains("the reply was cut off at max_tokens"), x.getMessage());
     }
 }

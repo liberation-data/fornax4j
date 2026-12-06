@@ -470,7 +470,7 @@ class LlamaProviderTest {
         String cut = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\": \\\"Par\"},\"finish_reason\":\"length\"}";
         List<ChatDelta> deltas = new java.util.concurrent.CopyOnWriteArrayList<>();
         var x = assertThrows(IllegalArgumentException.class,
-                () -> LlamaProvider.streamed(new ChatAssembly(deltas::add), onContent -> GenericTools.reply(cut, onContent)));
+                () -> LlamaProvider.streamed(new ChatAssembly(deltas::add), onContent -> GenericTools.reply(cut, onContent, false)));
         assertEquals("the reply was cut off at max_tokens (finish_reason \"length\") before its tool call or answer was "
                 + "complete: raise max_tokens", x.getMessage());
         assertTrue(deltas.stream().noneMatch(d -> d.kind() == ChatDelta.Kind.TEXT), deltas.toString());

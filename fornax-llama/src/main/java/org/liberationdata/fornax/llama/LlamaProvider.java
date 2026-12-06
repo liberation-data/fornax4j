@@ -196,7 +196,8 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         String generic = genericRequest(model, requestJson);
         if (generic == null) return chatJsonOn(m, requestJson, onContent, stop);
         if (!GenericTools.callsTools(requestJson)) return chatJsonOn(m, generic, onContent, stop);   // history alone
-        return GenericTools.reply(chatJsonOn(m, generic, null, stop), onContent);
+        String reply = chatJsonOn(m, generic, null, stop);
+        return GenericTools.reply(reply, onContent, stop.requested());
     }
 
     /** A request on a leased model, stopped by {@code stop} alone: the server's chat and fornax-api's streamed one. */
