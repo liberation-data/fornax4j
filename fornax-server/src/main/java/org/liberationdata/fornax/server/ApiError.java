@@ -82,7 +82,8 @@ final class ApiError extends RuntimeException {
      * ({@code CHAT:qwen3-4b}, {@code CHAT:/models/m.gguf}), a path cut to its file name as a 500's are: the caller has
      * no business knowing the directories. Its body has the figures beside the error, for a client that shows them its
      * own way: {@code needed_bytes}, {@code available_bytes} and the {@code holders}, each with its {@code id},
-     * {@code resident_bytes}, {@code pinned} and {@code in_use} (fornax-api's {@code NoRoomException} reads them).
+     * {@code resident_bytes}, {@code pinned} and {@code in_use} (fornax-api's {@code NoRoomException} reads them),
+     * each {@code id} whole, as {@code GET /v1/models} lists it (a path too), so that a client can unload or unpin it.
      */
     static ApiError insufficientMemory(NoRoomException refused) {
         var e = refused.told();
@@ -94,7 +95,7 @@ final class ApiError extends RuntimeException {
         for (String id : ids) message = message.replace(id, withoutPaths(id));
         List<Object> holders = new ArrayList<>();
         for (var h : e.holders())
-            holders.add(Json.obj("id", withoutPaths(h.id()), "resident_bytes", h.bytes(), "pinned", h.pinned(),
+            holders.add(Json.obj("id", h.id(), "resident_bytes", h.bytes(), "pinned", h.pinned(),
                     "in_use", h.inUse()));
         Map<String, Object> extra = Json.obj("needed_bytes", e.needed(), "available_bytes", e.available(),
                 "holders", holders);

@@ -194,7 +194,10 @@ class FornaxServerTest {
         assertEquals(false, get(json(r), "holders", 0, "in_use"));
     }
 
-    /** A holder named by a path is named by its file in the 409's figures too, as in its message. */
+    /**
+     * A holder named by a path is named by its file in the 409's message, and whole in its figures, as
+     * {@code GET /v1/models} lists it, so that a client can unload it by that name.
+     */
     @Test void aHolderNamedByAPathIsNamedByItsFile() throws Exception {
         org.liberationdata.fornax.NoRoomException refused;
         try (var pool = new org.liberationdata.fornax.ModelPool(100, null, 0, 50)) {
@@ -205,9 +208,10 @@ class FornaxServerTest {
         engines.failure = refused;
         var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
         assertEquals(409, r.statusCode(), r.body());
-        assertEquals("held.gguf", get(json(r), "holders", 0, "id"));
-        assertTrue(((String) get(json(r), "error", "message")).contains(": held.gguf (loaded, "), r.body());
-        assertFalse(r.body().contains("/home/someone"), r.body());
+        assertEquals("/home/someone/models/held.gguf", get(json(r), "holders", 0, "id"));
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.contains(": held.gguf (loaded, "), r.body());
+        assertFalse(message.contains("/home/someone"), message);
     }
 
     /** A failure mid-stream is told the same short message, in an error event; the detail goes to the server's log. */

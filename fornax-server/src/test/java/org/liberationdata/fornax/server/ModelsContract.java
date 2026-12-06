@@ -227,6 +227,18 @@ abstract class ModelsContract {
         for (String m : List.of(CHAT, IMAGE, SPEECH)) assertEquals(ModelInfo.State.LOADED, listed().get(m).state(), "nothing unloaded for it");
     }
 
+    /**
+     * A refusal's holders are named as the listing names them, a model served by path too (by its whole path), so
+     * that a caller can unload or unpin the models it names.
+     */
+    @Test void aRefusalsHoldersAreNamedAsTheListingNamesThem() {
+        String odd = odd().toString();
+        for (String m : List.of(odd, CHAT, IMAGE)) fornax.load(m);
+        var e = assertThrows(NoRoomException.class, () -> fornax.load(SPEECH));
+        assertEquals(Set.of(odd, CHAT, IMAGE), e.holders().stream().map(NoRoomException.Holder::id).collect(Collectors.toSet()));
+        assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(odd).state(), "unloaded by the name the refusal gave");
+    }
+
     /** A pin past the pin cap is refused naming the pinned models, and leaves the model unpinned. */
     @Test void aPinPastThePinCapNamesThePinnedModels() {
         fornax.pin(CHAT);
