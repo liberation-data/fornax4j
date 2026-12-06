@@ -8,6 +8,7 @@ import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.NoRoomException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.llama.LlamaModel;
@@ -74,7 +75,7 @@ import java.util.regex.Pattern;
  * computer, whatever {@code FORNAX_LOCAL} says (fornax4j#417). Chat, the tool-calling demo and inspect run a model the
  * server serves there, their status and done events saying where ({@code ranOn}: the server's URL, or "this computer"
  * with no server); a model it doesn't serve is a 409 naming it and the server ({@code "code": "model_not_served"}), and
- * inspect's reading model and schema filler must each be served there. A server that can't be reached or refuses the
+ * inspect's reading model must be served there, its schema filler being one the server serves. A server that can't be reached or refuses the
  * key is the request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that
  * can't be used (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer)
  * leaves the backend running, the status saying why, and those requests a 409 naming the problem
@@ -691,7 +692,8 @@ public final class StudioServer {
      * whose "thinking" default is false (OCRia-1, Qwen3.5) is asked with its template's thinking off, as the filler too. The reply streams as tokens; with a schema it
      * is constrained to it, and done carries it parsed as "json". An OCR model (PaddleOCR-VL) reads the image with its task
      * prompt ("OCR:" unless the prompt is one); with a schema, another vision model then fills it from the text read, as
-     * Fornax's Invoice example does, and the stream says so with a "structuring" status between the two (its "ranOn"
+     * Fornax's Invoice example does (with no server, the first downloaded here; with one, the first it serves, a 409
+     * {@code model_not_served} when it serves none), and the stream says so with a "structuring" status between the two (its "ranOn"
      * where the filler runs, "readRanOn" where the text was read). done's
      * "ranOn" says where the answer was made ("this computer" or the server's URL: {@link Placement}), and "readRanOn"
      * where the text was read, when a filler made the answer.
@@ -716,14 +718,27 @@ public final class StudioServer {
         if (prompt.isEmpty() && !ocr) throw new IllegalArgumentException("no prompt: say what to look for");
         long maxTokens = Json.num(req, "maxTokens", Json.num(d, "maxTokens", 1024));
         double temperature = Json.dbl(req, "temperature", Json.dbl(d, "temperature", 0));
+        var served = placement.served();   // the server's models, asked once for the reader and the filler; null for none
         Catalog.Model filler = null;
+        Placement.Where fillerWhere = null;
         if (ocr && schema != null) {
-            filler = studio.catalog().models().stream()
+            var fillers = studio.catalog().models().stream()
                     // not OCRia-1 either: it transcribes pages rather than following an instruction
-                    .filter(v -> v.kind() == Catalog.Kind.vision && v.available() && !Json.bool(v.defaults(), "ocr", false)
+                    .filter(v -> v.kind() == Catalog.Kind.vision && !Json.bool(v.defaults(), "ocr", false)
                             && !v.id().equals(Catalog.visionId(LlamaModel.Weights.OCRIA_1)))
-                    .findFirst().orElseThrow(() -> new IllegalArgumentException(m.name()
-                            + " reads text but doesn't fill a JSON schema well; download Qwen3-VL 4B to fill it from what it reads"));
+                    .toList();
+            if (served == null) {   // with no server, one downloaded here
+                filler = fillers.stream().filter(Catalog.Model::available).findFirst()
+                        .orElseThrow(() -> new IllegalArgumentException(m.name() + " reads text but doesn't fill a JSON schema"
+                                + " well; download Qwen3-VL 4B to fill it from what it reads"));
+            } else {   // with one, one it serves, downloaded here or not (fornax4j#417)
+                var placed = placement.firstServed(fillers, Set.of(Capability.CHAT), served);
+                if (placed == null) throw new Placement.InvalidServer(placement.server()
+                        + " serves no vision model to fill the schema with; nothing ran on this computer instead",
+                        Placement.MODEL_NOT_SERVED);
+                filler = placed.model();
+                fillerWhere = placed.where();
+            }
         }
         // What the model is asked: an OCR model its task, and the text it reads then goes to the filler with the prompt.
         String look = !ocr ? prompt : OCR_TASK.matcher(prompt).matches() ? prompt : "OCR:";
@@ -734,8 +749,8 @@ public final class StudioServer {
         if (schema != null && filler == null) ask.put("json_schema", schema);
         if (!Json.bool(d, "thinking", true)) ask.put("enable_thinking", false);
         int width = picture.getWidth(), height = picture.getHeight();
-        var where = place(m, Capability.CHAT, Capability.VISION);
-        var fillerWhere = filler == null ? null : place(filler, Capability.CHAT);
+        var where = place(m, served, Capability.CHAT, Capability.VISION);
+        if (filler != null && fillerWhere == null) fillerWhere = place(filler, served, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
             try {
@@ -1048,8 +1063,11 @@ public final class StudioServer {
      * Where a chat or vision request's model runs ({@link Placement#place}): with no server, here, where it needs its
      * files; with one, on the server, which needn't have it downloaded here at all (one it doesn't serve is refused).
      */
-    private Placement.Where place(Catalog.Model m, Capability... needs) {
-        var where = placement.place(m, Set.of(needs));
+    private Placement.Where place(Catalog.Model m, Capability... needs) { return place(m, placement.served(), needs); }
+
+    /** {@link #place}, by the server's models as {@link Placement#served} listed them for this request. */
+    private Placement.Where place(Catalog.Model m, List<ModelInfo> served, Capability... needs) {
+        var where = placement.place(m, Set.of(needs), served);
         if (!where.remote()) Studio.withFiles(m);
         return where;
     }

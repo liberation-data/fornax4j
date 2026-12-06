@@ -296,16 +296,35 @@ final class Placement implements AutoCloseable {
      *                                  run here instead
      * @throws IllegalArgumentException with no server, when models here are off ({@code FORNAX_LOCAL=off})
      */
-    Where place(Catalog.Model m, Set<Capability> needs) {
-        if (problem != null)
-            throw new InvalidServer(problem + "; nothing ran on this computer instead (change the server in Settings)",
-                    SERVER_UNUSABLE);
-        if (fornax == null) {
+    Where place(Catalog.Model m, Set<Capability> needs) { return place(m, needs, served()); }
+
+    /**
+     * {@link #place}, by what the server serves as {@link #served} listed it once for the request, so that a request
+     * placing more than one model asks the server once.
+     */
+    Where place(Catalog.Model m, Set<Capability> needs, List<ModelInfo> served) {
+        if (served == null) {
             requireLocal(m);
             return HERE;
         }
-        List<ModelInfo> served;
-        try { served = asked(fornax::models); }
+        String name = serverName(m, served, needs);
+        if (name != null) return new Where(name, shown);
+        throw new InvalidServer(m.name() + " is not served by " + shown + "; nothing ran on this computer instead",
+                MODEL_NOT_SERVED);
+    }
+
+    /**
+     * What the server serves, asked once, for {@link #place} and {@link #firstServed}; null with no server.
+     *
+     * @throws ServerFailure  when the server can't be reached, refuses the key, fails, or doesn't list its models
+     * @throws InvalidServer  when the server set in Settings can't be used ({@link #SERVER_UNUSABLE})
+     */
+    List<ModelInfo> served() {
+        if (problem != null)
+            throw new InvalidServer(problem + "; nothing ran on this computer instead (change the server in Settings)",
+                    SERVER_UNUSABLE);
+        if (fornax == null) return null;
+        try { return asked(fornax::models); }
         catch (RuntimeException e) {
             // Nothing the request said is in a listing: whatever goes wrong with one is the server's (a 404 from a URL
             // that isn't a Fornax4j Server's, or a reply that isn't a list), not the request's 400 nor this one's 500.
@@ -314,10 +333,21 @@ final class Placement implements AutoCloseable {
             throw new ServerFailure("the server (" + shown + ") didn't list its models; nothing ran on this computer instead",
                     e);
         }
-        String name = serverName(m, served, needs);
-        if (name != null) return new Where(name, shown);
-        throw new InvalidServer(m.name() + " is not served by " + shown + "; nothing ran on this computer instead",
-                MODEL_NOT_SERVED);
+    }
+
+    /** A model a request runs, and where. */
+    record Placed(Catalog.Model model, Where where) {}
+
+    /**
+     * The first of {@code candidates} the server serves with {@code needs}, as {@link #served} listed them, and where,
+     * or null when it serves none of them: what the server can run, not what is downloaded here.
+     */
+    Placed firstServed(List<Catalog.Model> candidates, Set<Capability> needs, List<ModelInfo> served) {
+        for (Catalog.Model m : candidates) {
+            String name = serverName(m, served, needs);
+            if (name != null) return new Placed(m, new Where(name, shown));
+        }
+        return null;
     }
 
     /**

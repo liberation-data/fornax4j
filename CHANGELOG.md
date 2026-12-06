@@ -37,8 +37,9 @@
   ([#417](https://github.com/liberation-data/fornax4j/issues/417)). Chat, the tool-calling demo and Inspect with a
   model the server doesn't serve (or doesn't serve with the traits asked for) answer
   `409 {"error": "<model> is not served by <server>; nothing ran on this computer instead", "code": "model_not_served"}`
-  rather than running it here; Inspect's reading model and the model that fills its JSON schema must each be served
-  there. Every such 409 from the placement now carries a `code`: `server_unusable` for a server set in Settings that
+  rather than running it here; Inspect's reading model must be served there, and the model that fills its JSON schema
+  is the first vision model the server serves, whether or not it is downloaded here (a server that serves none is the
+  same 409, naming it). Every such 409 from the placement now carries a `code`: `server_unusable` for a server set in Settings that
   can't be used, `model_not_served`, and `server_provided` for `POST /api/placement/check` with a provided server.
   Without a server, `FORNAX_LOCAL=off` is still a 400. What has no remote path yet is refused too: images, songs,
   video, transcription, loading, unloading and pinning models, downloading them, and setting the Hugging Face token

@@ -565,8 +565,9 @@ tool-calling demo and Inspect run a model on the server when it serves it (by th
 or `qwen3-vl-4b`, or the Hugging Face reference the server was started with); each reply says where it ran (`ranOn`),
 and a load on the server streams the same status as a load here. With a server, nothing runs on this computer,
 whatever `FORNAX_LOCAL` says: a model the server doesn't serve is refused, naming it and the server
-(`409 {"error", "code": "model_not_served"}`), and Inspect's reading model and the model that fills its JSON schema
-must each be served there. A server that can't be reached, or that refuses the key, is the request's error, naming the
+(`409 {"error", "code": "model_not_served"}`), and Inspect's reading model must be served there; the model that fills
+its JSON schema is the first vision model the server serves, downloaded here or not (with no server, the first one
+downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
 (provided, or set in Settings, usable or not), what has no remote path yet (images, songs, video, transcription,
 loading, unloading and pinning models, downloading them, and setting the Hugging Face token) isn't supported: its route

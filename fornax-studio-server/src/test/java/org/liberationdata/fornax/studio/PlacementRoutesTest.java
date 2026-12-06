@@ -267,6 +267,24 @@ class PlacementRoutesTest {
     }
 
     /**
+     * With a server, the filler is one the server serves, not one downloaded here: Qwen3-VL, served there and not
+     * downloaded here, fills the schema there, the server's models asked for once, and nothing is downloaded or loaded
+     * here (fornax4j#417).
+     */
+    @Test void inspectFillsWithAModelTheServerServesThoughNotDownloadedHere() throws Exception {
+        remote.served = Map.of("paddleocr-vl", List.of("chat", "vision"), "qwen3-vl-4b", List.of("chat", "vision"));
+        remote.pieces = List.of("{\"total\": ", "1}");
+        String s = call("POST", "/api/inspect", readTheInvoice()).body();
+        var done = event(s, "done");
+        assertEquals(List.of(VISION, remote.url(), remote.url(), 1L), List.of(done.get("filledBy"), done.get("ranOn"),
+                done.get("readRanOn"), ((Map<?, ?>) done.get("json")).get("total")), s);
+        assertEquals(2, remote.chats.size(), "the read, then the fill");
+        assertEquals(1, remote.paths.stream().filter("/v1/models"::equals).count(), "its models asked for once");
+        assertFalse(studio.catalog().find(VISION).orElseThrow().available(), "nothing downloaded here");
+        assertFalse(studio.isLoaded(VISION) || studio.isLoaded(OCR), "nothing loaded here");
+    }
+
+    /**
      * With a server, an inspect's reader and filler are each placed, and each must be served there: an OCR model it
      * doesn't serve is refused, though downloaded here and its filler served, and neither step runs (fornax4j#417).
      */
@@ -274,10 +292,23 @@ class PlacementRoutesTest {
         downloadOcrAndFiller();
         remote.served = Map.of("qwen3-vl-4b", List.of("chat", "vision"));
         assertNotServed("/api/inspect", readTheInvoice(), studio.catalog().find(OCR).orElseThrow().name());
-        remote.served = Map.of("paddleocr-vl", List.of("chat", "vision"));   // and the other way round
-        assertNotServed("/api/inspect", readTheInvoice(), studio.catalog().find(VISION).orElseThrow().name());
         assertTrue(remote.chats.isEmpty(), "neither step ran there");
         assertFalse(studio.isLoaded(VISION) || studio.isLoaded(OCR), "nor here");
+    }
+
+    /**
+     * A server that serves no model to fill the schema with is a 409 naming it, though a filler is downloaded here:
+     * nothing is asked of the server, and nothing runs here instead (fornax4j#417).
+     */
+    @Test void inspectWithNoFillerTheServerServesIsRefusedNamingIt() throws Exception {
+        downloadOcrAndFiller();
+        remote.served = Map.of("paddleocr-vl", List.of("chat", "vision"));
+        var r = call("POST", "/api/inspect", readTheInvoice());
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Json.obj("error", remote.url() + " serves no vision model to fill the schema with; nothing ran on this"
+                + " computer instead", "code", Placement.MODEL_NOT_SERVED), Json.object(r.body()));
+        assertTrue(remote.chats.isEmpty(), "nothing asked of the server");
+        assertFalse(studio.isLoaded(VISION) || studio.isLoaded(OCR), "nor run here");
     }
 
     private void downloadOcrAndFiller() throws Exception {
@@ -372,7 +403,8 @@ class PlacementRoutesTest {
         for (var r : List.of(
                 call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
                 call("POST", "/api/chat/tools", "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
-                call("POST", "/api/inspect", "{\"model\": \"" + VISION + "\", \"prompt\": \"x\", \"image\": \"" + url + "\"}"))) {
+                call("POST", "/api/inspect", "{\"model\": \"" + VISION + "\", \"prompt\": \"x\", \"image\": \"" + url + "\"}"),
+                call("POST", "/api/inspect", readTheInvoice()))) {   // its filler too, though none is downloaded here
             assertEquals(409, r.statusCode(), r.body());
             assertEquals(Json.obj("error", expected, "code", Placement.SERVER_UNUSABLE), Json.object(r.body()));
             assertFalse(r.body().contains("fxk_"), r.body());
