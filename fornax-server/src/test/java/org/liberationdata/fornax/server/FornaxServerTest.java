@@ -1159,6 +1159,27 @@ class FornaxServerTest {
         assertEquals(List.of(), engines.separated, "no engine was asked");
     }
 
+    /**
+     * Above 48 kHz a song is bounded by its frames, as its stems are made at its rate: an 8-bit mono WAV at 384 kHz
+     * fills 64 MB with 64M frames in under 3 minutes, more stems than 15 minutes at 48 kHz make. That many frames is
+     * allowed, one more is a 400 on file naming the limit; 15 minutes at 48 kHz or below passes both bounds.
+     */
+    @Test void stemsHaveAFrameBoundAbove48kHz() {
+        assertEquals(15 * 60 * 48_000L, FornaxServer.MAX_STEMS_FRAMES);
+        FornaxServer.checkSong(FornaxServer.MAX_STEMS_FRAMES, 48_000);
+        FornaxServer.checkSong(15 * 60 * 44_100L, 44_100);
+        FornaxServer.checkSong(15 * 60 * 8_000L, 8_000);
+        FornaxServer.checkSong(FornaxServer.MAX_STEMS_FRAMES, 384_000);
+        for (long frames : List.of(FornaxServer.MAX_STEMS_FRAMES + 1, 64L << 20)) {
+            var e = assertThrows(ApiError.class, () -> FornaxServer.checkSong(frames, 384_000));
+            assertEquals(400, e.status);
+            assertEquals("file", e.param);
+            assertTrue(e.getMessage().contains("at most " + FornaxServer.MAX_STEMS_FRAMES + " (15 minutes at 48 kHz)"), e.getMessage());
+        }
+        assertEquals("file", assertThrows(ApiError.class, () -> FornaxServer.checkSong(15 * 60 * 8_000L + 1, 8_000)).param, "the duration bound");
+        assertEquals("file", assertThrows(ApiError.class, () -> FornaxServer.checkSong(0, 44_100)).param, "no samples");
+    }
+
     /** A song larger than the body limit is a 413 (this server's is 1 MB); a method other than POST a 405 saying POST. */
     @Test void stemsTakeAtMostTheBodyLimitAndOnlyPost() throws Exception {
         byte[] big = song(44100, 300_000);   // 1.2 MB

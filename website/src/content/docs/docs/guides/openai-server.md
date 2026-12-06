@@ -262,9 +262,10 @@ for name, wav in r["stems"].items():
     open(f"song-{name}.wav", "wb").write(base64.b64decode(wav))
 ```
 
-- `file` is a WAV at 8 to 384 kHz, of at most 15 minutes; a longer one is a 400 on `file` that names the limit, and
-  is refused before the model loads, so split it first. A file larger than the body limit (64 MB, `maxBodyBytes`; about
-  6 minutes of 44.1 kHz 16-bit stereo) is a 413.
+- `file` is a WAV at 8 to 384 kHz, of at most 15 minutes, and above 48 kHz of at most as many samples as 15 minutes
+  at 48 kHz (the stems are made at the file's rate); a longer one is a 400 on `file` that names the limit, and is
+  refused before the model loads, so split it (or resample it to 48 kHz) first. A file larger than the body limit
+  (64 MB, `maxBodyBytes`; about 6 minutes of 44.1 kHz 16-bit stereo) is a 413.
 - `model` is a stems.cpp GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
   `--allow-downloads`. A request that names none gets the first one the server was started with; with none, the request
   must name one, as no stems model is downloaded by default. Any other kind of model is a `400` on `model`, as a stems
@@ -541,8 +542,9 @@ for the body):
 - speech: 4096 characters
 - transcription: a WAV at 8 to 384 kHz (the body limit is about 35 minutes of 16 kHz 16-bit mono). Decoded, a WAV
   is several times its size, so one is decoded at a time, while it is transcribed; others wait with just their bytes
-- stems: a WAV at 8 to 384 kHz, of at most 15 minutes (the body limit is about 6 minutes of 44.1 kHz 16-bit stereo).
-  One song is decoded, separated and sent at a time; others wait with just their bytes
+- stems: a WAV at 8 to 384 kHz, of at most 15 minutes, and above 48 kHz as many samples as 15 minutes at 48 kHz (the
+  body limit is about 6 minutes of 44.1 kHz 16-bit stereo). One song is decoded, separated and sent at a time; others
+  wait with just their bytes
 
 A request's body is read whole before it waits for its model, and kept until it is answered. So that many at once
 can't fill the heap, the bodies held at once are limited to 256 MB in all (`maxBufferedBytes`, at least

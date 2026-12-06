@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Fornax4j Server splits songs into stems: `POST /v1/audio/stems` ([#442](https://github.com/liberation-data/fornax4j/issues/442)).
-  It takes its file as `/v1/audio/transcriptions` does, multipart: `file`, a WAV at 8 to 384 kHz of at most 15 minutes
-  (longer is a 400 on `file` naming the limit, before the model loads; larger than the body limit, a 413); `model`, a
+  It takes its file as `/v1/audio/transcriptions` does, multipart: `file`, a WAV at 8 to 384 kHz of at most 15 minutes,
+  and above 48 kHz at most as many samples as 15 minutes at 48 kHz (longer is a 400 on `file` naming the limit, before
+  the model loads; larger than the body limit, a 413); `model`, a
   stems.cpp GGUF by reference or path, such as `thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf` (the first one the
   server was started with answers a request that names none; there is no default otherwise); and `response_format`,
   `wav` only for now, as nothing in Fornax4j encodes FLAC or MP3 yet (another value is a 400 on `response_format`). The

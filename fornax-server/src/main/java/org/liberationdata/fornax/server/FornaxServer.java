@@ -847,14 +847,24 @@ public final class FornaxServer implements AutoCloseable {
     static final int MAX_STEMS_SECONDS = 15 * 60;
 
     /**
+     * The most frames (samples a side) {@code /v1/audio/stems} separates: {@link #MAX_STEMS_SECONDS} at 48 kHz. The stems
+     * come back at the file's rate, so what a song makes (its stems as floats, held whole in the engine and again here,
+     * and resampled from the model's 44.1 kHz) grows with its frames, not its seconds: an 8-bit mono WAV at 384 kHz
+     * fills the 64 MB body with 64M frames in under 3 minutes, whose four stereo stems are 2 GB of floats, more than a
+     * 15-minute song's at 48 kHz, and a larger body limit would allow more. So a file above 48 kHz is bounded as one at
+     * 48 kHz is, by its frames.
+     */
+    static final long MAX_STEMS_FRAMES = MAX_STEMS_SECONDS * 48_000L;
+
+    /**
      * Splits a song into its stems: the multipart form {@code /v1/audio/transcriptions} takes ({@link AudioForm}), a
      * WAV {@code file} and the {@code model}, a stems.cpp GGUF (no default but the first the server was started with);
      * {@code response_format} {@code wav}, the only one yet (no FLAC or MP3 encoder here), taken so that a client can
      * name it. The reply is {@code model}, {@code sample_rate} (the file's: the stems are at its rate and length),
      * {@code channels} (2: the stems are stereo, a mono file's each side the same) and {@code stems}, each stem by the
      * model's name for it, in the model's order, as base64 16-bit WAV, streamed ({@link Base64Json}). A song longer
-     * than {@link #MAX_STEMS_SECONDS} is a 400 on {@code file}, before any model is loaded; one larger than the body
-     * limit, a 413 before its body is read. One song at a time is decoded, separated and sent, as its stems are large;
+     * than {@link #MAX_STEMS_SECONDS}, or with more frames than {@link #MAX_STEMS_FRAMES} (a rate above 48 kHz), is a
+     * 400 on {@code file}, before any model is loaded; one larger than the body limit, a 413 before its body is read. One song at a time is decoded, separated and sent, as its stems are large;
      * others wait with their bytes, which the buffering limit counts.
      */
     private void stems(HttpExchange ex) throws IOException {
@@ -875,11 +885,26 @@ public final class FornaxServer implements AutoCloseable {
     /** The form's song, decoded and checked, split into stems: its samples are let go once this returns. */
     private Stems separated(String model, AudioForm form) {
         Audio audio = form.audio();
-        if (audio.left().length == 0) throw ApiError.badRequest("file has no samples to separate", "file");
-        if (audio.seconds() > MAX_STEMS_SECONDS)
-            throw ApiError.badRequest(String.format(Locale.ROOT, "file is %.1f minutes long; /v1/audio/stems separates at "
-                    + "most %d minutes of audio: split it first", audio.seconds() / 60, MAX_STEMS_SECONDS / 60), "file");
+        checkSong(audio.left().length, audio.sampleRate());
         return engines.separate(model, audio);
+    }
+
+    /**
+     * Refuses a song of this many frames at this rate that {@code /v1/audio/stems} doesn't separate: none, longer than
+     * {@link #MAX_STEMS_SECONDS}, or more frames than {@link #MAX_STEMS_FRAMES}.
+     *
+     * @throws ApiError a 400 on {@code file} that names the limit
+     */
+    static void checkSong(long frames, int rate) {
+        if (frames == 0) throw ApiError.badRequest("file has no samples to separate", "file");
+        double seconds = (double) frames / rate;
+        if (seconds > MAX_STEMS_SECONDS)
+            throw ApiError.badRequest(String.format(Locale.ROOT, "file is %.1f minutes long; /v1/audio/stems separates at "
+                    + "most %d minutes of audio: split it first", seconds / 60, MAX_STEMS_SECONDS / 60), "file");
+        if (frames > MAX_STEMS_FRAMES)
+            throw ApiError.badRequest(String.format(Locale.ROOT, "file has %d samples a side; /v1/audio/stems separates at "
+                    + "most %d (%d minutes at 48 kHz): split it, or resample it to 48 kHz first", frames, MAX_STEMS_FRAMES,
+                    MAX_STEMS_SECONDS / 60), "file");
     }
 
     /**
