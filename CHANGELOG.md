@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- With `fornax.isolation=process`, GGUF headers are read in a short-lived helper process, not in the application's JVM
+  ([#398](https://github.com/liberation-data/fornax4j/issues/398)): a listing's chat-template reads (`tools`,
+  `thinking`) and the server's KV cache sizing. A template is untrusted input, and a parser crash or hang now takes
+  down the helper; that file is then unreadable until it changes. The helper opens the engine library without the GPU
+  check, so listing models no longer reaches the GPU driver from the application's JVM.
+
 - bge-m3 (BAAI, ggml-org's Q8_0 GGUF, 0.6 GB, MIT) is an embedding model Fornax4j knows by name, for retrieval across
   languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
   `/v1/embeddings`. It is pinned to the commit it was checked at, with its file's sha256, as a catalogue model is

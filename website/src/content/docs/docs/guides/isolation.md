@@ -107,10 +107,17 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
 
 - **The worker** is `java` from your JVM's `java.home`, with the same class path, every `-Dfornax.*` property and
   `--enable-native-access=ALL-UNNAMED`. It finds the same natives your JVM
-  would. Your JVM doesn't load the engine library to run an isolated model, but it does load it to read a GGUF's header
-  without loading the weights: to size a chat model's KV cache, and, when models are listed, to read a downloaded chat
-  model's template for `tools` and `thinking` (llama.cpp parses the template there). A template that crashes the parser
-  would crash your JVM, not a worker. Workers start when the model loads.
+  would. Workers start when the model loads.
+- **Headers are read in a helper.** Listing models reads each downloaded chat model's template for `tools` and
+  `thinking` (llama.cpp parses it), and the server reads a chat model's header to size its KV cache. With
+  `fornax.isolation=process` both run in a short-lived helper worker, not in your JVM: a GGUF and its template are
+  untrusted input, so a parser that crashes or hangs on one takes down the helper. A read that crashes it, or takes
+  longer than 20 seconds (the helper is then ended), leaves that file unreadable until it changes: such a model lists
+  neither `tools` nor `thinking`, and a chat with tools on it is refused. The helper opens the engine library without
+  Fornax's GPU check and runs no model, so listing models never reaches the GPU driver from your JVM; it starts on the
+  first read (about 30 ms more on a first listing) and ends after 30 seconds without one. Each file is read once, until
+  it changes. Your JVM still loads the engine library if you call `LlamaModel.kvCacheBytes` or
+  `LlamaModel.mediaMarker()` yourself.
 - **Its environment** is only what a worker needs: the system's variables (`PATH`, `HOME`, the locale, `LD_LIBRARY_PATH`,
   ...), the settings of the GPU drivers and engines (`VK_*`, `GGML_*`, `HSA_*`, `HIP_*`, `CUDA_*`, `MESA_*`, ...), where
   models are (`HF_HOME`, `HF_HUB_CACHE`), and Fornax's `FORNAX_ACESTEP_VAE_CHUNK`, `FORNAX_ALLOW_CPU`, `FORNAX_BACKEND`,
