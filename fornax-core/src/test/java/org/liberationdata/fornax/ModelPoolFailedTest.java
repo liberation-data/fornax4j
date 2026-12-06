@@ -126,7 +126,7 @@ class ModelPoolFailedTest {
     }
 
     @Test void aFreeingCloseGivesBackItsAccounting() throws Exception {
-        try (var pool = new ModelPool(1000, null, stranded)) {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
             fail(pool, "a", 600);
             Fake b = use(pool, "b", 900);   // a is retired (another key's load meets it), and b is loaded beside nothing
             settled(pool);
@@ -163,7 +163,7 @@ class ModelPoolFailedTest {
                 super.close();
             }
         }
-        try (var pool = new ModelPool(1000, null, stranded)) {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
             Fake idle = use(pool, "c", 300);
             Slow a;
             try (var l = pool.<Slow>acquire("a", 600, Slow::new)) { a = l.model(); }
@@ -481,12 +481,23 @@ class ModelPoolFailedTest {
     }
 
     @Test void whatAnEvictionKeptIsntHandedOutAgain() {
-        try (var pool = new ModelPool(1000, null, stranded)) {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
             use(pool, "a", 600, true);
             use(pool, "c", 100);
             refused("doesn't fit", () -> use(pool, "b", 700));   // making room for it unloads a, which keeps its memory
             assertEquals(600, stranded.bytes());
             use(pool, "b", 300);
+        }
+    }
+
+    /** Kept memory is the reason, whatever the machine has free: not the floor, which a load past it never gets to. */
+    @Test void whatAnEvictionKeptIsTheRefusalEvenWhereFreeMemoryCantBeRead() {
+        try (var pool = new ModelPool(1000, null, 0, 500, new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN),
+                stranded)) {
+            use(pool, "a", 600, true);
+            use(pool, "c", 100);
+            refused("doesn't fit", () -> use(pool, "b", 700));
+            assertEquals(600, stranded.bytes());
         }
     }
 

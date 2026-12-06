@@ -569,6 +569,8 @@ public final class ModelPool implements AutoCloseable {
         }
         makeRoom(needed, requester);
         if (heldBytes() + needed > budget) {
+            // an unload kept its memory: nothing goes past the budget then, whatever is free, and that is the reason
+            if (stranded.bytes() > 0) throw noRoom(key);
             OptionalLong left = leftAfter(needed, 0);
             if (left.isEmpty() || left.getAsLong() < floor) throw overBudget(key, needed, left, 0, requester);
         }
