@@ -123,8 +123,8 @@ class GenericToolsTest {
 
     /**
      * Arguments that aren't JSON stay the string they were, and ones already an object are kept; a result with no text
-     * parts, or no content, is still written; a run of results ends at the next message; and an empty system message
-     * becomes the note alone.
+     * parts, or no content, is still written; a run of results ends at the next message, the user's here, which they
+     * start; and an empty system message becomes the note alone.
      */
     @Test void oddCallsAndResultsStillBecomeText() {
         Object req = request("""
@@ -138,11 +138,39 @@ class GenericToolsTest {
               {"role":"tool","tool_call_id":"b"}],"tools":%s}""".formatted(TOOLS));
         assertTrue(((String) Json.get(req, "messages", 0, "content")).startsWith("You have these tools:"));
         assertEquals("{\"tool_call\":{\"name\":\"get_weather\",\"arguments\":\"Paris\"}}", Json.get(req, "messages", 2, "content"));
-        assertEquals("Tool result: {\"type\":\"image_url\",\"image_url\":{\"url\":\"u\"}}", Json.get(req, "messages", 3, "content"));
-        assertEquals("And the time?", Json.get(req, "messages", 4, "content"), "the run ends before the next message");
-        assertEquals("{\"tool_call\":{\"name\":\"get_time\",\"arguments\":{\"zone\":\"UTC\"}}}", Json.get(req, "messages", 5, "content"));
-        assertEquals("Tool result: ", Json.get(req, "messages", 6, "content"));
-        assertEquals(7, ((List<?>) Json.get(req, "messages")).size());
+        assertEquals("Tool result: {\"type\":\"image_url\",\"image_url\":{\"url\":\"u\"}}\n\nAnd the time?",
+                Json.get(req, "messages", 3, "content"), "the run ends at the next message");
+        assertEquals("{\"tool_call\":{\"name\":\"get_time\",\"arguments\":{\"zone\":\"UTC\"}}}", Json.get(req, "messages", 4, "content"));
+        assertEquals("Tool result: ", Json.get(req, "messages", 5, "content"));
+        assertEquals(6, ((List<?>) Json.get(req, "messages")).size());
+    }
+
+    /**
+     * Results followed by the user's own message start it rather than make a user message of their own: a template that
+     * insists on turns (Gemma's) refuses two user messages in a row. Content given as parts gets a text part first.
+     */
+    @Test void resultsBeforeAUserMessageStartIt() {
+        String called = """
+            {"role":"user","content":"Weather in Paris?"},
+            {"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"get_weather","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"a","content":"18C"}""";
+        Object req = request("""
+            {"messages":[%s,{"role":"user","content":"And tomorrow?"}],"tools":%s}""".formatted(called, TOOLS));
+        List<?> messages = (List<?>) Json.get(req, "messages");
+        assertEquals(List.of("system", "user", "assistant", "user"), messages.stream().map(m -> Json.get(m, "role")).toList(),
+                "user and assistant take turns");
+        assertEquals("Tool result: 18C\n\nAnd tomorrow?", Json.get(req, "messages", 3, "content"));
+        Object parts = request("""
+            {"messages":[%s,{"role":"user","content":[{"type":"text","text":"And tomorrow?"}]}],"tools":%s}"""
+                .formatted(called, TOOLS));
+        assertEquals("Tool result: 18C", Json.get(parts, "messages", 3, "content", 0, "text"));
+        assertEquals("And tomorrow?", Json.get(parts, "messages", 3, "content", 1, "text"));
+        assertEquals("Tool result: 18C", Json.get(request("""
+            {"messages":[%s,{"role":"user","content":""}],"tools":%s}""".formatted(called, TOOLS)), "messages", 3, "content"),
+                "an empty message: the results alone");
+        assertEquals("Tool result: 18C", Json.get(request("""
+            {"messages":[%s,{"role":"user"}],"tools":%s}""".formatted(called, TOOLS)), "messages", 3, "content"),
+                "no content: the results alone");
     }
 
     /**

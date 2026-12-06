@@ -23,8 +23,8 @@ import java.util.stream.Collectors;
  *
  * <p>The template has no roles for tool calls and results, and some (Gemma's) insist that user and assistant take
  * turns, so earlier turns' calls are written back as the same JSON in the assistant's message, and the results that
- * follow them as one user message; in a request that calls no tools too ({@code tool_choice} {@code none}), whose
- * history has them.
+ * follow them as one user message (the start of the user's own, when one comes next); in a request that calls no tools
+ * too ({@code tool_choice} {@code none}), whose history has them.
  *
  * <p>What it can't do: one tool call a turn; the answer comes whole at the end rather than streamed, as it is JSON until
  * the reply is complete; and a response schema can't be sent with tools, as the tools are the schema.
@@ -144,7 +144,8 @@ final class GenericTools {
 
     /**
      * The messages with the note added to the first system message (or one of its own first), each assistant's tool
-     * calls as the JSON it would have replied with, and the tool results after them as one user message.
+     * calls as the JSON it would have replied with, and the tool results after them as one user message, or at the
+     * start of the user's message that follows them, so that user and assistant still take turns.
      *
      * @param note the note, or null for none ({@link #history})
      */
@@ -158,6 +159,10 @@ final class GenericTools {
             if ("tool".equals(role)) {
                 results.add(text(m.get("content")));
                 continue;
+            }
+            if ("user".equals(role) && !results.isEmpty()) {   // two user turns in a row would break the turn-taking
+                m.put("content", afterResults(results, m.get("content")));
+                results.clear();
             }
             flush(results, out);
             if (!noted && note != null && ("system".equals(role) || "developer".equals(role))) {
@@ -209,9 +214,26 @@ final class GenericTools {
     /** The tool results gathered so far as one user message, if there are any. */
     private static void flush(List<String> results, List<Object> out) {
         if (results.isEmpty()) return;
-        out.add(Json.obj("role", "user", "content",
-                results.stream().map(r -> "Tool result: " + r).collect(Collectors.joining("\n\n"))));
+        out.add(Json.obj("role", "user", "content", asText(results)));
         results.clear();
+    }
+
+    /** A user message's content with the tool results before it, a text part first for content given as parts. */
+    private static Object afterResults(List<String> results, Object content) {
+        String text = asText(results);
+        if (content instanceof String s) return s.isEmpty() ? text : text + "\n\n" + s;
+        if (Json.list(content) instanceof List<Object> parts) {
+            List<Object> more = new ArrayList<>();
+            more.add(Json.obj("type", "text", "text", text));
+            more.addAll(parts);
+            return more;
+        }
+        return text;
+    }
+
+    /** Tool results as the text of the user's turn. */
+    private static String asText(List<String> results) {
+        return results.stream().map(r -> "Tool result: " + r).collect(Collectors.joining("\n\n"));
     }
 
     /**
