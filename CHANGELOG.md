@@ -6,8 +6,8 @@
   languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
   `/v1/embeddings`. It is pinned to the commit it was checked at, with its file's sha256, as a catalogue model is
   ([#347](https://github.com/liberation-data/fornax4j/issues/347)): `Weights` has a `revision` and `sha256` for that,
-  `Weights.BGE_M3.downloadCommand()` gives the `--revision`, and the same file under another commit, linked to its
-  blob, counts as downloaded. An embedding model known by name is now taken for embeddings even when its name doesn't
+  `Weights.BGE_M3.downloadCommand()` gives the `--revision`, a first-use download is checked against the sha256, and
+  the same file under another commit, linked to its blob, counts as downloaded. An embedding model known by name is now taken for embeddings even when its name doesn't
   contain "embed", and `LocalRuntime.EMBEDDINGS` keeps its order. An application's refusal of one that isn't
   downloaded now says `fornax pull` with its reference, which `fornax pull` takes, rather than its name, which it
   doesn't (`qwen3-embedding-0.6b`'s too).

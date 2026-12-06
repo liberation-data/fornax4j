@@ -452,9 +452,7 @@ public final class LlamaModel implements FailableModel {
          * pins, for its models.
          */
         public String downloadCommand() {
-            if (revision != null)
-                return mmprojFile == null ? HfCache.downloadCommand(source(modelFile))
-                        : HfCache.downloadCommand(source(modelFile), source(mmprojFile));
+            if (revision != null) return HfCache.downloadCommand(source(modelFile));   // pinned weights have no mmproj
             return mmprojFile == null ? HfCache.downloadCommand(repo, modelFile) : HfCache.downloadCommand(repo, modelFile, mmprojFile);
         }
 

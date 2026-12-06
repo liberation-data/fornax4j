@@ -7,10 +7,12 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
+import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.PullListener;
 
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -214,6 +216,39 @@ class LocalRuntimeTest {
             assertEquals(Optional.of(file), r.models().embeddingFile("bge-m3"));
             assertEquals(file, r.models().find("bge-m3", Capability.EMBEDDING, true).file("gguf"), "offline: no Hub needed");
         }
+    }
+
+    /**
+     * A pinned embedding model's first download is checked against its sha256, not the hash the Hub gives: a Hub (a
+     * local stand-in) that gives another is refused before anything is downloaded.
+     */
+    @Test
+    void thePinnedEmbeddingsDownloadIsCheckedAgainstItsSha256() throws Exception {
+        String reference = LocalRuntime.EMBEDDINGS.get("bge-m3");
+        var ref = ModelRef.parse(reference);
+        String otherHash = "d".repeat(64);
+        var api = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            x.getResponseHeaders().add("X-Repo-Commit", ref.revision());
+            x.getResponseHeaders().add("X-Linked-Etag", "\"" + otherHash + "\"");
+            x.getResponseHeaders().add("X-Linked-Size", "10");
+            x.sendResponseHeaders(200, -1);
+            x.close();
+        });
+        api.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
+        var d = settings(List.of());
+        try (var r = new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), null, d.contextSize(), 1, d.models(),
+                true, d.embeddings(), d.wording(), d.pulls(), d.log()))) {
+            var e = assertThrows(UncheckedIOException.class, () -> r.models().find("bge-m3", Capability.EMBEDDING, true));
+            var hubError = assertInstanceOf(HubException.class, e.getCause());
+            assertEquals(HubException.Reason.CHECKSUM_MISMATCH, hubError.reason());
+            assertTrue(e.getMessage().contains(otherHash) && e.getMessage().contains(LocalRuntime.EMBEDDING_SHA256.get(reference)),
+                    e.getMessage());
+            assertEquals(Optional.empty(), r.models().embeddingFile("bge-m3"), "nothing downloaded");
+        } finally { api.stop(0); }
     }
 
     /**

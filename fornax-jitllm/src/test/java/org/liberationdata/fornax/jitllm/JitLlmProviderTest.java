@@ -37,7 +37,7 @@ class JitLlmProviderTest {
     JitLlmProvider provider(int parallel) {
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
         var d = LocalRuntime.Settings.defaults(hub);
-        var wording = new LocalModels.Wording("this server", name -> "Start it with -m " + name, "GET /v1/models lists it");
+        var wording = new LocalModels.Wording("this server", (name, download) -> "Start it with -m " + name, "GET /v1/models lists it");
         shared.put(LocalRuntime.class, new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), d.idleTimeout(),
                 2048, parallel, List.of(), true, d.embeddings(), wording, d.pulls(), d.log())));
         return (JitLlmProvider) new JitLlmProvider.Factory().create(FornaxConfig.local(), shared);

@@ -110,8 +110,8 @@ final class ProviderEngines implements Engines {
     private final Map<String, ModelFacts> facts = new java.util.concurrent.ConcurrentHashMap<>();
     /** How the server's refusals read: its operator serves another model by restarting it with -m or --allow-downloads. */
     static final LocalModels.Wording WORDING = new LocalModels.Wording("this server",
-            name -> "Start it with -m " + name + ", or with --allow-downloads to let requests name any model (downloaded on "
-                    + "first use)",
+            (name, download) -> "Start it with -m " + name + ", or with --allow-downloads to let requests name any model "
+                    + "(downloaded on first use)",
             "GET /v1/models lists what is here");
     private final LocalModels models;
     private final boolean jitllm;   // language and embedding models run on jitllm, not llama.cpp

@@ -89,7 +89,7 @@ public class LocalRuntimeSeamTest {
     @Test
     void aServerMakesTheProvidersOverItsOwnRuntime() {
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
-        var wording = new LocalModels.Wording("this server", name -> "Start it with -m " + name, "GET /v1/models lists what is here");
+        var wording = new LocalModels.Wording("this server", (name, download) -> "Start it with -m " + name, "GET /v1/models lists what is here");
         var runtime = new LocalRuntime(new LocalRuntime.Settings(hub, 1L << 30, null, 2048, 2, List.of("qwen3-4b"), false,
                 LocalRuntime.EMBEDDINGS, wording, PullListener.NONE, s -> {}));
         List<LocalProvider> providers = new ArrayList<>();

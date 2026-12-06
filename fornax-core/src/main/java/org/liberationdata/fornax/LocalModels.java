@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -71,10 +72,11 @@ public final class LocalModels {
      * a server's operator restarts it with other flags, an application changes its configuration.
      *
      * @param serves     what serves the models, as a message's subject: "this server", "this application"
-     * @param howToServe what to do to serve the model named, a sentence: "Start it with -m qwen3-4b, ..."
+     * @param howToServe what to do to serve the model named, a sentence: "Start it with -m qwen3-4b, ...", given its
+     *                   name and what downloads it (for an embedding model known by name its reference, else the name)
      * @param whereListed where the models here are listed, a sentence: "GET /v1/models lists what is here"
      */
-    public record Wording(String serves, Function<String, String> howToServe, String whereListed) {
+    public record Wording(String serves, BiFunction<String, String, String> howToServe, String whereListed) {
         /** Each is required: a null would surface only in a refusal, as a NullPointerException in its place. */
         public Wording {
             Objects.requireNonNull(serves, "serves");
@@ -84,11 +86,10 @@ public final class LocalModels {
 
         /**
          * For a model loaded in this process, which loads what is downloaded: fornax pull downloads one by its alias;
-         * an embedding model known by name ({@link LocalRuntime#EMBEDDINGS}) by its reference, as pull doesn't take
-         * those names.
+         * an embedding model known by name by its reference, as pull doesn't take those names.
          */
         public static final Wording IN_PROCESS = new Wording("this application",
-                name -> "Download it first: fornax pull " + LocalRuntime.EMBEDDINGS.getOrDefault(name, name),
+                (name, download) -> "Download it first: fornax pull " + download,
                 "Fornax.models() lists what is here");
     }
 
@@ -283,7 +284,12 @@ public final class LocalModels {
         // the file found, which may be the pinned one under another commit: fetching the reference would want the Hub
         if (downloaded.isPresent()) return new Found(key(use, name), name, use, Map.of("gguf", downloaded.get()), null);
         Map<String, Path> files;
-        try { files = hub.fetch(ref, pulls); }   // its IllegalArgumentException (a URL, a tag of several files) is the name's
+        // a pinned one is pulled as its Source, so the download is checked against its sha256, not the Hub's hash
+        ModelSet.Source pinned = embeddingByName ? embeddingSource(name).filter(ModelSet.Source::pinned).orElse(null) : null;
+        try {   // fetch's IllegalArgumentException (a URL, a tag of several files) is the name's
+            files = pinned == null ? hub.fetch(ref, pulls)
+                    : hub.pull(ModelSet.of(name, Kind.CHAT, ref, "llama.cpp", new ModelSet.Part("gguf", List.of(pinned))), pulls);
+        }
         catch (HubException e) {
             if (e.reason() == HubException.Reason.NOT_FOUND) throw new UnknownModelException(name + ": " + e.getMessage(), e);
             throw new UncheckedIOException(name + ": " + e.getMessage(), e);
@@ -302,11 +308,15 @@ public final class LocalModels {
      * The name may be in any case, as {@link #canonical} takes it; empty for a name that isn't one.
      */
     public Optional<Path> embeddingFile(String name) {
+        return embeddingSource(name).flatMap(s -> hub.find(new ModelSet.Part("gguf", List.of(s))));
+    }
+
+    /** An embedding model known by name's file on the Hub: its reference's, with the sha256 it pins, if any. */
+    private Optional<ModelSet.Source> embeddingSource(String name) {
         String ref = embeddings.get(canonical(name, Capability.EMBEDDING));
         if (ref == null) return Optional.empty();
         ModelRef r = ModelRef.parse(ref);
-        var source = new ModelSet.Source(r.repo(), r.tag(), r.revision(), LocalRuntime.EMBEDDING_SHA256.get(ref));
-        return hub.find(new ModelSet.Part("gguf", List.of(source)));
+        return Optional.of(new ModelSet.Source(r.repo(), r.tag(), r.revision(), LocalRuntime.EMBEDDING_SHA256.get(ref)));
     }
 
     /** Whether a name may be served whether or not it is downloaded: downloads are allowed, or this was started with it. */
@@ -319,7 +329,8 @@ public final class LocalModels {
 
     private UnknownModelException notServed(String name, String why) {
         return new UnknownModelException("no model " + name + " here: it " + why + ", and " + wording.serves() + " only serves the "
-                + "models it was started with and catalogue models already downloaded. " + wording.howToServe().apply(name) + ". "
+                + "models it was started with and catalogue models already downloaded. "
+                + wording.howToServe().apply(name, embeddings.getOrDefault(name, name)) + ". "
                 + wording.whereListed());
     }
 

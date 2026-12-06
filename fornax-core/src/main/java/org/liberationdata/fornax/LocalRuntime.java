@@ -56,8 +56,9 @@ public final class LocalRuntime implements AutoCloseable {
             .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (a, b) -> a, LinkedHashMap::new)));
 
     /**
-     * The sha256 of each file {@link #EMBEDDINGS} pins to a commit, by its reference: with it, the same file under another
-     * commit of the repo (a snapshot that links to the blob of that hash) is it too, as a catalogue file's is. By
+     * The sha256 of each file {@link #EMBEDDINGS} pins to a commit, by its reference: its first download is checked
+     * against it, and the same file under another commit of the repo (a snapshot that links to the blob of that hash)
+     * is it too, as a catalogue file's is. By
      * reference rather than by name, as the hash is the file's at that commit, not whatever a caller calls bge-m3.
      */
     public static final Map<String, String> EMBEDDING_SHA256 = Map.of(EMBEDDINGS.get("bge-m3"),

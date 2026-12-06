@@ -73,11 +73,13 @@ jitllm runs text in and text out. These stay with llama.cpp, and the server answ
 - tool calls (`tools`, unless `tool_choice` is `"none"`)
 - JSON schemas, grammars and `response_format` other than text
 - images and vision models
-- bge-m3, and other embedding models of BERT's architecture, which jitllm has no model for (Qwen3-Embedding runs)
 - reranking
 - `--parallel` above 1: a jitllm model answers one request at a time
 - `--gpu-layers`: jitllm runs every layer on the GPU
 - `--effort` in `fornax chat`: jitllm doesn't pass a reasoning effort on
+
+jitllm has no model for BERT's architecture either, so it doesn't run bge-m3: the llama.cpp engine does. Qwen3-Embedding
+runs on both.
 
 It samples with temperature and top-p: `min_p` and `top_k` are ignored, as are `Options.reasoningEffort` from Java, `reasoning_effort` other than `none` and `minimal`, and
 any `chat_template_kwargs` but `enable_thinking`. From Java, a `Message` with images or audio is refused.

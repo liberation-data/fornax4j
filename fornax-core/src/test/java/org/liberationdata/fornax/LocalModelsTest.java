@@ -34,7 +34,7 @@ class LocalModelsTest {
     static final Map<String, String> EMBEDDINGS = Map.of("tiny-embed", "someone/tiny-embed-GGUF:tiny-embed-Q8_0.gguf");
     /** A server's wording, as fornax-server's: the messages these tests check read as its operator sees them. */
     static final LocalModels.Wording SERVER = new LocalModels.Wording("this server",
-            name -> "Start it with -m " + name + ", or with --allow-downloads to let requests name any model", "GET /v1/models lists what is here");
+            (name, download) -> "Start it with -m " + name + ", or with --allow-downloads to let requests name any model", "GET /v1/models lists what is here");
     @TempDir Path dir;
     final List<String> logged = new CopyOnWriteArrayList<>();
 
@@ -363,9 +363,9 @@ class LocalModelsTest {
 
     /** A wording without one of its parts fails when it is made, not as a NullPointerException in a refusal's place. */
     @Test void aWordingNeedsEachPart() {
-        assertThrows(NullPointerException.class, () -> new LocalModels.Wording(null, n -> "", ""));
+        assertThrows(NullPointerException.class, () -> new LocalModels.Wording(null, (n, d) -> "", ""));
         assertThrows(NullPointerException.class, () -> new LocalModels.Wording("this", null, ""));
-        assertThrows(NullPointerException.class, () -> new LocalModels.Wording("this", n -> "", null));
+        assertThrows(NullPointerException.class, () -> new LocalModels.Wording("this", (n, d) -> "", null));
     }
 
     /** Each part a LocalModels is made with is required when it is made, not first used in a download, load or refusal. */
@@ -392,5 +392,12 @@ class LocalModelsTest {
         }
         String m = assertThrows(UnknownModelException.class, () -> app.find(REF, Capability.CHAT, false)).getMessage();
         assertTrue(m.contains("this application only serves") && m.contains("fornax pull " + REF) && m.endsWith("Fornax.models() lists what is here"), m);
+        // an embedding model known by name: pull takes its reference, from this LocalModels' own names, not the name
+        String embed = assertThrows(UnknownModelException.class, () -> app.find("TINY-EMBED", Capability.EMBEDDING, false)).getMessage();
+        assertTrue(embed.contains("Download it first: fornax pull " + EMBEDDINGS.get("tiny-embed") + "."), embed);
+        // a server restarts with the name, which -m takes
+        String server = assertThrows(UnknownModelException.class, () -> models(false).find("tiny-embed", Capability.EMBEDDING, false))
+                .getMessage();
+        assertTrue(server.contains("Start it with -m tiny-embed,"), server);
     }
 }
