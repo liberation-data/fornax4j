@@ -203,6 +203,10 @@ class PlacementTest {
             var e = assertThrows(IllegalArgumentException.class, () -> Placement.check(http, url, null), url);
             assertEquals(Placement.CHECK_URL_PARTS, e.getMessage(), "the check agrees: " + url);
         }
+        // A host URI can't parse leaves the user info in the authority: provided, it is refused before FornaxConfig.
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> of("FORNAX_SERVER", "http://me:pw@gpu_box:8080", "FORNAX_API_KEY", "fxk_secret"));
+        assertEquals(Placement.CHECK_URL_PARTS, e.getMessage());
         assertEquals(0, server.requests.get());
     }
 

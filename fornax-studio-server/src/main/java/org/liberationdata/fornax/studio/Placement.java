@@ -177,10 +177,13 @@ final class Placement implements AutoCloseable {
     /**
      * Whether a server's URL has user info, a query or a fragment: refused wherever a server is taken (the check, a
      * server set in Settings, a provided one), as the studio shows a URL without them ({@link #shown}), so a server
-     * used or checked with them wouldn't be the one shown, and a password in one would go wherever the URL does.
+     * used or checked with them wouldn't be the one shown, and a password in one would go wherever the URL does. User
+     * info is an {@code @} in the authority, as {@link URI} parses none from one whose host it can't parse
+     * ({@code http://me:pw@my_host}), whose password {@link FornaxConfig}'s words would otherwise repeat.
      */
     private static boolean hasUrlParts(URI u) {
-        return u.getRawUserInfo() != null || u.getRawQuery() != null || u.getRawFragment() != null;
+        return u.getRawAuthority() != null && u.getRawAuthority().contains("@") || u.getRawQuery() != null
+                || u.getRawFragment() != null;
     }
 
     /** {@code s} as an http(s) URL with a host, as {@link FornaxConfig} takes a server, or null when it isn't one. */
@@ -430,7 +433,7 @@ final class Placement implements AutoCloseable {
     static final int MAX_CHECK_BYTES = 4 << 20;
 
     /**
-     * How long the check waits to connect, and then for the server's answer to begin: a server that is there answers
+     * How long the check waits for the server's answer to begin, connecting included: a server that is there answers
      * {@code /v1/models} at once, and Settings waits on the check. Reading the answer gets as long again. A test
      * shortens it.
      */
@@ -453,8 +456,8 @@ final class Placement implements AutoCloseable {
      * saved in Settings is ({@link #httpUrl}, {@link #hasUrlParts}, {@link #inClear}), less a trailing slash or
      * {@code /v1}, as fornax-api's client takes it, so that the URL asked is the one the backend will use. A redirect
      * isn't followed (the caller's client doesn't, and its 3xx is a failure here), so the key, sent only in that
-     * request's {@code Authorization} header, reaches that server alone. The connection and the start of the answer
-     * each get {@link #checkTimeout}, and the whole check twice that.
+     * request's {@code Authorization} header, reaches that server alone. The answer must begin within
+     * {@link #checkTimeout} of the request, connecting included, and the whole check end within twice that.
      *
      * <p>{@code status} is {@code ok} (with {@code models}, how many it serves), {@code unreachable},
      * {@code key-refused} (a 401 or 403), {@code failed} (another answer), or {@code insecure} (a key, not sent, for

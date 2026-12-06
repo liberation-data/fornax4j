@@ -31,7 +31,7 @@
   markdown with its tables as HTML. `fornax see` gives GLM-OCR "Text Recognition:" and LightOnOCR the page alone when
   no question is given.
 - Studio's `POST /api/placement/check` does less: it only checks the server being saved in Settings, asking it for
-  `<url>/v1/models` and nothing else, within 5 seconds to connect and 5 more for the answer to begin. It isn't
+  `<url>/v1/models` and nothing else; the answer must begin within 5 seconds, and the whole check take 10. It isn't
   available when the server is provided (`FORNAX_STUDIO_PLACEMENT=provided`, or `FORNAX_SERVER` alone), as Settings
   can't change it then: the route answers 409 and asks no server. A URL with user info, a query or a fragment is a
   400, and the check asks the URL as written, as the backend will. Redirects aren't followed: a 3xx is reported as the
