@@ -19,26 +19,29 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * The models a server keeps pinned, saved in its data directory ({@link FornaxServer.Builder#dataDir}) as
+ * The models the server's user pinned, saved in its data directory ({@link FornaxServer.Builder#dataDir}) as
  * {@value #FILE}, so that a host's pins outlast a restart: {@code {"pinned": ["qwen3-4b", "org/name:Q4_K_M"]}}, each
- * model by its canonical id, as {@code GET /v1/models} lists it.
+ * model by its canonical id ({@link Engines#canonical}), as {@code GET /v1/models} lists it.
  *
- * <p>Saved after every pin and unpin, and after an unload of a pinned model (which unpins it, even one that then
- * fails), with what the engines say is pinned then ({@link Engines#pinned}), not what the route said: of two routes
- * racing on one model, the last save has the last word. Saved whole and at once: a temporary file in the same directory, flushed, then renamed over
- * the old one, so a reader (the next start) finds the old set or the new, never half of one. A save that fails (a
- * read-only disk, a full one) is logged as a warning, and the route still answers 200: the pin or unpin it asked for
- * took effect and holds until the server stops; the next save writes the whole set again, so one that works later
- * catches up.
+ * <p>Pins are absolute, so the set is what the user pinned, not what the pool holds pinned now: a pin is taken out only
+ * by an unpin or an unload of the model, never because the model couldn't be pinned. A pin that succeeds adds its model
+ * ({@link #changed}); an unpin or an unload removes it, as does one that failed with the model no longer pinned in the
+ * pool ({@link #failed}): one that unpinned it and then couldn't close it, or one for a model not on disk now, or a name
+ * that names nothing here, which only the saved set still holds. Of two routes racing on one model, the one that saves
+ * last has the last word, as it reads whether the pool has the model pinned then ({@link Engines#pinned}).
  *
- * <p>At start ({@link #restore}), after the models the server starts with are loaded and before it listens, each saved
- * model is pinned again through {@link Engines#manage}, as {@code POST /v1/models/{id}/pin} pins it, in either way of
- * loading. One that can't be (gone from disk, a name that names nothing here now, over the pin cap or the memory
- * budget) is logged with the reason and dropped from the file, which then says what is pinned, as {@code GET
- * /v1/models} does: a pin that stayed in the file but not in the server could never be unpinned through the routes
- * (a model not on disk is a 404 to them). A file that can't be read or isn't a pins file is logged too, and the server
- * starts with nothing pinned; it is left as it is until the next save replaces it. A server closed meanwhile
- * ({@link #close}) stops there, and drops nothing: its engines refuse every pin then, which says nothing of the pins.
+ * <p>Saved whole and at once: a temporary file in the same directory, flushed, then renamed over the old one, so a
+ * reader (the next start) finds the old set or the new, never half of one. A save that fails (a read-only disk, a full
+ * one) is logged as a warning, and the route still answers 200: the pin or unpin it asked for took effect and holds
+ * until the server stops; the next save writes the whole set again, so one that works later catches up.
+ *
+ * <p>At start ({@link #restore}), after the models the server starts with load and before it listens, each saved model is pinned again through {@link Engines#manage}, as {@code POST
+ * /v1/models/{id}/pin} pins it, in either way of loading. One that can't be (not on disk now, as on a disk not mounted or
+ * during a download again; a name that names nothing here; over the pin cap or the memory budget; a load that throws) is
+ * logged with the reason and kept: it is pinned at the next start that can, and until then {@code GET /v1/models} lists
+ * it, if it is on disk, as pinned and not loaded. A file that can't be read or isn't a pins file is logged too, and the
+ * server starts with nothing pinned; it is left as it is until the next save replaces it. A server closed meanwhile
+ * ({@link #close}) stops there and saves nothing.
  */
 final class SavedPins {
     /** The file's name in the data directory. */
@@ -50,7 +53,10 @@ final class SavedPins {
     private final Consumer<String> log;
     /** The canonical ids saved, in the order pinned. Under this object's lock, with the save that follows a change. */
     private final Set<String> ids = new LinkedHashSet<>();
-    /** Set as the server closes, before its engines: a {@link #restore} under way then stops, dropping nothing. */
+    /**
+     * Set as the server closes, before its engines: a {@link #restore} under way then stops, and a route failing then
+     * clears nothing, as a closed pool refuses or unpins everything, which says nothing of the user's pins.
+     */
     private volatile boolean closed;
 
     SavedPins(Path dataDir, Consumer<String> log) {
@@ -59,8 +65,8 @@ final class SavedPins {
     }
 
     /**
-     * Pins each saved model again, through the route's own path, logging what isn't, and saves the set again if any
-     * was dropped (or saved under a name that isn't its canonical id). Never throws for a pin or a file.
+     * Pins each saved model again, through the route's own path, logging each one that can't be and keeping it, and
+     * saves the set again if any was saved under a name that isn't its canonical id. Never throws for a pin or a file.
      */
     synchronized void restore(Engines engines) {
         List<String> saved;
@@ -72,41 +78,54 @@ final class SavedPins {
             return;
         }
         boolean changed = false;
-        for (String id : saved) {
+        for (String name : saved) {
+            String id;
             try {
-                String pinned = engines.manage(id, Engines.Action.PIN).id();
-                ids.add(pinned);
-                changed |= !pinned.equals(id);
-                log.accept("pinned " + pinned + " again, as saved in " + file);
+                id = engines.manage(name, Engines.Action.PIN).id();
+                log.accept("pinned " + id + " again, as saved in " + file);
             } catch (RuntimeException | Error e) {   // as a route's: an Error (a native library that won't link) too
-                if (closed) return;   // the rest stay saved, for the next start
-                changed = true;
+                if (closed) return;   // nothing saved: the file keeps every pin, for the next start
+                id = engines.canonical(name);
                 ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
-                log.accept("not pinning " + id + " again, as saved in " + file + ": " + told.getMessage()
-                        + " (dropped from the saved pins)");
+                log.accept("not pinning " + name + " again, as saved in " + file + ": " + told.getMessage()
+                        + " (kept in the saved pins: pinned at the next start that can, or let go by an unpin or unload)");
             }
+            changed |= !ids.add(id) || !id.equals(name);   // a model saved twice, or by another name: saved again
         }
         if (changed) save();
     }
 
     /**
-     * After a model route's {@code action} on the model {@code id} (canonical) succeeded: saves the pins if the model's
-     * pin changed, or the route was a pin or an unpin.
+     * After a model route's {@code action} on the model {@code id} (canonical) succeeded: a pin adds it, an unpin or an
+     * unload removes it, each as the pool has it pinned now; and saves the pins if they changed, or the route was a pin or
+     * an unpin (which saves the whole set again after a save that failed). A load changes no pin.
      */
     synchronized void changed(Engines engines, String id, Engines.Action action) {
+        if (action == Engines.Action.LOAD) return;
         boolean changed = engines.pinned(id) ? ids.add(id) : ids.remove(id);
-        if (changed || action == Engines.Action.PIN || action == Engines.Action.UNPIN) save();
+        if (changed || action != Engines.Action.UNLOAD) save();
     }
 
     /**
-     * After a model route failed: saves the pins if a model saved as pinned no longer is, as after an unload that
-     * unpinned it and then couldn't close it ({@link org.liberationdata.fornax.ModelPool#unload}).
+     * After a model route on the model {@code name} failed: an unpin or an unload removes it if the pool hasn't it pinned
+     * now, and saves the pins: one that unpinned it and then couldn't close it ({@link
+     * org.liberationdata.fornax.ModelPool#unload}), or one for a model saved as pinned that isn't on disk now or isn't
+     * known here, which only this set still holds. A load or a pin that failed changes no pin.
+     *
+     * @return whether it removed the model, so that the route can answer that it is unpinned
      */
-    synchronized void failed(Engines engines) {
-        if (ids.removeIf(id -> !engines.pinned(id))) save();
+    synchronized boolean failed(Engines engines, String name, Engines.Action action) {
+        if (closed || action == Engines.Action.LOAD || action == Engines.Action.PIN) return false;
+        String id = engines.canonical(name);
+        if (engines.pinned(id) || !(ids.remove(id) | ids.remove(name))) return false;
+        save();
+        return true;
     }
 
-    /** The server is closing: a {@link #restore} under way drops no pin it then can't pin. */
+    /** Whether the model {@code id} (canonical) is saved as pinned. */
+    synchronized boolean saved(String id) { return ids.contains(id); }
+
+    /** The server is closing: a {@link #restore} under way stops, and saves nothing, nor does a route that fails. */
     void close() { closed = true; }
 
     private void save() {

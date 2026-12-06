@@ -499,7 +499,7 @@ class CommandsTest {
 
     /**
      * {@code --load explicit} reaches the server: its {@code /health} says so. And {@code --data-dir} does: a pin saved
-     * there is tried at start, one for a model that isn't here logged and dropped, and the server starts all the same.
+     * there is tried at start, one for a model that isn't here logged and kept, and the server starts all the same.
      */
     @Test
     void aServerStartedWithLoadExplicitSaysSoInItsHealth() throws Exception {
@@ -522,7 +522,7 @@ class CommandsTest {
             assertEquals(200, r.statusCode(), r.body());
             assertTrue(r.body().replace(" ", "").contains("\"load\":\"explicit\""), r.body());
             assertTrue(err.toString(StandardCharsets.UTF_8).contains("[fornax] not pinning no-such-model again"), err.toString());
-            assertEquals("{\"pinned\":[]}", Files.readString(data.resolve("pins.json")).strip(), "dropped");
+            assertEquals("{\"pinned\": [\"no-such-model\"]}", Files.readString(data.resolve("pins.json")), "kept, as it was");
         } finally {
             t.interrupt();
             t.join();

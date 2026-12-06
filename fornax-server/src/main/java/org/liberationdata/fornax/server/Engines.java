@@ -111,6 +111,13 @@ interface Engines extends AutoCloseable {
     /** Whether the model is pinned now; false for a name that names nothing. For a model route's error, and the pins saved ({@link SavedPins}). */
     boolean pinned(String model);
 
+    /**
+     * The id the model's name stands for, as {@link #models} and {@link #manage} give it: a catalogue alias as its id;
+     * the name as it is for one that names nothing here. Nothing is downloaded. For the pins saved ({@link SavedPins}),
+     * which match a route's name to a model that may not be here.
+     */
+    String canonical(String model);
+
     /** The model a request for use (chat, embeddings, images, speech or transcription) that names none gets, or null. */
     String defaultModel(Capability use);
 

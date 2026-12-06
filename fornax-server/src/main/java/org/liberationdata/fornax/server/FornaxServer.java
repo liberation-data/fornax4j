@@ -210,7 +210,7 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * Downloads and loads the models given to {@link Builder#model}, pins again the models saved as pinned in the
-     * {@link Builder#dataDir} (one that can't be is logged and dropped, never stopping the start), then answers
+     * {@link Builder#dataDir} (one that can't be is logged and kept, never stopping the start), then answers
      * requests. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
@@ -251,7 +251,7 @@ public final class FornaxServer implements AutoCloseable {
      * transcriptions; speech, which the engine decodes in one go, is waited for), and unloads every model.
      */
     @Override public void close() {
-        if (pins != null) pins.close();   // first: a start pinning the saved models again drops none as the engines close
+        if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
         synchronized (stopped) { if (!started) { started = true; http.start(); } }
@@ -505,13 +505,24 @@ public final class FornaxServer implements AutoCloseable {
 
     private void models(HttpExchange ex) throws IOException {
         List<Object> data = new ArrayList<>();
-        for (var m : engines.models()) data.add(modelJson(m));
+        for (var m : engines.models()) data.add(listed(m));
         json(ex, 200, Json.obj("object", "list", "data", data));
     }
 
     private void model(HttpExchange ex, String id) throws IOException {
-        for (var m : engines.models()) if (m.id().equals(id)) { json(ex, 200, modelJson(m)); return; }
+        for (var m : engines.models()) if (m.id().equals(id)) { json(ex, 200, listed(m)); return; }
         throw ApiError.noSuchModel("no model " + id + " here (GET /v1/models lists them)");
+    }
+
+    /**
+     * The model as {@code GET /v1/models} lists it: as the engines say, but pinned where it is saved as pinned
+     * ({@link SavedPins}) and not loaded, as a pin kept from a start that couldn't honour it is.
+     */
+    private Map<String, Object> listed(Engines.Listed m) {
+        Map<String, Object> out = modelJson(m);
+        if (!m.pinned() && m.state().status() == Engines.Status.NOT_LOADED && pins != null && pins.saved(m.id()))
+            out.put("pinned", true);
+        return out;
     }
 
     /**
@@ -535,7 +546,9 @@ public final class FornaxServer implements AutoCloseable {
      * Every answer says the model's {@code id} and whether it is {@code pinned}: an error's beside the error
      * ({@link ApiError#about}), so that a client can tell whatever happened. Nothing is downloaded; a load or pin that
      * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}). A pin, an unpin, or an unload of a
-     * pinned model is saved in the data directory, if there is one ({@link SavedPins}).
+     * pinned model is saved in the data directory, if there is one ({@link SavedPins}). An unpin or an unload of a model
+     * saved as pinned that isn't on disk now, or isn't known here, lets its saved pin go, and is a 200 with the model as
+     * listed, or, as it isn't listed, its id, unpinned and not loaded: not the 404 it is for any other such name.
      */
     private void manage(HttpExchange ex, String id, Engines.Action action) throws IOException {
         Engines.Listed m;
@@ -545,7 +558,11 @@ public final class FornaxServer implements AutoCloseable {
             // as handle() logs what isn't an ApiError (a failed model's detail, which its 503 doesn't say); a 500 it logs
             if (!(e instanceof ApiError) && told.status != 500)
                 log.accept("error in " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath() + ": " + e);
-            if (pins != null) pins.failed(engines);   // an unload unpins even when the close then fails
+            // an unload unpins even when the close then fails; and a saved pin is let go even for a model not here
+            if (pins != null && pins.failed(engines, id, action) && told.status == 404) {
+                json(ex, 200, unpinned(id));
+                return;
+            }
             throw told.about(id, engines.pinned(id));
         }
         if (pins != null) pins.changed(engines, m.id(), action);
@@ -564,6 +581,17 @@ public final class FornaxServer implements AutoCloseable {
         if (s.status() == Engines.Status.LOADING && !Double.isNaN(s.progress()))
             out.put("progress", Math.round(Math.clamp(s.progress(), 0.0, 1.0) * 1000) / 1000.0);
         return out;
+    }
+
+    /**
+     * A model whose saved pin an unpin or unload let go, though it isn't on disk or known here: as listed if it is,
+     * else its id, unpinned and not loaded.
+     */
+    private Map<String, Object> unpinned(String name) {
+        String id = engines.canonical(name);
+        for (var m : engines.models()) if (m.id().equals(id)) return modelJson(m);
+        return Json.obj("id", id, "object", "model", "loaded", false, "state", stateJson(Engines.State.NOT_LOADED),
+                "resident_bytes", 0, "pinned", false);
     }
 
     private static Map<String, Object> modelJson(Engines.Listed m) {
@@ -980,11 +1008,13 @@ public final class FornaxServer implements AutoCloseable {
         /**
          * Where the server keeps what outlasts it: the models pinned ({@code POST /v1/models/{id}/pin}), saved in
          * {@code pins.json} there after every pin and unpin, and every unload of a pinned model, and pinned again at
-         * {@link #start}, after the {@link #model} models load, in either {@link #loading}. A saved pin that can't be
-         * honoured then (the model gone from disk, or over the pin cap or the budget) is logged and dropped, and the
-         * server starts without it; so is an unreadable file. A save that fails is logged, and the route still answers
-         * 200: its pin holds until the server stops. Made when first saved to. Null (the default) saves nothing:
-         * pins last until the server stops. {@code fornax server} gives it one ({@code --data-dir}).
+         * {@link #start}, after the {@link #model} models load, in either {@link #loading}. A
+         * saved pin that can't be honoured then (the model not on disk, or over the pin cap or the budget) is logged and
+         * kept, and the server starts without it: pinned at the next start that can, or let go by an unpin or unload,
+         * which answers 200 for it even when the model isn't on disk. An unreadable file is logged, and the server starts
+         * with nothing pinned. A save that fails is logged, and the route still answers 200: its pin holds until the
+         * server stops. Made when first saved to. Null (the default) saves nothing: pins last until the server stops.
+         * {@code fornax server} gives it one ({@code --data-dir}).
          */
         public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
 
