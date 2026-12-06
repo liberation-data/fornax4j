@@ -49,7 +49,9 @@ class LoadStateIT {
             assertTrue(seen.get(i) >= 0 && seen.get(i) <= 1, seen::toString);
             if (i > 0) assertTrue(seen.get(i) >= seen.get(i - 1), seen::toString);
         }
-        assertTrue(seen.getLast() > seen.getFirst() || seen.size() == 1, seen::toString);
+        // It rises, unless the load was over before the first sample: on Metal the weights are mapped rather than
+        // copied, and llama.cpp's report goes from part way to 1 within a millisecond, so every sample can be 1
+        assertTrue(seen.getLast() > seen.getFirst() || seen.size() == 1 || seen.getFirst() == 1.0, seen::toString);
     }
 
     @Test void theStartSaysWhichModelLoadsAndHowFar() throws Exception {
