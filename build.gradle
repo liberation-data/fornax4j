@@ -591,6 +591,14 @@ project(':fornax-studio-server') {
         implementation project(':fornax-yue2')
         implementation project(':fornax-whisper')
     }
+    tasks.withType(Test).configureEach {
+        // A key in the backend's environment, which Mp4Test shows ffmpeg isn't given; and no server from the shell
+        // that runs the build: a test that wants one starts its own.
+        environment 'FORNAX_API_KEY', 'fxk_not-a-key'
+        environment.remove('FORNAX_SERVER')
+        environment.remove('FORNAX_LOCAL')
+        environment.remove('FORNAX_STUDIO_PLACEMENT')
+    }
     application {
         mainClass = 'org.liberationdata.fornax.studio.StudioServer'
         applicationDefaultJvmArgs = ['--enable-native-access=ALL-UNNAMED']

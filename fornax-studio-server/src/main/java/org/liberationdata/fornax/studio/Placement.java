@@ -1,0 +1,472 @@
+package org.liberationdata.fornax.studio;
+
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelRef;
+import org.liberationdata.fornax.hub.ModelSet;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
+
+/**
+ * Where the studio's models run: on this computer, as they always have, or on a Fornax4j Server, through fornax-api.
+ *
+ * <p>Set by the environment, as {@link FornaxConfig} reads it: {@code FORNAX_SERVER} (a URL, or {@code local}) and
+ * {@code FORNAX_API_KEY}, with {@code FORNAX_STUDIO_PLACEMENT} saying who chose them, as there is one way in and two
+ * choosers ({@link #of}):
+ * <ul>
+ * <li>{@code provided} (the default when only {@code FORNAX_SERVER} is set): an app that embeds Studio and runs a
+ *     server of its own (Worlds), or a headless run, chose it, so Studio shows it and doesn't offer to change it. One
+ *     that can't be used stops the backend at start with {@link FornaxConfig}'s message, which never holds the key,
+ *     so that the app sees an exit rather than a studio that can't do what it was started for.</li>
+ * <li>{@code settings}: Studio's own settings chose it, and the app started the backend with it, so the status says
+ *     it isn't provided. One that can't be used (a URL that isn't one, or a key for plain http to another computer)
+ *     doesn't stop the backend: a server mistyped in Settings mustn't leave Studio unable to start and so to fix it.
+ *     The backend starts {@linkplain #valid() invalid} instead, with a fixed problem in the status, and what would ask
+ *     the server fails naming it ({@link #place}).</li>
+ * </ul>
+ * Without {@code FORNAX_SERVER} every model runs here; the marker still says who chose that ({@code provided}: the app
+ * chose this computer, so Studio doesn't offer to change it; {@code settings} or none: Studio's to change). Any other
+ * marker stops the backend at start. The key is read from the environment only, as the studio's secret is, so that
+ * {@code ps} doesn't show it; it is held by fornax-api's client alone, never reported, logged or given to a process
+ * the backend starts ({@link Mp4}). {@code FORNAX_LOCAL=off} (an app that provides the server, so that Studio doesn't
+ * load models beside it) makes every model that would run on this computer refuse instead.
+ *
+ * <p>Each chat, tool-calling and vision request is placed on its own ({@link #place}): a model the server serves,
+ * with the traits the request needs, runs there, and any other runs here. Never a fallback: the server is asked first,
+ * and a server that can't be reached, refuses the key or fails is the request's error, naming it, and nothing runs
+ * here instead; with a server set in Settings that can't be used, which was never asked, every such request is an
+ * error naming the problem, as only a server that answered can say it doesn't serve a model. Images, songs, video and
+ * transcription run here, as fornax-api's remote side doesn't cover what the studio asks of them yet.
+ *
+ * <p>The studio knows a model by its own id ({@link Catalog}); a server by the names Fornax gives it in
+ * {@code /v1/models} ({@link #serverName}): the catalogue's set ids ({@code qwen3-4b}, {@code qwen3-vl-4b}), and the
+ * Hugging Face references it was started with ({@code owner/repo:tag}).
+ */
+final class Placement implements AutoCloseable {
+    /** Where a request ran that ran here. */
+    static final String THIS_COMPUTER = "this computer";
+
+    /**
+     * What fornax-api's client says when a server refuses the key (a 401 or 403): the one place it is told apart from
+     * the server's other failures, so it is pinned by a test against the client itself.
+     */
+    static final String REFUSED = " refused the request (";
+
+    /** Who chose the server: the app that started the backend ({@code provided}), or Studio's ({@code settings}). */
+    static final String MARKER = "FORNAX_STUDIO_PLACEMENT";
+
+    /** The problem of a server set in Settings that isn't an http(s) URL: fixed words, as a URL may hold a password. */
+    static final String NOT_A_URL = "the server set in Settings isn't an http(s) URL";
+
+    /** The problem of a server set in Settings that a key would reach in the clear, as {@link FornaxConfig} refuses. */
+    static final String KEY_IN_CLEAR =
+            "a key isn't sent over plain http to another computer: use https, or http on this computer";
+
+    /** A request's model runs here: nothing to ask the server for. */
+    static final Where HERE = new Where(null, THIS_COMPUTER);
+
+    private final URI server;      // null: every model runs here
+    private final String shown;    // the server as reported: no user info, query or fragment
+    private final boolean provided;
+    private final boolean local;
+    private final Fornax fornax;   // null without a server, or with one that can't be used
+    private final String problem;  // why the server set in Settings can't be used, in fixed words; null when it can
+
+    /**
+     * @param server   the server's URL, null or {@code local} for none
+     * @param key      the key the server asks for, or null
+     * @param provided whether the app that started the backend chose the server, not Studio's settings
+     * @param local    false to refuse every model that would run on this computer
+     * @throws IllegalArgumentException for a server that isn't an http(s) URL, or a key that would go to it in the
+     *                                  clear ({@link FornaxConfig}'s own checks)
+     */
+    Placement(String server, String key, boolean provided, boolean local) {
+        URI uri = server == null || server.isBlank() ? null : uri(server.strip());
+        FornaxConfig config = uri == null ? FornaxConfig.local() : FornaxConfig.builder().server(uri, key).build();
+        this.server = config.server();
+        this.shown = this.server == null ? null : shown(this.server);
+        this.provided = provided;
+        this.local = local;
+        this.fornax = this.server == null ? null : Fornax.open(config);
+        this.problem = null;
+    }
+
+    /** A server set in Settings that can't be used, for {@code problem}: shown as far as it is a URL, never asked. */
+    private Placement(String server, boolean local, String problem) {
+        this.server = null;
+        this.shown = shownOrNull(server);
+        this.provided = false;
+        this.local = local;
+        this.fornax = null;
+        this.problem = problem;
+    }
+
+    /** Every model here. */
+    static Placement here() { return new Placement(null, null, false, true); }
+
+    /** From this backend's environment, as the class comment says. */
+    static Placement fromEnvironment() { return of(System::getenv); }
+
+    /**
+     * From these environment variables, as the class comment says.
+     *
+     * @throws IllegalArgumentException for a marker that is neither {@code provided} nor {@code settings}, a
+     *                                  {@code FORNAX_LOCAL} that is neither on nor off, or a provided server that can't
+     *                                  be used: each stops the backend at start
+     */
+    static Placement of(UnaryOperator<String> environment) {
+        String server = blankToNull(environment.apply("FORNAX_SERVER"));
+        String marker = blankToNull(environment.apply(MARKER));
+        if (marker != null && !marker.equalsIgnoreCase("provided") && !marker.equalsIgnoreCase("settings"))
+            throw new IllegalArgumentException(MARKER + " is provided or settings");
+        String local = blankToNull(environment.apply("FORNAX_LOCAL"));
+        if (local != null && !local.equalsIgnoreCase("on") && !local.equalsIgnoreCase("off"))
+            throw new IllegalArgumentException("FORNAX_LOCAL is on or off");
+        boolean here = local == null || local.equalsIgnoreCase("on");
+        String key = blankToNull(environment.apply("FORNAX_API_KEY"));
+        if (marker == null || marker.equalsIgnoreCase("provided"))
+            return new Placement(server, key, marker != null || server != null, here);
+        String problem = problem(server, key);
+        return problem == null ? new Placement(server, key, false, here) : new Placement(server, here, problem);
+    }
+
+    /**
+     * Why a server set in Settings can't be used, in fixed words ({@link #NOT_A_URL}, {@link #KEY_IN_CLEAR}), or null
+     * when it can: {@link FornaxConfig}'s own checks, made here so that its words, which repeat the URL, aren't shown.
+     */
+    static String problem(String server, String key) {
+        if (server == null || server.equalsIgnoreCase("local")) return null;
+        URI u = httpUrl(server);
+        if (u == null) return NOT_A_URL;
+        return key != null && inClear(u) ? KEY_IN_CLEAR : null;
+    }
+
+    /** {@code s} as an http(s) URL with a host, as {@link FornaxConfig} takes a server, or null when it isn't one. */
+    private static URI httpUrl(String s) {
+        URI u;
+        try { u = s == null || s.isBlank() ? null : new URI(s.strip()); }
+        catch (URISyntaxException e) { return null; }
+        boolean http = u != null && ("http".equalsIgnoreCase(u.getScheme()) || "https".equalsIgnoreCase(u.getScheme()));
+        return http && u.getHost() != null ? u : null;
+    }
+
+    /** Plain http to another computer: anyone on the network can read what goes there, a key among it. */
+    private static boolean inClear(URI u) { return "http".equalsIgnoreCase(u.getScheme()) && !loopback(u.getHost()); }
+
+    /** {@code s} as {@link #shown} shows it, or null when it hasn't a scheme and a host to show. */
+    private static String shownOrNull(String s) {
+        try {
+            URI u = s == null ? null : new URI(s);
+            return u == null || u.getScheme() == null || u.getHost() == null ? null : shown(u);
+        } catch (URISyntaxException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static String blankToNull(String s) { return s == null || s.isBlank() ? null : s.strip(); }
+
+    private static URI uri(String s) {
+        try { return new URI(s); }
+        catch (URISyntaxException e) { throw new IllegalArgumentException("the server must be local or an http(s) URL"); }
+    }
+
+    /** The server as the studio shows it, and as a request says it ran there: its scheme, host, port and path. */
+    static String shown(URI u) {
+        try {
+            String path = u.getPath() == null ? "" : u.getPath().replaceAll("/+$", "");
+            return new URI(u.getScheme().toLowerCase(Locale.ROOT), null, u.getHost(), u.getPort(), path, null, null).toString();
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("the server must be local or an http(s) URL");
+        }
+    }
+
+    /** The server's URL as shown, or null when every model runs here or the server set can't be shown. */
+    String server() { return shown; }
+
+    /** Whether the server can be used: false for one set in Settings that can't be ({@link #problem()}). */
+    boolean valid() { return problem == null; }
+
+    /** Why the server set in Settings can't be used, in fixed words, or null when it can. */
+    String problem() { return problem; }
+
+    /**
+     * What {@code GET /api/placement} answers: {@code placement} ({@code local} or {@code server}), {@code server} (its
+     * URL without user info, query or fragment, or null), {@code provided} (set by the app that started the backend,
+     * so not Studio's to change), {@code valid} and {@code problem} (false, and why in fixed words, for a server set in
+     * Settings that can't be used) and {@code local} ({@code on} or {@code off}). Never the key.
+     */
+    Map<String, Object> status() {
+        return Json.obj("placement", server == null && problem == null ? "local" : "server", "server", shown,
+                "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off");
+    }
+
+    /** Where one request's model runs: the server, under its name there, or here ({@link #HERE}). */
+    record Where(String serverName, String ranOn) {
+        boolean remote() { return serverName != null; }
+    }
+
+    /**
+     * Where {@code m} runs for a request that needs {@code needs}: on the server when it serves the model with those
+     * traits, else here. The server is asked each time, so a model it starts serving is used from the next request.
+     *
+     * <p>With a server set in Settings that can't be used, no model is placed, even one that isn't served there and
+     * would have run here: only a server that answered can say it doesn't serve a model, and this one was never
+     * asked, so running it here would be the silent fallback this class never makes. What runs only here (an explicit
+     * load, images, songs, video, transcription) doesn't come here, and still works.
+     *
+     * @throws ServerFailure            when the server can't be reached, refuses the key, or fails: never run here instead
+     * @throws InvalidServer            when the server set in Settings can't be used: never run here instead
+     * @throws IllegalArgumentException when it would run here and models here are off ({@code FORNAX_LOCAL=off})
+     */
+    Where place(Catalog.Model m, Set<Capability> needs) {
+        if (problem != null)
+            throw new InvalidServer(problem + "; nothing ran on this computer instead (change the server in Settings)");
+        if (fornax == null) {
+            requireLocal(m);
+            return HERE;
+        }
+        List<ModelInfo> served;
+        try { served = asked(fornax::models); }
+        catch (RuntimeException e) {
+            // Nothing the request said is in a listing: whatever goes wrong with one is the server's (a 404 from a URL
+            // that isn't a Fornax4j Server's, or a reply that isn't a list), not the request's 400 nor this one's 500.
+            RuntimeException f = failure(e);
+            if (f instanceof ServerFailure || f instanceof CancellationException) throw f;
+            throw new ServerFailure("the server (" + shown + ") didn't list its models; nothing ran on this computer instead",
+                    e);
+        }
+        String name = serverName(m, served, needs);
+        if (name != null) return new Where(name, shown);
+        requireLocal(m);
+        return HERE;
+    }
+
+    /**
+     * Refuses a model that would run here when models here are off: every kind's, images and songs too, which only
+     * run here.
+     */
+    void requireLocal(Catalog.Model m) {
+        if (local) return;
+        if (problem != null)
+            throw new IllegalArgumentException(m.name()
+                    + " would run on this computer, and models here are off (FORNAX_LOCAL=off); " + problem);
+        throw new IllegalArgumentException(server == null
+                ? m.name() + " would run on this computer, and models here are off (FORNAX_LOCAL=off) with no server set"
+                : m.name() + " is not served by " + shown + ", and models here are off (FORNAX_LOCAL=off)");
+    }
+
+    /** The model on the server, as the studio's chat and vision engines, its load told to {@code onLoad}. */
+    RemoteChat remote(Where where, Consumer<ChatDelta> onLoad) {
+        if (!where.remote()) throw new IllegalArgumentException("the model runs here");
+        try { return new RemoteChat(asked(() -> fornax.chat(where.serverName())), onLoad, this::failure); }
+        catch (RuntimeException e) { throw failure(e); }
+    }
+
+    /**
+     * How long the server has to answer what {@link #place} and {@link #remote} ask it (its models, and one model's
+     * traits) before the request is its error. Not fornax-api's own wait, which is an hour, made for a generation: a
+     * server that has hung would hold every request that long before its stream even began, saying nothing, while the
+     * studio's proxy gives up on a reply silent for five minutes. A test shortens it.
+     */
+    static volatile Duration askTimeout = Duration.ofSeconds(30);
+
+    /**
+     * {@code ask}, for at most {@link #askTimeout}: then it is interrupted, which hangs up its request, and the server's
+     * {@link ServerFailure}. Its own exception is thrown as it is.
+     */
+    private <T> T asked(Callable<T> ask) {
+        var task = new FutureTask<>(ask);
+        Thread.ofVirtual().name("fornax-studio-ask").start(task);
+        Duration wait = askTimeout;
+        try {
+            return task.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            task.cancel(true);
+            throw new ServerFailure("the server (" + shown + ") didn't answer in " + wait.toSeconds()
+                    + " seconds; nothing ran on this computer instead", e);
+        } catch (InterruptedException e) {
+            task.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new CancellationException("interrupted while asking " + shown);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException re) throw re;
+            if (e.getCause() instanceof Error err) throw err;
+            throw new IllegalStateException(e.getCause());
+        }
+    }
+
+    /**
+     * A failure of the server as the request reports it, a {@link ServerFailure} naming it: one that can't be reached
+     * (or is lost), or that refuses the key (not tried again: the same key would be refused again), in fixed words; one
+     * that fails otherwise as fornax-api's client says it, which names the server. Not the request's fault (a 400 from
+     * the server, as from a model here), nor the model's ({@code ModelFailedException}), nor a page that left, which
+     * stay as they are.
+     */
+    RuntimeException failure(RuntimeException e) {
+        if (e instanceof ServerFailure) return e;
+        if (e instanceof UncheckedIOException)
+            return new ServerFailure("can't reach the server (" + shown + "); nothing ran on this computer instead", e);
+        if (e.getClass() != IllegalStateException.class) return e;
+        // TODO(fornax4j#387): match fornax-api's typed ServerRefusedException once it has one, not the client's words.
+        if (e.getMessage() != null && e.getMessage().contains(REFUSED))
+            return new ServerFailure("the server refused the key (" + shown + ")", e);
+        return new ServerFailure(e.getMessage(), e);
+    }
+
+    /** The server failed the request: a 502, or the stream's error, with a message that names the server. */
+    static final class ServerFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        ServerFailure(String message, Throwable cause) { super(message, cause); }
+    }
+
+    /**
+     * The server set in Settings can't be used ({@link #problem()}): a 409, as the request conflicts with how the
+     * backend was started, not a fault of the request nor of a server, which was never asked.
+     */
+    static final class InvalidServer extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        InvalidServer(String message) { super(message); }
+    }
+
+    // ---- the studio's models by the server's names ----
+
+    /**
+     * The server's name for {@code m}, among those it serves with every trait in {@code needs}, or null when it serves
+     * none of them. In order: one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
+     * Hugging Face reference the server was started with ({@code owner/repo[:tag]}) for the repo of {@code m}'s GGUF,
+     * whose tag picks its file as the server's own lookup does: no tag (the repo's only GGUF), the file's name or path,
+     * or a part of its path (a quant such as {@code Q4_K_M}, which may be a folder's name).
+     */
+    static String serverName(Catalog.Model m, List<ModelInfo> served, Set<Capability> needs) {
+        List<ModelInfo> usable = served.stream().filter(s -> s.capabilities().containsAll(needs)).toList();
+        for (String name : names(m))
+            for (ModelInfo s : usable) if (s.id().equalsIgnoreCase(name)) return s.id();
+        Catalog.Part gguf = m.parts().stream().filter(p -> p.role().equals("gguf")).findFirst().orElse(null);
+        if (gguf == null) return null;
+        for (ModelInfo s : usable) {
+            var ref = ModelRef.tryParse(s.id()).orElse(null);
+            if (ref != null && ref.repo().equalsIgnoreCase(gguf.repo()) && picks(ref.tag(), gguf.file())) return s.id();
+        }
+        return null;
+    }
+
+    /**
+     * The catalogue's names for {@code m}: the set its id names ({@code vision:qwen3-vl-4b} is the set
+     * {@code qwen3-vl-4b}'s alias), else the set whose GGUF it is (a chat model the studio found in the cache by its
+     * file), each by its id, then its aliases.
+     */
+    static List<String> names(Catalog.Model m) {
+        List<String> out = new ArrayList<>();
+        ModelSet set = ModelCatalog.byName(m.id()).orElse(null);
+        if (set == null) {
+            Catalog.Part gguf = m.parts().stream().filter(p -> p.role().equals("gguf")).findFirst().orElse(null);
+            if (gguf != null) set = ModelCatalog.all().stream().filter(s -> s.part("gguf").map(p -> p.sources().stream()
+                    .anyMatch(f -> f.repo().equalsIgnoreCase(gguf.repo()) && f.file().equals(gguf.file()))).orElse(false))
+                    .findFirst().orElse(null);
+        }
+        if (set != null) {
+            out.add(set.id());
+            out.addAll(set.aliases());
+        }
+        return out;
+    }
+
+    /** Whether the reference's tag picks {@code file}: the server's own match ({@link GgufFiles#match}), or no tag. */
+    private static boolean picks(String tag, String file) {
+        return tag == null || !GgufFiles.match(Map.of(file, List.of(file)), tag).isEmpty();
+    }
+
+    // ---- checking a server before it is used ----
+
+    /** The most of {@code /v1/models}' reply read: a long list is a few hundred kilobytes. */
+    static final int MAX_CHECK_BYTES = 4 << 20;
+
+    /**
+     * What {@code POST /api/placement/check} answers for a server and a key, for Studio's settings to show before the
+     * backend is restarted with them: it asks the server for {@code /v1/models}. {@code status} is {@code ok} (with
+     * {@code models}, how many it serves), {@code unreachable}, {@code key-refused} (a 401 or 403), {@code failed}
+     * (another answer), or {@code insecure} (a key, not sent, for plain http to another computer, which fornax-api
+     * would refuse); {@code reachable} and {@code ok} say it too. {@code warning} is set for plain http to another
+     * computer, whose traffic anyone on the network can read. The messages are fixed: never the key, nor anything the
+     * server said, which a page would otherwise show as the studio's own words.
+     *
+     * @throws IllegalArgumentException for a URL that isn't http(s), or a key that isn't one, in fixed words
+     */
+    static Map<String, Object> check(HttpClient http, String url, String key) {
+        URI u = httpUrl(url);
+        if (u == null) throw new IllegalArgumentException("the server must be an http(s) URL");
+        if (key != null && !key.matches("[\\x21-\\x7e]{1,512}")) throw new IllegalArgumentException("the key isn't a key");
+        String warning = inClear(u)
+                ? "plain http to another computer: anyone on the network can read the prompts and replies; use https" : null;
+        if (key != null && warning != null)
+            return result("insecure", false, null, "a key isn't sent over plain http to another computer: use https", warning);
+        String base = shown(u).replaceAll("/v1$", "");
+        var req = HttpRequest.newBuilder(URI.create(base + "/v1/models")).timeout(Duration.ofSeconds(10)).GET();
+        if (key != null) req.header("Authorization", "Bearer " + key);
+        int status;
+        byte[] body;
+        try {
+            HttpResponse<InputStream> res = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
+            status = res.statusCode();
+            try (InputStream in = res.body()) { body = in.readNBytes(MAX_CHECK_BYTES); }
+        } catch (IOException e) {
+            return result("unreachable", false, null, "can't reach the server", warning);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return result("unreachable", false, null, "the check was interrupted", warning);
+        }
+        if (status == 401 || status == 403)
+            return result("key-refused", true, null, key == null ? "the server needs a key" : "the server refused the key", warning);
+        if (status / 100 != 2) return result("failed", true, null, "the server answered with HTTP " + status, warning);
+        Object models;
+        try { models = Json.object(new String(body, StandardCharsets.UTF_8)).get("data"); }
+        catch (IllegalArgumentException notJson) { models = null; }
+        if (!(models instanceof List<?> list))
+            return result("failed", true, null, "the server answered, but not with a list of models", warning);
+        return result("ok", true, (long) list.size(), "the server answered", warning);
+    }
+
+    private static Map<String, Object> result(String status, boolean reachable, Long models, String message, String warning) {
+        return Json.obj("status", status, "reachable", reachable, "ok", status.equals("ok"), "models", models,
+                "message", message, "warning", warning);
+    }
+
+    /** localhost, a 127.x address or [::1]: plain http there doesn't cross the network. */
+    static boolean loopback(String host) {
+        String h = host.toLowerCase(Locale.ROOT);
+        return h.equals("localhost") || h.matches("127(\\.\\d{1,3}){3}") || h.equals("[::1]");
+    }
+
+    @Override public void close() {
+        if (fornax != null) fornax.close();
+    }
+}

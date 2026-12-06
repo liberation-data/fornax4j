@@ -46,10 +46,18 @@ final class Studio implements AutoCloseable {
     boolean stubbed(Catalog.Kind kind) { return stubs.contains(kind); }
 
     /** The model, found in the catalogue, ready to load; fails with why it can't be. */
-    Catalog.Model model(String id, Catalog.Kind kind) {
+    Catalog.Model model(String id, Catalog.Kind kind) { return withFiles(known(id, kind)); }
+
+    /** The model, found in the catalogue as this kind, whether its files are here or not: a server may run it. */
+    Catalog.Model known(String id, Catalog.Kind kind) {
         Catalog.Model m = catalog.find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id + " in the cache"));
         if (m.kind() != kind) throw new IllegalArgumentException(id + " is a " + m.kind() + " model, not a " + kind + " model");
-        if (!m.available()) throw new IllegalArgumentException(id + " is missing files: " + m.parts().stream()
+        return m;
+    }
+
+    /** The model, if its files are here to load it from; fails saying which aren't. */
+    static Catalog.Model withFiles(Catalog.Model m) {
+        if (!m.available()) throw new IllegalArgumentException(m.id() + " is missing files: " + m.parts().stream()
                 .filter(p -> !p.present()).map(p -> p.repo() + " " + p.file()).toList());
         return m;
     }

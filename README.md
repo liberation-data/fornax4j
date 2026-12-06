@@ -371,7 +371,7 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 ```
 
 The aliases are Fornax's model catalogue (`ModelCatalog`): `qwen3-0.6b`, `qwen3-4b`, `qwen3-vl-4b`, `paddleocr-vl`,
-`medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `inkling-2-mini`, `gpt-oss-120b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
+`medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `inkling-2-mini`, `gpt-oss-20b`, `gpt-oss-120b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
 `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
 `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`,
 `grounding-dino-tiny`, `sam2.1-tiny` and `sam2.1-small`.
@@ -548,6 +548,27 @@ It answers only its own callers: a request whose `Host` isn't `127.0.0.1`, `loca
 rebinding), or that carries an `Origin` (a web page in the browser), is refused with a 403. When `FORNAX_STUDIO_SECRET`
 is set in its environment (the app makes one each launch), every route but `/api/health` also needs it in the
 `X-Fornax-Studio-Secret` header.
+
+**Where models run.** Each model runs on this computer, or on a Fornax4j Server, which the backend reads from the
+environment as `Fornax.open()` does: `FORNAX_SERVER` (its URL) and `FORNAX_API_KEY` (its key, from the environment
+only), with `FORNAX_STUDIO_PLACEMENT` saying who chose them. `provided`, the default when only `FORNAX_SERVER` is set,
+is an app that embeds Studio and runs a server of its own, or a headless run: Studio shows the server as provided, and
+not for its settings to change, and a server that can't be used stops the backend at start, saying why. `settings` is a
+server chosen in Studio's Settings: one that can't be used (a URL that isn't one, or a key for plain http to another
+computer) doesn't stop the backend, which starts saying why (`valid: false` and a `problem`), and chat, the
+tool-calling demo and Inspect are then an error naming the problem (a 409), never a run here, as the server never
+answered to say it doesn't serve the model; what runs only here, such as loading a model or making an image, still
+runs. Without `FORNAX_SERVER` every model runs here, the marker still saying whose choice that was; any other marker
+stops the backend. `GET /api/placement` says where models run, and never the key. Chat, the tool-calling
+demo and Inspect run a model on the server when it serves it (by the catalogue's name, such as `qwen3-4b` or
+`qwen3-vl-4b`, or the Hugging Face reference the server was started with), and on this computer otherwise; each
+reply says where it ran (`ranOn`), and a load on the server streams the same status as a load here. It is never a
+fallback: a server that can't be reached, or that refuses the key, is the request's error, naming the server, and
+nothing runs here instead. `FORNAX_LOCAL=off` refuses every model that would run on this computer. Images, songs,
+video and transcription run on this computer for now. `POST /api/placement/check` (`{"url", "key"}`) asks a server
+for its models before the app restarts the backend with it, and says whether it answered, refused the key, or how
+many models it serves, warning of plain http to another computer; it never repeats the key or the server's words. The
+key isn't given to ffmpeg, nor to Fornax's worker processes.
 
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's
 error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server's environment.

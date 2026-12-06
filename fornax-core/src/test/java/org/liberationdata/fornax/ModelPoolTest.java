@@ -1,6 +1,7 @@
 package org.liberationdata.fornax;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.internal.LoadProgress;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -287,6 +288,64 @@ class ModelPoolTest {
             pool.acquire("b", 90, () -> new Fake("b", log)).close();   // 10 + 90 fit: the failed load's reservation is gone
             assertFalse(got[0].closed, log.toString());
             assertFalse(first.isAlive() || second.isAlive());
+        }
+    }
+
+    /** A load shows as loading, with what the engine wrote of its progress, then as loaded; one with none as NaN. */
+    @Test
+    void aLoadIsListedAsLoadingWithItsEnginesProgressThenLoaded() throws Exception {
+        List<String> log = new ArrayList<>();
+        var reported = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        try (var pool = new ModelPool(100, null)) {
+            var loader = new Thread(() -> {
+                try (var l = pool.acquire("a", 10, () -> {
+                    // as an engine's native load does: it writes the fraction to the float it was given
+                    LoadProgress.current().orElseThrow().fraction().set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 0, 0.25f);
+                    reported.countDown();
+                    try { finish.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                    return new Fake("a", log);
+                })) { }
+            });
+            loader.start();
+            assertTrue(reported.await(10, TimeUnit.SECONDS));
+            var loading = pool.entries().getFirst();
+            assertTrue(loading.loading());
+            assertFalse(loading.loaded());
+            assertEquals(0.25, loading.loadFraction(), 1e-6);
+            finish.countDown();
+            loader.join(10_000);
+            var loaded = pool.entries().getFirst();
+            assertTrue(loaded.loaded());
+            assertFalse(loaded.loading());
+            assertTrue(Double.isNaN(loaded.loadFraction()));
+            assertTrue(LoadProgress.current().isEmpty(), "only the loading thread had it");
+
+            var started = new CountDownLatch(1);
+            var done = new CountDownLatch(1);
+            var silent = new Thread(() -> {
+                try (var l = pool.acquire("b", 10, () -> {
+                    started.countDown();   // an engine that says nothing of its progress
+                    try { done.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                    return new Fake("b", log);
+                })) { }
+            });
+            silent.start();
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            var b = pool.entries().stream().filter(e -> e.key().equals("b")).findFirst().orElseThrow();
+            assertTrue(b.loading());
+            assertTrue(Double.isNaN(b.loadFraction()));
+            done.countDown();
+            silent.join(10_000);
+        }
+    }
+
+    /** A load that fails is no longer listed as loading. */
+    @Test
+    void aFailedLoadIsntLeftLoading() {
+        try (var pool = new ModelPool(100, null)) {
+            assertThrows(IllegalStateException.class, () -> pool.acquire("a", 10, () -> { throw new IllegalStateException("bad file"); }));
+            assertTrue(pool.entries().stream().noneMatch(ModelPool.Entry::loading));
         }
     }
 

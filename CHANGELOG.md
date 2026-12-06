@@ -6,6 +6,10 @@
   (`b903491` and `e0218ac`); every model file is the same as at the old commits, so nothing downloads again.
   `grounding-dino-tiny`'s pinned commit already stated it. `ModelCatalog.ONNX_COMMUNITY_LICENSE` now says the
   conversions state Apache-2.0 themselves.
+- `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
+  chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
+  as long as its reasoning effort says, as gpt-oss-120b does
+  ([#344](https://github.com/liberation-data/fornax4j/issues/344)).
 
 - stable-diffusion.cpp's engine log printed warnings by default, and `FORNAX_VERBOSE` printed its verbose lines too:
   Fornax read its levels as 0 debug, 1 info, 2 warn, 3 error, where they are 0 debug, 1 verbose, 2 info, 3 warn,
@@ -14,6 +18,18 @@
 
 - stable-diffusion.cpp is pinned at 6f3aac6 (#315). `DiffusionModel.onProgress` now hears the sampling steps only, one
   call per step: loading the weights no longer comes through it as hundreds of "steps" with their own count.
+
+- `fornax server --progress-file F` writes how far its start has got to `F`, for an app that starts it and shows a bar
+  until the URL is printed ([#395](https://github.com/liberation-data/fornax4j/issues/395)):
+  `{"schema":1,"done":D,"next":N}`, replaced whole (written beside it, then renamed) after each step, with
+  `0 <= D <= N <= 1` and neither going down. The steps (the JVM's start, the server made, each `-m` model downloaded
+  if need be and loaded) are weighted by measured seconds; a download follows its bytes, and a llama.cpp load its own
+  report. The last report, `D = N = 1`, is written just before the URL; a start that fails leaves its last one. The
+  format is Embabel Worlds' startup bar's. `FornaxServer.Builder.preloading` tells a listener which `-m` model loads,
+  and how far it has got. Each model in `GET /v1/models` now has `state`: `{"status": "loaded" | "loading" |
+  "not_loaded"}`, with `progress` from 0 to 1 while llama.cpp loads a language or embedding model, so an app can show
+  a load any client started; `loaded` is kept, `true` exactly when the status is `loaded`. `ModelPool.Entry` has two
+  more components, `loading` and `loadFraction`, so code that constructs one needs them.
 
 - `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
   process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed
@@ -37,6 +53,27 @@
   clients that check attestation: keep it private. The guide's "Checking it's your server" has the scheme and test
   vectors. Every server-sent-events stream, Fornax4j Server's and Fornax Studio's, answered or not, now says
   `Cache-Control: no-store, no-transform` rather than `no-cache, no-transform`, as no stream is ever reused.
+
+- Fornax Studio's backend (`fornax-studio-server`) runs a model on a Fornax4j Server when one is set
+  (liberation-data/fornax-studio#67): `FORNAX_SERVER` and `FORNAX_API_KEY` in its environment, the names
+  `Fornax.open()` reads, with `FORNAX_STUDIO_PLACEMENT=provided|settings` saying who chose them. Provided (the default
+  with `FORNAX_SERVER` alone: an app such as Worlds, or a headless run) is shown as not Studio's to change, and a
+  server that can't be used stops the backend at start. One chosen in Studio's Settings that can't be used (not a URL,
+  or a key for plain http to another computer) leaves the backend running, `GET /api/placement` saying `valid: false`
+  and the problem in fixed words, and chat, tools and Inspect a 409 naming it, never a run here; what runs only here
+  still runs. Any other marker stops the backend. Chat, the tool-calling demo and Inspect go through fornax-api's
+  `Chat`: a model the server serves (by the catalogue's name, or the Hugging Face reference the server was started
+  with) runs there, and any other on this computer, each reply saying where (`ranOn`). The server's load streams the
+  same loading and loaded status as a load here, and the reply is timed from it, as one here is. Never a fallback: a
+  server that can't be reached, refuses the key (not tried again), fails, doesn't list its models within 30 seconds or
+  answers with something that isn't a list of them is the request's error, naming it (a 502 before the stream), and
+  nothing runs here instead (fornax-api's `Fornax.models()` now fails on such a list too, rather than taking it for
+  none). `FORNAX_LOCAL=off` refuses every model that would run here. New routes: `GET /api/placement` (where models
+  run, whether the app that started the backend provided the server, whether it can be used, never the key) and
+  `POST /api/placement/check` (asks a server for `/v1/models` and says whether it answered, refused the key, or how
+  many models it serves, warning of plain http to another computer, in fixed words: never the key or the server's
+  own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription still run on
+  this computer.
 
 - Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
   `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.

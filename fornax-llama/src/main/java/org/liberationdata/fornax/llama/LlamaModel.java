@@ -7,6 +7,7 @@ import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.Isolation;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelThread;
+import org.liberationdata.fornax.internal.LoadProgress;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.Scored;
 import org.liberationdata.fornax.StreamOverflowException;
@@ -85,6 +86,8 @@ public final class LlamaModel implements FailableModel {
     private static final class N {
         static final NativeLibrary LIB = NativeLibrary.load("fornax_llama");
         static final MethodHandle LAST_ERROR = LIB.function("fornax_llama_last_error", FunctionDescriptor.of(ADDRESS));
+        static final MethodHandle SET_LOAD_PROGRESS = LIB.function("fornax_llama_set_load_progress",
+                FunctionDescriptor.ofVoid(ADDRESS));
         static final MethodHandle CREATE = LIB.function("fornax_llama_create",
                 FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
         static final MethodHandle COMPLETE = LIB.function("fornax_llama_complete", FunctionDescriptor.of(JAVA_INT,
@@ -352,6 +355,12 @@ public final class LlamaModel implements FailableModel {
          * before answering whatever {@link Options#withThinking} says. Apache-2.0.
          */
         INKLING_2_MINI("ggml-org/Inkling-2-Mini-GGUF", "Inkling-2-Mini-Q8_0.gguf", "mmproj-Inkling-2-Mini-Q8_0.gguf"),
+        /**
+         * OpenAI gpt-oss-20b (MXFP4, 12 GB): text only; a mixture of experts with about 3.6B parameters active per
+         * token, for 16 to 24 GB machines, and it calls tools. It reasons before answering, as {@link #GPT_OSS_120B}
+         * does. Apache-2.0.
+         */
+        GPT_OSS_20B("ggml-org/gpt-oss-20b-GGUF", "gpt-oss-20b-MXFP4.gguf", null),
         /**
          * OpenAI gpt-oss-120b (MXFP4, 63 GB): text only; a mixture of experts with about 5B parameters active per token,
          * for 128 GB machines (it needs about 65 GB of GPU memory). It reasons before answering, for as long as
@@ -669,6 +678,9 @@ public final class LlamaModel implements FailableModel {
             return;
         }
         remote = null;
+        // a pool's load reports how far it has got (LoadProgress), from the engine's own load callback
+        reportLoad(LoadProgress.current().map(LoadProgress::fraction).orElse(MemorySegment.NULL));
+        try {
         if (slots > 1) {
             try (Arena a = Arena.ofConfined()) {
                 handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize, slots);
@@ -714,6 +726,12 @@ public final class LlamaModel implements FailableModel {
         // A pooled call may be one batch that takes seconds on CPU, so cancel() reaches into it (#308); chat stops
         // between tokens through its upcalls.
         thread = mode == Mode.CHAT ? new ModelThread(name, destroy) : new ModelThread(name, destroy, this::cancelPooled, null);
+        } finally { reportLoad(MemorySegment.NULL); }
+    }
+
+    /** Where this thread's next create reports the fraction loaded (fornax_llama_set_load_progress); NULL for nowhere. */
+    private static void reportLoad(MemorySegment fraction) {
+        try { N.SET_LOAD_PROGRESS.invokeExact(fraction); } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     /**
