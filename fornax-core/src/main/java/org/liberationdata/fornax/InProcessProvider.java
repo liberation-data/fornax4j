@@ -146,8 +146,8 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
-     * The models it would run without a download: those loaded now, the catalogue's downloaded models for its uses,
-     * and its embedding models known by name that are downloaded, as Fornax4j Server lists its own.
+     * The models it would run without a download: those loaded now or loading, the catalogue's downloaded models for
+     * its uses, and its embedding models known by name that are downloaded, as Fornax4j Server lists its own.
      */
     @Override public List<ModelInfo> models() {
         checkOpen();

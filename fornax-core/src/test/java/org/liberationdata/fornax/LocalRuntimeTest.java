@@ -167,6 +167,30 @@ class LocalRuntimeTest {
     }
 
     /**
+     * warm(listener) tells it which model loads, of how many, before its load; the fraction it is given reads what the
+     * engine writes during the load, and NaN once it is loaded.
+     */
+    @Test
+    void warmTellsItsListenerWhichModelLoadsAndHowFar() throws Exception {
+        String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
+        try (var r = new LocalRuntime(settings(List.of(a, b)))) {
+            List<String> told = new CopyOnWriteArrayList<>();
+            List<java.util.function.DoubleSupplier> fractions = new CopyOnWriteArrayList<>();
+            List<Double> during = new CopyOnWriteArrayList<>();
+            r.leases(Capability.CHAT, f -> r.models().lease(f, 0, 1, x -> {
+                org.liberationdata.fornax.internal.LoadProgress.current().orElseThrow().fraction()
+                        .set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 0, 0.5f);   // as llama.cpp's callback does
+                during.add(fractions.getLast().getAsDouble());
+                return () -> {};
+            }));
+            r.warm((model, index, count, fraction) -> { told.add(model + " " + index + "/" + count); fractions.add(fraction); });
+            assertEquals(List.of(a + " 0/2", b + " 1/2"), told);
+            assertEquals(List.of(0.5, 0.5), during);
+            assertTrue(Double.isNaN(fractions.getFirst().getAsDouble()), "loaded: not loading any more");
+        }
+    }
+
+    /**
      * A reference on a branch, whose file the cache alone can't name: warm reads the header of the file it fetched, and
      * leases it for what that says (embeddings), not for what its name said (chat). The Hub is a local stand-in.
      */

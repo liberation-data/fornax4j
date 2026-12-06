@@ -7,6 +7,10 @@
   prompt's first `<` with a space its SentencePiece tokenizer adds. A llama.cpp patch keeps that character, so the
   request answers. Other models whose tokenizer adds a space prefix and whose generation prompt starts with plain text
   may have failed the same way ([#403](https://github.com/liberation-data/fornax4j/issues/403)).
+- `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
+  chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
+  as long as its reasoning effort says, as gpt-oss-120b does
+  ([#344](https://github.com/liberation-data/fornax4j/issues/344)).
 
 - stable-diffusion.cpp's engine log printed warnings by default, and `FORNAX_VERBOSE` printed its verbose lines too:
   Fornax read its levels as 0 debug, 1 info, 2 warn, 3 error, where they are 0 debug, 1 verbose, 2 info, 3 warn,
@@ -15,6 +19,18 @@
 
 - stable-diffusion.cpp is pinned at 6f3aac6 (#315). `DiffusionModel.onProgress` now hears the sampling steps only, one
   call per step: loading the weights no longer comes through it as hundreds of "steps" with their own count.
+
+- `fornax server --progress-file F` writes how far its start has got to `F`, for an app that starts it and shows a bar
+  until the URL is printed ([#395](https://github.com/liberation-data/fornax4j/issues/395)):
+  `{"schema":1,"done":D,"next":N}`, replaced whole (written beside it, then renamed) after each step, with
+  `0 <= D <= N <= 1` and neither going down. The steps (the JVM's start, the server made, each `-m` model downloaded
+  if need be and loaded) are weighted by measured seconds; a download follows its bytes, and a llama.cpp load its own
+  report. The last report, `D = N = 1`, is written just before the URL; a start that fails leaves its last one. The
+  format is Embabel Worlds' startup bar's. `FornaxServer.Builder.preloading` tells a listener which `-m` model loads,
+  and how far it has got. Each model in `GET /v1/models` now has `state`: `{"status": "loaded" | "loading" |
+  "not_loaded"}`, with `progress` from 0 to 1 while llama.cpp loads a language or embedding model, so an app can show
+  a load any client started; `loaded` is kept, `true` exactly when the status is `loaded`. `ModelPool.Entry` has two
+  more components, `loading` and `loadFraction`, so code that constructs one needs them.
 
 - `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
   process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed

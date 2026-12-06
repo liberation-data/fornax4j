@@ -320,7 +320,7 @@ public final class LocalModels {
     public record Here(String id, Capability use, Set<Capability> traits, boolean loaded) {}
 
     /**
-     * The models here for these uses, each once: those loaded now, then the catalogue's downloaded models of kinds an
+     * The models here for these uses, each once: those loaded now or loading, then the catalogue's downloaded models of kinds an
      * endpoint takes ({@link ModelCatalog#hasServerEndpoint}) that are served, then the embedding models known by name
      * that are downloaded. The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
      * these, so the two list the same models; each adds its own (the server, the models it was started with).
@@ -328,13 +328,13 @@ public final class LocalModels {
     public List<Here> here(Set<Capability> uses) {
         Map<String, Here> out = new LinkedHashMap<>();
         for (var e : pool.entries()) {
-            if (!e.loaded()) continue;
+            if (!e.loaded() && !e.loading()) continue;   // a load under way is listed too, as loading
             int colon = e.key().indexOf(':');
             Capability use = Capability.valueOf(e.key().substring(0, colon));
             String id = e.key().substring(colon + 1);
             // the pool may be shared with another LocalModels: the catalogue's set, not this one's finds
             if (uses.contains(use))
-                out.putIfAbsent(id, new Here(id, use, traits(use, ModelCatalog.byName(id).orElse(null)), true));
+                out.putIfAbsent(id, new Here(id, use, traits(use, ModelCatalog.byName(id).orElse(null)), e.loaded()));
         }
         for (ModelSet m : ModelCatalog.all()) {
             if (out.containsKey(m.id()) || !ModelCatalog.hasServerEndpoint(m.kind()) || !served(m)) continue;

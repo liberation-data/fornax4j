@@ -15,6 +15,7 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
+import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.ImageJob;
@@ -151,7 +152,7 @@ public final class FornaxServer implements AutoCloseable {
         } else {
             var provided = new ProviderEngines(b.settings(), b.languageEngine);
             this.engines = provided;
-            this.warm = provided::warm;
+            this.warm = () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading);
         }
         this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
@@ -181,6 +182,17 @@ public final class FornaxServer implements AutoCloseable {
 
     /** What it runs requests on: for tests, to see the runtime a server made from its Builder. */
     Engines engines() { return engines; }
+
+    /** Told which of the models given to {@link Builder#model} {@link #start} loads next: {@link Builder#preloading}. */
+    @FunctionalInterface
+    public interface Preloading {
+        /**
+         * {@code model}, the {@code index}th (from 0) of {@code count}, loads now. {@code fraction} says, from any thread
+         * until the next call, how far its load has got, from 0 to 1, or NaN where its engine doesn't say. A model not
+         * here yet is downloaded before this is called: {@link Builder#pullListener} hears that.
+         */
+        void loading(String model, int index, int count, java.util.function.DoubleSupplier fraction);
+    }
 
     /**
      * Downloads and loads the models given to {@link Builder#model}, then answers requests. Returns this.
@@ -464,9 +476,18 @@ public final class FornaxServer implements AutoCloseable {
         throw ApiError.noSuchModel("no model " + id + " here (GET /v1/models lists them)");
     }
 
+    /** {"status": "loaded" | "loading" | "not_loaded"}, with "progress" while loading where the engine says how far. */
+    static Map<String, Object> stateJson(Engines.State s) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", s.status().name().toLowerCase(java.util.Locale.ROOT));
+        if (s.status() == Engines.Status.LOADING && !Double.isNaN(s.progress()))
+            out.put("progress", Math.round(Math.clamp(s.progress(), 0.0, 1.0) * 1000) / 1000.0);
+        return out;
+    }
+
     private static Map<String, Object> modelJson(Engines.Listed m) {
         Map<String, Object> out = new LinkedHashMap<>(Json.obj("id", m.id(), "object", "model", "created", 0,
-                "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded()));
+                "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded(), "state", stateJson(m.state())));
         // Left out, not null, where the model's file doesn't say
         if (m.facts().dimensions() != null) out.put("dimensions", m.facts().dimensions());
         if (m.facts().contextLength() != null) out.put("context_length", m.facts().contextLength());
@@ -830,6 +851,7 @@ public final class FornaxServer implements AutoCloseable {
         private long maxBufferedBytes = 256L << 20;
         private boolean allowDownloads;
         private LanguageEngine languageEngine = LanguageEngine.LLAMA_CPP;
+        private Preloading preloading;
         private Engines engines;
         private java.util.function.LongSupplier nanos = System::nanoTime;
 
@@ -924,6 +946,12 @@ public final class FornaxServer implements AutoCloseable {
 
         /** Download progress, for a model downloaded at start or on a request's first use (default: logged). */
         public Builder pullListener(PullListener listener) { this.pulls = Objects.requireNonNull(listener); return this; }
+
+        /**
+         * Told, as {@link FornaxServer#start} loads the models given to {@link #model}, which loads next and how far its
+         * load has got: for a startup progress bar.
+         */
+        public Builder preloading(Preloading listener) { this.preloading = Objects.requireNonNull(listener); return this; }
 
         /** A line per request, and models loading (default: {@code System.Logger} {@code org.liberationdata.fornax.server}, INFO). */
         public Builder log(Consumer<String> log) { this.log = Objects.requireNonNull(log); return this; }

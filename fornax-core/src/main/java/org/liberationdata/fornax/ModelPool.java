@@ -1,5 +1,7 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.internal.LoadProgress;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -68,8 +70,12 @@ public final class ModelPool implements AutoCloseable {
         @Override void close();
     }
 
-    /** A snapshot of one pooled model. */
-    public record Entry(String key, long sizeBytes, boolean loaded, boolean inUse, Instant lastUsed) {}
+    /**
+     * A snapshot of one pooled model. {@code loading} while its loader runs, with {@code loadFraction} from 0 to 1 where
+     * the engine reports how far it has got ({@link LoadProgress}), else NaN.
+     */
+    public record Entry(String key, long sizeBytes, boolean loaded, boolean inUse, Instant lastUsed, boolean loading,
+                        double loadFraction) {}
 
     private final class Slot {
         final String key;
@@ -88,6 +94,8 @@ public final class ModelPool implements AutoCloseable {
         /** The size of the model while its loader runs, held against the budget so a concurrent load counts it. */
         volatile long reserved;
         volatile Instant lastUsed = Instant.now();
+        /** The load under way, while its loader runs. */
+        volatile LoadProgress progress;
 
         Slot(String key, int concurrency) {
             this.key = key;
@@ -172,8 +180,10 @@ public final class ModelPool implements AutoCloseable {
                     }
                     slot.size = sizeBytes;
                     AutoCloseable loaded = null;
+                    LoadProgress progress = new LoadProgress();
+                    slot.progress = progress;
                     try {
-                        loaded = loader.get();
+                        loaded = LoadProgress.during(progress, loader);
                     } catch (RuntimeException e) {
                         // a load that finds the device lost says so too: the next would only fail the same way. Not a
                         // worker's crash, whose message ends with the worker's last output: its device was its own.
@@ -186,6 +196,8 @@ public final class ModelPool implements AutoCloseable {
                             slot.model = loaded;
                             slot.reserved = 0;   // loaded (now counted by its size) or failed (given back)
                         }
+                        slot.progress = null;
+                        progress.close();
                     }
                     lent = loaded;
                 }
@@ -237,7 +249,11 @@ public final class ModelPool implements AutoCloseable {
 
     public List<Entry> entries() {
         List<Entry> out = new ArrayList<>();
-        for (Slot s : snapshot()) out.add(new Entry(s.key, s.size, s.model != null, s.use.availablePermits() < s.concurrency, s.lastUsed));
+        for (Slot s : snapshot()) {
+            LoadProgress p = s.progress;
+            out.add(new Entry(s.key, s.size, s.model != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
+                    p != null, p == null ? Double.NaN : p.value()));
+        }
         return out;
     }
 
