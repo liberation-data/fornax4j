@@ -23,7 +23,7 @@ import java.util.Set;
  * ({@link org.liberationdata.fornax.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "ctx", "idle-minutes", "parallel", "engine", "progress-file");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "ctx", "idle-minutes", "parallel", "engine", "progress-file");
     static final Set<String> FLAGS = Set.of("allow-downloads", "exit-on-stdin-eof");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
@@ -52,6 +52,8 @@ final class Server {
                                    FORNAX_KEYS_FILE, if set); with --api-key, either works
               --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
               --budget-gb N        memory for loaded models, by their files' size (default 24)
+              --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
+                                   at most all of it)
               --idle-minutes N     unload a model unused this long (default 15; 0 = never)
               --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                                    jitllm's embedding models: at most 2048)
@@ -97,6 +99,10 @@ final class Server {
         if (keys != null && keys.isBlank()) throw new UsageException("--keys needs a file");
         float budget = a.floatOption("budget-gb", 24);
         if (!(budget > 0)) throw new UsageException("--budget-gb must be more than 0");
+        float pinCap = a.floatOption("pin-cap-gb", budget / 2);
+        if (!(pinCap >= 0)) throw new UsageException("--pin-cap-gb must be 0 or more");
+        if (pinCap > budget)
+            throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + a.option("budget-gb", "24") + "): pinned models are kept within the budget");
         int idle = a.intOption("idle-minutes", 15);
         if (idle < 0) throw new UsageException("--idle-minutes must be 0 or more");
         int ctx = a.intOption("ctx", 8192);
@@ -110,6 +116,7 @@ final class Server {
         boolean terminal = Main.terminal();
 
         var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub).budgetBytes((long) (budget * (1L << 30)))
+                .pinCapBytes((long) (pinCap * (1L << 30)))
                 .keysFile(keys == null ? null : Path.of(keys))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)

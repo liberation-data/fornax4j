@@ -225,8 +225,9 @@ here, or a model that isn't downloaded, is a 404 (`model_not_found`).
 A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
 route answers once it has loaded. Nothing is unloaded to make room for a load or a pin: either fits in the budget and
 keeps the free-memory floor as things are, or it is a `409` (`insufficient_memory`) whose message says what the model
-needs, what is free and which models hold the rest, the pinned ones included. Pinned models may take at most half the
-budget together: a pin past that is a `409` too, naming the pinned models. Only a request's load unloads idle models
+needs, what is free and which models hold the rest, the pinned ones included. Pinned models may take at most
+`--pin-cap-gb` together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the
+server refuses at start): a pin past that is a `409` too, naming the pinned models. Only a request's load unloads idle models
 to make room, never pinned ones, least recently used first.
 
 An unload never stops a reply under way: it waits for the model's running requests (a stream runs to its end), then
@@ -282,6 +283,8 @@ fornax server [-m MODEL]... [options]
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
   --budget-gb N        memory for loaded models, by their files' size (default 24)
+  --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
+                       at most all of it)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)

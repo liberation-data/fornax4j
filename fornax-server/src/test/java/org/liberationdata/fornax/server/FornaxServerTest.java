@@ -1203,11 +1203,22 @@ class FornaxServerTest {
     @Test void theBuilderRefusesSettingsThatCouldNotWork() {
         var b = FornaxServer.builder();
         assertThrows(IllegalArgumentException.class, () -> b.budgetBytes(0));
+        assertThrows(IllegalArgumentException.class, () -> b.pinCapBytes(-1));
         assertThrows(IllegalArgumentException.class, () -> b.contextSize(-1));
         assertThrows(IllegalArgumentException.class, () -> b.maxBodyBytes(0));
         assertThrows(IllegalArgumentException.class, () -> b.maxBufferedBytes(0));
         assertThrows(IllegalArgumentException.class, () -> b.idleTimeout(java.time.Duration.ZERO));
         b.idleTimeout(null).contextSize(0).budgetBytes(1).maxBodyBytes(1);   // never unload; the model's own context
+    }
+
+    /** A pin cap over the budget is refused as the server is built, saying why; one equal to it is fine. */
+    @Test void theBuilderRefusesAPinCapOverTheBudget() {
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> FornaxServer.builder().port(0).budgetBytes(10).pinCapBytes(11).build());
+        assertEquals("pinCapBytes (11) can't be more than budgetBytes (10): pinned models are kept within the budget",
+                e.getMessage());
+        assertEquals(10, FornaxServer.builder().budgetBytes(10).pinCapBytes(10).settings().pinCapBytes());
+        assertEquals(5, FornaxServer.builder().budgetBytes(10).settings().pinCapBytes(), "half the budget, not given");
     }
 
     @Test void verboseJsonNamesTheLanguageAsOpenAiDoes() {

@@ -1224,13 +1224,14 @@ class ProviderEnginesTest {
         var hub = hub();
         PullListener pulls = progress -> {};
         java.util.function.Consumer<String> log = s -> {};
-        try (var server = FornaxServer.builder().port(0).hub(hub).budgetBytes(3L << 30).idleTimeout(Duration.ofMinutes(2))
+        try (var server = FornaxServer.builder().port(0).hub(hub).budgetBytes(3L << 30).pinCapBytes(2L << 30).idleTimeout(Duration.ofMinutes(2))
                 .contextSize(4096).parallel(3).model("qwen3-4b").model("kokoro").allowDownloads(true).pullListener(pulls)
                 .log(log).build()) {
             var r = ((ProviderEngines) server.engines()).runtime();
             var s = r.settings();
             assertSame(hub, s.hub());
             assertEquals(3L << 30, s.budgetBytes());
+            assertEquals(2L << 30, s.pinCapBytes());
             assertEquals(Duration.ofMinutes(2), s.idleTimeout());
             assertEquals(4096, s.contextSize());
             assertEquals(3, s.parallel());
@@ -1266,6 +1267,7 @@ class ProviderEnginesTest {
         try (var server = FornaxServer.builder().port(0).log(s -> {}).build()) {
             var s = ((ProviderEngines) server.engines()).runtime().settings();
             assertEquals(24L << 30, s.budgetBytes());
+            assertEquals(12L << 30, s.pinCapBytes(), "half the budget");
             assertEquals(Duration.ofMinutes(15), s.idleTimeout());
             assertEquals(8192, s.contextSize());
             assertEquals(1, s.parallel());

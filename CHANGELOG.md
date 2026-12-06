@@ -11,7 +11,10 @@
   unloads nothing to make room, and one that doesn't fit, or a pin past the pin cap, is a `409` (`insufficient_memory`)
   naming the models that hold the memory. An unload waits for the model's running requests, and unpins it; an unpin
   leaves it loaded. Each answer is the model's listing, and every error has `id` and `pinned` beside `error`.
-  `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pins last until the server stops. For this,
+  `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pins last until the server stops. Pinned models
+  take at most `--pin-cap-gb` together (`FornaxServer.Builder.pinCapBytes`; by default half of `--budget-gb`, as
+  before); a cap over the budget is refused at start. `LocalRuntime.Settings` has `pinCapBytes` after `budgetBytes`,
+  and its constructor without it still gives half the budget. For this,
   `LocalRuntime` has `load(Found)` and `pin(Found)`, a constructor that takes the `MemoryReader` its pool's floor is
   held against (a test's made-up machine), and a provider registers `LocalRuntime.Leases` (a lease by
   `Admission`, and a pin) where it registered a function; `LocalModels` has `findDownloaded`, `downloaded`, `pin`, and

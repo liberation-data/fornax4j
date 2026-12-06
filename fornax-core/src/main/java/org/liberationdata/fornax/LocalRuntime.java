@@ -71,6 +71,8 @@ public final class LocalRuntime implements AutoCloseable {
      *
      * @param hub            where models are found and downloaded
      * @param budgetBytes    the pool's memory budget ({@link ModelPool})
+     * @param pinCapBytes    the most the pinned models may take of it together ({@link ModelPool#pin}): from 0 to the
+     *                       budget; half of it unless given
      * @param idleTimeout    how long an unused model stays loaded; null to keep it until the budget needs the room
      * @param contextSize    a language model's context in tokens, each slot's when it has several; 0 for the model's own
      * @param parallel       chat requests a language model takes at once: its slots, each with contextSize tokens
@@ -83,8 +85,8 @@ public final class LocalRuntime implements AutoCloseable {
      * @param pulls          told each download's progress
      * @param log            where "downloading ...", "loading ..." and "loaded ..." go
      */
-    public record Settings(FornaxHub hub, long budgetBytes, Duration idleTimeout, int contextSize, int parallel,
-                           List<String> models, boolean allowDownloads, Map<String, String> embeddings,
+    public record Settings(FornaxHub hub, long budgetBytes, long pinCapBytes, Duration idleTimeout, int contextSize,
+                           int parallel, List<String> models, boolean allowDownloads, Map<String, String> embeddings,
                            Map<String, String> embeddingSha256, LocalModels.Wording wording, PullListener pulls,
                            Consumer<String> log) {
 
@@ -95,9 +97,9 @@ public final class LocalRuntime implements AutoCloseable {
          * Checked here rather than on a model's first load, where a bad setting would fail a request instead of the
          * start: as the server's flags are.
          *
-         * @throws IllegalArgumentException for a budget or idle timeout that isn't positive, a negative context, parallel
-         *                                  below 1, or parallel above 1 with the model's own context (0), which slots
-         *                                  can't split
+         * @throws IllegalArgumentException for a budget or idle timeout that isn't positive, a pin cap that is negative or
+         *                                  over the budget, a negative context, parallel below 1, or parallel above 1
+         *                                  with the model's own context (0), which slots can't split
          */
         public Settings {
             Objects.requireNonNull(hub, "hub");
@@ -105,6 +107,9 @@ public final class LocalRuntime implements AutoCloseable {
             Objects.requireNonNull(pulls, "pulls");
             Objects.requireNonNull(log, "log");
             if (budgetBytes <= 0) throw new IllegalArgumentException("budgetBytes must be positive: " + budgetBytes);
+            if (pinCapBytes < 0 || pinCapBytes > budgetBytes)   // pinned models are kept within the budget
+                throw new IllegalArgumentException("pinCapBytes must be from 0 to the budget (" + budgetBytes + "), not "
+                        + pinCapBytes);
             if (idleTimeout != null && !idleTimeout.isPositive())   // the pool would unload each model a second after use
                 throw new IllegalArgumentException("idleTimeout must be more than 0 (null never unloads an idle model), not "
                         + idleTimeout);
@@ -115,6 +120,15 @@ public final class LocalRuntime implements AutoCloseable {
             models = List.copyOf(models);
             embeddings = Collections.unmodifiableMap(new LinkedHashMap<>(embeddings));
             embeddingSha256 = Map.copyOf(embeddingSha256);
+        }
+
+        /** These settings with a pin cap of half the budget: what they were before the pin cap could be given. */
+        public Settings(FornaxHub hub, long budgetBytes, Duration idleTimeout, int contextSize, int parallel,
+                        List<String> models, boolean allowDownloads, Map<String, String> embeddings,
+                        Map<String, String> embeddingSha256, LocalModels.Wording wording, PullListener pulls,
+                        Consumer<String> log) {
+            this(hub, budgetBytes, budgetBytes / 2, idleTimeout, contextSize, parallel, models, allowDownloads, embeddings,
+                    embeddingSha256, wording, pulls, log);
         }
 
         /** {@link #defaults(FornaxHub)} with the standard hub: what {@code Fornax.open()} runs with. */
@@ -181,7 +195,8 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public LocalRuntime(Settings settings, MemoryReader memory) {
         this.settings = Objects.requireNonNull(settings, "settings");
-        this.pool = new ModelPool(settings.budgetBytes(), settings.idleTimeout(), Objects.requireNonNull(memory, "memory"));
+        this.pool = new ModelPool(settings.budgetBytes(), settings.idleTimeout(), settings.pinCapBytes(),
+                Objects.requireNonNull(memory, "memory"));
         try {
             this.models = new LocalModels(settings.hub(), pool, settings.models(), settings.allowDownloads(),
                     settings.embeddings(), settings.embeddingSha256(), settings.pulls(), settings.log(),

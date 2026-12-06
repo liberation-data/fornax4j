@@ -902,6 +902,8 @@ public final class FornaxServer implements AutoCloseable {
         private java.nio.file.Path keysFile;
         private final Set<String> cors = new LinkedHashSet<>();
         private long budgetBytes = ModelPool.DEFAULT_BUDGET_BYTES;
+        /** Negative for the default: half the budget. */
+        private long pinCapBytes = -1;
         private Duration idleTimeout = ModelPool.DEFAULT_IDLE_TIMEOUT;
         private int contextSize = LocalRuntime.Settings.DEFAULT_CONTEXT;
         private int parallel = 1;
@@ -967,6 +969,16 @@ public final class FornaxServer implements AutoCloseable {
         public Builder budgetBytes(long bytes) {
             if (bytes <= 0) throw new IllegalArgumentException("budgetBytes must be more than 0, not " + bytes);
             this.budgetBytes = bytes;
+            return this;
+        }
+
+        /**
+         * The most the pinned models may take of the budget together (default half the {@link #budgetBytes}; 0 or more,
+         * and at most the budget, which {@link #build} checks): a pin past it is a 409.
+         */
+        public Builder pinCapBytes(long bytes) {
+            if (bytes < 0) throw new IllegalArgumentException("pinCapBytes must be 0 or more, not " + bytes);
+            this.pinCapBytes = bytes;
             return this;
         }
 
@@ -1061,9 +1073,9 @@ public final class FornaxServer implements AutoCloseable {
          * then find and keep models as the server's options say ({@link ProviderEngines}).
          */
         LocalRuntime.Settings settings() {
-            return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes, idleTimeout, contextSize,
-                    parallel, models, allowDownloads, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
-                    ProviderEngines.WORDING, pulls, log);
+            return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes,
+                    pinCapBytes < 0 ? budgetBytes / 2 : pinCapBytes, idleTimeout, contextSize, parallel, models,
+                    allowDownloads, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, ProviderEngines.WORDING, pulls, log);
         }
 
         /** A test's engines instead of Fornax's. */
@@ -1077,6 +1089,9 @@ public final class FornaxServer implements AutoCloseable {
          */
         public FornaxServer build() throws IOException {
             // here, before the server makes its model pool, whose reaper thread a refused build would leave running
+            if (pinCapBytes > budgetBytes)
+                throw new IllegalArgumentException("pinCapBytes (" + pinCapBytes + ") can't be more than budgetBytes ("
+                        + budgetBytes + "): pinned models are kept within the budget");
             if (engines == null && parallel > 1 && contextSize == 0)
                 throw new IllegalArgumentException("parallel needs each slot's context size: set contextSize (not 0)");
             if (engines == null && parallel > 1 && languageEngine == LanguageEngine.JITLLM)

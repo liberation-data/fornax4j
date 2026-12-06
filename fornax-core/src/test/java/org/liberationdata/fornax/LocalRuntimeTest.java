@@ -68,6 +68,7 @@ class LocalRuntimeTest {
         assertSame(hub, d.hub());
         assertEquals(24L << 30, d.budgetBytes());
         assertEquals(ModelPool.DEFAULT_BUDGET_BYTES, d.budgetBytes());
+        assertEquals(12L << 30, d.pinCapBytes(), "half the budget");
         assertEquals(Duration.ofMinutes(15), d.idleTimeout());
         assertEquals(8192, d.contextSize());
         assertEquals(1, d.parallel());
@@ -95,6 +96,15 @@ class LocalRuntimeTest {
         assertEquals("parallel needs each slot's context size: set contextSize (not 0)", e.getMessage());
         assertThrows(NullPointerException.class, () -> new LocalRuntime.Settings(null, 1, null, 2048, 1, List.of(), false,
                 Map.of(), Map.of(), d.wording(), d.pulls(), d.log()));
+        for (long cap : new long[] {-1, 101}) {
+            var c = assertThrows(IllegalArgumentException.class, () -> new LocalRuntime.Settings(d.hub(), 100, cap, null, 2048,
+                    1, List.of(), false, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()), "a pin cap of " + cap);
+            assertEquals("pinCapBytes must be from 0 to the budget (100), not " + cap, c.getMessage());
+        }
+        assertEquals(100, new LocalRuntime.Settings(d.hub(), 100, 100, null, 2048, 1, List.of(), false, Map.of(), Map.of(),
+                d.wording(), d.pulls(), d.log()).pinCapBytes(), "all of the budget");
+        assertEquals(50, new LocalRuntime.Settings(d.hub(), 100, null, 2048, 1, List.of(), false, Map.of(), Map.of(),
+                d.wording(), d.pulls(), d.log()).pinCapBytes(), "half of it, not given");
         var models = new java.util.ArrayList<>(List.of("qwen3-4b"));
         var s = settings(models);
         models.add("kokoro");
@@ -427,6 +437,20 @@ class LocalRuntimeTest {
             assertEquals(Map.of(), r.models().find("qwen3-4b", Capability.CHAT, false).files(), "started with it");
             var x = assertThrows(UnknownModelException.class, () -> r.models().findDownloaded("qwen3-4b", Capability.CHAT));
             assertTrue(x.getMessage().startsWith("no model qwen3-4b on disk here: it isn't downloaded"), x.getMessage());
+        }
+    }
+
+    /** The pool's pin cap is the settings': a pin past it is refused, naming the cap. */
+    @Test
+    void thePoolsPinCapIsTheSettings() throws Exception {
+        Path a = chatGguf("a.gguf");   // a few bytes; with 100 more besides its files, over a 64-byte cap
+        var d = settings(List.of());
+        try (var r = new LocalRuntime(new LocalRuntime.Settings(d.hub(), 1L << 30, 64, null, 2048, 1, List.of(a.toString()), false,
+                d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()), MadeUp.small())) {
+            Found f = r.models().findDownloaded(a.toString(), Capability.CHAT);
+            var e = assertThrows(NoRoomException.class, () -> r.models().pin(f, 100, 1, x -> () -> {}));
+            assertTrue(e.getMessage().contains("can't be pinned"), e.getMessage());
+            assertEquals(List.of(), r.pool().entries().stream().filter(ModelPool.Entry::pinned).toList());
         }
     }
 }
