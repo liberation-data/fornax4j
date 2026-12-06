@@ -70,6 +70,8 @@ frag 12.feature.md '- A kind there isn'"'"'t.'; expect 1 "12.feature.md: not <nu
 frag 13.added.md 'No bullet.'; expect 1 "13.added.md: doesn't start with a bullet" -- section
 frag 13.added.md '- A bullet,' 'then a line out of it.'; expect 1 "13.added.md: line 2 is neither" -- section
 frag 13.added.md '## A heading'; expect 1 "13.added.md: doesn't start with a bullet" -- section; rm "$d/changelog.d/13.added.md"
+# a line of spaces between entries is a blank line, as it is for the first entry (and awk NF drops it), not "neither"
+printf -- '- One.\n \n- Two.\n' > "$d/changelog.d/13.added.md"; out=$(cl section) || fail "a line of spaces refused: $out"
 printf -- '- CRLF.\r\n' > "$d/changelog.d/13.added.md"; expect 1 "13.added.md: has CRLF line ends" -- section; rm "$d/changelog.d/13.added.md"
 frag notanumber.added.md '- x'; expect 1 "notanumber.added.md: not <number>.<kind>.md" -- section; rm "$d/changelog.d/notanumber.added.md"
 
