@@ -270,7 +270,7 @@ class StudioServerTest {
         }
     }
 
-    /** A model the pool has no room for is a 409 saying why, not a 500: the request goes through once memory is freed. */
+    /** A model the pool has no room for is a 409 saying why, with its code, not a 500: the request goes through once memory is freed. */
     @Test void aModelThatDoesntFitIsA409() throws Exception {
         // Its file made 8 TiB, sparse: no machine has that free to go over the 1 GiB budget for it, so the pool refuses
         // before the engine (a real one here, which couldn't load) is asked.
@@ -289,6 +289,7 @@ class StudioServerTest {
             assertEquals(409, r.statusCode(), r.body());
             String error = (String) Json.object(r.body()).get("error");
             assertTrue(error.startsWith(QWEN + " needs 8192 GB; "), error);
+            assertEquals("insufficient_memory", Json.object(r.body()).get("code"));
         } finally {
             bare.stop();
             real.close();

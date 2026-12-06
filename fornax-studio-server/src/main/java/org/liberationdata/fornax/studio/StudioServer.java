@@ -1217,7 +1217,7 @@ public final class StudioServer {
         } catch (Placement.InvalidServer e) {   // with a server, what can't go there: nothing run here instead
             if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", e.code));
         } catch (NoRoomException e) {   // the pool's memory is held: its message says by what
-            tryJson(ex, 409, e);
+            if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", INSUFFICIENT_MEMORY));
         } catch (Features.NotSupported e) {   // no remote path yet: the page shows the same words
             error(ex, 409, Json.obj("error", e.getMessage(), "code", Features.NOT_SUPPORTED_CODE, "feature", e.feature.key));
         } catch (RuntimeException | IOException | Error e) {
@@ -1232,6 +1232,9 @@ public final class StudioServer {
     private static void tryJson(HttpExchange ex, int status, Throwable e) {
         try { if (ex.getResponseCode() == -1) error(ex, status, Json.obj("error", message(e))); } catch (IOException | RuntimeException ignored) {}
     }
+
+    /** The code of a 409 for a model the memory budget has no room for here: its words name what holds the memory. */
+    static final String INSUFFICIENT_MEMORY = "insufficient_memory";
 
     /** The most of an unread request body read (and dropped) before an error reply; the JDK's own drain is the same. */
     static final int DRAIN_BYTES = 64 << 10;
