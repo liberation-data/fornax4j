@@ -22,6 +22,11 @@
   fornax-api's type, as on a server, and still with fornax-core's. As `ModelPool` throws it, its `model()` (beside
   `key()`) and `holders()` are pool keys; `told()` gives it with models named by id (`qwen3-4b`, not `CHAT:qwen3-4b`),
   as fornax-api's in-process calls throw it. Its `Holder` is fornax-api's (`id`, not `key`).
+- `ModelSet` has a `capabilities()` component: what the catalogue says a model can do, known before it is downloaded
+  (`withCapabilities(...)`; empty where it says nothing, as for a model pulled by its repo). The catalogue's entries
+  declare them in a later change ([#399](https://github.com/liberation-data/fornax4j/issues/399)). `Capability` has
+  `OCR` and `TRANSLATION` for models made to read pages or to translate. The constructor without capabilities is
+  kept.
 
 ## 0.3.6 (2026-12-07)
 
