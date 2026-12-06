@@ -12,7 +12,10 @@ import java.util.Set;
  * @param residentBytes what it holds of the memory budget while loading or loaded (its files, and a language model's
  *                      KV cache), else 0
  * @param pinned        whether it is kept loaded until it is unpinned or unloaded: never unloaded to make room or for
- *                      being idle
+ *                      being idle. A Fornax4j Server with a data directory saves its pins, and counts a saved pin it
+ *                      couldn't honour yet (its model wasn't on disk when it started) as pinned, so from a server a
+ *                      model may be pinned and {@link State#NOT_LOADED}: it loads as a pin once it can. In-process,
+ *                      pins last as long as the {@code Fornax}, so a pinned model is always loading or loaded.
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, boolean pinned) {
 

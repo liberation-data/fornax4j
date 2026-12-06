@@ -167,6 +167,7 @@ abstract class ModelsContract {
             assertThrows(UnknownModelException.class, () -> fornax.load(missing), missing);
             assertThrows(UnknownModelException.class, () -> fornax.pin(missing), missing);
             assertThrows(UnknownModelException.class, () -> fornax.unload(missing), missing);
+            assertThrows(UnknownModelException.class, () -> fornax.unpin(missing), missing);
         }
         assertEquals(List.of(), fake.loaded);
     }

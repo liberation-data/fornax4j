@@ -12,7 +12,9 @@ import java.util.List;
 
 /**
  * {@link ModelsContract} on a Fornax4j Server in this process, over its own engines and pool, through fornax-api's
- * client with the server's key: its model routes, and its errors as fornax-api's exceptions.
+ * client with the server's key: its model routes, and its errors as fornax-api's exceptions. The server has no data
+ * directory, so it saves no pins and its {@code pinned} is the pool's alone, as in-process; a saved pin, pinned while
+ * not loaded, is a server's own ({@code ModelRoutesTest}).
  */
 class RemoteModelsTest extends ModelsContract {
     static final String KEY = "the-key";

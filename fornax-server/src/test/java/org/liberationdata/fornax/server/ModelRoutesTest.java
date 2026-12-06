@@ -784,6 +784,28 @@ class ModelRoutesTest {
     }
 
     /**
+     * fornax-api's client reads that 200 (an id, unpinned and not loaded, without capabilities) as the model not loaded
+     * and unpinned: {@code Fornax.unpin} and {@code unload} of a saved pin not on disk let it go, as the routes do.
+     */
+    @Test void fornaxApiReadsTheLetGoOfASavedPinNotOnDiskAsNotLoadedAndUnpinned() throws Exception {
+        for (var p : ModelCatalog.require(TRANSCRIPTION).parts())
+            Files.delete(dir.resolve("models").resolve(p.primary().file()));
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + TRANSCRIPTION + "\", \"no-such-model\"]}");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        try (var fornax = org.liberationdata.fornax.api.Fornax.open(org.liberationdata.fornax.api.FornaxConfig.builder()
+                .server(URI.create("http://127.0.0.1:" + server.port()), KEY).build())) {
+            var unpinned = fornax.unpin("no-such-model");
+            assertEquals(new org.liberationdata.fornax.api.ModelInfo("no-such-model", Set.of()), unpinned);
+            var unloaded = fornax.unload(TRANSCRIPTION);
+            assertEquals(new org.liberationdata.fornax.api.ModelInfo(TRANSCRIPTION, Set.of()), unloaded);
+            assertEquals(List.of(), saved());
+            assertThrows(org.liberationdata.fornax.api.UnknownModelException.class, () -> fornax.unpin("no-such-model"),
+                    "let go already");
+        }
+    }
+
+    /**
      * A pin kept from a start that couldn't honour it, its model gone from disk (a disk not mounted), is honoured at a
      * later start once the model is back: loaded and pinned.
      */
