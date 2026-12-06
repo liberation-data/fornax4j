@@ -20,7 +20,7 @@
   `Mode.RERANK`; the chat and embeddings routes, and `Fornax.open(...).as(Chat.class)`, refuse it (a 400 on `model`), as
   `/v1/rerank` refuses a chat or embedding model. A GGUF with no pooling type in its header is a reranker when its name
   says "rerank". `LocalModels.USES` has `RERANK`; `GgufHeader` has `reranker(Path)`; `internal.JsonChat` has
-  `rerank`.
+  `rerank`; `LlamaModel` has `reranking(query, documents)`, the scores with the tokens they took (`Reranking`).
 
 ## 0.3.6 (2026-12-07)
 
