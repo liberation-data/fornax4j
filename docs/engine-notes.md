@@ -159,6 +159,11 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   "sampling" stage's steps to the progress sink. Loading doesn't check for a cancel; sampling does, at every step.
   A context with no callback draws progress bars on stdout itself, and an upscaler had no way to set one:
   `native/patches/stable-diffusion.cpp/0027` adds `sd_upscaler_set_progress_callback`, which `Upscaler` calls.
+- **An upscaler has no cancel of its own: a Fornax patch.** It runs on a generation context of its own, which
+  `sd_cancel_generation` (it takes an `sd_ctx_t`) can't reach. `native/patches/stable-diffusion.cpp/0028` adds
+  `sd_upscaler_cancel`, the same body on the upscaler's context: the run stops at its next tile's progress report and
+  `sd_upscale` returns `SD_STATUS_CANCELLED`. Like `sd_cancel_generation` it ignores an idle upscaler, so Fornax asks
+  again from the progress callback.
 - **The log callback runs on the thread that logs: a Fornax patch.** Since sd.cpp's #2535 every log line went through a
   console output thread, which called the log callback. The JVM attached that thread, and at exit the library's static
   console object joined it while the JVM shut down, so the two waited on each other and the process never exited.

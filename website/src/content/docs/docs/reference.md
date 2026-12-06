@@ -115,7 +115,7 @@ Package `org.liberationdata.fornax.sd`. See [Images](/docs/guides/images/) and [
 | `DiffusionModel.Lora` | `file`, `weight` (default 1): a LoRA for one request |
 | `DiffusionModel.VideoRequest` | the same, plus `frames` and `fps`; `withInitImage`, `withEndImage`, `withRefAudio`, `withExtra` |
 | `DiffusionModel.Video` | `frames`, `fps`, `audio` (or `null`), `seconds()` |
-| `Upscaler` | an ESRGAN-family upscaler: `new Upscaler(path[, tileSize])`, `scale()`, `upscale(image[, factor])` (a power of `scale()`), `upscaleAsync(...)` on its own thread; it can't be cancelled mid-pass |
+| `Upscaler` | an ESRGAN-family upscaler: `new Upscaler(path[, tileSize])`, `scale()`, `upscale(image[, factor])` (a power of `scale()`), `upscaleAsync(...)` on its own thread, `cancel()` (stops at the next tile) |
 | `Sd` | the raw bindings to stable-diffusion.cpp's C API; `Sd.SdException` is what a failed call throws |
 | `DiffusionProvider` | `Fornax.open()`'s images in-process: found through `ServiceLoader` when fornax-sd is on the classpath; use it through `Fornax` |
 | `ImageGeneration` | how Fornax4j Server and `DiffusionProvider` both draw from a prompt with a catalogue set (`load(found)`, `requests(...)` with the set's own steps and guidance, `png(image)`), so the two give the same PNGs. For Fornax's own modules |

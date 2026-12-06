@@ -183,8 +183,6 @@ Limits:
   `llama-tts` does, and Fornax4j leaves that path as it is.
 - **Kokoro speaks in one chunk.** It isn't autoregressive: it decodes the whole text in one step and streams it as a
   single chunk, so there's nothing left to stop by the time a subscriber sees it.
-- **An upscale can't stop early.** `Upscaler` has `upscaleAsync` but no `cancel()`, and `close()` waits for a pass
-  in progress. Cancelling a queued future still keeps it from starting.
 - **A model doesn't stop while it loads its weights.** stable-diffusion.cpp loads lazily on the first run, and only
   checks for a cancel when sampling starts.
 
