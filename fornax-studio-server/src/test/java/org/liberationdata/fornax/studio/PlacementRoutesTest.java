@@ -76,6 +76,33 @@ class PlacementRoutesTest {
         return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
     }
 
+    /** {@code path} refused as a feature not supported with a server, in exactly the page's words. */
+    private void assertNotSupported(String method, String path, String body, String feature) throws Exception {
+        var r = call(method, path, body);
+        assertEquals(409, r.statusCode(), path + ": " + r.body());
+        assertEquals(Json.obj("error", Features.NOT_SUPPORTED, "code", Features.NOT_SUPPORTED_CODE, "feature", feature),
+                Json.object(r.body()), path);
+    }
+
+    /**
+     * With a server, what has no remote path yet is refused at its route, before its body is read, in the words the page
+     * shows, and nothing runs here instead (fornax4j#417); what only reads stays open.
+     */
+    @Test void withAServerWhatHasNoRemotePathIsRefusedBeforeItsBodyIsRead() throws Exception {
+        String[][] refused = {
+                {"/api/image", "image"}, {"/api/song", "song"}, {"/api/video", "video"},
+                {"/api/transcribe", "transcription"}, {"/api/models/load", "load"}, {"/api/models/unload", "load"},
+                {"/api/models/pull", "pull"}, {"/api/models/pull/cancel", "pull"}, {"/api/models/plan", "pull"},
+                {"/api/hub/token", "hubToken"}};
+        for (String[] r : refused) assertNotSupported("POST", r[0], "not json", r[1]);
+        assertNotSupported("POST", "/api/hub/token", "{\"token\": \"hf_x\"}", "hubToken");
+        assertEquals(Json.obj("tokenSet", false), Json.object(call("GET", "/api/hub", null).body()), "no token was set");
+        assertEquals(200, call("GET", "/api/models", null).statusCode());
+        assertEquals(PlacementTest.SERVER_FEATURES, Json.object(call("GET", "/api/placement", null).body()).get("features"));
+        assertEquals(405, call("GET", "/api/image", null).statusCode(), "a wrong method is still that");
+        assertEquals(0, remote.requests.get(), "nor was the server asked");
+    }
+
     private String chat(String model) throws Exception {
         return call("POST", "/api/chat", "{\"model\": \"" + model + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}").body();
     }
@@ -180,10 +207,9 @@ class PlacementRoutesTest {
         assertEquals(400, r.statusCode());
         assertEquals("other-Q8_0 is not served by " + remote.url() + ", and models here are off (FORNAX_LOCAL=off)",
                 Json.object(r.body()).get("error"));
-        assertEquals(400, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode());
-        // what runs here only (an image) is refused too
-        String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
-        assertTrue(event(image, "error").get("message").toString().contains("FORNAX_LOCAL=off"), image);
+        // what has no remote path yet (a load, an image) isn't supported with a server
+        assertNotSupported("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}", "load");
+        assertNotSupported("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}", "image");
         assertFalse(studio.isLoaded(OTHER));
     }
 
@@ -267,29 +293,27 @@ class PlacementRoutesTest {
         var r = call("GET", "/api/placement", null);
         assertEquals(200, r.statusCode());
         assertEquals(Json.obj("placement", "server", "server", remote.url(), "provided", true, "valid", true, "problem", null,
-                "local", "off"), Json.object(r.body()));
+                "local", "off", "features", PlacementTest.SERVER_FEATURES), Json.object(r.body()));
         assertFalse(r.body().contains("fxk_"), r.body());
     }
 
     /**
      * A server set in Settings that can't be used: the backend runs, its status says why, and chat, tools and inspect
-     * are a 409 naming the problem, never a run here; an explicit load and an image, which run only here, still run.
+     * are a 409 naming the problem, never a run here; an explicit load and an image, which have no remote path yet,
+     * aren't supported with a server, usable or not (fornax4j#417), and don't run here either.
      */
-    @Test void withAnInvalidSettingsServerTheStatusSaysWhyAndNothingIsPlacedButWhatRunsOnlyHereRuns() throws Exception {
+    @Test void withAnInvalidSettingsServerTheStatusSaysWhyAndNothingRunsHere() throws Exception {
         serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/", Placement.MARKER, "settings",
                 "FORNAX_API_KEY", "fxk_secret-key")::get));
         var status = call("GET", "/api/placement", null);
         assertEquals(200, status.statusCode());
         assertEquals(Json.obj("placement", "server", "server", "http://gpu-box:8080", "provided", false, "valid", false,
-                "problem", Placement.KEY_IN_CLEAR, "local", "on"), Json.object(status.body()));
+                "problem", Placement.KEY_IN_CLEAR, "local", "on", "features", PlacementTest.SERVER_FEATURES), Json.object(status.body()));
         assertEachPlacedRequestIsRefusedWith(Placement.KEY_IN_CLEAR);
 
-        assertEquals(200, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode(), "an explicit load here");
-        assertTrue(studio.isLoaded(OTHER));
-        String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
-        assertFalse(events(image, "done").isEmpty(), image);
-        var loaded = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
-        assertEquals(409, loaded.statusCode(), "a model loaded here is still not placed: the server was never asked");
+        assertNotSupported("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}", "load");
+        assertNotSupported("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}", "image");
+        assertFalse(studio.isLoaded(OTHER));
         assertEquals(0, remote.requests.get());
     }
 
@@ -319,7 +343,7 @@ class PlacementRoutesTest {
                 Placement.MARKER, "settings")::get));
         var status = call("GET", "/api/placement", null);
         assertEquals(Json.obj("placement", "server", "server", remote.url(), "provided", false, "valid", false,
-                "problem", Placement.CHECK_URL_PARTS, "local", "on"), Json.object(status.body()));
+                "problem", Placement.CHECK_URL_PARTS, "local", "on", "features", PlacementTest.SERVER_FEATURES), Json.object(status.body()));
         assertFalse(status.body().contains("pw") || status.body().contains("fxk_"), status.body());
         assertEachPlacedRequestIsRefusedWith(Placement.CHECK_URL_PARTS);
         assertEquals(0, remote.requests.get(), "never asked");

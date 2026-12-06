@@ -559,15 +559,20 @@ not for its settings to change, and a server that can't be used stops the backen
 server chosen in Studio's Settings: one that can't be used (a URL that isn't one, one with user info, a query or a
 fragment, or a key for plain http to another computer) doesn't stop the backend, which starts saying why (`valid: false`
 and a `problem`), and chat, the tool-calling demo and Inspect are then an error naming the problem (a 409), never a run
-here, as the server never answered to say it doesn't serve the model; what runs only here, such as loading a model or
-making an image, still runs. Without `FORNAX_SERVER` every model runs here, the marker still saying whose choice that
+here, as the server never answered to say it doesn't serve the model. Without `FORNAX_SERVER` every model runs here, the marker still saying whose choice that
 was; any other marker stops the backend. `GET /api/placement` says where models run, and never the key. Chat, the
 tool-calling demo and Inspect run a model on the server when it serves it (by the catalogue's name, such as `qwen3-4b`
 or `qwen3-vl-4b`, or the Hugging Face reference the server was started with), and on this computer otherwise; each
 reply says where it ran (`ranOn`), and a load on the server streams the same status as a load here. It is never a
 fallback: a server that can't be reached, or that refuses the key, is the request's error, naming the server, and
-nothing runs here instead. `FORNAX_LOCAL=off` refuses every model that would run on this computer. Images, songs,
-video and transcription run on this computer for now. `POST /api/placement/check` (`{"url", "key"}`) asks the server
+nothing runs here instead. `FORNAX_LOCAL=off` refuses every model that would run on this computer. With a server
+(provided, or set in Settings, usable or not), what has no remote path yet (images, songs, video, transcription,
+loading, unloading and pinning models, downloading them, and setting the Hugging Face token) isn't supported: its route
+answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
+before reading the request, and it never runs on this computer instead. `GET /api/placement`'s `features` says, for
+each of `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, whether
+it runs on the `server`, runs `local`ly, or is `unsupported`; the page goes by it rather than deciding for itself.
+Reading (`GET /api/models`, `/api/catalogue`, `/api/hub`, `/api/outputs/…`) stays open. `POST /api/placement/check` (`{"url", "key"}`) asks the server
 being saved in Settings for its models (`<url>/v1/models`, and nothing else) before the app restarts the backend with
 it, and says whether it answered, refused the key, or how many models it serves, warning of plain http to another
 computer; it never repeats the key or the server's words. It doesn't follow redirects, so the key goes only to that

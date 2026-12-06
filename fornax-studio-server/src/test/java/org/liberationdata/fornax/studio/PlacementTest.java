@@ -41,6 +41,32 @@ class PlacementTest {
 
     static final Catalog.Model QWEN = chat("Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf");
 
+    /** The features in server placement (fornax4j#417): what has a remote path goes there, and the rest isn't supported. */
+    static final Map<String, Object> SERVER_FEATURES = Json.obj("chat", "server", "tools", "server", "inspect", "server",
+            "image", "unsupported", "song", "unsupported", "video", "unsupported", "transcription", "unsupported",
+            "load", "unsupported", "pull", "unsupported", "hubToken", "unsupported");
+
+    /** With no server, every feature runs here, and the table names each. */
+    @Test void withNoServerEveryFeatureRunsHere() {
+        try (var p = Placement.here()) {
+            var features = Features.of(p);
+            assertEquals(Features.Feature.values().length, features.size());
+            features.forEach((k, v) -> assertEquals("local", v, k));
+            assertEquals(features, p.status().get("features"));
+        }
+    }
+
+    /** A server set in Settings that can't be used is still the placement: what it would serve mustn't run here. */
+    @Test void anUnusableSettingsServerIsStillServerPlacement() {
+        try (var p = of("FORNAX_SERVER", "not a url", Placement.MARKER, "settings")) {
+            assertTrue(p.onServer());
+            assertEquals(SERVER_FEATURES, Features.of(p));
+            var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.IMAGE));
+            assertEquals(Features.NOT_SUPPORTED, e.getMessage());
+            Features.require(p, Features.Feature.CHAT);   // chat goes to the placement, which says why it can't
+        }
+    }
+
     // ---- where it runs ----
 
     private static Placement of(String... kv) {
@@ -60,7 +86,7 @@ class PlacementTest {
     @Test void aServerWithNoMarkerIsProvided() {
         try (var p = of("FORNAX_SERVER", server.url() + "/", "FORNAX_API_KEY", "fxk_secret")) {
             assertEquals(Json.obj("placement", "server", "server", server.url(), "provided", true, "valid", true,
-                    "problem", null, "local", "on"), p.status());
+                    "problem", null, "local", "on", "features", SERVER_FEATURES), p.status());
         }
         try (var p = of("FORNAX_SERVER", "local")) { assertEquals(Arrays.asList("local", null, true), said(p)); }
     }
@@ -112,7 +138,7 @@ class PlacementTest {
     /** Set in Settings, a URL that isn't one starts the backend invalid: shown as far as it is a URL, and never asked. */
     @Test void aSettingsServerThatIsntAUrlStartsInvalid() {
         Map<String, Object> notShown = Json.obj("placement", "server", "server", null, "provided", false, "valid", false,
-                "problem", Placement.NOT_A_URL, "local", "on");
+                "problem", Placement.NOT_A_URL, "local", "on", "features", SERVER_FEATURES);
         for (String url : List.of("not a url", "gpu-box:8080", "http://"))
             try (var p = of("FORNAX_SERVER", url, Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
                 assertEquals(notShown, p.status(), url);
@@ -130,7 +156,7 @@ class PlacementTest {
         try (var p = of("FORNAX_SERVER", "http://gpu-box:8080/v1/", Placement.MARKER, "settings",
                 "FORNAX_API_KEY", "fxk_secret")) {
             assertEquals(Json.obj("placement", "server", "server", "http://gpu-box:8080/v1", "provided", false, "valid", false,
-                    "problem", Placement.KEY_IN_CLEAR, "local", "on"), p.status());
+                    "problem", Placement.KEY_IN_CLEAR, "local", "on", "features", SERVER_FEATURES), p.status());
             assertFalse(Json.write(p.status()).contains("fxk_secret"));
         }
         try (var p = of("FORNAX_SERVER", "http://gpu-box:8080", Placement.MARKER, "settings")) {

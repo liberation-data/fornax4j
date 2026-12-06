@@ -33,6 +33,14 @@
   and `lightonocr-2-1b` (LightOnOCR-2 1B, Apache-2.0, `LlamaModel.Weights.LIGHTONOCR_2_1B`), which writes a page as
   markdown with its tables as HTML. `fornax see` gives GLM-OCR "Text Recognition:" and LightOnOCR the page alone when
   no question is given.
+- With a Fornax4j Server, Studio's backend refuses what has no remote path yet rather than running it on this computer
+  ([#417](https://github.com/liberation-data/fornax4j/issues/417)): images, songs, video, transcription, loading,
+  unloading and pinning models, downloading them, and setting the Hugging Face token each answer
+  `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
+  before the request is read. That holds for a server provided by the app (a hosted Studio's too) and for one set in
+  Settings, usable or not. `GET /api/placement` gains `features`, the one table both the routes and the page go by:
+  `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, each `server`,
+  `local` or `unsupported`. **Behaviour change:** these ran on this computer with a server set before.
 - Studio's `POST /api/placement/check` does less: it only checks the server being saved in Settings, asking it for
   `<url>/v1/models` and nothing else; the answer must begin within 5 seconds, and the whole check take 10. It isn't
   available when the server is provided (`FORNAX_STUDIO_PLACEMENT=provided`, or `FORNAX_SERVER` alone), as Settings

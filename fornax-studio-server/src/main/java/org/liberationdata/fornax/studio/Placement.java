@@ -262,9 +262,16 @@ final class Placement implements AutoCloseable {
      * Settings that can't be used) and {@code local} ({@code on} or {@code off}). Never the key.
      */
     Map<String, Object> status() {
-        return Json.obj("placement", server == null && problem == null ? "local" : "server", "server", shown,
-                "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off");
+        return Json.obj("placement", onServer() ? "server" : "local", "server", shown,
+                "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off",
+                "features", Features.of(this));
     }
+
+    /**
+     * Whether a server is the placement: provided, or set in Settings even where it can't be used, as what it would
+     * serve still mustn't run here instead.
+     */
+    boolean onServer() { return server != null || problem != null; }
 
     /** Where one request's model runs: the server, under its name there, or here ({@link #HERE}). */
     record Where(String serverName, String ranOn) {
@@ -277,8 +284,9 @@ final class Placement implements AutoCloseable {
      *
      * <p>With a server set in Settings that can't be used, no model is placed, even one that isn't served there and
      * would have run here: only a server that answered can say it doesn't serve a model, and this one was never
-     * asked, so running it here would be the silent fallback this class never makes. What runs only here (an explicit
-     * load, images, songs, video, transcription) doesn't come here, and still works.
+     * asked, so running it here would be the silent fallback this class never makes. What has no remote path yet (an
+     * explicit load, images, songs, video, transcription) doesn't come here: with a server it is refused at its route
+     * ({@link Features}), and with none it runs here.
      *
      * @throws ServerFailure            when the server can't be reached, refuses the key, or fails: never run here instead
      * @throws InvalidServer            when the server set in Settings can't be used: never run here instead
@@ -308,8 +316,8 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * Refuses a model that would run here when models here are off: every kind's, images and songs too, which only
-     * run here.
+     * Refuses a model that would run here when models here are off: every kind's, images and songs too, which run
+     * only here (with no server: with one, their routes refuse them first, as {@link Features} says).
      */
     void requireLocal(Catalog.Model m) {
         if (local) return;

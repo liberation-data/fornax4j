@@ -13,6 +13,7 @@ import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
+import org.liberationdata.fornax.studio.Features.Feature;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -74,9 +75,10 @@ import java.util.regex.Pattern;
  * where ({@code ranOn}: "this computer" or the server's URL). A server that can't be reached or refuses the key is the
  * request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that can't be used
  * (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer) leaves the
- * backend running, the status saying why, and those requests a 409 naming the problem, while what runs only here
- * still runs. {@code FORNAX_LOCAL=off} refuses every model that would run here. Images, songs, video and transcription
- * run here.
+ * backend running, the status saying why, and those requests a 409 naming the problem. {@code FORNAX_LOCAL=off}
+ * refuses every model that would run here. With a server, usable or not, what has no remote path yet (images, songs,
+ * video, transcription, loading models, downloading them, setting the hub token) is refused at its route as
+ * {@linkplain Features not supported}, a 409, and never runs here instead.
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
@@ -159,18 +161,18 @@ public final class StudioServer {
         }));
         route("/api/health", "GET", this::health);
         route("/api/models", "GET", ex -> json(ex, 200, studio.status()));
-        route("/api/models/load", "POST", this::load);
-        route("/api/models/unload", "POST", this::unload);
-        route("/api/chat", "POST", this::chat);
-        route("/api/chat/tools", "POST", this::chatTools);
-        route("/api/image", "POST", this::image);
-        route("/api/song", "POST", this::song);
-        route("/api/video", "POST", this::video);
-        route("/api/inspect", "POST", this::inspect);
-        route("/api/transcribe", "POST", this::transcribe);
+        route("/api/models/load", "POST", Feature.LOAD, this::load);
+        route("/api/models/unload", "POST", Feature.LOAD, this::unload);
+        route("/api/chat", "POST", Feature.CHAT, this::chat);
+        route("/api/chat/tools", "POST", Feature.TOOLS, this::chatTools);
+        route("/api/image", "POST", Feature.IMAGE, this::image);
+        route("/api/song", "POST", Feature.SONG, this::song);
+        route("/api/video", "POST", Feature.VIDEO, this::video);
+        route("/api/inspect", "POST", Feature.INSPECT, this::inspect);
+        route("/api/transcribe", "POST", Feature.TRANSCRIPTION, this::transcribe);
         http.createContext("/api/outputs/", ex -> handle(ex, "GET", this::output));
         route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", pulls.catalogue())));
-        route("/api/models/plan", "POST", ex -> {
+        route("/api/models/plan", "POST", Feature.PULL, ex -> {
             var b = body(ex);
             String id = Json.str(b, "id", null);
             try { json(ex, 200, pulls.plan(id, token(b))); }
@@ -180,13 +182,13 @@ public final class StudioServer {
                 json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, f);
             }
         });
-        route("/api/models/pull", "POST", this::pull);
+        route("/api/models/pull", "POST", Feature.PULL, this::pull);
         route("/api/hub", "GET", ex -> json(ex, 200, Json.obj("tokenSet", pulls.hasToken())));
-        route("/api/hub/token", "POST", ex -> {
+        route("/api/hub/token", "POST", Feature.HUB_TOKEN, ex -> {
             pulls.token(token(body(ex)));
             json(ex, 200, Json.obj("tokenSet", pulls.hasToken()));
         });
-        route("/api/models/pull/cancel", "POST", ex -> json(ex, 200, Json.obj("cancelled", pulls.cancel(Json.str(body(ex), "id", null)))));
+        route("/api/models/pull/cancel", "POST", Feature.PULL, ex -> json(ex, 200, Json.obj("cancelled", pulls.cancel(Json.str(body(ex), "id", null)))));
         route("/api/placement", "GET", ex -> json(ex, 200, placement.status()));
         route("/api/placement/check", "POST", ex -> {
             // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
@@ -1144,6 +1146,17 @@ public final class StudioServer {
     }
 
     /**
+     * A feature's route: refused, before its body is read, where the placement doesn't support it ({@link Features}),
+     * so it never runs on this computer instead.
+     */
+    private void route(String path, String method, Feature feature, Handler h) {
+        route(path, method, ex -> {
+            Features.require(placement, feature);
+            h.handle(ex);
+        });
+    }
+
+    /**
      * Why the request is refused, or null: a Host that isn't this server's loopback address (DNS rebinding), an Origin
      * (a web page), or a missing or wrong secret. The reasons are generic, and never repeat what was sent.
      */
@@ -1184,6 +1197,8 @@ public final class StudioServer {
             tryJson(ex, 409, e);
         } catch (NoRoomException e) {   // the pool's memory is held: its message says by what
             tryJson(ex, 409, e);
+        } catch (Features.NotSupported e) {   // no remote path yet: the page shows the same words
+            error(ex, 409, Json.obj("error", e.getMessage(), "code", Features.NOT_SUPPORTED_CODE, "feature", e.feature.key));
         } catch (RuntimeException | IOException | Error e) {
             System.err.println("[fornax-studio] " + ex.getRequestMethod() + " " + ex.getRequestURI() + ": " + e);
             tryJson(ex, 500, e);
