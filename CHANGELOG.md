@@ -294,6 +294,12 @@
   waits. Smaller tiles (`new Upscaler(path, tileSize)`) stop sooner. A Fornax
   patch to stable-diffusion.cpp adds `sd_upscaler_cancel`, its `sd_cancel_generation` for an upscaler.
 
+- With `fornax.isolation=process`, GGUF headers are read in a short-lived helper process, not in the application's JVM
+  ([#398](https://github.com/liberation-data/fornax4j/issues/398)): a listing's chat-template reads (`tools`,
+  `thinking`) and the server's KV cache sizing. A template is untrusted input, and a parser crash or hang now takes
+  down the helper; that file is then unreadable until it changes. The helper opens the engine library without the GPU
+  check, so listing models no longer reaches the GPU driver from the application's JVM.
+
 ## 0.3.5 (2026-12-05)
 
 - `DemucsModel.cancel()` and `close()` stop a separation within the segment being computed on the CPU and on Metal,

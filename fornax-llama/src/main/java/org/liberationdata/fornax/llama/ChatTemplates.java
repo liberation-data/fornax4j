@@ -1,12 +1,11 @@
 package org.liberationdata.fornax.llama;
 
+import org.liberationdata.fornax.Isolation;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.api.Capability;
 
-import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
-import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -15,8 +14,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
-import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 
 /**
@@ -29,6 +28,7 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
  * is refused ({@link #checkTools}) rather than answered without them; so is one whose template can't be read.
  *
  * <p>Each file is read once, until it changes (its size or modification time): a listing asks again on every request.
+ * With {@code fornax.isolation=process} the file is read in a helper process ({@link HeaderReader}), never in this JVM.
  */
 final class ChatTemplates {
     /** The engine's bits: the template has a tool-call format (a chat with a required tool gets a grammar). */
@@ -47,17 +47,10 @@ final class ChatTemplates {
      */
     static final boolean GENERIC_TOOLS = false;
 
-    /**
-     * The engine's function, bound on first use, as {@link LlamaModel}'s are. Loading the library to read a header runs
-     * its GPU check ({@link NativeLibrary#load}), but starts no backend: only a model's load does.
-     */
+    /** The engine's function, bound on first use, as {@link LlamaModel}'s are: loading the library starts no backend. */
     private static final class N {
-        static final NativeLibrary LIB = NativeLibrary.load("fornax_llama");
-        static final MethodHandle LAST_ERROR = LIB.function("fornax_llama_last_error", FunctionDescriptor.of(ADDRESS));
-        static final MethodHandle CHAT_TRAITS = LIB.function("fornax_llama_chat_traits",
-                FunctionDescriptor.of(JAVA_INT, ADDRESS));
-        static final MethodHandle BACKEND_STARTED = LIB.function("fornax_llama_backend_started",
-                FunctionDescriptor.of(JAVA_INT));
+        static final MethodHandle BACKEND_STARTED = NativeLibrary.load("fornax_llama").function(
+                "fornax_llama_backend_started", FunctionDescriptor.of(JAVA_INT));
     }
 
     /**
@@ -68,8 +61,8 @@ final class ChatTemplates {
      */
     record Read(int bits, String error, boolean kept) {}
 
-    /** The one every provider shares, over the engine library. */
-    static final ChatTemplates SHARED = new ChatTemplates(ChatTemplates::classify);
+    /** The one every provider shares, over the engine library: in this JVM, or in a helper process ({@link #classifyConfigured}). */
+    static final ChatTemplates SHARED = new ChatTemplates(ChatTemplates::classifyConfigured);
 
     private final Function<Path, Read> classify;
     /** By path and {@link LocalModels#stamp}: a file replaced is read again. */
@@ -125,28 +118,39 @@ final class ChatTemplates {
         return r;
     }
 
-    /** Reads the file through the engine; a library that can't be loaded makes it unreadable, for now. */
-    static Read classify(Path gguf) {
-        try (Arena a = Arena.ofConfined()) {
-            int bits = (int) N.CHAT_TRAITS.invokeExact(NativeLibrary.cString(a, gguf.toString()));
-            return new Read(bits, bits == UNREADABLE ? error() : null, true);
+    /**
+     * Reads the file where {@code fornax.isolation} says models run: in this JVM ({@link #classify(Path)}), or with
+     * {@code process} in the helper process that reads headers ({@link HeaderReader}), so that a template, which comes
+     * from a downloaded file, is never parsed in this one.
+     */
+    static Read classifyConfigured(Path gguf) {
+        return Isolation.configured() == Isolation.PROCESS ? HeaderReader.SHARED.chatTraits(gguf) : classify(gguf);
+    }
+
+    /** Reads the file through the engine, in this JVM; a library that can't be loaded makes it unreadable, for now. */
+    static Read classify(Path gguf) { return classify(GgufHeaders::here, gguf); }
+
+    /** Reads the file through the library {@code headers} opens; one that can't be loaded makes the file unreadable, for now. */
+    static Read classify(Supplier<GgufHeaders> headers, Path gguf) {
+        try {
+            return headers.get().chatTraits(gguf);
         } catch (LinkageError e) {   // the library isn't there, or its GPU check refused it (ExceptionInInitializerError)
-            Throwable cause = e.getCause() != null ? e.getCause() : e;
-            return new Read(UNREADABLE, "the engine library can't be loaded: " + cause.getMessage(), false);
-        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+            return new Read(UNREADABLE, noLibrary(e), false);
+        }
+    }
+
+    /** Why a header couldn't be read when the library itself can't be loaded. */
+    static String noLibrary(LinkageError e) {
+        Throwable cause = e.getCause() != null ? e.getCause() : e;
+        return "the engine library can't be loaded: " + cause.getMessage();
     }
 
     /**
      * Whether a model has been loaded in this process, which starts llama.cpp's backends (a GPU's among them): reading
-     * templates never does. It loads the engine library, as reading one does.
+     * templates never does. It loads the engine library in this JVM, as reading one here does ({@link #classify(Path)}).
      */
     static boolean backendStarted() {
         try { return (int) N.BACKEND_STARTED.invokeExact() != 0; }
         catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-    }
-
-    private static String error() {
-        try { return NativeLibrary.string((MemorySegment) N.LAST_ERROR.invokeExact()); }
-        catch (Throwable t) { return t.toString(); }
     }
 }

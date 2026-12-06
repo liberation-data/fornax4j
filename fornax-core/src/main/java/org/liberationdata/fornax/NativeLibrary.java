@@ -79,6 +79,18 @@ public final class NativeLibrary {
     }
 
     /**
+     * Library {@code name}, found and opened as {@link #load} does, but without its GPU check ({@link GpuCheck}): for a
+     * process that only reads files through the library and runs no model on it, where the check would reach the GPU
+     * driver for nothing. fornax-llama's header reader uses it, in the helper process that reads GGUF headers under
+     * {@code fornax.isolation=process}. Don't run a model on a library opened this way: on a machine without a usable
+     * GPU, a GPU build would run it on the CPU without a word.
+     */
+    public static NativeLibrary loadWithoutGpuCheck(String name) {
+        Tunables.apply();
+        return openUnchecked(name, find(name));
+    }
+
+    /**
      * The file of library {@code name}, wherever {@link #load} would take it from: {@link #locate}'s places first, then
      * a natives jar on the classpath, extracted to the cache. For a library loaded some other way than {@link #load}
      * (ONNX Runtime's): call {@link #applyTunables} before opening it.
@@ -115,6 +127,13 @@ public final class NativeLibrary {
 
     /** Opens the library file at {@code path}, and makes sure a GPU build has a GPU ({@link GpuCheck}). */
     private static NativeLibrary open(String name, Path path) {
+        NativeLibrary lib = openUnchecked(name, path);
+        GpuCheck.requireGpu(path);
+        return lib;
+    }
+
+    /** Opens the library file at {@code path}, explaining a load failure ({@link GpuCheck#explainLoadFailure}). */
+    private static NativeLibrary openUnchecked(String name, Path path) {
         SymbolLookup lookup;
         try {
             lookup = SymbolLookup.libraryLookup(path, Arena.global());
@@ -122,7 +141,6 @@ public final class NativeLibrary {
             GpuCheck.explainLoadFailure(path, e);
             throw e;
         }
-        GpuCheck.requireGpu(path);
         return new NativeLibrary(name, lookup);
     }
 
