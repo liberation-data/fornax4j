@@ -297,9 +297,10 @@ elsewhere. `qwen.submit(QoS.INTERACTIVE, llm -> llm.chatAsync(messages, options)
 [Dispatch](https://fornax4j.org/docs/guides/dispatch/).
 
 `LlamaModel.chatJson` does OpenAI-style chat with **tool calling**, using the model's own chat template and
-tool-call format (the same templates and parsers as llama-server): messages and tools in OpenAI's format in, a
-message with `content`, `reasoning_content` and `tool_calls` out. A `json_schema` in the request constrains the reply
-to that schema.
+tool-call format (the same templates and parsers as llama-server), or Fornax4j's generic format on a template with
+none (Gemma 2, Llama 2), where llama.cpp would drop the tools: messages and tools in OpenAI's format in, a message
+with `content`, `reasoning_content` and `tool_calls` out. A `json_schema` in the request constrains the reply to that
+schema.
 
 Loaded with an mmproj GGUF, a `LlamaModel` is a vision language model, through llama.cpp's `mtmd` (as `llama-mtmd-cli`
 and `llama-server --mmproj` run them): `Message.user(text, images...)` with `Image.of(BufferedImage)`,

@@ -118,10 +118,10 @@ public abstract class InProcessProvider implements LocalProvider {
     protected long extraBytes(Found found) { return 0; }
 
     /**
-     * What the chat template in a chat model's GGUF can do beyond chat ({@code TOOLS}, {@code THINKING}), read without
-     * loading the model, for the traits {@link #open} and {@link #models} give: the language engine's to say, as
-     * {@code JsonChat.templateTraits}, which this overrides alike, so a model lists the same traits in-process as on a
-     * server. None by default.
+     * What the chat template in a chat model's GGUF can do beyond chat ({@code TOOLS}, {@code GENERIC_TOOLS},
+     * {@code THINKING}), read without loading the model, for the traits {@link #open} and {@link #models} give: the
+     * language engine's to say, as {@code JsonChat.templateTraits}, which this overrides alike, so a model lists the
+     * same traits in-process as on a server. None by default.
      */
     public Set<Capability> templateTraits(Path gguf) { return Set.of(); }
 

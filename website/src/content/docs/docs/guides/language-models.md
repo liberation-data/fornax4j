@@ -313,6 +313,14 @@ Every tool call has an `id` (Fornax4j numbers them `call_0`, `call_1`, ... when 
 `tool` message refers back to. How well a model picks tools and fills in arguments is up to the model; small models
 do best with few tools and clear descriptions.
 
+`chatJson` uses the template's own tool-call format. On a model whose template has none (Gemma 2, Llama 2), which
+llama.cpp would drop the tools on, it calls them through Fornax4j's generic format instead, as `Fornax.open()` and
+Fornax4j Server do (the model lists `generic_tools`): see [the Fornax API](/docs/guides/fornax-api/#tools) for what
+that format does less. There a reply cut off by `max_tokens` before its call or answer is complete throws an
+`IllegalStateException` that says so (finish reason `length`), as the engine's other failures do, and one stopped by
+`cancel()` before then throws a `CancellationException` rather than returning the JSON written so far. Tools for a
+model whose template can't be read are refused with an `IllegalArgumentException`, rather than dropped.
+
 ## Raw completion
 
 `complete` skips the chat template and continues the text you give it exactly as written. Use it for base models, or
