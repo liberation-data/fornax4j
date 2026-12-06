@@ -1112,4 +1112,24 @@ class ModelRoutesTest {
         restart(LocalRuntime.Loading.ON_REQUEST);   // without it, for the next test's close
         assertEquals(true, get(listed(CHAT), "pinned"));
     }
+
+    /**
+     * A model the server starts with ({@code -m}) whose saved pin couldn't be honoured at restore, but can be once it is
+     * loaded, is pinned then: its load is a pin, loaded once, and the pin stays saved. Here the pin is refused at restore
+     * as over the pin cap by the size first asked of it, and fits by the size its load then takes.
+     */
+    @Test void aModelItStartsWithWhosePinCanBeHonouredOnceLoadedIsPinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"]}");
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        made = f -> f.extra = found -> asked.getAndIncrement() == 0 ? 600 * MB : 300 * MB;
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(CHAT), false);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning " + CHAT + " again")), logged.toString());
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "loaded once, by the model it starts with");
+        assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        assertEquals("loaded", get(listed(CHAT), "state", "status"));
+        assertEquals(List.of(CHAT), saved());
+    }
 }
