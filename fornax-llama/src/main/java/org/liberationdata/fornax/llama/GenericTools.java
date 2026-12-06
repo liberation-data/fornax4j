@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -58,20 +59,41 @@ final class GenericTools {
         return Json.write(req);
     }
 
-    /** One branch per tool, its name a const and its arguments that tool's parameters; then the answer, unless required. */
+    /**
+     * One branch per tool, its name a const and its arguments that tool's parameters; then the answer, unless required.
+     * A tool's {@code $ref}s point into its own parameters, and llama.cpp resolves them from the root of the schema it
+     * is given, so they are rewritten to where those parameters now sit.
+     */
     static Map<String, Object> schema(List<Object> tools, boolean required) {
         List<Object> branches = new ArrayList<>();
+        boolean alone = required && tools.size() == 1;   // its branch is the whole schema
         for (Object t : tools) {
             Object params = Json.get(t, "function", "parameters");
+            String at = (alone ? "#" : "#/oneOf/" + branches.size()) + "/properties/tool_call/properties/arguments";
             Map<String, Object> call = Json.obj("type", "object",
                     "properties", Json.obj("name", Json.obj("const", Json.get(t, "function", "name")),
-                            "arguments", params != null ? params : Json.obj("type", "object")),
+                            "arguments", params != null ? rebased(params, at) : Json.obj("type", "object")),
                     "required", List.of("name", "arguments"), "additionalProperties", false);
             branches.add(only("tool_call", call));
         }
         if (!required) branches.add(only("answer", Json.obj("type", "string")));
         return branches.size() == 1 ? Json.map(branches.getFirst()) : Json.obj("oneOf", branches);
     }
+
+    /** A schema with each of its own references ({@code #...}) moved under {@code at}; values (enum, const, ...) kept. */
+    private static Object rebased(Object schema, String at) {
+        if (schema instanceof Map<?, ?> m) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            m.forEach((k, v) -> out.put((String) k, "$ref".equals(k) && v instanceof String r && r.startsWith("#")
+                    ? at + r.substring(1) : VALUES.contains(k) ? v : rebased(v, at)));
+            return out;
+        }
+        if (schema instanceof List<?> l) return l.stream().map(v -> rebased(v, at)).toList();
+        return schema;
+    }
+
+    /** What holds values rather than schemas, where a {@code "$ref"} is data. */
+    private static final Set<String> VALUES = Set.of("enum", "const", "default", "example", "examples");
 
     /** An object with this one property, required. */
     private static Map<String, Object> only(String name, Map<String, Object> schema) {

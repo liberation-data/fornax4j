@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.api.internal.Json;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -45,6 +46,36 @@ class GenericToolsTest {
         assertTrue(note.contains("- get_time\n"), note);
         assertTrue(note.contains("{\"answer\": "), note);
         assertEquals("Weather in Paris?", Json.get(req, "messages", 1, "content"));
+    }
+
+    /** What a {@code $ref} in the request's schema points at, from the schema's root, as llama.cpp resolves it. */
+    static Object resolve(Object schema, String ref) {
+        Object[] path = Arrays.stream(ref.substring(1).split("/")).filter(s -> !s.isEmpty())
+                .map(s -> s.chars().allMatch(Character::isDigit) ? (Object) Integer.valueOf(s) : s).toArray();
+        return Json.get(schema, path);
+    }
+
+    @Test void aToolsReferencesStillReachItsDefinitionsInsideTheSchema() {
+        String tool = """
+            {"type":"function","function":{"name":"convert",
+              "parameters":{"type":"object","properties":{"unit":{"$ref":"#/$defs/Unit"},"self":{"$ref":"#"},
+                "tag":{"const":{"$ref":"#/data"}},"other":{"$ref":"other.json#/a"}},
+                "$defs":{"Unit":{"enum":["c","f"]}}}}}""";
+        Object req = request("""
+            {"messages":[{"role":"user","content":"x"}],"tools":[%s,%s]}"""
+                .formatted(Json.write(Json.get(Json.parse(TOOLS), 0)), tool));
+        Object schema = Json.get(req, "json_schema");
+        Object args = Json.get(schema, "oneOf", 1, "properties", "tool_call", "properties", "arguments");
+        String ref = (String) Json.get(args, "properties", "unit", "$ref");
+        assertEquals(List.of("c", "f"), Json.get(resolve(schema, ref), "enum"), ref);
+        assertSame(args, resolve(schema, (String) Json.get(args, "properties", "self", "$ref")), "a reference to its root");
+        assertEquals("#/data", Json.get(args, "properties", "tag", "const", "$ref"), "a value, not a reference");
+        assertEquals("other.json#/a", Json.get(args, "properties", "other", "$ref"), "not into this schema: left as it is");
+        Object one = Json.get(request("""
+            {"messages":[{"role":"user","content":"x"}],"tools":[%s],"tool_choice":"required"}""".formatted(tool)),
+                "json_schema");
+        String single = (String) Json.get(one, "properties", "tool_call", "properties", "arguments", "properties", "unit", "$ref");
+        assertEquals(List.of("c", "f"), Json.get(resolve(one, single), "enum"), single);
     }
 
     @Test void requiredLeavesOnlyTheCalls() {
