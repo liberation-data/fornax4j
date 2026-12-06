@@ -203,6 +203,10 @@ class LocalModelsTest {
         String unpinned = "someone/multi-m3-GGUF:multi-m3-q8_0.gguf";
         assertThrows(IllegalArgumentException.class, () -> new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(),
                 false, Map.of("multi-m3", unpinned), Map.of(unpinned, sha), PullListener.NONE, s -> {}, SERVER));
+        String typo = ref.toUpperCase(Locale.ROOT);   // a hash for no reference: refused, not ignored
+        var x = assertThrows(IllegalArgumentException.class, () -> new LocalModels(hub(), new ModelPool(1L << 30, null),
+                List.of(), false, Map.of("multi-m3", ref), Map.of(typo, sha), PullListener.NONE, s -> {}, SERVER));
+        assertEquals("a sha256 for " + typo + ", which isn't an embedding model's reference", x.getMessage());
     }
 
     // ---- what is refused, and how ----

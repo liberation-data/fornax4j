@@ -20,7 +20,7 @@ Package `org.liberationdata.fornax`. The engine modules depend on it.
 
 | Type | |
 |---|---|
-| `HfCache` | finds files in the Hugging Face cache: `root()`, `home()`, `find(repo, path)`, `require(repo, path)`, `requireAny(repo, path, ...)`, `downloadCommand(repo, path...)`, and for a file pinned outside the catalogue `find(source)`, `require(source)`, `downloadCommand(source...)`, and the cache's contents: `repos(root)`, `files(root, repo)` |
+| `HfCache` | finds files in the Hugging Face cache: `root()`, `home()`, `find(repo, path)`, `require(repo, path)`, `requireAny(repo, path, ...)`, `downloadCommand(repo, path...)`, and by a file's `ModelSet.Source` (at its commit, or the branch it names) `find(source)`, `require(source)`, `downloadCommand(source...)`, and the cache's contents: `repos(root)`, `files(root, repo)` |
 | `hub.FornaxHub` | pulls, finds, reports and evicts model sets: `standard()`, `builder()`, `pull(set, listener)`, `pullAsync`, `plan`, `status`, `find`, `require`, `evict`, `planEviction`, `fetch(reference, listener)`, `isReference`. See [Downloading models](/docs/guides/models/) |
 | `hub.ModelRef` | a model reference, `owner/repo[@revision][:tag]`: `parse`, `tryParse`, `pick`. See [By reference](/docs/guides/models/#by-reference) |
 | `hub.ModelReferences` | what an engine's constructor does with a path or reference: `locate(model, engine)`, `path(model, engine)` for one file, `set(name, engine, runs)` for a catalogue set, `check(model, engine)` (its refusals, before any request), `isPath`, `file` |

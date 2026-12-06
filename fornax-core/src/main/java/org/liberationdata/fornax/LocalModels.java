@@ -98,7 +98,9 @@ public final class LocalModels {
     private final ModelPool pool;
     private final List<String> configured;
     private final boolean allowDownloads;
-    /** The embedding models known by name, to their {@code org/name[@revision]:file} references, in caller's order. */
+    /**
+     * The embedding models known by name, to their {@code org/name[@revision]:file} references, in the caller's order.
+     */
     private final Map<String, String> embeddings;
     /** The sha256 of each of those references pinned to a commit, by reference: the caller's, as the references are. */
     private final Map<String, String> embeddingSha256;
@@ -130,7 +132,7 @@ public final class LocalModels {
      * @param log            where "downloading ..." and "loading ..." go
      * @param wording        how its refusals name the caller ({@link Wording#IN_PROCESS} for one in this process)
      * @throws IllegalArgumentException for an embedding reference that doesn't name its file, or a sha256 that isn't
-     *                                  one or is for a reference that isn't at a commit
+     *                                  one, is for a reference that isn't at a commit, or is for none of the references
      * @throws NullPointerException     for a null argument: each is used only later, in a download, a load or a refusal
      */
     public LocalModels(FornaxHub hub, ModelPool pool, List<String> configured, boolean allowDownloads,
@@ -143,6 +145,10 @@ public final class LocalModels {
                         + " isn't an org/name[@revision]:file reference");
             source(e.getValue());   // a bad hash fails here, not on the model's first use
         }
+        for (String reference : this.embeddingSha256.keySet())   // a typo would drop the check without a word
+            if (!embeddings.containsValue(reference))
+                throw new IllegalArgumentException("a sha256 for " + reference
+                        + ", which isn't an embedding model's reference");
         this.hub = Objects.requireNonNull(hub, "hub");
         this.pool = Objects.requireNonNull(pool, "pool");
         this.configured = List.copyOf(configured);
