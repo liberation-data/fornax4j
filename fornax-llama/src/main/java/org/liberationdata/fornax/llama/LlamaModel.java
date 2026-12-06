@@ -356,6 +356,12 @@ public final class LlamaModel implements FailableModel {
          */
         INKLING_2_MINI("ggml-org/Inkling-2-Mini-GGUF", "Inkling-2-Mini-Q8_0.gguf", "mmproj-Inkling-2-Mini-Q8_0.gguf"),
         /**
+         * OpenAI gpt-oss-20b (MXFP4, 12 GB): text only; a mixture of experts with about 3.6B parameters active per
+         * token, for 16 to 24 GB machines, and it calls tools. It reasons before answering, as {@link #GPT_OSS_120B}
+         * does. Apache-2.0.
+         */
+        GPT_OSS_20B("ggml-org/gpt-oss-20b-GGUF", "gpt-oss-20b-MXFP4.gguf", null),
+        /**
          * OpenAI gpt-oss-120b (MXFP4, 63 GB): text only; a mixture of experts with about 5B parameters active per token,
          * for 128 GB machines (it needs about 65 GB of GPU memory). It reasons before answering, for as long as
          * {@link Options#withReasoningEffort} says: "low", "medium" (its default) or "high". Apache-2.0.

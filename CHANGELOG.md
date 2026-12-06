@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
+  chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
+  as long as its reasoning effort says, as gpt-oss-120b does
+  ([#344](https://github.com/liberation-data/fornax4j/issues/344)).
+
 - stable-diffusion.cpp's engine log printed warnings by default, and `FORNAX_VERBOSE` printed its verbose lines too:
   Fornax read its levels as 0 debug, 1 info, 2 warn, 3 error, where they are 0 debug, 1 verbose, 2 info, 3 warn,
   4 error. By default only errors print now, and `FORNAX_VERBOSE` shows info and up. `Sd.SD_LOG_DEBUG` to
