@@ -573,19 +573,76 @@ class ModelPoolTest {
             assertThrows(IllegalStateException.class, () -> pool.unload("a"));
             assertFalse(pool.entries().getFirst().pinned(), "unload");
             pool.pin("b", 10, () -> () -> { throw new IllegalStateException("its close failed"); });
-            assertThrows(IllegalStateException.class, pool::unloadAll);
+            assertThrows(IllegalStateException.class, () -> pool.unloadAll(true));
             assertTrue(pool.entries().stream().noneMatch(ModelPool.Entry::pinned), pool.entries().toString());
         }
     }
 
+    /** A pin is absolute: "unload everything" leaves the pinned models, loaded and pinned, and unloads the rest. */
     @Test
-    void unloadAllUnloadsAndUnpinsPinnedModelsToo() {
+    void unloadAllKeepsPinnedModels() {
         List<String> log = new ArrayList<>();
         try (var pool = on(new Machine(1000L), 100)) {
             pool.pin("a", 10, () -> new Fake("a", log));
+            pool.acquire("b", 10, () -> new Fake("b", log)).close();
             pool.unloadAll();
-            assertEquals(List.of("load a", "close a"), log);
-            assertFalse(pool.entries().getFirst().pinned());
+            assertEquals(List.of("load a", "load b", "close b"), log);
+            var a = pool.entries().getFirst();
+            assertTrue(a.loaded() && a.pinned(), a.toString());
+            assertEquals(10, pool.loadedBytes());
+        }
+    }
+
+    @Test
+    void unloadAllIncludingPinnedUnloadsAndUnpinsThemToo() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(1000L), 100)) {
+            pool.pin("a", 10, () -> new Fake("a", log));
+            pool.acquire("b", 10, () -> new Fake("b", log)).close();
+            pool.unloadAll(true);
+            assertEquals(List.of("load a", "load b", "close a", "close b"), log);
+            assertTrue(pool.entries().stream().noneMatch(e -> e.loaded() || e.pinned()), pool.entries().toString());
+            assertEquals(0, pool.loadedBytes());
+        }
+    }
+
+    /** Either way, a model in use is left as it is: unloadAll doesn't wait for it. */
+    @Test
+    void unloadAllLeavesAModelInUseEitherWay() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(1000L), 100)) {
+            try (var held = pool.acquire("a", 10, () -> new Fake("a", log))) {
+                pool.unloadAll();
+                pool.unloadAll(true);
+                assertFalse(held.model().closed);
+            }
+            assertEquals(List.of("load a"), log);
+        }
+    }
+
+    /** A budget the floor can't guard is allowed, with a warning; one it can, or on a machine that can't be read, isn't. */
+    @Test
+    void aBudgetOverTheMachineLessTheFloorIsWarnedOf() {
+        long g = 1L << 30;
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var log = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) { said.add(r.getLevel() + " " + r.getMessage()); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        log.addHandler(h);
+        try {
+            var machine = MadeUp.unified(new Memory.Room(100 * g, 121 * g));
+            new ModelPool(105 * g, null, 16 * g, 0, machine, new Stranded()).close();   // 105 = 121 - 16: the floor holds
+            new ModelPool(1000 * g, null, 16 * g, 0, new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN),
+                    new Stranded()).close();
+            assertEquals(List.of(), said);
+            new ModelPool(120 * g, null, 16 * g, 0, machine, new Stranded()).close();
+            assertEquals(List.of("WARNING the 120 GB budget is over this machine's 121 GB less the 16 GB floor: loads within"
+                    + " the budget can leave less than the floor free"), said);
+        } finally {
+            log.removeHandler(h);
         }
     }
 

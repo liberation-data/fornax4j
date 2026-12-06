@@ -68,6 +68,14 @@
   stays at or above the free-memory floor: an eighth of its memory, at least 16 GiB (`ModelPool.defaultFloorBytes()`).
   Otherwise, or where free memory can't be read, it throws `NoRoomException`, which says what is needed, what is free
   and which models hold the rest, pinned ones included. Before, it went over the budget whatever the machine had left.
+  **Behaviour change:** `unloadAll()` leaves pinned models loaded and pinned; `unloadAll(true)` unloads and unpins them
+  too, as `unloadAll()` did. Closing a pool still unloads everything. Studio's `POST /api/models/unload` with
+  `{"id": "*"}` keeps pinned models, and takes `"includePinned": true` to unload them too. A pool whose budget is over
+  the machine's memory less the floor logs a warning when it is created (Fornax4j Server's at start, for its
+  `--budget-gb`): loads within the budget aren't held to the floor, so they can leave less than it free.
+- On a Mac, free memory is now what Activity Monitor calls available: free, inactive, speculative and purgeable pages,
+  read from host_statistics64 as `vm_stat` does, in place of `kern.memorystatus_level`, which counts as free what the
+  compressor could squeeze out of other programs too. The pool's floor and the engines' memory check read it.
 
 - `sam2.1-tiny` and `sam2.1-small` are pinned at onnx-community's commits that add a model card stating Apache-2.0
   (`b903491` and `e0218ac`); every model file is the same as at the old commits, so nothing downloads again.

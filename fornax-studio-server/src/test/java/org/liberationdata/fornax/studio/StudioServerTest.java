@@ -197,6 +197,19 @@ class StudioServerTest {
         assertEquals(false, model(id).get("loaded"));
     }
 
+    /** {"id": "*"} unloads every model, pinned ones aside unless it says includePinned (the pool's tests pin). */
+    @Test void unloadEveryModel() throws Exception {
+        String id = "chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf";
+        for (String extra : new String[] {"", ", \"includePinned\": true"}) {
+            assertEquals(200, call("POST", "/api/models/load", "{\"id\": \"" + id + "\"}").statusCode());
+            assertEquals(true, model(id).get("loaded"));
+            var r = Json.object(call("POST", "/api/models/unload", "{\"id\": \"*\"" + extra + "}").body());
+            assertEquals(true, r.get("unloaded"));
+            assertEquals(!extra.isEmpty(), r.get("includePinned"), extra);
+            assertEquals(false, model(id).get("loaded"), extra);
+        }
+    }
+
     @Test void chatStreamsTokensThenTimings() throws Exception {
         String s = call("POST", "/api/chat", "{\"model\": \"chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf\","
                 + "\"messages\": [{\"role\": \"user\", \"content\": \"hello there\"}], \"think\": false}").body();

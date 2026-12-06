@@ -34,12 +34,15 @@ import java.util.function.Supplier;
  * <ul>
  *   <li>A model loads on first {@link #acquire} and stays loaded after its lease closes.</li>
  *   <li>Loading a model that would exceed the budget first unloads idle models, least recently used first. Models in
- *       use are never unloaded, nor are pinned ones ({@link #pin}): only {@link #unpin} or {@link #unload} lets one go.
- *       A model counts against the budget from the moment its load starts, so two loads at once make room for both.</li>
+ *       use are never unloaded, nor are pinned ones ({@link #pin}): only {@link #unpin}, {@link #unload} or
+ *       {@link #unloadAll(boolean) unloadAll(true)} lets one go. A model counts against the budget from the moment its
+ *       load starts, so two loads at once make room for both.</li>
  *   <li>If what is left still doesn't fit, the load may go over the budget only while the machine keeps its free-memory
  *       floor ({@link #defaultFloorBytes}): its free memory, less the model, must be at least that. Otherwise, and where
  *       free memory can't be read, {@code acquire} throws {@link NoRoomException}, naming the models that hold the
- *       budget. The budget alone is an estimate, from file sizes; the floor is what keeps the machine usable.</li>
+ *       budget. The budget alone is an estimate, from file sizes; the floor is what keeps the machine usable. A budget
+ *       over the machine's memory less the floor is allowed, with a warning in the log: loads within it aren't held to
+ *       the floor, so they can leave less than that free.</li>
  *   <li>An explicit load or a pin ({@link Admission#STRICT}) unloads nothing: it must fit in the budget and keep the
  *       floor as things are, or is refused. {@link Admission#EXISTING} loads nothing: it lends a model only if it is
  *       loaded already.</li>
@@ -195,6 +198,7 @@ public final class ModelPool implements AutoCloseable {
         this.floor = floorBytes;
         this.pinCap = pinCapBytes;
         this.memory = memory;
+        warnIfTheFloorCantHold(budgetBytes, floorBytes, memory);
         if (idleTimeout != null) {
             reaper = Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "fornax-model-pool-reaper");
@@ -407,12 +411,26 @@ public final class ModelPool implements AutoCloseable {
         } finally { slot.releaseAll(); }
     }
 
-    /** Unloads every model not in use, pinned ones too, which it unpins: it is as explicit as {@link #unload}. */
-    public void unloadAll() {
+    /**
+     * Unloads every model not in use but the pinned ones, {@link #unloadAll(boolean) unloadAll(false)}. A pin is absolute:
+     * "unload everything" is a sweep that may not have had the pinned models in mind, so it doesn't quietly undo them.
+     */
+    public void unloadAll() { unloadAll(false); }
+
+    /**
+     * Unloads every model not in use; with {@code includePinned}, the pinned ones too, which it unpins, as an
+     * {@link #unload} of each would. A pool's {@link #close} needs neither: it unloads everything, in use or not.
+     */
+    public void unloadAll(boolean includePinned) {
         for (Slot s : snapshot()) {
+            if (!includePinned && s.pinned) continue;
             if (s.tryAcquireAll()) {
                 try {
-                    try { closeModel(s); } finally { unpinned(s); }
+                    if (includePinned) {
+                        try { closeModel(s); } finally { unpinned(s); }
+                    } else {
+                        closeModel(s, true);   // pinned meanwhile: kept
+                    }
                 } finally { s.releaseAll(); }
             }
         }
@@ -456,6 +474,20 @@ public final class ModelPool implements AutoCloseable {
 
     static long defaultFloorBytes(MemoryReader memory) {
         return Math.max(16L << 30, memory.installed().orElse(0) / 8);
+    }
+
+    /**
+     * Logs a warning when the budget is over the machine's memory less the floor. The floor is checked only for loads
+     * that go over the budget, and for strict ones, so with such a budget a request's load within it can leave less
+     * than the floor free. Not refused: the budget is the owner's choice, sizes are estimates, and a machine that runs
+     * nothing else may be given all of it. Where the machine's memory can't be read, nothing is said.
+     */
+    private static void warnIfTheFloorCantHold(long budget, long floor, MemoryReader memory) {
+        OptionalLong installed = memory.installed();
+        if (installed.isEmpty() || budget <= installed.getAsLong() - floor) return;
+        System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, "the " + NoRoomException.gb(budget)
+                + " budget is over this machine's " + NoRoomException.gb(installed.getAsLong()) + " less the "
+                + NoRoomException.gb(floor) + " floor: loads within the budget can leave less than the floor free");
     }
 
     /** Bytes of failed models whose close hasn't returned yet. For tests. */

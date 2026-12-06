@@ -46,15 +46,22 @@ Closing the pool unloads everything.
   two models loading at once make room for both.
 - **Models in use are never unloaded, nor are pinned ones.** `pin(key, sizeBytes, loader)` loads a model if need be
   and keeps it loaded, however long it is idle and whatever else needs the room, until `unpin(key)` (it stays loaded,
-  and is unloaded like any other from then on) or `unload(key)` (which unpins it too). Pinning a pinned model does
-  nothing. Pinned models may take at most the pin cap, half the budget unless you choose.
+  and is unloaded like any other from then on) or `unload(key)` (which unpins it too). `unloadAll()` leaves pinned
+  models loaded and pinned; `unloadAll(true)` unloads and unpins them too. Pinning a pinned model does nothing. Pinned
+  models may take at most the pin cap, half the budget unless you choose.
 - **Over the budget only while the machine keeps its floor.** If the models in use and the pinned ones leave too little
   of the budget, the load may still go over it, but only if the machine's free memory, less the model, stays at or
-  above the free-memory floor: an eighth of its memory and at least 16 GiB (`ModelPool.defaultFloorBytes()`). Otherwise,
+  above the free-memory floor: an eighth of its memory and at least 16 GiB (`ModelPool.defaultFloorBytes()`). On a
+  Mac, free memory is what Activity Monitor calls available: free, inactive, purgeable and speculative pages. Otherwise,
   or where free memory can't be read, `acquire` throws a `NoRoomException` that says what the model needs, what is free
   and which models hold the rest, pinned ones included (`needed()`, `available()`, `budget()`, `floor()`,
   `holders()`). Nothing is unloaded for a load that is then refused. `new ModelPool(budget, idleTimeout, floorBytes,
   pinCapBytes)` chooses the floor and the pin cap.
+- **A budget over the machine's memory less the floor gets a warning.** The floor is checked only for loads that go
+  over the budget (and for pins and explicit loads), so with a 120 GB budget on a 121 GB machine whose floor is 16 GB,
+  loads within the budget can leave less than the floor free. The pool allows it, and logs one warning when it is
+  created (`System.Logger` `org.liberationdata.fornax.ModelPool`); where the machine's memory can't be read, it says
+  nothing.
 - **A pin, or an explicit load, unloads nothing.** `pin`, and `acquire` with `ModelPool.Admission.STRICT`, must fit in
   the budget as things are and keep the floor, or throw `NoRoomException`: make room yourself, by unloading or
   unpinning. Where free memory can't be read, the budget alone decides. `Admission.EXISTING` lends a model only if it
@@ -113,7 +120,8 @@ for (ModelPool.Entry e : pool.entries()) {
 System.out.println((pool.loadedBytes() >> 20) + " MB loaded");
 
 pool.unload("flux2-klein");   // waits until it is free, then unloads it; false if it wasn't loaded
-pool.unloadAll();             // unloads every model that isn't in use, pinned ones too
+pool.unloadAll();             // unloads every model that isn't in use, but not pinned ones
+pool.unloadAll(true);         // pinned ones too, which it unpins
 ```
 
 ## Isolated models

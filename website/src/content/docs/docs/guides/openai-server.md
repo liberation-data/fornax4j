@@ -193,8 +193,10 @@ unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If t
 of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory, at
 least 16 GiB); otherwise the request gets a `409` with code `insufficient_memory`, whose message says what the model
 needs, what is free and which models hold the rest, and whose `x-should-retry: false` header keeps OpenAI's clients
-from sending it again by themselves: it goes through only once memory is freed. A model answers one request at a time;
-others wait for it, unless it has slots (below).
+from sending it again by themselves: it goes through only once memory is freed. A `--budget-gb` over the machine's
+memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowed, but the server logs a warning at
+start: loads within the budget aren't held to the floor, so they can leave less than it free. A model answers one
+request at a time; others wait for it, unless it has slots (below).
 
 ### Many clients at once: `--parallel`
 
