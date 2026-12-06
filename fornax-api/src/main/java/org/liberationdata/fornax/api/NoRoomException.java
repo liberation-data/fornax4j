@@ -1,0 +1,68 @@
+package org.liberationdata.fornax.api;
+
+import java.io.Serializable;
+import java.util.List;
+
+/**
+ * A model won't load in the memory there is now: it doesn't fit in the memory budget, or would leave the machine less
+ * free memory than the floor kept for the rest of it, or, for a pin, the pinned models would be over the pin cap.
+ * Nothing was unloaded for it. In-process, or a Fornax4j Server's 409 ({@code insufficient_memory}).
+ *
+ * <p>It isn't a failure of the model or the request: the same call goes through once memory is freed, by unloading or
+ * unpinning a model ({@link Fornax#unload}, {@link Fornax#unpin}), so its message says what the model needs, what is
+ * free and which models hold the rest, pinned ones included, and the same figures are here for a caller that shows
+ * them its own way: a UI that offers to unload the models {@link #holders()} names. An {@link IllegalStateException}:
+ * the memory's state, not the caller's argument, is why.
+ */
+public class NoRoomException extends IllegalStateException {
+    private static final long serialVersionUID = 1L;
+
+    /**
+     * A model holding some of the memory when the load was refused.
+     *
+     * @param id     its name, as {@link Fornax#models} lists it
+     * @param bytes  what it holds: its resident bytes, or its reservation while it loads
+     * @param pinned whether it is pinned, so that only an unpin or an unload frees it
+     * @param inUse  whether a call is using it, so that it is freed only once that call is done
+     */
+    public record Holder(String id, long bytes, boolean pinned, boolean inUse) implements Serializable {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private final String model;
+    private final long needed, available;
+    /** An array, not a List, so that the exception stays serializable as an exception should. */
+    private final Holder[] holders;
+
+    /**
+     * @param model     the model refused, by name
+     * @param needed    the bytes it needs
+     * @param available the bytes free for it: of the budget, or of the pin cap for a pin refused by that
+     * @param holders   the models holding the memory, largest first
+     */
+    public NoRoomException(String message, String model, long needed, long available, List<Holder> holders) {
+        this(message, model, needed, available, holders, null);
+    }
+
+    /** With the failure that said so: in-process, the pool's own, which names models by their pool keys. */
+    public NoRoomException(String message, String model, long needed, long available, List<Holder> holders,
+                           Throwable cause) {
+        super(message, cause);
+        this.model = model;
+        this.needed = needed;
+        this.available = available;
+        this.holders = holders.toArray(Holder[]::new);
+    }
+
+    /** The model refused, by name; null from a server that didn't say. */
+    public String model() { return model; }
+
+    /** The bytes it needs; 0 from a server that didn't say. */
+    public long needed() { return needed; }
+
+    /** The bytes free for it (of the pin cap, for a pin refused by that): never negative. */
+    public long available() { return available; }
+
+    /** The models holding the memory, largest first, pinned ones included; none from a server that didn't say. */
+    public List<Holder> holders() { return List.of(holders); }
+}
