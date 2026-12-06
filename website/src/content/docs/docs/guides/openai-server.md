@@ -175,8 +175,8 @@ curl http://127.0.0.1:54154/v1/rerank -H "Content-Type: application/json" -d '{
 
 ```json
 {"model": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF:qwen3-reranker-0.6b-q8_0.gguf",
- "results": [{"index": 1, "relevance_score": 0.9974}],
- "usage": {"prompt_tokens": 128, "total_tokens": 128}}
+ "results": [{"index": 1, "relevance_score": 0.7825}],
+ "usage": {"prompt_tokens": 182, "total_tokens": 182}}
 ```
 
 `results` are best first: each is its document's `index` in `documents` and its `relevance_score` (for Qwen3-Reranker,

@@ -48,6 +48,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -292,11 +293,20 @@ final class ProviderEngines implements Engines {
      */
     @Override public Embeddings embed(String model, List<String> texts) {
         Found f = find(model, Capability.EMBEDDING, true);
-        try { return embedder.embed(f.id(), texts); }
+        return pooled("embeddings", "input", () -> embedder.embed(f.id(), texts));
+    }
+
+    /**
+     * An embedding's or a reranking's call: a text the engine refused (an {@link IllegalArgumentException} caused by
+     * its own exception) is a 400 on {@code param}, its code logged as "{what} refused: ..."; any other failure as
+     * {@link #provided} tells it.
+     */
+    private <T> T pooled(String what, String param, Supplier<T> call) {
+        try { return call.get(); }
         catch (RuntimeException e) {
             if (e instanceof IllegalArgumentException && e.getCause() instanceof IllegalStateException engine)
-                runtime.settings().log().accept("embeddings refused: " + engine.getMessage());
-            throw provided(e, "input");
+                runtime.settings().log().accept(what + " refused: " + engine.getMessage());
+            throw provided(e, param);
         }
     }
 
@@ -319,12 +329,7 @@ final class ProviderEngines implements Engines {
     @Override public JsonChat.Ranking rerank(String model, String query, List<String> documents) {
         if (reranker == null) checkReranker(find(model, Capability.RERANK, false));   // before anything is downloaded
         Found f = find(model, Capability.RERANK, true);
-        try { return reranker.rerank(f.id(), query, documents); }
-        catch (RuntimeException e) {
-            if (e instanceof IllegalArgumentException && e.getCause() instanceof IllegalStateException engine)
-                runtime.settings().log().accept("rerank refused: " + engine.getMessage());
-            throw provided(e, "documents");
-        }
+        return pooled("rerank", "documents", () -> reranker.rerank(f.id(), query, documents));
     }
 
     // ---- images ----

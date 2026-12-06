@@ -370,6 +370,45 @@ class LocalRuntimeTest {
         } finally { api.stop(0); }
     }
 
+    /**
+     * A reranker on a branch whose name doesn't say so: the lookup refuses it for chat once its header is here, and
+     * warm leases it for reranking, as that header says, rather than failing the start.
+     */
+    @Test
+    void warmLeasesAReferenceThatTurnsOutToBeARerankerForReranking() throws Exception {
+        String ref = "someone/Scorer-GGUF@main:Q8_0";
+        String commit = "c".repeat(40);
+        Path snapshot = dir.resolve("hf/models--someone--Scorer-GGUF/snapshots/" + commit);
+        Files.createDirectories(snapshot);
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L);
+        Files.write(snapshot.resolve("Scorer-Q8_0.gguf"), header);
+        var api = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"Scorer-Q8_0.gguf\",\"size\":"
+                    + header.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            x.sendResponseHeaders(200, body.length);
+            try (x) { x.getResponseBody().write(body); }
+        });
+        api.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
+        var d = settings(List.of(ref));
+        try (var r = new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), null, d.contextSize(), 1, d.models(),
+                false, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()))) {
+            assertEquals(Capability.CHAT, r.models().use(ref), "before: its name says chat");
+            List<Found> leased = new CopyOnWriteArrayList<>();
+            r.leases(Capability.CHAT, leasing(f -> { throw new AssertionError("leased for its name, not its header"); }));
+            r.leases(Capability.RERANK, leasing(f -> {
+                leased.add(f);
+                return r.models().lease(f, 0, 1, x -> () -> {});
+            }));
+            r.warm();
+            assertEquals(1, leased.size());
+            assertEquals(Capability.RERANK, leased.getFirst().use());
+        } finally { api.stop(0); }
+    }
+
     /** A model whose use no provider here runs fails the start, rather than every request for it after. */
     @Test
     void warmRefusesAModelNoProviderHereRuns() throws Exception {
