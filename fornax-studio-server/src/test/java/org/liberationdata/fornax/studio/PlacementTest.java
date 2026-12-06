@@ -459,6 +459,18 @@ class PlacementTest {
         }
     }
 
+    /** A check whose caller is interrupted stops waiting at once, says so, and leaves the caller interrupted. */
+    @Test void anInterruptedCheckSaysSoAndKeepsTheInterrupt() {
+        server.hangList = true;
+        Thread.currentThread().interrupt();
+        long t0 = System.nanoTime();
+        var r = Placement.check(http, server.url(), null);
+        assertTrue(Thread.interrupted(), "still interrupted");
+        assertTrue(System.nanoTime() - t0 < Duration.ofSeconds(5).toNanos(), "at once, not after the check's time");
+        assertEquals(Json.obj("status", "unreachable", "reachable", false, "ok", false, "models", null,
+                "message", "the check was interrupted", "warning", null), r);
+    }
+
     @Test void theCheckRefusesWhatIsntAUrlOrAKeyInFixedWords() {
         for (String url : new String[] {null, "", "ftp://x", "not a url", "/v1"}) {
             var e = assertThrows(IllegalArgumentException.class, () -> Placement.check(http, url, null), url);

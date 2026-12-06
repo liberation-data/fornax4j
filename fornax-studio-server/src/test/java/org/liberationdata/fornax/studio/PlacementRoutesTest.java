@@ -405,6 +405,11 @@ class PlacementRoutesTest {
                     assertEquals(409, r.statusCode(), r.body());
                     assertEquals(Placement.CHECK_PROVIDED, Json.object(r.body()).get("error"));
                 }
+                for (String unread : List.of("{\"url\": 7}", "not json")) {   // a 409 before the body is read: never a 400
+                    var r = call("POST", "/api/placement/check", unread);
+                    assertEquals(409, r.statusCode(), unread + ": " + r.body());
+                    assertEquals(Placement.CHECK_PROVIDED, Json.object(r.body()).get("error"), unread);
+                }
             }
             assertEquals(0, remote.requests.get() + other.requests.get());
         }
