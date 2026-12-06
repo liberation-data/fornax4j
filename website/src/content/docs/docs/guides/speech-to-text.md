@@ -156,10 +156,12 @@ for the next window.
 Voice activity detection (VAD) fixes this at the source. [Silero VAD](https://github.com/snakers4/silero-vad) finds the
 speech first, and Whisper hears only that: the speech segments joined, with 0.1 s of silence between them. Times in
 the `Transcript` are still on the original audio. Fornax4j maps the DTW word times back itself, because whisper.cpp maps
-only its own timestamps. The VAD model is under 1 MB and runs on the CPU:
+only its own timestamps. The VAD model is under 1 MB and runs on the CPU. It is the catalogue's `silero-vad`, and
+`fornax transcribe --vad` uses it, pulling it first if need be:
 
 ```sh
-hf download ggml-org/whisper-vad ggml-silero-v6.2.0.bin
+fornax pull silero-vad      # or: hf download ggml-org/whisper-vad ggml-silero-v6.2.0.bin
+fornax transcribe interview.wav --vad
 ```
 
 <!-- snippet: SpeechToText#vad -->
@@ -344,7 +346,7 @@ From the command line, `fornax transcribe` takes either, Whisper by default
 ```sh
 fornax transcribe talk.wav                                     # whisper-base.en
 fornax transcribe talk.wav --model whisper-large-v3-turbo --words
-fornax transcribe talk.wav --model qwen3-asr-0.6b              # text only: --words and --language are refused
+fornax transcribe talk.wav --model qwen3-asr-0.6b              # text only: --words, --language and --vad are refused
 ```
 
 Fornax Studio's backend transcribes with the same four models and the same limits (`POST /api/transcribe`, a WAV in):

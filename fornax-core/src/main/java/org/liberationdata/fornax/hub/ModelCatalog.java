@@ -52,6 +52,7 @@ public final class ModelCatalog {
     private static final At KOKORO = new At("ggml-org/Kokoro-82M-GGUF", "ed4a98eab16351c7d803ff011e88267a5b036666");
     private static final At ZONOS3 = new At("ggml-org/ZONOS3-Mini-GGUF", "932e429e3c75b5eda8325bf9c21f6c3d2b3059e2");
     private static final At VOXCPM2 = new At("ggml-org/VoxCPM2-GGUF", "7ea3060b0878d56dc14325b24daadd18de7a943c");
+    private static final At WHISPER_VAD = new At("ggml-org/whisper-vad", "9ffd54a1e1ee413ddf265af9913beaf518d1639b");
     private static final At WHISPER = new At("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1");
     private static final At QWEN3_ASR_0_6B = new At("ggml-org/Qwen3-ASR-0.6B-GGUF", "b98bf4381df3b400b929dcaff0dc83b6dafe221b");
     private static final At QWEN3_ASR_1_7B = new At("ggml-org/Qwen3-ASR-1.7B-GGUF", "3b2c29585c2180452ccb14d3b6b58127f352400d");
@@ -63,14 +64,14 @@ public final class ModelCatalog {
     private static final At QWEN3_8_27B = new At("ggml-org/Qwen3.8-27B-GGUF", "04022f64f79dd60cc01a1916a0021683f6bf5a06");
     private static final At INKLING_2_MINI = new At("ggml-org/Inkling-2-Mini-GGUF", "0bdc580634ceac4c4d921f452777bf44228de9af");
     private static final At GROUNDING_DINO_TINY = new At("onnx-community/grounding-dino-tiny-ONNX", "ff690b0a8050566c290287545bd059350f3e9096");
-    private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "814a066640debee5a91e70aa401fb8e17e030503");
-    private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "a7df49d8de14b9d2e4504d1687b0d568f905fd8d");
+    private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "b9034919d2d898944252ac8984061e0efa48ed21");
+    private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "e0218acf80c8609ba2c7e53ef9666927653193fa");
 
     /**
-     * The ONNX vision models' license: onnx-community's conversions state none of their own, so it is the original
-     * models' (IDEA-Research's Grounding DINO, Meta's SAM 2.1), and the conversion's repo and commit are the source.
+     * The ONNX vision models' license: Apache-2.0, as onnx-community's conversions state on their model cards at the
+     * pinned commits, and the original models' too (IDEA-Research's Grounding DINO, Meta's SAM 2.1).
      */
-    public static final String ONNX_COMMUNITY_LICENSE = "Apache-2.0, the original model's (this is onnx-community's ONNX conversion)";
+    public static final String ONNX_COMMUNITY_LICENSE = "Apache-2.0 (onnx-community's ONNX conversion, as its model card states)";
     private static final At FLUX2_KLEIN = new At("black-forest-labs/FLUX.2-klein-base-4b-fp8", "103db268c10d4d3921101b46057671f9ac460da6");
     private static final At FLUX2_DEV = new At("Comfy-Org/flux2-dev", "9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7");
     private static final At Z_IMAGE = new At("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5");
@@ -144,12 +145,13 @@ public final class ModelCatalog {
     /**
      * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,
      * transcriptions). Songs, video, detection and segmentation have none, so the server neither lists nor loads them,
-     * and {@code fornax server} refuses one before downloading it; they run from Java.
+     * and {@code fornax server} refuses one before downloading it; they run from Java. Nor has a voice activity
+     * detector, which a transcription uses rather than a request naming it.
      */
     public static boolean hasServerEndpoint(Kind kind) {
         return switch (kind) {
             case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE -> true;
-            case SONG, VIDEO, DETECTION, SEGMENTATION -> false;
+            case SONG, VIDEO, DETECTION, SEGMENTATION, VAD -> false;
         };
     }
 
@@ -325,6 +327,10 @@ public final class ModelCatalog {
                 SAM2_1_SMALL.part("decoder", "onnx/prompt_encoder_mask_decoder.onnx", "079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f"),
                 SAM2_1_SMALL.part("decoder data", "onnx/prompt_encoder_mask_decoder.onnx_data", "f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864"))
                 .withLicense(ONNX_COMMUNITY_LICENSE));
+        // voice activity detection (whisper.cpp): WhisperModel.VadWeights.SILERO_V6_2_0, the version whisper.cpp's README
+        // uses. Under 1 MB; WhisperModel.Options.withVad (fornax transcribe --vad) transcribes only the speech it finds
+        l.add(ModelSet.of("silero-vad", Kind.VAD, "Silero VAD v6.2.0", "whisper.cpp",
+                WHISPER_VAD.part("model", "ggml-silero-v6.2.0.bin", "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987")));
         return List.copyOf(l);
     }
 }
