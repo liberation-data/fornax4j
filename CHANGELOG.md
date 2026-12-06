@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Gemma 4 E4B is in the catalogue as `gemma4-e4b` (alias `vision:gemma4-e4b`, `LlamaModel.Weights.GEMMA4_E4B`, #346):
+  Q8_0 with a Q8_0 mmproj, about 10 GB of GPU memory (about 12 GB hearing audio). It is the first model in the catalogue that takes images and audio both:
+  `Message.user(text, audio)` asks it about a recording (`supportsAudio()` and `supportsVision()` are both true).
+  `fornax chat`, `fornax see` and Studio's Inspect window take it. See Speech to text.
 - Qwen3.8 27B is in the catalogue as `qwen3.8-27b` (alias `vision:qwen3.8-27b`, `LlamaModel.Weights.QWEN3_8_27B`, #345):
   a dense 27B model with images, Q4_K_M with a Q8_0 mmproj, about 20 GB, for 32 GB machines. `fornax chat`,
   `fornax see` and Studio's Inspect window take it. Unlike Qwen3.5, it reasons briefly before it answers, so thinking

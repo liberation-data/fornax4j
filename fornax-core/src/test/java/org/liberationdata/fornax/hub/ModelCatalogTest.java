@@ -89,7 +89,7 @@ class ModelCatalogTest {
     }
 
     @Test void theLargerChatAndVisionModelsAreThereAndQwen35DefaultsToNoThinking() {
-        for (String v : List.of("qwen3.5-4b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "inkling-2-mini")) {
+        for (String v : List.of("qwen3.5-4b", "qwen3.5-9b", "gemma4-e4b", "gemma4-26b", "qwen3.8-27b", "inkling-2-mini")) {
             ModelSet m = ModelCatalog.require("vision:" + v);
             assertEquals(Kind.VISION, m.kind());
             assertEquals(List.of("gguf", "mmproj"), roles(v));

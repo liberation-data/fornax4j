@@ -118,9 +118,12 @@ class AudioInputTest {
         assertTrue(Weights.QWEN3_VL_4B.vision());
         assertFalse(Weights.QWEN3_VL_4B.audio());
         assertFalse(Weights.QWEN3_4B.audio());
-        for (Weights w : Weights.values()) {   // only the ASR weights take audio, and every other mmproj is a vision one
+        // Gemma 4 E4B's mmproj has both encoders: images and audio
+        assertTrue(Weights.GEMMA4_E4B.audio());
+        assertTrue(Weights.GEMMA4_E4B.vision());
+        for (Weights w : Weights.values()) {   // only the ASR weights and Gemma 4 E4B take audio; every other mmproj is a vision one
             boolean asr = w.name().startsWith("QWEN3_ASR_");
-            assertEquals(asr, w.audio(), w.name());
+            assertEquals(asr || w == Weights.GEMMA4_E4B, w.audio(), w.name());
             assertEquals(!asr && w.mmprojFile != null, w.vision(), w.name());
         }
         assertEquals("hf download ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf --revision "

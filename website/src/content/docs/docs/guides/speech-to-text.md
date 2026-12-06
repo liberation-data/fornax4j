@@ -328,6 +328,27 @@ $J whisper large-v3-turbo        # beam 5; add 1 for greedy
 $J llama qwen3-asr-0.6b          # or qwen3-asr-1.7b
 ```
 
+## Gemma 4 E4B: chat about a recording
+
+Gemma 4 E4B (`LlamaModel.Weights.GEMMA4_E4B`, the catalogue's `gemma4-e4b`) is a chat model whose mmproj has an audio
+encoder as well as a vision one, so a message can carry a recording and a question about it, as with an image. It
+listens, then answers: what a caller wants, what a meeting decided.
+
+<!-- snippet: SpeechToText#gemma4 -->
+```java
+try (var gemma = new LlamaModel(LlamaModel.Weights.GEMMA4_E4B)) {
+    var o = LlamaModel.Options.DEFAULT.withTemperature(0).withMaxTokens(512).withThinking(false);
+    Audio call = Audio.readWav(new File("call.wav"));
+    String answer = gemma.chat(List.of(Message.user("What does the caller want, and by when?", call)), o).text();
+    System.out.println(answer);
+}
+```
+
+It also transcribes when asked to, but less accurately than Qwen3-ASR: on the explainer's first clip its word
+error rate was 0.29 (8 edits to 28 words), where Qwen3-ASR's is 0.14. Use it when you want an answer about the audio rather than its words.
+It takes about 12 GB with Vulkan on an AMD Strix Halo (Radeon 8060S) with unified memory and writes about 30 tokens a
+second there. Like Qwen3-ASR, it takes the whole clip into its context, so give a long recording a context to match.
+
 ## Which to use
 
 | | Whisper | Qwen3-ASR |
