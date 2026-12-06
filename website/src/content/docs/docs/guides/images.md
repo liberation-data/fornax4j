@@ -275,7 +275,8 @@ tiles of 128 input pixels by default. `new Upscaler(path, tileSize)` changes tha
 and keep each GPU dispatch short.
 
 `upscaleAsync` runs on the upscaler's own thread, as `generateAsync` does (see [Threading](/docs/guides/threading/)).
-stable-diffusion.cpp can't stop an upscale part way, so `close()` waits for a pass that has started.
+`cancel()`, or cancelling the future, stops an upscale part way, at its next tile (smaller tiles stop sooner), and
+the call throws `CancellationException`. `close()` stops a pass that has started the same way, and waits for it.
 
 ## Z-Image
 

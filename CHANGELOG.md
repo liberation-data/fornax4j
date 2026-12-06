@@ -283,6 +283,12 @@
 - Fornax's modules share one JSON reader and writer (fornax-api's, internal), so they all parse alike: Studio's own
   parser, which also took a few invalid forms (`01`, `1.`, unknown escapes), is gone.
 
+- `Upscaler` stops an upscale part way: `cancel()`, or cancelling `upscaleAsync`'s future, stops it at its next tile,
+  and the call throws `CancellationException` ([#377](https://github.com/liberation-data/fornax4j/issues/377)). Before,
+  a pass that had started always ran to the end, and `close()` waited for it; now `close()` stops it the same way, then
+  waits. Smaller tiles (`new Upscaler(path, tileSize)`) stop sooner. A Fornax
+  patch to stable-diffusion.cpp adds `sd_upscaler_cancel`, its `sd_cancel_generation` for an upscaler.
+
 ## 0.3.5 (2026-12-05)
 
 - `DemucsModel.cancel()` and `close()` stop a separation within the segment being computed on the CPU and on Metal,
