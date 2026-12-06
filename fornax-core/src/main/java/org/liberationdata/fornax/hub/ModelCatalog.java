@@ -61,6 +61,7 @@ public final class ModelCatalog {
     private static final At QWEN3_5_4B = new At("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523");
     private static final At QWEN3_5_9B = new At("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5");
     private static final At GEMMA4_26B = new At("unsloth/gemma-4-26B-A4B-it-GGUF", "c099eb48e663fd284577b04978a94ffccb261841");
+    private static final At QWEN3_8_27B = new At("ggml-org/Qwen3.8-27B-GGUF", "04022f64f79dd60cc01a1916a0021683f6bf5a06");
     private static final At INKLING_2_MINI = new At("ggml-org/Inkling-2-Mini-GGUF", "0bdc580634ceac4c4d921f452777bf44228de9af");
     private static final At GROUNDING_DINO_TINY = new At("onnx-community/grounding-dino-tiny-ONNX", "ff690b0a8050566c290287545bd059350f3e9096");
     private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "b9034919d2d898944252ac8984061e0efa48ed21");
@@ -199,7 +200,7 @@ public final class ModelCatalog {
                 OCRIA.part("mmproj", "mmproj-OCRia-1-f16.gguf", "14ce448b6433c9261a749899c511ebe30b3945cbd8f6a5da27113a66bc0b1205"))
                 .withLicense(OCRIA_LICENSE).withAliases("vision:ocria-1"));
         // chat and images both, so the CLI's chat takes them as its own: Qwen3.5 (thinking off by default, see
-        // thinksTooLong), Gemma 4 26B-A4B (for 32 GB machines) and Inkling-2-Mini (about 32 GB)
+        // thinksTooLong), Gemma 4 26B-A4B and Qwen3.8 27B (for 32 GB machines) and Inkling-2-Mini (about 32 GB)
         for (var v : List.of(
                 new ChatAndImages("qwen3.5-4b", "Qwen3.5 4B",
                         QWEN3_5_4B.part("gguf", "Qwen3.5-4B-Q4_K_M.gguf", "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"),
@@ -210,6 +211,9 @@ public final class ModelCatalog {
                 new ChatAndImages("gemma4-26b", "Gemma 4 26B-A4B",
                         GEMMA4_26B.part("gguf", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f"),
                         GEMMA4_26B.part("mmproj", "mmproj-F16.gguf", "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f")),
+                new ChatAndImages("qwen3.8-27b", "Qwen3.8 27B",
+                        QWEN3_8_27B.part("gguf", "Qwen3.8-27B-Q4_K_M.gguf", "53c76c79094c8f908c185c12a7b341454be014f18bf43f140c4589890657c8cb"),
+                        QWEN3_8_27B.part("mmproj", "mmproj-Qwen3.8-27B-Q8_0.gguf", "2e968a6af97ce35d8971890b257b9b7edabf20ad91450501fa53162a19ee33eb")),
                 new ChatAndImages("inkling-2-mini", "Inkling-2-Mini",
                         INKLING_2_MINI.part("gguf", "Inkling-2-Mini-Q8_0.gguf", "d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da"),
                         INKLING_2_MINI.part("mmproj", "mmproj-Inkling-2-Mini-Q8_0.gguf", "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb"))))

@@ -89,7 +89,7 @@ class ModelCatalogTest {
     }
 
     @Test void theLargerChatAndVisionModelsAreThereAndQwen35DefaultsToNoThinking() {
-        for (String v : List.of("qwen3.5-4b", "qwen3.5-9b", "gemma4-26b", "inkling-2-mini")) {
+        for (String v : List.of("qwen3.5-4b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "inkling-2-mini")) {
             ModelSet m = ModelCatalog.require("vision:" + v);
             assertEquals(Kind.VISION, m.kind());
             assertEquals(List.of("gguf", "mmproj"), roles(v));
@@ -103,6 +103,7 @@ class ModelCatalogTest {
         assertTrue(ModelCatalog.thinksTooLong("vision:qwen3.5-9b"));
         assertTrue(ModelCatalog.thinksTooLong("ocria-1"));
         assertFalse(ModelCatalog.thinksTooLong("gemma4-26b"));
+        assertFalse(ModelCatalog.thinksTooLong("qwen3.8-27b"));   // with thinking on, it reasons briefly, then answers
         assertFalse(ModelCatalog.thinksTooLong(null));
         assertFalse(ModelCatalog.thinksTooLong("nope"));
     }
