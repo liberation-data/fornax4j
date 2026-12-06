@@ -47,6 +47,8 @@ public final class ModelCatalog {
     private static final At QWEN3_4B = new At("unsloth/Qwen3-4B-Instruct-2507-GGUF", "a06e946bb6b655725eafa393f4a9745d460374c9");
     private static final At QWEN3_VL = new At("Qwen/Qwen3-VL-4B-Instruct-GGUF", "1cd86afb9a95c410a6038ab3b40d8b578c892266");
     private static final At PADDLE_OCR = new At("PaddlePaddle/PaddleOCR-VL-1.6-GGUF", "511b09642bb324401f15f97cc23bc67e8f0a291d");
+    private static final At GLM_OCR = new At("ggml-org/GLM-OCR-GGUF", "65a42de1148dbed2297e922b5dbc7d9b70c36578");
+    private static final At LIGHTON_OCR = new At("ggml-org/LightOnOCR-2-1B-GGUF", "7d4daf70c2856a155b1413def00f4ae59843a9cf");
     private static final At MEDGEMMA = new At("unsloth/medgemma-1.5-4b-it-GGUF", "3855f948626b7ae42bccd082757f15078c53e758");
     private static final At OCRIA = new At("llamaindex/OCRia-1-GGUF", "95798d024f7142f49de8ac9806cf7610b1d41c75");
     private static final At KOKORO = new At("ggml-org/Kokoro-82M-GGUF", "ed4a98eab16351c7d803ff011e88267a5b036666");
@@ -188,6 +190,16 @@ public final class ModelCatalog {
                 PADDLE_OCR.part("gguf", "PaddleOCR-VL-1.6-GGUF.gguf", "f3ae46ec885050acf4b3d31944431e1fd90d50664fb09126af4a3c050ba14ee8"),
                 PADDLE_OCR.part("mmproj", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf", "204d757d7610d9b3faab10d506d69e5b244e32bf765e2bab2d0167e65e0a058a"))
                 .withAliases("vision:paddleocr-vl"));
+        // small document OCR (about 1.4 and 1.1 GB with their mmproj): GLM-OCR (MIT) takes a task prompt ("Text Recognition:"); LightOnOCR-2
+        // (Apache-2.0) gives a page as markdown, its tables as HTML
+        l.add(ModelSet.of("glm-ocr", Kind.VISION, "GLM-OCR 0.9B", "llama.cpp",
+                GLM_OCR.part("gguf", "GLM-OCR-Q8_0.gguf", "45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1"),
+                GLM_OCR.part("mmproj", "mmproj-GLM-OCR-Q8_0.gguf", "9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f"))
+                .withAliases("vision:glm-ocr"));
+        l.add(ModelSet.of("lightonocr-2-1b", Kind.VISION, "LightOnOCR-2 1B", "llama.cpp",
+                LIGHTON_OCR.part("gguf", "LightOnOCR-2-1B-Q8_0.gguf", "f4cfc0ea9765a4cac22a235191c48aefa94df223419f5ab658b6201f36206d58"),
+                LIGHTON_OCR.part("mmproj", "mmproj-LightOnOCR-2-1B-Q8_0.gguf", "e9b45eb85b0f0afb3cc138236eec7adb75879420130e5e2049ee9af3f24e337f"))
+                .withAliases("vision:lightonocr-2-1b"));
         l.add(ModelSet.of("medgemma-4b", Kind.VISION, "MedGemma 1.5 4B", "llama.cpp",
                 MEDGEMMA.part("gguf", "medgemma-1.5-4b-it-Q4_K_M.gguf", "b31becdf4f39561800505514cce67681604fe449d04dd35c8c92fd7848c6d7bd"),
                 MEDGEMMA.part("mmproj", "mmproj-F16.gguf", "f45f0f750587494e8f976d952cb396dfaa3158662120e2f9c224fc11f3882c83"))

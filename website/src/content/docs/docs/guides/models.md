@@ -252,7 +252,7 @@ models with the same files:
 | Kind | Sets |
 |---|---|
 | `CHAT` | `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b` (about 12 GB), `gpt-oss-120b` (about 65 GB) |
-| `VISION` | `qwen3-vl-4b`, `paddleocr-vl`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `inkling-2-mini` |
+| `VISION` | `qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `inkling-2-mini` |
 | `SPEECH` | `kokoro`, `zonos3-mini`, `voxcpm2` |
 | `TRANSCRIPTION` | `whisper-large-v3-turbo`, `whisper-base.en` (whisper.cpp); `qwen3-asr-0.6b`, `qwen3-asr-1.7b` (llama.cpp, text only) |
 | `IMAGE` | `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo` |

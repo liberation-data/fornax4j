@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Two small document OCR models are in the catalogue (#360), about 1.4 GB and 1.1 GB with their mmproj, both from ggml-org:
+  `glm-ocr` (GLM-OCR 0.9B, MIT, `LlamaModel.Weights.GLM_OCR`), which takes a task prompt such as "Text Recognition:",
+  and `lightonocr-2-1b` (LightOnOCR-2 1B, Apache-2.0, `LlamaModel.Weights.LIGHTONOCR_2_1B`), which writes a page as
+  markdown with its tables as HTML. `fornax see` gives GLM-OCR "Text Recognition:" and LightOnOCR the page alone when
+  no question is given.
+
 - `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
   chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
   as long as its reasoning effort says, as gpt-oss-120b does

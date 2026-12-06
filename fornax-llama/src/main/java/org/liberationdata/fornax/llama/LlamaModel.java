@@ -324,6 +324,17 @@ public final class LlamaModel implements FailableModel {
          */
         PADDLEOCR_VL("PaddlePaddle/PaddleOCR-VL-1.6-GGUF", "PaddleOCR-VL-1.6-GGUF.gguf", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf"),
         /**
+         * Z.ai GLM-OCR (0.9B, Q8_0): reads a document page. It takes a task prompt rather than a question:
+         * {@code "Text Recognition:"}, {@code "Table Recognition:"} or {@code "Formula Recognition:"}. Use it greedy
+         * (temperature 0). MIT.
+         */
+        GLM_OCR("ggml-org/GLM-OCR-GGUF", "GLM-OCR-Q8_0.gguf", "mmproj-GLM-OCR-Q8_0.gguf"),
+        /**
+         * LightOn LightOnOCR-2 1B (Q8_0): reads a document page to markdown, its tables as HTML, from the page alone
+         * (no question needed). Use it greedy (temperature 0). Apache-2.0.
+         */
+        LIGHTONOCR_2_1B("ggml-org/LightOnOCR-2-1B-GGUF", "LightOnOCR-2-1B-Q8_0.gguf", "mmproj-LightOnOCR-2-1B-Q8_0.gguf"),
+        /**
          * Google MedGemma 1.5 4B (instruction tuned): medical images and text. Using it to diagnose or treat patients may need a health regulator's authorization (see the Health AI Developer Foundations terms).
          * Health AI Developer Foundations terms.
          */

@@ -90,11 +90,13 @@ final class Catalog {
 
     // GGUFs in the cache that aren't chat models: the song engines' own weights, ERNIE-Image's diffusion model, embedders,
     // VAEs and vision projectors, the vision models that don't also chat, which the Inspect window loads with their
-    // projectors (Qwen3.5, Gemma 4 and Inkling are in both), and Qwen3-ASR (its audio projector keeps it out too, when
+    // projectors (Qwen3.5, Gemma 4 and Inkling are in both; GLM-OCR and LightOnOCR-2, which fornax see runs, it doesn't
+    // offer yet), and Qwen3-ASR (its audio projector keeps it out too, when
     // its header can be read).
     private static final Set<String> NOT_CHAT_REPOS = Set.of("Serveurperso/ACE-Step-1.5-GGUF", YUE2, "unsloth/ERNIE-Image-Turbo-GGUF",
             LlamaModel.Weights.QWEN3_VL_4B.repo, LlamaModel.Weights.PADDLEOCR_VL.repo, LlamaModel.Weights.MEDGEMMA_4B.repo,
-            LlamaModel.Weights.OCRIA_1.repo, LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_1_7B.repo);
+            LlamaModel.Weights.OCRIA_1.repo, LlamaModel.Weights.GLM_OCR.repo, LlamaModel.Weights.LIGHTONOCR_2_1B.repo,
+            LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_1_7B.repo);
     private static final Pattern NOT_CHAT_FILE = Pattern.compile("(?i).*(embed|vae|mmproj|reranker).*");
     // Of a split GGUF, the first shard names the model (llama.cpp loads the rest beside it).
     private static final Pattern SHARD = Pattern.compile("(?i)(.*)-(\\d{5})-of-(\\d{5})\\.gguf");
