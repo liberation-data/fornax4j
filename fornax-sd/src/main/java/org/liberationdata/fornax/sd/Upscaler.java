@@ -123,10 +123,7 @@ public final class Upscaler implements AutoCloseable {
                 int status = (int) Sd.upscale.invokeExact(upscaler, opt, out);
                 MemorySegment result = out.get(ADDRESS, 0);
                 try {
-                    Sd.LOST.check();   // the run may have returned 0 with an image of zeros
-                    call.rethrow();
-                    if (status == Sd.SD_STATUS_CANCELLED) throw new CancellationException("sd_upscale was cancelled");
-                    Sd.check(status, "sd_upscale");
+                    DiffusionModel.checkRun(call, status, "sd_upscale");
                     return DiffusionModel.fromTensor((MemorySegment) Sd.result_get_image.invokeExact(result, 0L));
                 } finally {
                     if (!result.equals(MemorySegment.NULL)) Sd.result_free.invokeExact(result);

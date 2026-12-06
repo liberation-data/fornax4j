@@ -357,8 +357,9 @@ public final class DiffusionModel implements AutoCloseable {
     /**
      * A status from a generate call: a lost device first (the run may have returned 0 with a result of zeros, and
      * nothing else will work until a restart), then a sink's exception, then cancellation, then any other failure.
+     * {@link Upscaler} checks its runs here too.
      */
-    private static void checkRun(Call call, int status, String what) {
+    static void checkRun(Call call, int status, String what) {
         Sd.LOST.check();
         call.rethrow();
         if (status == Sd.SD_STATUS_CANCELLED) throw new CancellationException(what + " was cancelled");
