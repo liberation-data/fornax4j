@@ -75,18 +75,18 @@ class MemoryReaderTest {
         assertThrows(ModelTooLargeException.class, () -> load(reader, 99, 99));
     }
 
-    /** moon's sysctls, 2026-11-30: 16 GB in 16 KiB pages. */
-    static final Map<String, Long> MOON = Map.of("hw.memsize", 17179869184L, "hw.pagesize", 16384L,
+    /** moon's sysctls, 2026-11-30: 16 GB, 58% of it free. */
+    static final Map<String, Long> MOON = Map.of("hw.memsize", 17179869184L, "kern.memorystatus_level", 58L, "hw.pagesize", 16384L,
             "vm.page_free_count", 3878L, "vm.page_pageable_external_count", 220619L, "vm.page_purgeable_count", 13L);
 
     @Test void aMac() {
-        var reader = new MemoryReader(new MacMemory(MOON::get, () -> MemoryTest.MOON_PAGES), GpuReader.UNIFIED);
+        var reader = new MemoryReader(new MacMemory(MOON::get), GpuReader.UNIFIED);
         var room = reader.room(true).orElseThrow();
         assertEquals(Memory.Trust.MAY_READ_LOW, room.trust());
         assertEquals(reader.room(false), reader.room(true));   // the GPU's memory is the system's
         assertEquals(OptionalLong.of(17179869184L), reader.installed());
         assertEquals(List.of(), reader.gpus());
-        long free = MemoryTest.MOON_PAGES.available() * 16384;
+        long free = 17179869184L / 100 * 58;
         assertEquals(free, room.free());
         load(reader, free / GB + 1, free / GB + 1);   // more than is free now: a notice, and it loads
         assertEquals(1, said.size());
@@ -204,8 +204,8 @@ class MemoryReaderTest {
         put("proc/meminfo", "MemTotal:       127386092 kB\nMemFree: 1 kB\n");   // no MemAvailable: no room, but the total
         assertEquals(OptionalLong.of(127386092L * 1024), MemoryReader.linux(root).installed());
         assertEquals(Optional.empty(), MemoryReader.linux(root).room(false));
-        assertEquals(OptionalLong.of(17179869184L), new MacMemory(Map.of("hw.memsize", 17179869184L)::get, () -> null).installed());
-        assertEquals(OptionalLong.empty(), new MacMemory(Map.of("hw.memsize", 0L)::get, () -> null).installed());
-        assertEquals(OptionalLong.empty(), new MacMemory(name -> null, () -> null).installed());
+        assertEquals(OptionalLong.of(17179869184L), new MacMemory(Map.of("hw.memsize", 17179869184L)::get).installed());
+        assertEquals(OptionalLong.empty(), new MacMemory(Map.of("hw.memsize", 0L)::get).installed());
+        assertEquals(OptionalLong.empty(), new MacMemory(name -> null).installed());
     }
 }

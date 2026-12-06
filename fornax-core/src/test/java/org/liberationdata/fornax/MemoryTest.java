@@ -43,9 +43,9 @@ class MemoryTest {
     /** The room without what of it is graphics memory. */
     static Optional<Memory.Room> sum(Optional<Memory.Room> room) { return room.map(r -> new Memory.Room(r.free(), r.total(), r.easily(), r.limited())); }
 
-    /** A Mac's room, from these sysctls and {@link #MOON_PAGES}. */
+    /** A Mac's room, from these sysctls. */
     static Optional<Memory.Room> mac(java.util.function.Function<String, Long> sysctl) {
-        return new MacMemory(sysctl, () -> MOON_PAGES).read().map(SystemReader.Reading::limited);
+        return new MacMemory(sysctl).read().map(SystemReader.Reading::limited);
     }
 
     Memory.Room gpuRoom() { return MemoryReader.linux(root).room(true).orElseThrow(); }
@@ -334,60 +334,14 @@ class MemoryTest {
         assertEquals(Memory.Answer.FITS, Memory.answer(need, MemoryReader.linux(root).room(true)));
     }
 
-    /** moon's sysctls, 2026-11-30: 16 GB in 16 KiB pages, nearly none of it unused. */
+    /** moon's, 2026-11-30: 16 GB, nearly none of it unused, and 58% that could be. */
     private static java.util.Map<String, Long> moon() {
-        return new java.util.HashMap<>(java.util.Map.of("hw.memsize", 17179869184L, "hw.pagesize", 16384L,
+        return new java.util.HashMap<>(java.util.Map.of("hw.memsize", 17179869184L, "kern.memorystatus_level", 58L, "hw.pagesize", 16384L,
                 "vm.page_free_count", 3878L, "vm.page_pageable_external_count", 220619L, "vm.page_purgeable_count", 13L));
     }
 
-    /**
-     * Page counts in the shape {@code vm_stat} prints them, beside moon's sysctls: "Pages free: 3878.", "Pages inactive:
-     * 400000.", "Pages speculative: 1200.", "Pages purgeable: 13.". Made up, not captured (no Mac was at hand), with
-     * the free count moon's sysctl gave; 405091 pages of 16 KiB, about 6.2 GB available.
-     */
-    static final MacMemory.Pages MOON_PAGES = new MacMemory.Pages(3878, 400000, 1200, 13);
-
-    /** host_statistics64's words for {@link #MOON_PAGES}: its free count has the speculative pages in it. */
-    private static java.lang.foreign.MemorySegment moonsStatistics(java.lang.foreign.Arena arena) {
-        var info = arena.allocate(38 * 4L, 8);
-        info.set(java.lang.foreign.ValueLayout.JAVA_INT, 0, 3878 + 1200);   // free_count
-        info.set(java.lang.foreign.ValueLayout.JAVA_INT, 4, 123456);       // active_count: not counted
-        info.set(java.lang.foreign.ValueLayout.JAVA_INT, 8, 400000);       // inactive_count
-        info.set(java.lang.foreign.ValueLayout.JAVA_INT, 12, 98765);       // wire_count: not counted
-        info.set(java.lang.foreign.ValueLayout.JAVA_INT, 88, 13);          // purgeable_count
-        info.set(java.lang.foreign.ValueLayout.JAVA_INT, 92, 1200);        // speculative_count
-        return info;
-    }
-
-    /** Free is Activity Monitor's available memory: free, inactive, speculative and purgeable pages. */
-    @Test void aMacsFreeIsWhatActivityMonitorCallsAvailable() {
-        var room = mac(moon()::get).orElseThrow();
-        assertEquals((3878L + 400000 + 1200 + 13) * 16384, room.free());
-        assertEquals(17179869184L, room.total());
-    }
-
-    @Test void aMacsPageCountsAreReadAsVmStatListsThem() {
-        try (var arena = java.lang.foreign.Arena.ofConfined()) {
-            var info = moonsStatistics(arena);
-            assertEquals(MOON_PAGES, MacMemory.pages(info, 38));
-            // a count the kernel didn't fill is 0, as a line missing from vm_stat would be
-            assertEquals(new MacMemory.Pages(3878 + 1200, 400000, 0, 0), MacMemory.pages(info, 22));
-            assertEquals(new MacMemory.Pages(3878 + 1200, 0, 0, 0), MacMemory.pages(info, 2));
-            assertEquals(null, MacMemory.pages(info, 0), "without the free count there is nothing");
-            info.set(java.lang.foreign.ValueLayout.JAVA_INT, 8, -1);   // natural_t is unsigned
-            assertEquals(4294967295L, MacMemory.pages(info, 38).inactive());
-            info.set(java.lang.foreign.ValueLayout.JAVA_INT, 92, 10000);   // more speculative than free: none free
-            assertEquals(0, MacMemory.pages(info, 38).free());
-        }
-    }
-
-    @Test void aMacsFreeIsNoMoreThanItHas() {
-        var room = new MacMemory(moon()::get, () -> new MacMemory.Pages(1L << 20, 1L << 20, 0, 0)).read().orElseThrow();
-        assertEquals(17179869184L, room.machine().free());
-    }
-
     @Test void aMacsSqueezedMemoryIsFreeButNotEasily() {
-        long easily = (3878L + 220619 + 13) * 16384, free = (3878L + 400000 + 1200 + 13) * 16384;
+        long easily = (3878L + 220619 + 13) * 16384, free = 17179869184L / 100 * 58;
         var room = mac(moon()::get);
         assertEquals(new Memory.Room(free, 17179869184L, easily), room.orElseThrow());
         long least = easily - (2L << 30);   // an eighth of 16 GB
@@ -406,7 +360,7 @@ class MemoryTest {
     }
 
     @Test void aMacWithoutTheCountsHasWhatIsFree() {
-        for (String name : List.of("vm.page_free_count", "vm.page_pageable_external_count", "vm.page_purgeable_count")) {
+        for (String name : List.of("hw.pagesize", "vm.page_free_count", "vm.page_pageable_external_count", "vm.page_purgeable_count")) {
             var m = moon();
             m.remove(name);
             var room = mac(m::get).orElseThrow();
@@ -415,7 +369,7 @@ class MemoryTest {
     }
 
     @Test void aMacThatCantBeReadIsUnknown() {
-        for (String name : List.of("hw.memsize", "hw.pagesize")) {
+        for (String name : List.of("hw.memsize", "kern.memorystatus_level")) {
             var m = moon();
             m.remove(name);
             assertTrue(mac(m::get).isEmpty(), name);
@@ -423,7 +377,11 @@ class MemoryTest {
         var none = moon();
         none.put("hw.memsize", 0L);
         assertTrue(mac(none::get).isEmpty());
-        assertTrue(new MacMemory(moon()::get, () -> null).read().isEmpty(), "no page counts");
+        for (long level : new long[]{-1, 101}) {
+            var m = moon();
+            m.put("kern.memorystatus_level", level);
+            assertTrue(mac(m::get).isEmpty());
+        }
     }
 
     /** On a Mac, its own sysctls; on Linux, its /proc. */

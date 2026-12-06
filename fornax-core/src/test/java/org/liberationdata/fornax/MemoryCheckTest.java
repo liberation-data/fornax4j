@@ -59,8 +59,7 @@ class MemoryCheckTest {
 
     /** It is the reader's word that decides, not the OS:a Mac's reader through the whole check, then the same room read as firm. */
     @Test void theReadersTrustDecidesAndNotTheMachine() {
-        var mac = new MemoryReader(new MacMemory(java.util.Map.of("hw.memsize", 32 * GB, "hw.pagesize", 16384L)::get,
-                () -> new MacMemory.Pages(16 * GB / 16384, 0, 0, 0)), GpuReader.UNIFIED);   // 16 GB available
+        var mac = new MemoryReader(new MacMemory(java.util.Map.of("hw.memsize", 32 * GB, "kern.memorystatus_level", 50L)::get), GpuReader.UNIFIED);
         var room = mac.room(true);
         assertEquals(Memory.Trust.MAY_READ_LOW, room.orElseThrow().trust());
         MemoryCheck.check("m.gguf", new Memory.Need(20 * GB, 20 * GB), new MemoryCheck.Parts("the parts", 0), room, said::add);

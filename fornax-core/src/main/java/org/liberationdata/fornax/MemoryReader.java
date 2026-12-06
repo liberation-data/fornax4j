@@ -15,9 +15,8 @@ import java.util.OptionalLong;
  * <ul>
  *   <li><b>Linux:</b> {@code /proc/meminfo}, ZFS's cache and the cgroup's limit; GPU memory from amdgpu's counters in
  *       sysfs, a card's own and what an APU (Strix Halo) may map. NVIDIA's isn't read yet.
- *   <li><b>macOS:</b> sysctl and host_statistics64, free being what Activity Monitor calls available; the GPU has the
- *       system's memory. What is free there may still read low while Metal has a model's file mapped, so being over it
- *       only has a notice.
+ *   <li><b>macOS:</b> sysctl; the GPU has the system's memory. What is free there may read low, so being over it only
+ *       has a notice.
  *   <li><b>Elsewhere:</b> nothing is read, and the check says so.
  * </ul>
  */
