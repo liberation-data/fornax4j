@@ -400,6 +400,7 @@ project(':fornax-onnx') {
 }
 
 project(':fornax-demucs') {
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the provider's tests
     // The episode test reads a private song and its reference stems from these paths (-P or the environment), and
     // skips without them: FORNAX_DEMUCS_SONG, FORNAX_DEMUCS_VOCALS, FORNAX_DEMUCS_OUT.
     tasks.withType(Test).configureEach {

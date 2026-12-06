@@ -1,0 +1,59 @@
+package org.liberationdata.fornax.demucs;
+
+import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.InProcessProvider;
+import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.demucs.internal.Separations;
+
+import java.util.EnumSet;
+import java.util.Set;
+
+/**
+ * Stem separation in-process, through stems.cpp: with fornax-demucs on the classpath, {@code Fornax.open()} lists and
+ * keeps stems.cpp models (a reference such as {@code thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf}, or a GGUF's
+ * path) in the one pool its other engines share, and Fornax4j Server separates through it ({@link Separations}), so a
+ * stems model is found, admitted, loaded, pinned and unloaded as every route's model is. {@link InProcessProvider} has
+ * the rest: names, downloads, the pool, closing.
+ *
+ * <p>fornax-api has no stems interface yet, so a model opened here has the {@link Capability#STEMS} trait and nothing
+ * to call it through; an application separates with {@link DemucsModel}.
+ *
+ * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}.
+ */
+public final class DemucsProvider extends InProcessProvider implements Separations {
+
+    /** Makes the provider for a {@code Fornax}: registered in {@code META-INF/services}. */
+    public static final class Factory implements LocalProvider.Factory {
+        /** For {@link java.util.ServiceLoader}. */
+        public Factory() {}
+
+        @Override public LocalProvider create(FornaxConfig config, Shared shared) {
+            return new DemucsProvider(shared);
+        }
+    }
+
+    DemucsProvider(Shared shared) {
+        super(shared, EnumSet.of(Capability.STEMS));
+    }
+
+    @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
+
+    /** On the GPU, as every engine the server runs is; with all the CPU's cores where a build has no GPU. */
+    @Override protected AutoCloseable load(Found f) { return new DemucsModel(f.file("gguf").toString(), true, 0); }
+
+    @Override protected void stop(AutoCloseable model) { ((DemucsModel) model).cancel(); }
+
+    /** In one deterministic pass with the model's own overlap ({@link DemucsModel.Options#DEFAULT}). */
+    @Override public Stems stems(String model, Audio audio) {
+        return call(model, Capability.STEMS, (DemucsModel m) -> m.separate(audio));
+    }
+
+    /** A stems.cpp model: its name and traits, with no capability interface of fornax-api's to call it through yet. */
+    static final class Handle extends InProcessProvider.Handle {
+        Handle(String id, Set<Capability> traits) { super(id, traits); }
+    }
+}
