@@ -260,7 +260,8 @@ final class Placement implements AutoCloseable {
      * What {@code GET /api/placement} answers: {@code placement} ({@code local} or {@code server}), {@code server} (its
      * URL without user info, query or fragment, or null), {@code provided} (set by the app that started the backend,
      * so not Studio's to change), {@code valid} and {@code problem} (false, and why in fixed words, for a server set in
-     * Settings that can't be used) and {@code local} ({@code on} or {@code off}). Never the key.
+     * Settings that can't be used), {@code local} ({@code on} or {@code off}) and {@code features} (where each feature
+     * runs, {@link Features#of}). Never the key.
      */
     Map<String, Object> status() {
         return Json.obj("placement", onServer() ? "server" : "local", "server", shown,
