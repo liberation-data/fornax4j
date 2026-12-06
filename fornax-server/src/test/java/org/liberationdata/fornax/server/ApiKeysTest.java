@@ -188,8 +188,8 @@ class ApiKeysTest {
     }
 
     /**
-     * Whoever may write the directory could swap the temporary file for a link before its chgrp and chmod: they act on
-     * the link, refusing it, never on what it points to.
+     * Whoever may write the directory could swap the temporary file for a link before its chgrp and chmod: the link is
+     * refused before either, and what it points to is left as it was.
      */
     @Test void keepingAccessNeverFollowsALink() throws Exception {
         assumeTrue(ApiKeys.posix(), "POSIX links");

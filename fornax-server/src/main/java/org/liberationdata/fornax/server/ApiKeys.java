@@ -756,7 +756,10 @@ public final class ApiKeys {
                 + owner.getName() + " fornax server keys ...), so that the file stays theirs and the server can read it");
     }
 
-    /** {@link #keepAccess(Path, PosixFileAttributeView, PosixFileAttributes)} for a file by its path, through its directory. */
+    /**
+     * {@link #keepAccess(Path, PosixFileAttributeView, PosixFileAttributes)} for a file by its path: through its directory
+     * where there is a {@link SecureDirectoryStream} and {@link #secureStreams} allows one, by path otherwise.
+     */
     static void keepAccess(Path tmp, PosixFileAttributes old) throws IOException {
         try (DirectoryStream<Path> dir = Files.newDirectoryStream(tmp.toAbsolutePath().getParent())) {
             keepAccess(tmp, secureStreams && dir instanceof SecureDirectoryStream<Path> secure
