@@ -406,6 +406,7 @@ class LocalModelsTest {
         List<org.junit.jupiter.api.function.Executable> nulls = List.of(
                 () -> new LocalModels(null, pool, List.of(), false, Map.of(), Map.of(), none, s -> {}, w),
                 () -> new LocalModels(hub(), null, List.of(), false, Map.of(), Map.of(), none, s -> {}, w),
+                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), null, none, s -> {}, w),
                 () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), Map.of(), null, s -> {}, w),
                 () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), Map.of(), none, null, w),
                 () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), Map.of(), none, s -> {}, null));

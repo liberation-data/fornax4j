@@ -59,7 +59,7 @@ final class Server {
                                    (default 1); each gets its own --ctx, which --budget-gb counts. Vision models: 1
               --engine E           what runs language and embedding models: llama.cpp (default) or jitllm, a Java
                                    engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
-                                   schemas, images or --parallel)
+                                   schemas, images, --parallel or BERT embedding models such as bge-m3)
               --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
                                    models and catalogue models already downloaded)
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
