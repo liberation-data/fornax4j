@@ -118,6 +118,7 @@ public final class Sd {
     }
 
     // ---- callbacks (upcalls) ----
+    /** Gets each line stable-diffusion.cpp logs, at its level: {@link #SD_LOG_DEBUG} to {@link #SD_LOG_ERROR}. */
     public interface LogSink { void log(int level, String text); }
     public interface ProgressSink { void progress(int step, int steps, float seconds); }
 

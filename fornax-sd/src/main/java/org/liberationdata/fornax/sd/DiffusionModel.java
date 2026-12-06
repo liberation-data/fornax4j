@@ -365,7 +365,10 @@ public final class DiffusionModel implements AutoCloseable {
         Sd.check(status, what);
     }
 
-    /** Sd log and progress callbacks (process-wide). */
+    /**
+     * Sets the process-wide sink for stable-diffusion.cpp's log lines, each with its level ({@link Sd#SD_LOG_DEBUG} to
+     * {@link Sd#SD_LOG_ERROR}). The default prints errors only, or info and up when FORNAX_VERBOSE is set.
+     */
     public static void onLog(Sd.LogSink s) { Sd.setLogSink(s); }
     /**
      * Sets the process-wide sink for sampling steps: one call per completed step, with the step's seconds. Loading the
