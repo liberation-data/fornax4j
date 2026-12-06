@@ -100,6 +100,7 @@ final class Listing {
             case TRANSCRIPTION -> "Speech to text (fornax transcribe --model <alias>)";
             case IMAGE -> "Image (fornax image <alias>)";
             case SONG -> "Song (fornax song <alias>)";
+            case VAD -> "Voice activity detection (fornax transcribe --vad)";
             default -> kind.name().charAt(0) + kind.name().substring(1).toLowerCase(Locale.ROOT) + " (from Java)";
         };
     }

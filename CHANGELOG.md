@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Silero VAD v6.2.0 is in the catalogue as `silero-vad` (ggml-org/whisper-vad, under 1 MB, MIT), a new kind,
+  `ModelSet.Kind.VAD` ("voice activity detector"), so `fornax pull silero-vad` fetches it, pinned like the other
+  models. `fornax transcribe --vad` has Whisper hear only the speech it finds, pulling it first if need be, so long
+  silences are skipped and not heard as words; it is refused with Qwen3-ASR. From Java it is
+  `WhisperModel.Options.withVad(VadWeights.SILERO_V6_2_0)`, as before
+  ([#353](https://github.com/liberation-data/fornax4j/issues/353)).
 - A `json_schema` request to TinyLlama-1.1B-Chat failed with "Unexpected empty grammar stack after accepting
   piece: |". llama.cpp's grammar prefill dropped the first token of the generation prompt, which there held the
   prompt's first `<` with a space its SentencePiece tokenizer adds. A llama.cpp patch keeps that character, so the

@@ -260,6 +260,7 @@ models with the same files:
 | `VIDEO` | `ltx-2.5-distilled`, `ltx-2.5-dev` (gated) |
 | `DETECTION` | `grounding-dino-tiny` (ONNX Runtime) |
 | `SEGMENTATION` | `sam2.1-tiny`, `sam2.1-small` (ONNX Runtime) |
+| `VAD` | `silero-vad` (whisper.cpp): voice activity detection for a Whisper transcription, not a model asked for on its own |
 
 `ModelCatalog.byName` also accepts Fornax Studio's ids, such as `image:flux2-klein`. A set's `license()` is filled in
 where the weights' license limits what you may do with them or with what they make: YuE2 is CC BY-NC 4.0, MedGemma
