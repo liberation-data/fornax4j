@@ -34,8 +34,11 @@
   `<url>/v1/models` and nothing else, within 5 seconds to connect and 5 more for the answer to begin. It isn't
   available when the server is provided (`FORNAX_STUDIO_PLACEMENT=provided`, or `FORNAX_SERVER` alone), as Settings
   can't change it then: the route answers 409 and asks no server. A URL with user info, a query or a fragment is a
-  400. Redirects aren't followed: a 3xx is reported as the server's answer, so the key goes only to the server named.
-  The reply still holds only the fixed messages, never the server's body.
+  400, and the check asks the URL as written, as the backend will. Redirects aren't followed: a 3xx is reported as the
+  server's answer, so the key goes only to the server named. The reply still holds only the fixed messages, never the
+  server's body. A server URL with user info, a query or a fragment is now refused wherever it is set, as the check
+  refuses it, rather than used and shown without them: saved in Settings, the backend starts invalid with that problem
+  (chat, tools and Inspect a 409); provided, it stops the backend at start.
 - Tencent's Hy-MT3 translation models are in the catalogue as `hy-mt3-1.8b` and `hy-mt3-7b`
   (`LlamaModel.Weights.HY_MT3_1_8B`, `HY_MT3_7B`, #352): 102 languages, Q4_K_M, about 1.3 and 5 GB, Apache-2.0.
   They are chat models asked to translate in their card's form; the Language models guide shows it.

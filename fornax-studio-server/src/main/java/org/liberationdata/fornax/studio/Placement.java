@@ -105,10 +105,13 @@ final class Placement implements AutoCloseable {
      * @param provided whether the app that started the backend chose the server, not Studio's settings
      * @param local    false to refuse every model that would run on this computer
      * @throws IllegalArgumentException for a server that isn't an http(s) URL, or a key that would go to it in the
-     *                                  clear ({@link FornaxConfig}'s own checks)
+     *                                  clear ({@link FornaxConfig}'s own checks), or one with user info, a query or a
+     *                                  fragment ({@link #CHECK_URL_PARTS}: checked first, as FornaxConfig's words
+     *                                  repeat the URL)
      */
     Placement(String server, String key, boolean provided, boolean local) {
         URI uri = server == null || server.isBlank() ? null : uri(server.strip());
+        if (uri != null && hasUrlParts(uri)) throw new IllegalArgumentException(CHECK_URL_PARTS);
         FornaxConfig config = uri == null ? FornaxConfig.local() : FornaxConfig.builder().server(uri, key).build();
         this.server = config.server();
         this.shown = this.server == null ? null : shown(this.server);
@@ -158,14 +161,26 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * Why a server set in Settings can't be used, in fixed words ({@link #NOT_A_URL}, {@link #KEY_IN_CLEAR}), or null
-     * when it can: {@link FornaxConfig}'s own checks, made here so that its words, which repeat the URL, aren't shown.
+     * Why a server set in Settings can't be used, in fixed words ({@link #NOT_A_URL}, {@link #CHECK_URL_PARTS},
+     * {@link #KEY_IN_CLEAR}), or null when it can: {@link FornaxConfig}'s own checks, made here so that its words,
+     * which repeat the URL, aren't shown, and the check's own refusal ({@link #check}), so that a URL the check
+     * refuses isn't saved and used unchecked.
      */
     static String problem(String server, String key) {
         if (server == null || server.equalsIgnoreCase("local")) return null;
         URI u = httpUrl(server);
         if (u == null) return NOT_A_URL;
+        if (hasUrlParts(u)) return CHECK_URL_PARTS;
         return key != null && inClear(u) ? KEY_IN_CLEAR : null;
+    }
+
+    /**
+     * Whether a server's URL has user info, a query or a fragment: refused wherever a server is taken (the check, a
+     * server set in Settings, a provided one), as the studio shows a URL without them ({@link #shown}), so a server
+     * used or checked with them wouldn't be the one shown, and a password in one would go wherever the URL does.
+     */
+    private static boolean hasUrlParts(URI u) {
+        return u.getRawUserInfo() != null || u.getRawQuery() != null || u.getRawFragment() != null;
     }
 
     /** {@code s} as an http(s) URL with a host, as {@link FornaxConfig} takes a server, or null when it isn't one. */
@@ -416,9 +431,10 @@ final class Placement implements AutoCloseable {
 
     /**
      * How long the check waits to connect, and then for the server's answer to begin: a server that is there answers
-     * {@code /v1/models} at once, and Settings waits on the check. Reading the answer gets as long again.
+     * {@code /v1/models} at once, and Settings waits on the check. Reading the answer gets as long again. A test
+     * shortens it.
      */
-    static final Duration CHECK_TIMEOUT = Duration.ofSeconds(5);
+    static volatile Duration checkTimeout = Duration.ofSeconds(5);
 
     /**
      * Why the check is refused with a provided server: the app that started the backend chose it, so Settings can't
@@ -427,18 +443,18 @@ final class Placement implements AutoCloseable {
     static final String CHECK_PROVIDED =
             "the server is provided by the app that started Studio, so Settings has no server to check";
 
-    /** Why the check refuses a URL with user info, a query or a fragment, which the check would otherwise drop. */
+    /** Why a server's URL with user info, a query or a fragment is refused ({@link #hasUrlParts}), by the check too. */
     static final String CHECK_URL_PARTS = "the server's URL can't have a user, a query or a fragment";
 
     /**
      * What {@code POST /api/placement/check} answers for a server and a key, for Studio's settings to show before the
      * backend is restarted with them; the route refuses it outright when the server is {@linkplain #provided()
      * provided}. It is one request, {@code GET <url>/v1/models}, and nothing else: the URL is taken as a server being
-     * saved in Settings is ({@link #httpUrl}, {@link #inClear}), less a trailing slash or {@code /v1}, and one with
-     * user info, a query or a fragment is refused, so that the URL asked is the URL shown. A redirect isn't followed
-     * (the caller's client doesn't, and its 3xx is a failure here), so the key, sent only in that request's
-     * {@code Authorization} header, reaches that server alone. The connection and the start of the answer each get
-     * {@link #CHECK_TIMEOUT}, and the whole check twice that.
+     * saved in Settings is ({@link #httpUrl}, {@link #hasUrlParts}, {@link #inClear}), less a trailing slash or
+     * {@code /v1}, as fornax-api's client takes it, so that the URL asked is the one the backend will use. A redirect
+     * isn't followed (the caller's client doesn't, and its 3xx is a failure here), so the key, sent only in that
+     * request's {@code Authorization} header, reaches that server alone. The connection and the start of the answer
+     * each get {@link #checkTimeout}, and the whole check twice that.
      *
      * <p>{@code status} is {@code ok} (with {@code models}, how many it serves), {@code unreachable},
      * {@code key-refused} (a 401 or 403), {@code failed} (another answer), or {@code insecure} (a key, not sent, for
@@ -454,15 +470,16 @@ final class Placement implements AutoCloseable {
     static Map<String, Object> check(HttpClient http, String url, String key) {
         URI u = httpUrl(url);
         if (u == null) throw new IllegalArgumentException("the server must be an http(s) URL");
-        if (u.getRawUserInfo() != null || u.getRawQuery() != null || u.getRawFragment() != null)
-            throw new IllegalArgumentException(CHECK_URL_PARTS);
+        if (hasUrlParts(u)) throw new IllegalArgumentException(CHECK_URL_PARTS);
         if (key != null && !key.matches("[\\x21-\\x7e]{1,512}")) throw new IllegalArgumentException("the key isn't a key");
         String warning = inClear(u)
                 ? "plain http to another computer: anyone on the network can read the prompts and replies; use https" : null;
         if (key != null && warning != null)
             return result("insecure", false, null, "a key isn't sent over plain http to another computer: use https", warning);
-        String base = shown(u).replaceAll("/v1$", "");
-        var req = HttpRequest.newBuilder(URI.create(base + "/v1/models")).timeout(CHECK_TIMEOUT).GET();
+        // The URL as written, as fornax-api's client takes it: shown() decodes the path, so it can name another path.
+        String base = u.toString().replaceAll("/+$", "").replaceAll("/v1$", "");
+        Duration timeout = checkTimeout;
+        var req = HttpRequest.newBuilder(URI.create(base + "/v1/models")).timeout(timeout).GET();
         if (key != null) req.header("Authorization", "Bearer " + key);
         var exchange = new FutureTask<>(() -> {
             HttpResponse<InputStream> res = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
@@ -473,7 +490,7 @@ final class Placement implements AutoCloseable {
         Thread.ofVirtual().name("fornax-studio-check").start(exchange);
         Answer answer;
         try {
-            answer = exchange.get(CHECK_TIMEOUT.multipliedBy(2).toMillis(), TimeUnit.MILLISECONDS);
+            answer = exchange.get(timeout.multipliedBy(2).toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {   // a server that answers too slowly: hung up on, as one that can't be reached
             exchange.cancel(true);
             return result("unreachable", false, null, "the server didn't answer in time", warning);

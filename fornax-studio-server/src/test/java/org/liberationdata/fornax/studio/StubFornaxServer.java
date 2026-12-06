@@ -36,6 +36,12 @@ final class StubFornaxServer implements AutoCloseable {
     static final String FAILURE = "the server ran out of memory";
     /** Whether the model list hangs, until the stub is closed: a server that took the connection and answers nothing. */
     volatile boolean hangList;
+    /**
+     * Whether the model list's answer begins at once and then trickles, a byte at a time, until the stub is closed or
+     * the client hangs up, which counts {@link #hungUpOn} down.
+     */
+    volatile boolean trickleList;
+    final CountDownLatch hungUpOn = new CountDownLatch(1);
     /** The model list's body (a 200) in place of {@link #served}'s, for a server that answers with something else. */
     volatile String listBody;
     /** The model list's status with {@link #listBody} (or no body), and its {@code Location}, or null for none. */
@@ -49,11 +55,13 @@ final class StubFornaxServer implements AutoCloseable {
     volatile String toolCalls;
     final List<Map<String, Object>> chats = new CopyOnWriteArrayList<>();
     final AtomicInteger requests = new AtomicInteger();
+    /** Every request's path, as sent (not decoded), in order. */
+    final List<String> paths = new CopyOnWriteArrayList<>();
     private final HttpServer http;
 
     StubFornaxServer() throws IOException {
         http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        http.createContext("/v1/", this::handle);
+        http.createContext("/", this::handle);   // every path, so that a request anywhere is counted
         http.start();
     }
 
@@ -62,6 +70,7 @@ final class StubFornaxServer implements AutoCloseable {
     private void handle(HttpExchange ex) throws IOException {
         try (ex) {
             requests.incrementAndGet();
+            paths.add(ex.getRequestURI().getRawPath());
             String path = ex.getRequestURI().getPath();
             String auth = ex.getRequestHeaders().getFirst("Authorization");
             boolean chat = path.equals("/v1/chat/completions");
@@ -73,7 +82,18 @@ final class StubFornaxServer implements AutoCloseable {
                 send(ex, 500, "{\"error\": {\"message\": \"" + FAILURE + "\", \"type\": \"server_error\"}}");
                 return;
             }
-            if (path.equals("/v1/models") && hangList) {
+            if (path.equals("/v1/models") && trickleList) {
+                ex.sendResponseHeaders(200, 0);
+                try {
+                    OutputStream out = ex.getResponseBody();
+                    write(out, "{\"data\": [");
+                    while (!closing.await(50, TimeUnit.MILLISECONDS)) write(out, " ");
+                } catch (IOException hungUp) {
+                    hungUpOn.countDown();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            } else if (path.equals("/v1/models") && hangList) {
                 try { closing.await(30, TimeUnit.SECONDS); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             } else if (path.equals("/v1/models") && (listBody != null || listStatus != 200)) {

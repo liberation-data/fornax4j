@@ -115,11 +115,11 @@ public final class StudioServer {
     private final Placement placement;
     /**
      * What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else, and no
-     * longer than {@link Placement#CHECK_TIMEOUT} to connect, so a server that isn't there is said quickly.
+     * longer than {@link Placement#checkTimeout} to connect, so a server that isn't there is said quickly.
      */
     private final HttpClient checks = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)   // the JDK's default, set so that no change of it goes unseen
-            .connectTimeout(Placement.CHECK_TIMEOUT).build();
+            .connectTimeout(Placement.checkTimeout).build();
 
     StudioServer(Studio studio, int port) throws IOException {
         this(studio, port, Mp4.find(setting("fornax.studio.ffmpeg", "FORNAX_STUDIO_FFMPEG", "")));

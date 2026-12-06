@@ -276,13 +276,26 @@ class PlacementRoutesTest {
      * are a 409 naming the problem, never a run here; an explicit load and an image, which run only here, still run.
      */
     @Test void withAnInvalidSettingsServerTheStatusSaysWhyAndNothingIsPlacedButWhatRunsOnlyHereRuns() throws Exception {
-        serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/?k=fxk_secret-key", Placement.MARKER, "settings",
+        serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/", Placement.MARKER, "settings",
                 "FORNAX_API_KEY", "fxk_secret-key")::get));
         var status = call("GET", "/api/placement", null);
         assertEquals(200, status.statusCode());
         assertEquals(Json.obj("placement", "server", "server", "http://gpu-box:8080", "provided", false, "valid", false,
                 "problem", Placement.KEY_IN_CLEAR, "local", "on"), Json.object(status.body()));
-        String expected = Placement.KEY_IN_CLEAR + "; nothing ran on this computer instead (change the server in Settings)";
+        assertEachPlacedRequestIsRefusedWith(Placement.KEY_IN_CLEAR);
+
+        assertEquals(200, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode(), "an explicit load here");
+        assertTrue(studio.isLoaded(OTHER));
+        String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
+        assertFalse(events(image, "done").isEmpty(), image);
+        var loaded = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(409, loaded.statusCode(), "a model loaded here is still not placed: the server was never asked");
+        assertEquals(0, remote.requests.get());
+    }
+
+    /** Chat, tools and inspect are each a 409 with {@code problem}, never the key, and nothing runs here instead. */
+    private void assertEachPlacedRequestIsRefusedWith(String problem) throws Exception {
+        String expected = problem + "; nothing ran on this computer instead (change the server in Settings)";
         var png = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", png);
         String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
@@ -295,14 +308,21 @@ class PlacementRoutesTest {
             assertFalse(r.body().contains("fxk_"), r.body());
         }
         assertFalse(studio.isLoaded(OTHER) || studio.isLoaded(QWEN), "nothing ran here instead");
+    }
 
-        assertEquals(200, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode(), "an explicit load here");
-        assertTrue(studio.isLoaded(OTHER));
-        String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
-        assertFalse(events(image, "done").isEmpty(), image);
-        var loaded = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
-        assertEquals(409, loaded.statusCode(), "a model loaded here is still not placed: the server was never asked");
-        assertEquals(0, remote.requests.get());
+    /**
+     * A server saved in Settings with user info, a query or a fragment, which the check refuses, starts the backend
+     * invalid as any unusable server does: its status says why, without them, and what would ask it is a 409.
+     */
+    @Test void aSettingsServerWithAUserAQueryOrAFragmentIsInvalidAsTheCheckSays() throws Exception {
+        serve(Placement.of(Map.of("FORNAX_SERVER", remote.url().replace("http://", "http://me:pw@") + "/?k=fxk_secret-key",
+                Placement.MARKER, "settings")::get));
+        var status = call("GET", "/api/placement", null);
+        assertEquals(Json.obj("placement", "server", "server", remote.url(), "provided", false, "valid", false,
+                "problem", Placement.CHECK_URL_PARTS, "local", "on"), Json.object(status.body()));
+        assertFalse(status.body().contains("pw") || status.body().contains("fxk_"), status.body());
+        assertEachPlacedRequestIsRefusedWith(Placement.CHECK_URL_PARTS);
+        assertEquals(0, remote.requests.get(), "never asked");
     }
 
     /** A backend whose server is Settings' to choose, none chosen yet: the check's only use. */
