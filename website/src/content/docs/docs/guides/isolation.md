@@ -115,7 +115,7 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
   longer than 20 seconds (the helper is then ended), leaves that file unreadable until it changes: such a model lists
   neither `tools` nor `thinking`, and a chat with tools on it is refused. The helper opens the engine library without
   Fornax's GPU check and runs no model, so listing models never reaches the GPU driver from your JVM; it starts on the
-  first read (about 30 ms more on a first listing) and ends after 30 seconds without one. Each file is read once, until
+  first read (a first listing waits for its JVM to start) and ends after 30 seconds without one. Each file is read once, until
   it changes. Your JVM still loads the engine library if you call `LlamaModel.kvCacheBytes` or
   `LlamaModel.mediaMarker()` yourself.
 - **Its environment** is only what a worker needs: the system's variables (`PATH`, `HOME`, the locale, `LD_LIBRARY_PATH`,

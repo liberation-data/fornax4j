@@ -93,6 +93,26 @@ class HeaderReaderTest {
                 reader.chatTraits(Path.of("qwen3.gguf")));
     }
 
+    /**
+     * Reads run one at a time, so a read's time limit counts only its own time: two reads that each take most of the
+     * limit, asked at once, are both read, the second not ended as too long while it waited for the first.
+     */
+    @Test
+    void readsAskedAtOnceTakeTurnsAndEachHasItsOwnTimeLimit() throws Exception {
+        var r = reader(Duration.ofMinutes(1), Duration.ofSeconds(2));
+        r.chatTraits(Path.of("qwen3.gguf"));   // the helper's start isn't the reads' to pay
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var a = pool.submit(() -> r.chatTraits(Path.of("slow")));
+            var b = pool.submit(() -> r.chatTraits(Path.of("slow")));
+            ChatTemplates.Read ok = new ChatTemplates.Read(ChatTemplates.TOOLS_NATIVE | ChatTemplates.THINKING, null, true);
+            assertEquals(ok, a.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(ok, b.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     /** A helper that can't start says nothing of the file, and leaves nothing half-started: the next read starts one. */
     @Test
     void aHelperThatCantStartIsStartedAgainOnTheNextRead() throws Exception {
@@ -153,6 +173,7 @@ class HeaderReaderTest {
             switch (file) {
                 case "crash" -> Runtime.getRuntime().halt(3);
                 case "hang" -> { try { Thread.sleep(60_000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+                case "slow" -> { try { Thread.sleep(1_300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
                 default -> {}
             }
             return switch (method) {
