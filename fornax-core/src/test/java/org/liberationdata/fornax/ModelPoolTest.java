@@ -565,6 +565,19 @@ class ModelPoolTest {
         }
     }
 
+    /** An unload whose close throws has still let the model go: it isn't pinned again when a request loads it. */
+    @Test
+    void anUnloadWhoseCloseThrowsStillUnpins() {
+        try (var pool = on(new Machine(1000L), 100)) {
+            pool.pin("a", 10, () -> () -> { throw new IllegalStateException("its close failed"); });
+            assertThrows(IllegalStateException.class, () -> pool.unload("a"));
+            assertFalse(pool.entries().getFirst().pinned(), "unload");
+            pool.pin("b", 10, () -> () -> { throw new IllegalStateException("its close failed"); });
+            assertThrows(IllegalStateException.class, pool::unloadAll);
+            assertTrue(pool.entries().stream().noneMatch(ModelPool.Entry::pinned), pool.entries().toString());
+        }
+    }
+
     @Test
     void unloadAllUnloadsAndUnpinsPinnedModelsToo() {
         List<String> log = new ArrayList<>();
@@ -652,6 +665,56 @@ class ModelPoolTest {
             assertEquals(1, loads.get(), "loaded once");
             var e = pool.entries().getFirst();
             assertTrue(e.loaded() && e.pinned());
+        }
+    }
+
+    /**
+     * The decision before unloading counts what unloading idle models would free; once they are unloaded, the memory
+     * then free decides. An unload that gives back less than counted is refused there, the idle models already gone.
+     */
+    @Test
+    void aLoadOverTheBudgetIsCheckedAgainOnTheMemoryFreeOnceIdleModelsAreUnloaded() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(520L), 100)) {   // closing a model frees nothing on this machine
+            pool.acquire("idle", 20, () -> new Fake("idle", log)).close();
+            try (var held = pool.acquire("a", 70, () -> new Fake("a", log))) {
+                // 520 + 20 - 40 keeps the 500 floor, so idle is unloaded; then 520 - 40 doesn't
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", log)));
+                assertEquals(List.of("load idle", "load a", "close idle"), log);
+                assertEquals(30, e.available());
+                assertEquals(List.of(new NoRoomException.Holder("a", 70, false, true)), e.holders());
+                assertFalse(held.model().closed);
+            }
+        }
+    }
+
+    @Test
+    void aNegativeFloorOrPinCapIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> new ModelPool(100, null, -1, 50));
+        assertThrows(IllegalArgumentException.class, () -> new ModelPool(100, null, 0, -1));
+    }
+
+    /** A model that was pinned has been idle only since it was let go, not since it was last used while pinned. */
+    @Test
+    void unpinStartsTheIdleClock() {
+        try (var pool = on(new Machine(1000L), 100)) {
+            pool.pin("a", 10, () -> new Fake("a", new ArrayList<>()));
+            sleep(20);
+            java.time.Instant unpinning = java.time.Instant.now();
+            assertTrue(pool.unpin("a"));
+            assertFalse(pool.entries().getFirst().lastUsed().isBefore(unpinning));
+        }
+    }
+
+    /** Pinning a loaded model only marks it: it doesn't wait for the request using it. */
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void pinningALoadedModelInUseDoesntWaitForItsUser() {
+        try (var pool = on(new Machine(1000L), 100);
+             var held = pool.acquire("a", 10, () -> new Fake("a", new ArrayList<>()))) {
+            assertTrue(pool.pin("a", 10, () -> { throw new AssertionError("loaded"); }));
+            var e = pool.entries().getFirst();
+            assertTrue(e.pinned() && e.inUse());
+            assertFalse(held.model().closed);
         }
     }
 

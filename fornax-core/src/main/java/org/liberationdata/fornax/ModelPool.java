@@ -401,8 +401,8 @@ public final class ModelPool implements AutoCloseable {
         slot.acquireAll();
         try {
             boolean loaded = slot.model != null;
-            closeModel(slot);
-            synchronized (budgetLock) { slot.pinned = false; }
+            // after the close, so that a pin meanwhile finds it gone and waits; unpinned even if the close throws
+            try { closeModel(slot); } finally { unpinned(slot); }
             return loaded;
         } finally { slot.releaseAll(); }
     }
@@ -412,11 +412,14 @@ public final class ModelPool implements AutoCloseable {
         for (Slot s : snapshot()) {
             if (s.tryAcquireAll()) {
                 try {
-                    closeModel(s);
-                    synchronized (budgetLock) { s.pinned = false; }
+                    try { closeModel(s); } finally { unpinned(s); }
                 } finally { s.releaseAll(); }
             }
         }
+    }
+
+    private void unpinned(Slot s) {
+        synchronized (budgetLock) { s.pinned = false; }
     }
 
     public List<Entry> entries() {
@@ -539,10 +542,14 @@ public final class ModelPool implements AutoCloseable {
                     + NoRoomException.gb(floor) + " kept for the rest of it", requester);
     }
 
-    /** Refuses a pin that would take the pinned models over the pin cap. Holds budgetLock. */
+    /**
+     * Refuses a pin that would take the pinned models over the pin cap. A pinned model that failed, and isn't loaded
+     * again yet, counts by its size: it keeps its pin, and is pinned again once a request loads it. Holds budgetLock.
+     */
     private void checkPinCap(String key, long size, Slot requester) {
         long pinned = 0;
-        for (Slot s : snapshot()) if (s != requester && s.pinned) pinned += s.model != null ? s.size : s.reserved;
+        for (Slot s : snapshot())
+            if (s != requester && s.pinned) pinned += s.model != null ? s.size : s.reserved > 0 ? s.reserved : s.size;
         if (pinned + size <= pinCap) return;
         long left = Math.max(0, pinCap - pinned);
         List<NoRoomException.Holder> holders = holders(requester);

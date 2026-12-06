@@ -192,8 +192,9 @@ A model is loaded on first use and kept loaded in a [`ModelPool`](/docs/guides/m
 unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If the models in use still leave too little
 of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory, at
 least 16 GiB); otherwise the request gets a `409` with code `insufficient_memory`, whose message says what the model
-needs, what is free and which models hold the rest. A model answers one request at a time; others wait for it, unless
-it has slots (below).
+needs, what is free and which models hold the rest, and whose `x-should-retry: false` header keeps OpenAI's clients
+from sending it again by themselves: it goes through only once memory is freed. A model answers one request at a time;
+others wait for it, unless it has slots (below).
 
 ### Many clients at once: `--parallel`
 

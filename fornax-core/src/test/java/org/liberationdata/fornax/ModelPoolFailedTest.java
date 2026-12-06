@@ -93,6 +93,20 @@ class ModelPoolFailedTest {
         }
     }
 
+    /** A pinned model that fails keeps its pin, and its place under the pin cap until a request loads it again. */
+    @Test void aFailedPinnedModelKeepsItsPinAndItsPlaceUnderThePinCap() throws Exception {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
+            assertTrue(pool.pin("a", 300, Fake::new));
+            Fake a = fail(pool, "a", 300);
+            use(pool, "b", 100);   // b's load retires a
+            settled(pool);
+            assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals("a") && !e.loaded() && e.pinned()));
+            assertThrows(NoRoomException.class, () -> pool.pin("c", 300, Fake::new), "300 of a's and 300 over the 500 cap");
+            assertNotSame(a, use(pool, "a", 300), "loaded anew on request");
+            assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals("a") && e.loaded() && e.pinned()));
+        }
+    }
+
     @Test void aFreeingCloseGivesBackItsAccounting() throws Exception {
         try (var pool = new ModelPool(1000, null, stranded)) {
             fail(pool, "a", 600);
