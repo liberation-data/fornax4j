@@ -682,6 +682,20 @@ class ModelRoutesTest {
     }
 
     /**
+     * An unload of a pinned model that unpins it and then fails (its engine's close throws) is saved too: the route
+     * fails, but the model is no longer pinned, so a restart doesn't pin it again.
+     */
+    @Test void anUnloadThatUnpinsAndThenFailsIsSaved() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        fake.closeFailure = new IllegalStateException("the engine won't close");
+        var r = post("/v1/models/" + CHAT + "/unload");
+        assertNotEquals(200, r.statusCode(), r.body());
+        assertEquals(false, get(json(r), "pinned"), r.body());
+        assertEquals(List.of(), saved(), "unpinned, so saved");
+        fake.closeFailure = null;
+    }
+
+    /**
      * A saved pin that can't be honoured at start is logged with its reason and dropped from the file, and the server
      * starts with the rest: a model gone from disk, a name that names nothing here, one that no longer fits the pin
      * cap. A load or unload of a model that isn't pinned leaves the file alone.

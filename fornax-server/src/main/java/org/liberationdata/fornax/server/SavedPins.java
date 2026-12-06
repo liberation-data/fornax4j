@@ -23,9 +23,9 @@ import java.util.function.Consumer;
  * {@value #FILE}, so that a host's pins outlast a restart: {@code {"pinned": ["qwen3-4b", "org/name:Q4_K_M"]}}, each
  * model by its canonical id, as {@code GET /v1/models} lists it.
  *
- * <p>Saved after every pin and unpin, and after an unload of a pinned model (which unpins it), with what the engines
- * say is pinned then ({@link Engines#pinned}), not what the route said: of two routes racing on one model, the last
- * save has the last word. Saved whole and at once: a temporary file in the same directory, flushed, then renamed over
+ * <p>Saved after every pin and unpin, and after an unload of a pinned model (which unpins it, even one that then
+ * fails), with what the engines say is pinned then ({@link Engines#pinned}), not what the route said: of two routes
+ * racing on one model, the last save has the last word. Saved whole and at once: a temporary file in the same directory, flushed, then renamed over
  * the old one, so a reader (the next start) finds the old set or the new, never half of one. A save that fails (a
  * read-only disk, a full one) is logged as a warning, and the route still answers 200: the pin or unpin it asked for
  * took effect and holds until the server stops; the next save writes the whole set again, so one that works later
@@ -94,6 +94,14 @@ final class SavedPins {
     synchronized void changed(Engines engines, String id, Engines.Action action) {
         boolean changed = engines.pinned(id) ? ids.add(id) : ids.remove(id);
         if (changed || action == Engines.Action.PIN || action == Engines.Action.UNPIN) save();
+    }
+
+    /**
+     * After a model route failed: saves the pins if a model saved as pinned no longer is, as after an unload that
+     * unpinned it and then couldn't close it ({@link org.liberationdata.fornax.ModelPool#unload}).
+     */
+    synchronized void failed(Engines engines) {
+        if (ids.removeIf(id -> !engines.pinned(id))) save();
     }
 
     private void save() {

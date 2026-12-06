@@ -544,6 +544,7 @@ public final class FornaxServer implements AutoCloseable {
             // as handle() logs what isn't an ApiError (a failed model's detail, which its 503 doesn't say); a 500 it logs
             if (!(e instanceof ApiError) && told.status != 500)
                 log.accept("error in " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath() + ": " + e);
+            if (pins != null) pins.failed(engines);   // an unload unpins even when the close then fails
             throw told.about(id, engines.pinned(id));
         }
         if (pins != null) pins.changed(engines, m.id(), action);
