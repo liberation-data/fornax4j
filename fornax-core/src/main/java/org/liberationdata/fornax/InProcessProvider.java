@@ -249,10 +249,13 @@ public abstract class InProcessProvider implements LocalProvider {
         ModelPool.Lease<AutoCloseable> leased;
         // as the runtime's loading allows: a model not loaded is refused, not downloaded or loaded, when it loads none
         try {
-            Found found = runtime.forCall(id, use);
-            if (!runs(found.set()))   // another engine's set: this provider's load can't load it
-                throw new IllegalArgumentException(found.id() + " runs on " + found.set().engine() + ", not on "
+            ModelSet set = ModelCatalog.byName(id).orElse(null);
+            // another engine's set for this use, refused before it is downloaded: this provider's load can't load it (a
+            // set of another kind is refused by the lookup, for its kind)
+            if (!runs(set) && models.use(id) == use)
+                throw new IllegalArgumentException(set.id() + " runs on " + set.engine() + ", not on "
                         + String.join(" or ", new java.util.TreeSet<>(engines)));
+            Found found = runtime.forCall(id, use);
             if (runtime.pinsOnCall(found)) pin(found, loads);   // its host keeps it pinned: its load is a pin
             leased = lease(found, runtime.callAdmission(), loads);
         }

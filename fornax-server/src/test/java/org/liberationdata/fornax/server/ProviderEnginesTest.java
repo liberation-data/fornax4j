@@ -1281,8 +1281,14 @@ class ProviderEnginesTest {
         @Override protected void stop(AutoCloseable model) {}
         @Override public Set<String> engines() { return Set.of(engine); }
 
+        /** What the engine throws for a request, as acestep.cpp and yue2.cpp refuse one they can't make; null for none. */
+        volatile RuntimeException refusal;
+
         @Override public Audio song(String model, Songs.Request r) {
-            return call(model, Capability.SONG, m -> Audio.ofMono(new float[] {r.seed()}, 48000));
+            return call(model, Capability.SONG, m -> {
+                if (refusal != null) throw refusal;
+                return Audio.ofMono(new float[] {r.seed()}, 48000);
+            });
         }
     }
 
@@ -1348,6 +1354,33 @@ class ProviderEnginesTest {
             assertEquals(List.of(), ace.loaded, "refused before anything loaded");
             assertEquals(List.of(), yue.loaded);
             assertEquals(List.of(), fake.loaded);
+        }
+    }
+
+    /**
+     * A request the song engine refuses (its FORNAX_ENGINE_INVALID, an IllegalArgumentException) is the client's fault,
+     * a 400, not a 500.
+     */
+    @Test void aSongTheEngineRefusesIsA400() throws Exception {
+        try (var e = sung(List.of())) {
+            yue.refusal = new IllegalArgumentException("lyrics too long for the model's sequence");
+            ApiError refused = assertThrows(ApiError.class, () -> e.song("yue2", SONG));
+            assertEquals(400, refused.status, refused.getMessage());
+            assertEquals("lyrics too long for the model's sequence", refused.getMessage());
+        }
+    }
+
+    /** A song set whose engine no song provider here runs is a server error naming the set and the engine. */
+    @Test void aSongSetNoProviderRunsIsRefused() throws Exception {
+        downloaded("ace-step-turbo");
+        LocalProvider.Factory rest = (config, shared) -> fake = new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
+                Capability.RERANK, Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS));
+        LocalProvider.Factory yue2 = (config, shared) -> yue = new Singer(shared, "yue2.cpp");
+        try (var e = new ProviderEngines(settings(hub(), List.of(), 0, 1, PullListener.NONE, s -> {}, false),
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of(rest, yue2))) {
+            var x = assertThrows(IllegalStateException.class, () -> e.song("ace-step-turbo", SONG));
+            assertEquals("ace-step-turbo runs on acestep.cpp, which no provider here has", x.getMessage());
+            assertEquals(List.of(), yue.loaded);
         }
     }
 

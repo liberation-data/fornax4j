@@ -324,7 +324,8 @@ was made with: send it again, with the same request, for the same song (on the s
 - `response_format` is `wav`, the default and, for now, the only one: the server has no FLAC or MP3 encoder yet, and
   another value is a 400 on `response_format`.
 
-Each value past its bound is a 400 naming it, before any model loads. A song takes from seconds to minutes, by the
+Each value past its bound is a 400 naming it, before any model loads; a request the engine itself refuses is a 400
+too, with its reason. A song takes from seconds to minutes, by the
 model, its length and the machine, and the request waits for it: the server never times out a reply, so give the
 client a long timeout. One song is made and sent at a time; other song requests wait. YuE2's weights are CC BY-NC 4.0:
 no commercial use of them or of what they make.

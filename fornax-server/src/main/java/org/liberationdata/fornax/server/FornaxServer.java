@@ -939,7 +939,7 @@ public final class FornaxServer implements AutoCloseable {
         String lyrics = (String) words;
         if (lyrics != null && lyrics.length() > MAX_LYRICS)
             throw ApiError.badRequest("lyrics can be at most " + MAX_LYRICS + " characters", "lyrics");
-        if (lyrics != null && lyrics.indexOf('\0') >= 0) throw ApiError.badRequest("lyrics can't have a NUL in them", "lyrics");
+        Texts.noNul(lyrics, "lyrics");
         Object format = body.get("response_format");
         if (format != null && !"wav".equals(format))
             throw ApiError.badRequest("response_format must be wav (no other format is encoded yet)", "response_format");

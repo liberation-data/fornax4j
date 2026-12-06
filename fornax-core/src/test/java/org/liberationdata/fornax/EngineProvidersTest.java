@@ -88,6 +88,23 @@ class EngineProvidersTest {
         }
     }
 
+    /**
+     * A call for another engine's set is refused before its files are looked for: a set that isn't downloaded isn't
+     * downloaded (gigabytes) only to be refused.
+     */
+    @Test
+    void aCallForAnotherEnginesSetIsRefusedBeforeItIsDownloaded() throws Exception {
+        runtime();
+        for (var p : ModelCatalog.require("yue2").parts()) Files.delete(dir.resolve("models").resolve(p.primary().file()));
+        try (var ace = new Singer(shared, Set.of("acestep.cpp"))) {
+            var refused = assertThrows(ModelRefusedException.class, () -> ace.sing("song:yue2-3b"));
+            assertEquals("yue2 runs on yue2.cpp, not on acestep.cpp", refused.getMessage());
+            var image = assertThrows(ModelRefusedException.class, () -> ace.sing("flux2-klein"), "another kind: refused for it");
+            assertTrue(image.getMessage().contains("song generation takes"), image.getMessage());
+            assertEquals(List.of(), ace.loaded);
+        }
+    }
+
     /** The runtime's own loads go to the provider for the set's engine, whichever was made first. */
     @Test
     void warmLoadAndPinGoToTheProviderForTheSetsEngine() throws Exception {

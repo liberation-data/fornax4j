@@ -428,7 +428,7 @@ final class ProviderEngines implements Engines {
     /**
      * The provider for the set's engine, fornax-acestep's or fornax-yue2's, through {@link Songs}: the model found and
      * leased as every route's is ({@link #find}), so a model of another kind is a 400 on {@code model}, and one not
-     * loaded where models load only when told to a 409.
+     * loaded where models load only when told to a 409. A request the engine refuses is a 400.
      */
     @Override public Audio song(String model, Songs.Request request) {
         Found f = find(model, Capability.SONG, true);
@@ -436,7 +436,10 @@ final class ProviderEngines implements Engines {
         Songs provider = songs.stream().filter(g -> g.engines().isEmpty() || g.engines().contains(engine)).findFirst()
                 .orElseThrow(() -> new IllegalStateException(f.id() + " runs on " + engine + ", which no provider here has"));
         try { return provider.song(f.id(), request); }
-        catch (RuntimeException e) { throw provided(e, null); }
+        catch (RuntimeException e) {
+            RuntimeException told = provided(e, null);   // the engine's refusal of the request: no one field's
+            throw told instanceof IllegalArgumentException ? ApiError.badRequest(told.getMessage(), null) : told;
+        }
     }
 
     /**
@@ -595,7 +598,7 @@ final class ProviderEngines implements Engines {
 
     /**
      * The first model the server was started with for that use, else Fornax's usual one (none for chat, images,
-     * reranking or stem separation: no reranker or stems model is downloaded by default).
+     * reranking, stem separation or songs: no reranker, stems or song model is downloaded by default).
      */
     @Override public String defaultModel(Capability use) {
         return configured.stream().filter(n -> models.use(n) == use).findFirst().orElse(switch (use) {
