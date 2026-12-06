@@ -2,12 +2,6 @@
 
 ## Unreleased
 
-- `Upscaler` stops an upscale part way: `cancel()`, or cancelling `upscaleAsync`'s future, stops it at its next tile,
-  and the call throws `CancellationException` ([#377](https://github.com/liberation-data/fornax4j/issues/377)). Before,
-  a pass that had started always ran to the end, and `close()` waited for it; now `close()` stops it the same way, then
-  waits. Smaller tiles (`new Upscaler(path, tileSize)`) stop sooner. A Fornax
-  patch to stable-diffusion.cpp adds `sd_upscaler_cancel`, its `sd_cancel_generation` for an upscaler.
-
 - Two small document OCR models are in the catalogue (#360), about 1.4 GB and 1.1 GB with their mmproj, both from ggml-org:
   `glm-ocr` (GLM-OCR 0.9B, MIT, `LlamaModel.Weights.GLM_OCR`), which takes a task prompt such as "Text Recognition:",
   and `lightonocr-2-1b` (LightOnOCR-2 1B, Apache-2.0, `LlamaModel.Weights.LIGHTONOCR_2_1B`), which writes a page as
@@ -270,6 +264,12 @@
   The server's behaviour is unchanged.
 - Fornax's modules share one JSON reader and writer (fornax-api's, internal), so they all parse alike: Studio's own
   parser, which also took a few invalid forms (`01`, `1.`, unknown escapes), is gone.
+
+- `Upscaler` stops an upscale part way: `cancel()`, or cancelling `upscaleAsync`'s future, stops it at its next tile,
+  and the call throws `CancellationException` ([#377](https://github.com/liberation-data/fornax4j/issues/377)). Before,
+  a pass that had started always ran to the end, and `close()` waited for it; now `close()` stops it the same way, then
+  waits. Smaller tiles (`new Upscaler(path, tileSize)`) stop sooner. A Fornax
+  patch to stable-diffusion.cpp adds `sd_upscaler_cancel`, its `sd_cancel_generation` for an upscaler.
 
 ## 0.3.5 (2026-12-05)
 
