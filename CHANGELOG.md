@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A llama.cpp chat model whose template has no tool-call format calls tools through Fornax4j's generic format, in
+  `Fornax.open()` and Fornax4j Server, rather than being refused them
+  ([#389](https://github.com/liberation-data/fornax4j/issues/389)): Gemma 2, Llama 2, TinyLlama and a GGUF with no
+  template (ChatML), for example. llama.cpp's own reading of the template says which (its autoparser finds no tool
+  format), as for `tools`. The tools become a JSON schema the reply is held to, a call to one of them or an answer,
+  with a system note listing them; a call comes back as `tool_calls`, finish reason `tool_calls`, and earlier calls and
+  results go back as text, so a template that wants user and assistant to take turns still renders. Such a model lists
+  `tools` and a new trait, `generic_tools` (`Capability.GENERIC_TOOLS`), in `GET /v1/models` and `capabilities()`. It
+  does less than a template's own format: one call a turn, the answer delivered in one piece at the end rather than
+  streamed, and tools with a response schema are refused (a 400 on `tools`, an `IllegalArgumentException` in-process).
+  A model whose template can't be read is still refused tools. `LlamaModel.chatJson` itself is unchanged.
+
 - bge-m3 (BAAI, ggml-org's Q8_0 GGUF, 0.6 GB, MIT) is an embedding model Fornax4j knows by name, for retrieval across
   languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
   `/v1/embeddings`. It is pinned to the commit it was checked at, with its file's sha256, as a catalogue model is

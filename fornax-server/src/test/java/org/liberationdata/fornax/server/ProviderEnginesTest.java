@@ -650,8 +650,12 @@ class ProviderEnginesTest {
             var data = (List<?>) ((java.util.Map<?, ?>) org.liberationdata.fornax.Json.parse(r.body())).get("data");
             var byId = new java.util.HashMap<String, java.util.Map<?, ?>>();
             for (Object m : data) byId.put((String) ((java.util.Map<?, ?>) m).get("id"), (java.util.Map<?, ?>) m);
-            assertEquals(List.of("chat"), byId.get("qwen3-0.6b").get("capabilities"));
-            assertEquals(List.of("chat", "vision"), byId.get("qwen3-vl-4b").get("capabilities"));
+            // its header has no template, so ChatML, which has no tool-call format: the generic format calls tools, where
+            // the engine library is here to read it
+            assertTrue(Set.of(List.of("chat"), List.of("chat", "tools", "generic_tools"))
+                    .contains(byId.get("qwen3-0.6b").get("capabilities")), byId.get("qwen3-0.6b").toString());
+            assertTrue(Set.of(List.of("chat", "vision"), List.of("chat", "vision", "tools", "generic_tools"))
+                    .contains(byId.get("qwen3-vl-4b").get("capabilities")), byId.get("qwen3-vl-4b").toString());
             assertEquals(List.of("image"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
             assertEquals(List.of("transcription"), byId.get("whisper-base.en").get("capabilities"));
@@ -732,6 +736,26 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * What the engine can't take of a request's tools (a response schema with them, on the generic format) is a 400 on
+     * tools from the chat, which gives the engine the request to check, before anything loads; the check a stream makes
+     * before its status hasn't the request, and asks only whether the model calls tools.
+     */
+    @Test void theChatChecksItsRequestsToolsBeforeLoading() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            String request = "{\"tools\": [], \"json_schema\": {}}";
+            fake.requestRefusal = new IllegalArgumentException("qwen3-0.6b can't take tools and a response schema together");
+            e.checkChat("qwen3-0.6b", false, true);
+            ApiError x = assertThrows(ApiError.class,
+                    () -> e.chat("qwen3-0.6b", request, false, true, null, new Stopper(), LoadListener.NONE));
+            assertEquals(400, x.status);
+            assertEquals("tools", x.param);
+            assertEquals("qwen3-0.6b can't take tools and a response schema together", x.getMessage());
+            assertEquals(request, fake.checkedRequest);
+            assertTrue(fake.loaded.isEmpty(), "refused before loading");
+        }
+    }
+
     @Test void aVisionModelHasNoCapabilitiesWhereTheEngineDoesntRunIt() throws Exception {
         downloaded("qwen3-0.6b", "qwen3-vl-4b");
         try (var e = jitllm(false)) {
@@ -807,6 +831,9 @@ class ProviderEnginesTest {
         volatile RuntimeException loadFailure;
         /** Thrown by checkTools, or null. */
         volatile RuntimeException toolsRefusal;
+        /** Thrown by checkTools given the request, or null; and the request it was given last. */
+        volatile RuntimeException requestRefusal;
+        volatile String checkedRequest;
         /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
         volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
 
@@ -845,6 +872,12 @@ class ProviderEnginesTest {
         @Override public void check(Found f, boolean images) { if (refusal != null) throw refusal; }
 
         @Override public void checkTools(Found f) { if (toolsRefusal != null) throw toolsRefusal; }
+
+        @Override public void checkTools(Found f, String requestJson) {
+            checkTools(f);
+            checkedRequest = requestJson;
+            if (requestRefusal != null) throw requestRefusal;
+        }
 
         @Override public Set<Capability> templateTraits(Path gguf) { return template.apply(gguf); }
 

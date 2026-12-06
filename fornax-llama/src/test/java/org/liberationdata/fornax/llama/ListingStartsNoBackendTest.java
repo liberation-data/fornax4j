@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -48,7 +49,11 @@ class ListingStartsNoBackendTest {
         System.out.println(out);
         assertEquals(0, p.exitValue(), out);
         assertTrue(out.contains("before: library=false"), "nothing loaded it before: " + out);
-        assertTrue(out.contains("listed: [ModelInfo[id=qwen3-0.6b, capabilities=[CHAT]]]"), out);
+        // its header has no template, so ChatML, which has no tool-call format: tools through the generic format
+        String listed = out.lines().filter(l -> l.startsWith("listed: ")).findFirst().orElse("");
+        assertTrue(listed.startsWith("listed: [ModelInfo[id=qwen3-0.6b, capabilities=["), out);
+        assertEquals(Set.of("CHAT", "TOOLS", "GENERIC_TOOLS"),
+                Set.of(listed.replaceAll(".*capabilities=\\[(.*)]]]$", "$1").split(", ")), out);
         assertTrue(out.contains("after: library=true backend=false"), "loaded to read the template, no backend: " + out);
     }
 

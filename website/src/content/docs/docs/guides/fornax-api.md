@@ -127,8 +127,12 @@ A call's arguments are the JSON the model wrote, as a string: parse them with th
 an id of its own, unique in the conversation, for the `tool` message that answers it.
 
 A model that can call tools has `TOOLS` among its `capabilities()` (in `Fornax.models()` too), once its GGUF is
-downloaded: its chat template has a tool-call format. Tools for a model whose template has none are refused with an
-`IllegalArgumentException` that names it, rather than dropped. Reading the template loads the llama engine library,
+downloaded: its chat template has a tool-call format, or has none and Fornax4j calls the tools through a generic
+format of its own, when it has `GENERIC_TOOLS` too. There the reply is held to a JSON schema of a call to one of the
+tools or an answer, so it does less than a template's own format: one tool call a turn, the answer delivered in one
+piece at the end rather than streamed, and no `withResponseSchema` with tools (an `IllegalArgumentException`). Tools
+for a model whose template can't be read are refused with an `IllegalArgumentException` that names it, rather than
+dropped. Reading the template loads the llama engine library,
 so on a GPU build `Fornax.models()` runs the library's GPU device check, though it starts no GPU backend: only a model's
 load does.
 
@@ -175,7 +179,8 @@ The same exceptions in-process and from a server, with the same messages:
 - `IllegalArgumentException`: the request's fault, refused before anything is sent or loaded where it can be (no
   messages, a temperature outside 0 to 2, a schema that isn't a JSON object, images of more than 67 megapixels in all),
   or once the engine has it (a schema its grammar can't take, a conversation longer than the context); tools for a
-  model whose chat template has no tool-call format.
+  model whose chat template can't be read, and tools with a response schema for one that calls them through the
+  generic format (`GENERIC_TOOLS`).
 - `UnsupportedCapabilityException`: images to a model without `VISION`.
 - `ModelFailedException`: the model failed part-way, usually on the GPU; not the request's fault.
 - `IllegalStateException`: a server that refuses the key (a 401, which isn't tried again: check `fornax.api.key`), or

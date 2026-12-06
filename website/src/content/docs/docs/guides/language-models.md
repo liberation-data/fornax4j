@@ -313,6 +313,10 @@ Every tool call has an `id` (Fornax4j numbers them `call_0`, `call_1`, ... when 
 `tool` message refers back to. How well a model picks tools and fills in arguments is up to the model; small models
 do best with few tools and clear descriptions.
 
+`chatJson` uses the template's own tool-call format, so on a model whose template has none (Gemma 2, Llama 2) llama.cpp
+drops the tools. `Fornax.open()` and Fornax4j Server call them through a generic format of their own there instead
+(the model lists `generic_tools`): see [the Fornax API](/docs/guides/fornax-api/#tools).
+
 ## Raw completion
 
 `complete` skips the chat template and continues the text you give it exactly as written. Use it for base models, or

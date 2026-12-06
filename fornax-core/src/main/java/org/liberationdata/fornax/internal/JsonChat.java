@@ -58,9 +58,20 @@ public interface JsonChat {
      * refuses them itself (jitllm).
      *
      * @param model the model found for chat ({@code LocalModels.find}), its files fetched or not
-     * @throws IllegalArgumentException naming the model, for one whose template has no tool-call format, or can't be read
+     * @throws IllegalArgumentException naming the model, for one whose template can't be read (or has no tool-call
+     *                                  format, when the engine has no generic format for one)
      */
     default void checkTools(Found model) {}
+
+    /**
+     * {@link #checkTools(Found)}, and what the engine can't take of this request's tools, before anything is loaded:
+     * a response schema with them, for a model whose tools go through the language engine's generic format.
+     * {@link #checkTools(Found)} by default.
+     *
+     * @param requestJson the request as {@code chatJson} takes it
+     * @throws IllegalArgumentException naming the model
+     */
+    default void checkTools(Found model, String requestJson) { checkTools(model); }
 
     /**
      * What the chat template in this GGUF can do beyond chat, {@code TOOLS} and {@code THINKING}, read from its header

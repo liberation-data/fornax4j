@@ -1,0 +1,197 @@
+package org.liberationdata.fornax.llama;
+
+import org.liberationdata.fornax.api.internal.Json;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+
+/**
+ * Tool calls for a model whose chat template has no tool-call format, which llama.cpp would otherwise drop
+ * ({@link ChatTemplates#NO_TOOL_FORMAT}): Fornax4j's generic format. The request's tools become a JSON schema the reply
+ * is held to, through the engine's {@code json_schema}, one branch per tool and one for an answer:
+ * <pre>
+ * oneOf [ {"tool_call": {"name": "get_weather", "arguments": &lt;get_weather's parameters&gt;}}, ..., {"answer": "..."} ]
+ * </pre>
+ * with a system note that lists the tools. The answer's branch is left out when a call is required. A {@code tool_call}
+ * reply is turned back into the message's {@code tool_calls}, finish reason {@code tool_calls}, and an {@code answer}
+ * into its content, so the caller sees what a template with a format of its own gives.
+ *
+ * <p>The template has no roles for tool calls and results, and some (Gemma's) insist that user and assistant take
+ * turns, so earlier turns' calls are written back as the same JSON in the assistant's message, and the results that
+ * follow them as one user message.
+ *
+ * <p>What it can't do: one tool call a turn; the answer comes whole at the end rather than streamed, as it is JSON until
+ * the reply is complete; and a response schema can't be sent with tools, as the tools are the schema.
+ */
+final class GenericTools {
+    private GenericTools() {}
+
+    /** Whether this engine request asks for tools to be called: it has some, and {@code tool_choice} isn't {@code none}. */
+    static boolean callsTools(String requestJson) {
+        Object req = Json.parse(requestJson);
+        List<Object> tools = Json.list(Json.get(req, "tools"));
+        return tools != null && !tools.isEmpty() && !"none".equals(Json.get(req, "tool_choice"));
+    }
+
+    /**
+     * The request with its tools taken out and the schema and the note in their place, earlier calls and results
+     * written as text. {@code tool_choice} {@code required} leaves the answer out; a server sends a function named
+     * there as that tool alone, required.
+     *
+     * @param model the model's name, for the refusal
+     * @throws IllegalArgumentException for a request with a response schema too ({@code json_schema})
+     */
+    static String request(String model, String requestJson) {
+        Map<String, Object> req = new LinkedHashMap<>(Json.map(Json.parse(requestJson)));
+        if (req.get("json_schema") != null)
+            throw new IllegalArgumentException(model + " can't take tools and a response schema together: its chat "
+                    + "template has no tool-call format, so its tools are called through a response schema of their own");
+        List<Object> tools = Json.list(req.remove("tools"));
+        boolean required = "required".equals(req.remove("tool_choice"));
+        req.remove("parallel_tool_calls");   // one call a turn
+        req.put("json_schema", schema(tools, required));
+        req.put("messages", messages(Json.list(req.get("messages")), note(tools, required)));
+        return Json.write(req);
+    }
+
+    /** One branch per tool, its name a const and its arguments that tool's parameters; then the answer, unless required. */
+    static Map<String, Object> schema(List<Object> tools, boolean required) {
+        List<Object> branches = new ArrayList<>();
+        for (Object t : tools) {
+            Object params = Json.get(t, "function", "parameters");
+            Map<String, Object> call = Json.obj("type", "object",
+                    "properties", Json.obj("name", Json.obj("const", Json.get(t, "function", "name")),
+                            "arguments", params != null ? params : Json.obj("type", "object")),
+                    "required", List.of("name", "arguments"), "additionalProperties", false);
+            branches.add(only("tool_call", call));
+        }
+        if (!required) branches.add(only("answer", Json.obj("type", "string")));
+        return branches.size() == 1 ? Json.map(branches.getFirst()) : Json.obj("oneOf", branches);
+    }
+
+    /** An object with this one property, required. */
+    private static Map<String, Object> only(String name, Map<String, Object> schema) {
+        return Json.obj("type", "object", "properties", Json.obj(name, schema), "required", List.of(name),
+                "additionalProperties", false);
+    }
+
+    /** The system note: each tool, what it is for and its arguments, and the reply's form. */
+    static String note(List<Object> tools, boolean required) {
+        String list = tools.stream().map(t -> {
+            Object d = Json.get(t, "function", "description"), p = Json.get(t, "function", "parameters");
+            return "- " + Json.get(t, "function", "name") + (d instanceof String s ? ": " + s : "")
+                    + (p != null ? "\n  arguments: " + Json.write(p) : "");
+        }).collect(Collectors.joining("\n"));
+        String how = required
+                ? "Reply with JSON only: {\"tool_call\": {\"name\": <tool name>, \"arguments\": {...}}}."
+                : """
+                  Reply with JSON only, one of:
+                  {"tool_call": {"name": <tool name>, "arguments": {...}}} to call a tool, when you need what it gives to answer;
+                  {"answer": "<your reply>"} to answer directly, when no tool is needed or a tool's result is already given.""";
+        return "You have these tools:\n" + list + "\n\n" + how;
+    }
+
+    /**
+     * The messages with the note added to the first system message (or one of its own first), each assistant's tool
+     * calls as the JSON it would have replied with, and the tool results after them as one user message.
+     */
+    static List<Object> messages(List<Object> in, String note) {
+        List<Object> out = new ArrayList<>();
+        List<String> results = new ArrayList<>();   // tool results not yet written: one user message for a run of them
+        boolean noted = false;
+        for (Object o : in) {
+            Map<String, Object> m = new LinkedHashMap<>(Json.map(o));
+            Object role = m.get("role");
+            if ("tool".equals(role)) {
+                results.add(text(m.get("content")));
+                continue;
+            }
+            flush(results, out);
+            if (!noted && ("system".equals(role) || "developer".equals(role))) {
+                m.put("role", "system");
+                m.put("content", withNote(m.get("content"), note));
+                noted = true;
+            } else if ("assistant".equals(role) && Json.list(m.get("tool_calls")) instanceof List<Object> calls
+                    && !calls.isEmpty()) {
+                m.remove("tool_calls");
+                m.put("content", calls.stream().map(GenericTools::asReply).collect(Collectors.joining("\n")));
+            }
+            out.add(m);
+        }
+        flush(results, out);
+        if (!noted) out.addFirst(Json.obj("role", "system", "content", note));
+        return out;
+    }
+
+    /** A system message's content with the note after it: a text part more, for content given as parts. */
+    private static Object withNote(Object content, String note) {
+        if (content instanceof String s) return s.isEmpty() ? note : s + "\n\n" + note;
+        if (Json.list(content) instanceof List<Object> parts) {
+            List<Object> more = new ArrayList<>(parts);
+            more.add(Json.obj("type", "text", "text", note));
+            return more;
+        }
+        return note;
+    }
+
+    /** An earlier tool call as the JSON the model would have replied with. */
+    private static String asReply(Object call) {
+        Object args = Json.get(call, "function", "arguments");
+        if (args instanceof String s) {
+            try { args = s.isBlank() ? Json.obj() : Json.parse(s); }
+            catch (IllegalArgumentException e) { /* not JSON: kept as the string it was */ }
+        }
+        return Json.write(Json.obj("tool_call", Json.obj("name", Json.get(call, "function", "name"), "arguments", args)));
+    }
+
+    /** A tool result's content as text: a string, or its text parts joined. */
+    private static String text(Object content) {
+        if (content instanceof String s) return s;
+        if (Json.list(content) instanceof List<Object> parts)
+            return parts.stream().map(p -> Json.get(p, "text") instanceof String s ? s : Json.write(p))
+                    .collect(Collectors.joining("\n"));
+        return content == null ? "" : Json.write(content);
+    }
+
+    /** The tool results gathered so far as one user message, if there are any. */
+    private static void flush(List<String> results, List<Object> out) {
+        if (results.isEmpty()) return;
+        String body = results.size() == 1 ? "Tool result: " + results.getFirst()
+                : results.stream().map(r -> "Tool result: " + r).collect(Collectors.joining("\n\n"));
+        out.add(Json.obj("role", "user", "content", body));
+        results.clear();
+    }
+
+    /**
+     * The engine's reply to a {@link #request} as the caller asked for it: a {@code tool_call} as one entry of
+     * {@code tool_calls} (finish reason {@code tool_calls}), an {@code answer} as the content, given to {@code onContent}
+     * whole. A reply that isn't that JSON (cut off by {@code max_tokens}) is left as the engine gave it, and streamed
+     * so.
+     *
+     * @param onContent the content's stream, or null
+     */
+    static String reply(String responseJson, Consumer<String> onContent) {
+        Map<String, Object> res = new LinkedHashMap<>(Json.map(Json.parse(responseJson)));
+        Map<String, Object> msg = new LinkedHashMap<>(Json.map(res.get("message")));
+        Object parsed = null;
+        if (msg.get("content") instanceof String s) {
+            try { parsed = Json.parse(s); }
+            catch (IllegalArgumentException e) { /* not JSON: cut off, and left as it is */ }
+        }
+        if (Json.get(parsed, "tool_call") instanceof Map<?, ?> call) {
+            msg.put("content", "");
+            msg.put("tool_calls", List.of(Json.obj("id", "call_0", "type", "function", "function",
+                    Json.obj("name", call.get("name"), "arguments", Json.write(call.get("arguments"))))));
+            if ("stop".equals(res.get("finish_reason"))) res.put("finish_reason", "tool_calls");
+        } else if (Json.get(parsed, "answer") instanceof String answer) {
+            msg.put("content", answer);
+        }
+        res.put("message", msg);
+        if (onContent != null && msg.get("content") instanceof String c && !c.isEmpty()) onContent.accept(c);
+        return Json.write(res);
+    }
+}

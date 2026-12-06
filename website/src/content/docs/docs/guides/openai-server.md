@@ -72,9 +72,10 @@ when its chat template has a tool-call format, and `thinking` when the template 
 the template takes, not always what the model does, so where Fornax4j's catalogue knows better it says so: `qwen3-4b`
 (Qwen3 4B Instruct 2507) has a template that takes `enable_thinking` but never thinks, so it doesn't list `thinking`.
 Any other GGUF lists what llama.cpp says. They are listed once the GGUF is downloaded: until then a model isn't known to call tools, so their absence doesn't mean it can't. With
-`--engine jitllm`, which runs no tools, they aren't listed. A request with `tools` for a model whose template has no
-tool-call format is a 400 on `tools`, rather than an answer with the tools dropped; so is one whose template can't be
-read. A `tool_choice` of `"none"` isn't refused. Reading the templates loads the llama engine library, so on a GPU
+`--engine jitllm`, which runs no tools, they aren't listed. A model whose template has no tool-call format lists
+`tools` and `generic_tools`: Fornax4j calls its tools through a generic format of its own (see
+[Chat completions](#chat-completions)). A request with `tools` for a model whose template can't be read is a 400 on
+`tools`, rather than an answer with the tools dropped. A `tool_choice` of `"none"` isn't refused. Reading the templates loads the llama engine library, so on a GPU
 build the first listing runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
 `capabilities` are empty for a model this server lists but can't run a
 request on: `qwen-image-edit`, which needs a picture to edit, and a vision model with `--engine jitllm`.
@@ -92,7 +93,14 @@ tool-call format, with llama-server's templates and parsers. A request takes:
 - `messages`, with `system`, `user`, `assistant` and `tool` roles, as OpenAI sends them
 - `tools` and `tool_choice` (`auto`, `none`, `required`, or a function by name); the reply's `tool_calls` and
   `finish_reason: "tool_calls"` come back as OpenAI's, and the tool results go back as `tool` messages. Tools are
-  for a model that lists `tools` in `GET /v1/models`: one whose chat template has no tool-call format is a 400
+  for a model that lists `tools` in `GET /v1/models`: one whose chat template can't be read is a 400. A model that
+  lists `generic_tools` too has no tool-call format in its template, so the tools go through Fornax4j's generic
+  format: the reply is held to a JSON schema of a call to one of the tools or (unless `tool_choice` is `required` or
+  a function) an answer, and a system note lists the tools. Earlier calls and their results go back as text, so a
+  template where user and assistant must take turns (Gemma's) still takes them. It does less than a template's own
+  format: one tool call a turn; with `stream: true` the answer comes in one piece at the end, as it is JSON until the
+  reply is complete; a request with both `tools` and `response_format` is a 400 on `tools`; and a reply cut off by
+  `max_tokens` comes back as the JSON written so far
 - `response_format`: `json_schema` (the reply is constrained to the schema) or `json_object`. An object in a schema,
   here or in a tool's parameters, can have at most 256 optional properties (a 400 says so), as llama.cpp's grammar can't take more
 - `temperature`, `top_p`, `seed`, `max_tokens` (or `max_completion_tokens`), and `top_k` and `min_p` beyond OpenAI's

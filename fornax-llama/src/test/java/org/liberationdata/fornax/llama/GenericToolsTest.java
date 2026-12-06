@@ -1,0 +1,132 @@
+package org.liberationdata.fornax.llama;
+
+import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.internal.Json;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** The generic tool format's request and reply, without a model. */
+class GenericToolsTest {
+    static final String TOOLS = """
+        [{"type":"function","function":{"name":"get_weather","description":"Weather now",
+          "parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}},
+         {"type":"function","function":{"name":"get_time"}}]""";
+
+    static Object request(String json) { return Json.parse(GenericTools.request("gemma-2-2b", json)); }
+
+    @Test void aRequestCallsToolsWhenItHasSomeAndTheChoiceIsntNone() {
+        assertTrue(GenericTools.callsTools("{\"messages\":[],\"tools\":" + TOOLS + "}"));
+        assertTrue(GenericTools.callsTools("{\"messages\":[],\"tools\":" + TOOLS + ",\"tool_choice\":\"required\"}"));
+        assertFalse(GenericTools.callsTools("{\"messages\":[],\"tools\":" + TOOLS + ",\"tool_choice\":\"none\"}"));
+        assertFalse(GenericTools.callsTools("{\"messages\":[],\"tools\":[]}"));
+        assertFalse(GenericTools.callsTools("{\"messages\":[]}"));
+    }
+
+    @Test void toolsBecomeASchemaOfACallOrAnAnswerWithANote() {
+        Object req = request("""
+            {"messages":[{"role":"user","content":"Weather in Paris?"}],"tools":%s,"tool_choice":"auto",
+             "parallel_tool_calls":true,"temperature":0}""".formatted(TOOLS));
+        assertNull(Json.get(req, "tools"));
+        assertNull(Json.get(req, "tool_choice"));
+        assertNull(Json.get(req, "parallel_tool_calls"), "one call a turn");
+        assertEquals(0L, ((Number) Json.get(req, "temperature")).longValue(), "the rest kept");
+        Object call = Json.get(req, "json_schema", "oneOf", 0, "properties", "tool_call");
+        assertEquals("get_weather", Json.get(call, "properties", "name", "const"));
+        assertEquals(List.of("city"), Json.get(call, "properties", "arguments", "required"), "its own parameters");
+        assertEquals("object", Json.get(req, "json_schema", "oneOf", 1, "properties", "tool_call", "properties", "arguments", "type"),
+                "a tool without parameters takes any object");
+        assertEquals("string", Json.get(req, "json_schema", "oneOf", 2, "properties", "answer", "type"));
+        assertEquals("system", Json.get(req, "messages", 0, "role"));
+        String note = (String) Json.get(req, "messages", 0, "content");
+        assertTrue(note.contains("- get_weather: Weather now\n  arguments: {"), note);
+        assertTrue(note.contains("- get_time\n"), note);
+        assertTrue(note.contains("{\"answer\": "), note);
+        assertEquals("Weather in Paris?", Json.get(req, "messages", 1, "content"));
+    }
+
+    @Test void requiredLeavesOnlyTheCalls() {
+        Object req = request("""
+            {"messages":[{"role":"user","content":"x"}],"tools":%s,"tool_choice":"required"}""".formatted(TOOLS));
+        assertEquals(2, ((List<?>) Json.get(req, "json_schema", "oneOf")).size(), "no answer");
+        assertFalse(((String) Json.get(req, "messages", 0, "content")).contains("answer"));
+        Object one = request("""
+            {"messages":[{"role":"user","content":"x"}],"tools":[%s],"tool_choice":"required"}"""
+                .formatted(Json.write(Json.get(Json.parse(TOOLS), 0))));
+        assertNull(Json.get(one, "json_schema", "oneOf"), "one tool, required: its branch alone");
+        assertEquals("get_weather", Json.get(one, "json_schema", "properties", "tool_call", "properties", "name", "const"));
+    }
+
+    @Test void theNoteGoesInTheFirstSystemMessage() {
+        Object req = request("""
+            {"messages":[{"role":"developer","content":"Be brief."},{"role":"user","content":"x"}],"tools":%s}""".formatted(TOOLS));
+        assertEquals("system", Json.get(req, "messages", 0, "role"));
+        assertTrue(((String) Json.get(req, "messages", 0, "content")).startsWith("Be brief.\n\nYou have these tools:"));
+        assertEquals("user", Json.get(req, "messages", 1, "role"));
+        Object parts = request("""
+            {"messages":[{"role":"system","content":[{"type":"text","text":"Be brief."}]},{"role":"user","content":"x"}],
+             "tools":%s}""".formatted(TOOLS));
+        assertEquals("Be brief.", Json.get(parts, "messages", 0, "content", 0, "text"), "parts kept");
+        assertTrue(((String) Json.get(parts, "messages", 0, "content", 1, "text")).startsWith("You have these tools:"));
+    }
+
+    @Test void earlierCallsAndResultsBecomeTextTheTemplateCanHold() {
+        Object req = request("""
+            {"messages":[{"role":"user","content":"Weather in Paris and the time?"},
+              {"role":"assistant","content":null,"tool_calls":[
+                {"id":"a","type":"function","function":{"name":"get_weather","arguments":"{\\"city\\":\\"Paris\\"}"}},
+                {"id":"b","type":"function","function":{"name":"get_time","arguments":""}}]},
+              {"role":"tool","tool_call_id":"a","content":"18C, cloudy"},
+              {"role":"tool","tool_call_id":"b","content":[{"type":"text","text":"09:00"}]}],"tools":%s}""".formatted(TOOLS));
+        assertEquals("""
+            {"tool_call":{"name":"get_weather","arguments":{"city":"Paris"}}}
+            {"tool_call":{"name":"get_time","arguments":{}}}""", Json.get(req, "messages", 2, "content"));
+        assertNull(Json.get(req, "messages", 2, "tool_calls"));
+        assertEquals("user", Json.get(req, "messages", 3, "role"), "results as the user's turn");
+        assertEquals("Tool result: 18C, cloudy\n\nTool result: 09:00", Json.get(req, "messages", 3, "content"),
+                "a run of them as one message: user and assistant still take turns");
+        assertEquals(4, ((List<?>) Json.get(req, "messages")).size());
+    }
+
+    @Test void toolsAndAResponseSchemaTogetherAreRefused() {
+        var x = assertThrows(IllegalArgumentException.class, () -> GenericTools.request("gemma-2-2b", """
+            {"messages":[{"role":"user","content":"x"}],"tools":%s,"json_schema":{"type":"object"}}""".formatted(TOOLS)));
+        assertEquals("gemma-2-2b can't take tools and a response schema together: its chat template has no tool-call "
+                + "format, so its tools are called through a response schema of their own", x.getMessage());
+    }
+
+    @Test void aToolCallReplyBecomesToolCalls() {
+        List<String> streamed = new ArrayList<>();
+        Object call = Json.parse(GenericTools.reply("""
+            {"message":{"role":"assistant","content":"{\\"tool_call\\": {\\"name\\": \\"get_weather\\", \\"arguments\\": {\\"city\\": \\"Paris\\"}}}"},
+             "finish_reason":"stop","usage":{"prompt_tokens":40,"completion_tokens":12}}""", streamed::add));
+        assertEquals("tool_calls", Json.get(call, "finish_reason"));
+        assertEquals("", Json.get(call, "message", "content"));
+        assertEquals("get_weather", Json.get(call, "message", "tool_calls", 0, "function", "name"));
+        assertEquals("{\"city\":\"Paris\"}", Json.get(call, "message", "tool_calls", 0, "function", "arguments"));
+        assertEquals(12L, ((Number) Json.get(call, "usage", "completion_tokens")).longValue());
+        assertEquals(List.of(), streamed, "nothing to stream for a call");
+    }
+
+    @Test void anAnswerReplyBecomesTheContentStreamedWhole() {
+        List<String> streamed = new ArrayList<>();
+        Object answer = Json.parse(GenericTools.reply("""
+            {"message":{"role":"assistant","content":"{\\"answer\\": \\"Paris.\\"}"},"finish_reason":"stop"}""", streamed::add));
+        assertEquals("Paris.", Json.get(answer, "message", "content"));
+        assertEquals("stop", Json.get(answer, "finish_reason"));
+        assertNull(Json.get(answer, "message", "tool_calls"));
+        assertEquals(List.of("Paris."), streamed);
+        assertEquals("Paris.", Json.get(Json.parse(GenericTools.reply("""
+            {"message":{"role":"assistant","content":"{\\"answer\\": \\"Paris.\\"}"},"finish_reason":"stop"}""", null)),
+                "message", "content"), "with no stream");
+    }
+
+    @Test void aReplyCutOffIsLeftAsItIs() {
+        List<String> streamed = new ArrayList<>();
+        String cut = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\": \\\"Par\"},\"finish_reason\":\"length\"}";
+        assertEquals(cut, GenericTools.reply(cut, streamed::add));
+        assertEquals(List.of("{\"answer\": \"Par"), streamed);
+    }
+}
