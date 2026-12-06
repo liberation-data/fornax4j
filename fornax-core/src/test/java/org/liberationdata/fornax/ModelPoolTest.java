@@ -641,6 +641,16 @@ class ModelPoolTest {
             new ModelPool(120 * g, null, 16 * g, 0, machine, new Stranded()).close();
             assertEquals(List.of("WARNING the 120 GB budget is over this machine's 121 GB less the 16 GB floor: loads within"
                     + " the budget can leave less than the floor free"), said);
+            said.clear();
+            long budget = ModelPool.DEFAULT_BUDGET_BYTES;   // 24 GiB
+            var thirtyTwo = MadeUp.unified(new Memory.Room(20 * g, 32 * g));
+            var sixteen = MadeUp.unified(new Memory.Room(10 * g, 16 * g));
+            // the default budget with the default floor: 24 = 32 - 8 holds; 16 - 4 doesn't
+            new ModelPool(budget, null, ModelPool.defaultFloorBytes(thirtyTwo), 0, thirtyTwo, new Stranded()).close();
+            assertEquals(List.of(), said);
+            new ModelPool(budget, null, ModelPool.defaultFloorBytes(sixteen), 0, sixteen, new Stranded()).close();
+            assertEquals(List.of("WARNING the 24 GB budget is over this machine's 16 GB less the 4 GB floor: loads within"
+                    + " the budget can leave less than the floor free"), said);
         } finally {
             log.removeHandler(h);
         }
@@ -775,13 +785,19 @@ class ModelPoolTest {
         }
     }
 
-    /** The default floor is heavy-lock's reserve: an eighth of the machine, at least 16 GiB. */
+    /**
+     * The default floor is an eighth of the machine and at least 16 GiB, as heavy-lock reserves, but at most a quarter,
+     * so that a laptop can still load; 16 GiB where the machine can't be read.
+     */
     @Test
-    void theDefaultFloorIsAnEighthOfTheMachineAndAtLeast16GiB() {
+    void theDefaultFloorIsAnEighthOfTheMachineAtLeast16GiBAndAtMostAQuarter() {
         long g = 1L << 30;
+        assertEquals(4 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 16 * g))));
+        assertEquals(8 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 32 * g))));
         assertEquals(16 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 64 * g))));
-        assertEquals(16 * g, ModelPool.defaultFloorBytes(new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN)));
+        assertEquals(16 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 128 * g))));
         assertEquals(32 * g, ModelPool.defaultFloorBytes(MadeUp.unified(new Memory.Room(10 * g, 256 * g))));
+        assertEquals(16 * g, ModelPool.defaultFloorBytes(new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN)));
     }
 
     /** A pool with this budget on a machine with plenty free, so that going over the budget is up to the floor alone. */

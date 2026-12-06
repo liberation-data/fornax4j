@@ -51,17 +51,30 @@ Closing the pool unloads everything.
   models may take at most the pin cap, half the budget unless you choose.
 - **Over the budget only while the machine keeps its floor.** If the models in use and the pinned ones leave too little
   of the budget, the load may still go over it, but only if the machine's free memory, less the model, stays at or
-  above the free-memory floor: an eighth of its memory and at least 16 GiB (`ModelPool.defaultFloorBytes()`). On a
-  Mac, free memory is what Activity Monitor calls available: free, inactive, purgeable and speculative pages. Otherwise,
-  or where free memory can't be read, `acquire` throws a `NoRoomException` that says what the model needs, what is free
-  and which models hold the rest, pinned ones included (`needed()`, `available()`, `budget()`, `floor()`,
-  `holders()`). Nothing is unloaded for a load that is then refused. `new ModelPool(budget, idleTimeout, floorBytes,
-  pinCapBytes)` chooses the floor and the pin cap.
+  above the free-memory floor: an eighth of its memory and at least 16 GiB, but at most a quarter of it
+  (`ModelPool.defaultFloorBytes()`; 16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's
+  own memory-pressure level, the figure it goes by when it kills a process. Otherwise, or where free memory can't be
+  read, `acquire` throws a `NoRoomException` that says what the model needs, what is free and which models hold the
+  rest, pinned ones included (`needed()`, `available()`, `budget()`, `floor()`, `holders()`). Nothing is unloaded for a
+  load that is then refused. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the floor and the
+  pin cap.
+
+  A big shared machine keeps the headroom its other heavy jobs need, while a laptop, for which 16 GiB would be all or
+  half its memory, can still load and pin:
+
+  | Machine's memory | Floor |
+  |---|---|
+  | 16 GB | 4 GB |
+  | 32 GB | 8 GB |
+  | 64 GB | 16 GB |
+  | 128 GB | 16 GB |
+  | 256 GB | 32 GB |
+
 - **A budget over the machine's memory less the floor gets a warning.** The floor is checked only for loads that go
   over the budget (and for pins and explicit loads), so with a 120 GB budget on a 121 GB machine whose floor is 16 GB,
   loads within the budget can leave less than the floor free. The pool allows it, and logs one warning when it is
   created (`System.Logger` `org.liberationdata.fornax.ModelPool`); where the machine's memory can't be read, it says
-  nothing.
+  nothing. The default 24 GiB budget gets none on a 32 GiB machine, whose floor is 8 GiB, but does on a 16 GiB one.
 - **A pin, or an explicit load, unloads nothing.** `pin`, and `acquire` with `ModelPool.Admission.STRICT`, must fit in
   the budget as things are and keep the floor, or throw `NoRoomException`: make room yourself, by unloading or
   unpinning. Where free memory can't be read, the budget alone decides. `Admission.EXISTING` lends a model only if it

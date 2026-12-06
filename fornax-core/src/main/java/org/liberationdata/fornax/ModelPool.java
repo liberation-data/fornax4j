@@ -466,18 +466,25 @@ public final class ModelPool implements AutoCloseable {
 
     /**
      * The free memory a pool leaves the machine by default when it goes over its budget, or loads strictly: an eighth
-     * of the machine's memory, and at least 16 GiB, as the machines' shared heavy-job lock reserves. Not the engines'
-     * memory check's reserve, which is at most 16 GiB and as little as 2: that one guards a single load's notice, this
-     * one keeps a whole machine usable while a pool fills it.
+     * of the machine's memory and at least 16 GiB, but never more than a quarter of it (4 GiB on a 16 GiB machine,
+     * 8 on 32, 16 on 64 and 128, 32 on 256); 16 GiB where the machine's memory can't be read. A big shared machine
+     * keeps the headroom its shared heavy-job lock reserves, while a laptop, for which 16 GiB would be all or half its
+     * memory, can still load and pin. Not the engines' memory check's reserve, which is at most 16 GiB and as little
+     * as 2: that one guards a single load's notice, this one keeps a whole machine usable while a pool fills it.
      */
     public static long defaultFloorBytes() { return defaultFloorBytes(MemoryReader.thisMachine()); }
 
     static long defaultFloorBytes(MemoryReader memory) {
-        return Math.max(16L << 30, memory.installed().orElse(0) / 8);
+        long least = 16L << 30;
+        OptionalLong installed = memory.installed();
+        if (installed.isEmpty()) return least;
+        long ram = installed.getAsLong();
+        return Math.min(Math.max(least, ram / 8), ram / 4);
     }
 
     /**
-     * Logs a warning when the budget is over the machine's memory less the floor. The floor is checked only for loads
+     * Logs a warning when the budget is over the machine's memory less the pool's floor (the scaled default unless the
+     * owner chose one, so the default budget on a 32 GiB machine isn't warned of). The floor is checked only for loads
      * that go over the budget, and for strict ones, so with such a budget a request's load within it can leave less
      * than the floor free. Not refused: the budget is the owner's choice, sizes are estimates, and a machine that runs
      * nothing else may be given all of it. Where the machine's memory can't be read, nothing is said.

@@ -190,10 +190,10 @@ An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-
 
 A model is loaded on first use and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus the KV cache of a model with slots), the least recently used are
 unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If the models in use still leave too little
-of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory, at
-least 16 GiB); otherwise the request gets a `409` with code `insufficient_memory`, whose message says what the model
-needs, what is free and which models hold the rest, and whose `x-should-retry: false` header keeps OpenAI's clients
-from sending it again by themselves: it goes through only once memory is freed. A `--budget-gb` over the machine's
+of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory and at
+least 16 GiB, but at most a quarter); otherwise the request gets a `409` with code `insufficient_memory`, whose
+message says what the model needs, what is free and which models hold the rest, and whose `x-should-retry: false`
+header keeps OpenAI's clients from sending it again by themselves: it goes through only once memory is freed. A `--budget-gb` over the machine's
 memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowed, but the server logs a warning at
 start: loads within the budget aren't held to the floor, so they can leave less than it free. A model answers one
 request at a time; others wait for it, unless it has slots (below).

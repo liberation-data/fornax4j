@@ -65,7 +65,8 @@
   Server answers a load that doesn't fit with a `409`, code `insufficient_memory`, and Studio with a `409` too.
   **Behaviour change:** pinned models are never unloaded to make room or for being idle, and a load that doesn't fit
   once idle unpinned models are unloaded now goes over the budget only if the machine's free memory, less the model,
-  stays at or above the free-memory floor: an eighth of its memory, at least 16 GiB (`ModelPool.defaultFloorBytes()`).
+  stays at or above the free-memory floor: an eighth of its memory and at least 16 GiB, but at most a quarter of it
+  (`ModelPool.defaultFloorBytes()`: 4 GiB on a 16 GiB machine, 8 on 32, 16 on 64 and 128, 32 on 256).
   Otherwise, or where free memory can't be read, it throws `NoRoomException`, which says what is needed, what is free
   and which models hold the rest, pinned ones included. Before, it went over the budget whatever the machine had left.
   **Behaviour change:** `unloadAll()` leaves pinned models loaded and pinned; `unloadAll(true)` unloads and unpins them
