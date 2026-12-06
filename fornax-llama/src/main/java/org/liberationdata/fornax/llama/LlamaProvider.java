@@ -84,8 +84,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     }
 
     /**
-     * {@code TOOLS} for a template with a tool-call format, {@code THINKING} for one that can be told to think, read from
-     * the GGUF's header ({@link ChatTemplates}); the server's listing and {@code Fornax.models()} both read it here.
+     * {@code TOOLS} for a template with a tool-call format, {@code TOOLS} and {@code GENERIC_TOOLS} for one with none
+     * ({@link GenericTools}), {@code THINKING} for one that can be told to think, read from the GGUF's header
+     * ({@link ChatTemplates}); the server's listing and {@code Fornax.models()} both read it here.
      */
     @Override public Set<Capability> templateTraits(Path gguf) { return templates.traits(gguf); }
 
@@ -126,18 +127,54 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             throw new IllegalArgumentException(f.id() + " takes no images; use a vision model (" + LocalModels.ids(Kind.VISION) + ")");
     }
 
-    /** A model whose template has no tool-call format, or can't be read, once its GGUF is on disk: {@link #checkTools(String)}. */
+    /** A model whose template can't be read, once its GGUF is on disk: {@link #checkTools(String)}. */
     @Override public void checkTools(Found f) { checkTools(f.id()); }
 
+    /** And what the generic format can't take of the request's tools: {@link #checkTools(String, String)}. */
+    @Override public void checkTools(Found f, String requestJson) { checkTools(f.id(), requestJson); }
+
     /**
-     * Refuses tools for a chat model whose template has no tool-call format, or can't be read ({@link ChatTemplates}),
-     * rather than have llama.cpp drop them. A model not downloaded yet passes: its caller checks again once it is,
-     * before the chat runs (the server after finding it, a handle inside its call).
+     * Refuses tools for a chat model whose template can't be read ({@link ChatTemplates#checkTools}), rather than have
+     * llama.cpp drop them; one with no tool-call format calls them through {@link GenericTools}. A model not
+     * downloaded yet passes: its caller checks again once it is, before the chat runs (the server after finding it, a
+     * handle inside its call).
      *
      * @throws IllegalArgumentException naming the model
      */
     void checkTools(String model) {
         runtime().models().gguf(model, Capability.CHAT).ifPresent(gguf -> templates.checkTools(model, gguf));
+    }
+
+    /**
+     * {@link #checkTools(String)}, and what the generic format refuses ({@link GenericTools#request}: a response
+     * schema with the tools) for a model whose template has no tool-call format, before anything loads.
+     */
+    void checkTools(String model, String requestJson) {
+        checkTools(model);
+        genericRequest(model, requestJson);
+    }
+
+    /**
+     * The request the engine is sent instead, through {@link GenericTools}, for tools to a model whose GGUF is on disk
+     * and whose template has no tool-call format ({@link ChatTemplates#generic}), or for earlier calls and results
+     * there in a request that calls none ({@link GenericTools#history}); else null, for the request as it is.
+     *
+     * @throws IllegalArgumentException for what the generic format can't take, naming the model
+     */
+    String genericRequest(String model, String requestJson) {
+        if (!GenericTools.callsTools(requestJson) && !GenericTools.hasToolTurns(requestJson)) return null;
+        return runtime().models().gguf(model, Capability.CHAT)
+                .map(gguf -> GenericTools.forModel(model, gguf, templates, requestJson)).orElse(null);
+    }
+
+    /**
+     * A request that calls no tools ({@code chat(messages)}) as the engine is sent it: with earlier calls and results
+     * written as text for a model whose template has no tool-call format ({@link #genericRequest}), which can't render
+     * them as they are; else as it is. Asked once the model is loaded, so a GGUF this call downloaded is read.
+     */
+    String withHistory(String model, String requestJson) {
+        String generic = genericRequest(model, requestJson);
+        return generic != null ? generic : requestJson;
     }
 
     /**
@@ -147,7 +184,20 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
             LoadListener loads) {
-        return call(model, Capability.CHAT, loads, (LlamaModel m) -> chatJsonOn(m, requestJson, onContent, stop));
+        return call(model, Capability.CHAT, loads, (LlamaModel m) -> chatOn(m, model, requestJson, onContent, stop));
+    }
+
+    /**
+     * {@link #chatJsonOn}, or through {@link GenericTools} for tools to a model whose template has no tool-call format:
+     * its reply is JSON until it is complete, so the answer reaches {@code onContent} whole, at the end. A request there
+     * that calls no tools but has earlier calls and results is streamed as any other, with them written as text.
+     */
+    private String chatOn(LlamaModel m, String model, String requestJson, Consumer<String> onContent, Stopper stop) {
+        String generic = genericRequest(model, requestJson);
+        if (generic == null) return chatJsonOn(m, requestJson, onContent, stop);
+        if (!GenericTools.callsTools(requestJson)) return chatJsonOn(m, generic, onContent, stop);   // history alone
+        String reply = chatJsonOn(m, generic, null, stop);
+        return GenericTools.reply(reply, onContent, stop.requested());
     }
 
     /** A request on a leased model, stopped by {@code stop} alone: the server's chat and fornax-api's streamed one. */
@@ -287,7 +337,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
             return call(id(), Capability.CHAT, (LlamaModel m) -> {
-                try { return reply(m.chatJson(request, null)); }
+                try { return reply(m.chatJson(withHistory(id(), request), null)); }
                 catch (IllegalStateException e) { throw chatError(e); }
             });
         }
@@ -297,7 +347,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
             return callAsync(id(), Capability.CHAT, (LlamaModel m, CompletableFuture<Reply> out) -> {
-                CompletableFuture<String> engine = m.chatJsonAsync(request);
+                CompletableFuture<String> engine = m.chatJsonAsync(withHistory(id(), request));
                 out.whenComplete((r, e) -> { if (out.isCancelled()) engine.cancel(true); });
                 try { return reply(engine.join()); }
                 catch (CompletionException e) {
@@ -314,23 +364,24 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
          * this request, as a server's client that hangs up ends it. The model's load is told to {@code onDelta} as the
          * pool runs it; cancelling while it loads tells nothing more, not even that it has loaded.
          *
-         * <p>Tools on a model that can't call them ({@link #checkTools(String)}) are refused here, with the server's
-         * message, before anything loads; for a model this call downloads, the future fails with it once it is here
-         * (and loaded: the pool loads a model before its call runs).
+         * <p>Tools on a model that can't call them ({@link #checkTools(String, String)}) are refused here, with the
+         * server's message, before anything loads; for a model this call downloads, the future fails with it once it is
+         * here (and loaded: the pool loads a model before its call runs). Tools to a model whose template has no
+         * tool-call format go through {@link GenericTools}, whose answer comes whole, at the end.
          */
         @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
             Requests.chat(request, this::need);
             String engineRequest = request(request);   // the tools' schemas first, as a server checks them first
             boolean tools = !request.tools().isEmpty();
-            if (tools) checkTools(id());
+            if (tools) checkTools(id(), engineRequest);
             var into = new ChatAssembly(onDelta);
             LoadListener loads = LoadListener.of(into::loading, into::loaded);
             CompletableFuture<Reply> reply = callAsync(id(), Capability.CHAT, loads,
                     (LlamaModel m, CompletableFuture<Reply> out) -> {
-                        if (tools) checkTools(id());   // downloaded by this call: its template is here to read now
+                        if (tools) checkTools(id(), engineRequest);   // downloaded by this call: its template is here now
                         Stopper stop = new Stopper();
                         out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
-                        return streamed(into, onContent -> chatJsonOn(m, engineRequest, onContent, stop));
+                        return streamed(into, onContent -> chatOn(m, id(), engineRequest, onContent, stop));
                     });
             reply.whenComplete((r, e) -> { if (reply.isCancelled()) into.cancel(); });
             return reply;

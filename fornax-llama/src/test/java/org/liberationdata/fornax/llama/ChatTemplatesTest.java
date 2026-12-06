@@ -38,9 +38,27 @@ class ChatTemplatesTest {
         assertEquals(Set.of(), ChatTemplates.traits(NO_TOOL_FORMAT, false), "no tool format: no TOOLS");
         assertEquals(Set.of(Capability.THINKING), ChatTemplates.traits(NO_TOOL_FORMAT | THINKING, false));
         assertEquals(Set.of(), ChatTemplates.traits(UNREADABLE, false));
-        assertEquals(Set.of(Capability.TOOLS), ChatTemplates.traits(NO_TOOL_FORMAT, true), "with a generic path it would");
+        assertEquals(Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS), ChatTemplates.traits(NO_TOOL_FORMAT, true),
+                "the generic format calls them");
+        assertEquals(Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.THINKING),
+                ChatTemplates.traits(NO_TOOL_FORMAT | THINKING, true));
+        assertEquals(Set.of(Capability.TOOLS), ChatTemplates.traits(TOOLS_NATIVE, true), "a format of its own: not generic");
         assertEquals(Set.of(), ChatTemplates.traits(UNREADABLE, true), "but never for a template that can't be read");
-        assertFalse(ChatTemplates.GENERIC_TOOLS, "until #389 gives Fornax a generic tool path");
+        assertTrue(ChatTemplates.GENERIC_TOOLS, "on: #389");
+    }
+
+    /** The generic format is for a template with no tool-call format alone, as llama.cpp's autoparser reads it. */
+    @Test
+    void theGenericFormatIsForATemplateWithNoToolCallFormat() throws Exception {
+        assertTrue(ChatTemplates.generic(NO_TOOL_FORMAT, true));
+        assertTrue(ChatTemplates.generic(NO_TOOL_FORMAT | THINKING, true));
+        assertFalse(ChatTemplates.generic(NO_TOOL_FORMAT, false), "off");
+        assertFalse(ChatTemplates.generic(TOOLS_NATIVE, true));
+        assertFalse(ChatTemplates.generic(TOOLS_NATIVE | THINKING, true));
+        assertFalse(ChatTemplates.generic(UNREADABLE, true));
+        Path f = Files.write(dir.resolve("gemma-2.gguf"), new byte[] {1});
+        assertTrue(templates(NO_TOOL_FORMAT).generic(f));
+        assertFalse(templates(TOOLS_NATIVE).generic(f));
     }
 
     @Test
@@ -76,16 +94,19 @@ class ChatTemplatesTest {
         assertEquals(2, asked.size());
     }
 
-    /** Tools are refused, naming the model, for a template without a tool-call format and for one that can't be read. */
+    /**
+     * Tools are refused, naming the model, for a template that can't be read; one without a tool-call format calls them
+     * through the generic format, and would be refused only with it off.
+     */
     @Test
     void toolsAreRefusedForATemplateThatCantCallThem() throws Exception {
         Path f = Files.write(dir.resolve("tinyllama.gguf"), new byte[] {1});
         templates(TOOLS_NATIVE).checkTools("qwen3-0.6b", f);
         templates(TOOLS_NATIVE | THINKING).checkTools("qwen3-0.6b", f);
-        var none = assertThrows(IllegalArgumentException.class,
-                () -> templates(NO_TOOL_FORMAT | THINKING).checkTools("tinyllama", f));
+        templates(NO_TOOL_FORMAT | THINKING).checkTools("tinyllama", f);
         assertEquals("tinyllama can't call tools: its chat template has no tool-call format, so llama.cpp would drop the "
-                + "tools. A model that can lists \"tools\" among its capabilities", none.getMessage());
+                + "tools. A model that can lists \"tools\" among its capabilities",
+                ChatTemplates.refusal("tinyllama", new ChatTemplates.Read(NO_TOOL_FORMAT, null, true)), "with it off");
         var unreadable = assertThrows(IllegalArgumentException.class, () -> templates(UNREADABLE).checkTools("broken", f));
         assertEquals("broken can't call tools: its chat template can't be read (it doesn't parse). "
                 + "A model that can lists \"tools\" among its capabilities", unreadable.getMessage());

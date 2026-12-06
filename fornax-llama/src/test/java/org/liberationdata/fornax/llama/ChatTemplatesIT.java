@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Real models' templates, read from their GGUFs through the engine library without loading them: Qwen3 calls tools and
- * thinks, TinyLlama (Zephyr's template) does neither. Each is skipped when it isn't in the Hugging Face cache; nothing is
+ * thinks, TinyLlama (Zephyr's template) does neither, so it calls tools through the generic format. Each is skipped when it isn't in the Hugging Face cache; nothing is
  * downloaded.
  */
 class ChatTemplatesIT {
@@ -47,12 +47,12 @@ class ChatTemplatesIT {
     }
 
     @Test
-    void tinyLlamaDoesNeither() {
+    void tinyLlamaDoesNeitherSoItsToolsAreGeneric() {
         Path gguf = cached(TINYLLAMA_REPO, TINYLLAMA_FILE);
         ChatTemplates.Read r = read("tinyllama", gguf);
         assertEquals(ChatTemplates.NO_TOOL_FORMAT, r.bits(), String.valueOf(r.error()));
-        var x = assertThrows(IllegalArgumentException.class, () -> ChatTemplates.SHARED.checkTools("tinyllama", gguf));
-        assertTrue(x.getMessage().startsWith("tinyllama can't call tools: its chat template has no tool-call format"),
-                x.getMessage());
+        assertEquals(Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS), ChatTemplates.SHARED.traits(gguf));
+        assertTrue(ChatTemplates.SHARED.generic(gguf));
+        ChatTemplates.SHARED.checkTools("tinyllama", gguf);
     }
 }

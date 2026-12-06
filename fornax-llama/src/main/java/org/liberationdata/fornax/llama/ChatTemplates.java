@@ -25,8 +25,9 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
  * weights are loaded and no backend is started, so a listing can say which models call tools before any is loaded.
  *
  * <p>A template without a tool-call format matters most: llama.cpp would run a chat with tools on it as if there were
- * none, dropping them without a word. So such a model doesn't list {@link Capability#TOOLS}, and a chat with tools on it
- * is refused ({@link #checkTools}) rather than answered without them; so is one whose template can't be read.
+ * none, dropping them without a word. Fornax4j calls them through a format of its own instead ({@link GenericTools}),
+ * so such a model lists {@link Capability#TOOLS} with {@link Capability#GENERIC_TOOLS}. One whose template can't be
+ * read lists neither, and a chat with tools on it is refused ({@link #checkTools}) rather than answered without them.
  *
  * <p>Each file is read once, until it changes (its size or modification time): a listing asks again on every request.
  */
@@ -41,11 +42,10 @@ final class ChatTemplates {
     static final int UNREADABLE = -1;
 
     /**
-     * Whether Fornax has a tool-call path of its own for a template without a format (a generic prompt and parser), so
-     * that such a model calls tools too: not yet. #389 may add one, which would set this, and the models it is known to
-     * work for would list {@code TOOLS} and stop being refused.
+     * Whether a template without a tool-call format calls tools through Fornax4j's own format ({@link GenericTools}),
+     * listing {@code TOOLS} and {@code GENERIC_TOOLS}, rather than being refused them as llama.cpp would drop them.
      */
-    static final boolean GENERIC_TOOLS = false;
+    static final boolean GENERIC_TOOLS = true;
 
     /**
      * The engine's function, bound on first use, as {@link LlamaModel}'s are. Loading the library to read a header runs
@@ -78,12 +78,24 @@ final class ChatTemplates {
     /** Over {@code classify}: the engine's, but in tests. */
     ChatTemplates(Function<Path, Read> classify) { this.classify = classify; }
 
-    /** What the template in this GGUF can do beyond chat: {@code TOOLS} and {@code THINKING}, or none. */
+    /** What the template in this GGUF can do beyond chat: {@code TOOLS}, {@code GENERIC_TOOLS} and {@code THINKING}, or none. */
     Set<Capability> traits(Path gguf) { return traits(read(gguf).bits(), GENERIC_TOOLS); }
 
     /**
-     * Refuses tools for a model whose template has no tool-call format, or can't be read, with a message naming it: the
-     * same wherever the model runs, so a server's 400 and an in-process exception say the same thing.
+     * Whether a chat with tools on this GGUF goes through {@link GenericTools}: its template has no tool-call format, as
+     * llama.cpp's autoparser reads it (format NONE), and the generic format is on.
+     */
+    boolean generic(Path gguf) { return generic(read(gguf).bits(), GENERIC_TOOLS); }
+
+    /** Whether the engine's bits are a template the generic format calls tools for ({@code generic} on). */
+    static boolean generic(int bits, boolean generic) {
+        return generic && bits != UNREADABLE && (bits & NO_TOOL_FORMAT) != 0;
+    }
+
+    /**
+     * Refuses tools for a model whose template can't be read, or has no tool-call format while the generic format is
+     * off, with a message naming it: the same wherever the model runs, so a server's 400 and an in-process exception
+     * say the same thing.
      *
      * @param model the model's name, as the caller gave it
      * @throws IllegalArgumentException for such a model
@@ -102,13 +114,15 @@ final class ChatTemplates {
     }
 
     /**
-     * The engine's bits as traits: {@code TOOLS} for a tool-call format, or for none when Fornax has a generic path
-     * ({@code generic}); {@code THINKING} for a template that can be told to think. None for one that can't be read.
+     * The engine's bits as traits: {@code TOOLS} for a tool-call format; for none, {@code TOOLS} and
+     * {@code GENERIC_TOOLS} when the generic format is on ({@code generic}); {@code THINKING} for a template that can be
+     * told to think. None for one that can't be read.
      */
     static Set<Capability> traits(int bits, boolean generic) {
         if (bits == UNREADABLE) return Set.of();
         EnumSet<Capability> t = EnumSet.noneOf(Capability.class);
-        if ((bits & TOOLS_NATIVE) != 0 || generic && (bits & NO_TOOL_FORMAT) != 0) t.add(Capability.TOOLS);
+        if ((bits & TOOLS_NATIVE) != 0) t.add(Capability.TOOLS);
+        if (generic(bits, generic)) t.addAll(EnumSet.of(Capability.TOOLS, Capability.GENERIC_TOOLS));
         if ((bits & THINKING) != 0) t.add(Capability.THINKING);
         return Collections.unmodifiableSet(t);
     }

@@ -15,6 +15,7 @@ import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.Tool;
+import org.liberationdata.fornax.api.ToolCall;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Json;
@@ -100,7 +101,11 @@ class LlamaProviderTest {
         try (var p = provider()) {
             assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING), p.capabilities());
             assertEquals(Set.of(Capability.CHAT, Capability.VISION), p.open("qwen3-vl-4b").capabilities());
-            assertEquals(Set.of(Capability.CHAT), p.open(gguf("chat.gguf", "general.architecture", "qwen3")).capabilities());
+            // no template: ChatML, which has no tool-call format, so the generic format calls tools; just CHAT where the
+            // engine library isn't here to read it
+            var chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3")).capabilities();
+            assertTrue(chat.equals(Set.of(Capability.CHAT))
+                    || chat.equals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS)), chat.toString());
             assertEquals(Set.of(Capability.EMBEDDING),
                     p.open(gguf("bge-m3.gguf", "general.architecture", "bert", "bert.pooling_type", 2L)).capabilities());
             assertEquals(Set.of(Capability.EMBEDDING), p.open("unsloth/Qwen3-Embedding-0.6B-GGUF:Q8_0").capabilities(),
@@ -384,7 +389,8 @@ class LlamaProviderTest {
         try (var p = provider(STAND_IN)) {
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
                     p.open(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3")).capabilities());
-            assertEquals(Set.of(Capability.CHAT), p.open(gguf("tinyllama.gguf", "general.architecture", "llama")).capabilities());
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS),
+                    p.open(gguf("tinyllama.gguf", "general.architecture", "llama")).capabilities(), "no tool-call format: generic");
             assertEquals(Set.of(Capability.CHAT), p.open(gguf("broken.gguf", "general.architecture", "llama")).capabilities());
             assertEquals(Set.of(Capability.EMBEDDING),
                     p.open(gguf("qwen3-embed.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 1L)).capabilities());
@@ -393,28 +399,81 @@ class LlamaProviderTest {
     }
 
     /**
-     * Tools on a model whose template can't call them are refused before anything loads, with the server's message,
-     * rather than dropped: a template without a tool-call format, or one that can't be read. Without tools it isn't.
+     * Tools on a model whose template can't be read are refused before anything loads, with the server's message,
+     * rather than dropped. One whose template has no tool-call format calls them through the generic format, which
+     * refuses a response schema with them, before anything loads too. Without tools neither is asked.
      */
     @Test void toolsAreRefusedForAModelThatCantCallThem() throws Exception {
         try (var p = provider(STAND_IN)) {
             var tool = List.of(new Tool("weather", "The weather in a city", "{\"type\":\"object\"}"));
             var ask = ChatRequest.of(List.of(Message.user("Weather in Brisbane?"))).withTools(tool);
-            String plain = gguf("tinyllama.gguf", "general.architecture", "llama");
-            Chat chat = p.open(plain).as(Chat.class);
-            var x = assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ask, d -> {}));
-            assertEquals(plain + " can't call tools: its chat template has no tool-call format, so llama.cpp would drop the "
-                    + "tools. A model that can lists \"tools\" among its capabilities", x.getMessage());
-            assertThrows(IllegalArgumentException.class, () -> chat.chat(ask, d -> {}));
             String broken = gguf("broken.gguf", "general.architecture", "llama");
-            assertTrue(assertThrows(IllegalArgumentException.class, () -> p.open(broken).as(Chat.class).chatAsync(ask, d -> {}))
-                    .getMessage().startsWith(broken + " can't call tools: its chat template can't be read (it doesn't parse)"));
+            Chat chat = p.open(broken).as(Chat.class);
+            var x = assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ask, d -> {}));
+            assertTrue(x.getMessage().startsWith(broken + " can't call tools: its chat template can't be read (it doesn't parse)"),
+                    x.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> chat.chat(ask, d -> {}));
+            String plain = gguf("tinyllama.gguf", "general.architecture", "llama");
+            p.checkTools(plain);   // no tool-call format: the generic format calls them
+            var schema = assertThrows(IllegalArgumentException.class,
+                    () -> p.open(plain).as(Chat.class).chatAsync(ask.withResponseSchema("{\"type\":\"object\"}"), d -> {}));
+            assertEquals(plain + " can't take tools and a response schema together: its chat template has no tool-call "
+                    + "format, so its tools are called through a response schema of their own", schema.getMessage());
             p.checkTools(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"));   // one that can
             p.checkTools("qwen3-4b");   // not downloaded: checked once it is
             var models = LocalRuntime.in(shared).models();
             assertEquals(x.getMessage(), assertThrows(IllegalArgumentException.class,
-                    () -> p.checkTools(models.find(plain, Capability.CHAT, false))).getMessage(), "the server's check says the same");
+                    () -> p.checkTools(models.find(broken, Capability.CHAT, false))).getMessage(), "the server's check says the same");
+            String withSchema = LlamaProvider.request(ask.withResponseSchema("{\"type\":\"object\"}"));
+            assertEquals(schema.getMessage(), assertThrows(IllegalArgumentException.class,
+                    () -> p.checkTools(models.find(plain, Capability.CHAT, false), withSchema)).getMessage(),
+                    "and given the request, as a server's chat is");
         }
+    }
+
+    /**
+     * Tools to a model whose template has no tool-call format are sent through the generic format: the request the
+     * engine gets has a schema in their place. A model with a format of its own, one not downloaded, and a request that
+     * calls no tools are sent as they are.
+     */
+    @Test void toolsToATemplateWithNoToolCallFormatGoThroughTheGenericFormat() throws Exception {
+        try (var p = provider(STAND_IN)) {
+            var tool = List.of(new Tool("weather", "The weather in a city", "{\"type\":\"object\"}"));
+            String request = LlamaProvider.request(ChatRequest.of(List.of(Message.user("Weather in Brisbane?"))).withTools(tool));
+            String plain = gguf("tinyllama.gguf", "general.architecture", "llama");
+            Object generic = Json.parse(p.genericRequest(plain, request));
+            assertNull(Json.get(generic, "tools"));
+            assertEquals("weather", Json.get(generic, "json_schema", "oneOf", 0, "properties", "tool_call", "properties", "name", "const"));
+            assertNull(p.genericRequest(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"), request), "a format of its own");
+            assertNull(p.genericRequest("qwen3-4b", request), "not downloaded");
+            assertNull(p.genericRequest(plain, LlamaProvider.request(List.of(Message.user("Hi")))), "no tools");
+            var called = List.of(Message.user("Weather in Brisbane?"),
+                    Message.assistant("", List.of(new ToolCall("a", "weather", "{}"))), Message.tool("a", "24C"));
+            Object after = Json.parse(p.genericRequest(plain, LlamaProvider.request(called)));
+            assertEquals("Tool result: 24C", Json.get(after, "messages", 2, "content"),
+                    "no tools now, but earlier calls and results: written as text all the same");
+            assertNull(Json.get(after, "json_schema"));
+            assertNull(p.genericRequest(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"), LlamaProvider.request(called)),
+                    "a format of its own renders them itself");
+            assertEquals(after, Json.parse(p.withHistory(plain, LlamaProvider.request(called))),
+                    "chat(messages) sends them as text too");
+            String hi = LlamaProvider.request(List.of(Message.user("Hi")));
+            assertEquals(hi, p.withHistory(plain, hi), "and anything else as it is");
+        }
+    }
+
+    /**
+     * A generic reply cut off before its call or answer is complete fails in-process with an IllegalArgumentException
+     * that says so, as a server's 400 does, rather than giving the JSON written so far as the answer.
+     */
+    @Test void aGenericReplyCutOffIsTheRequestsFault() {
+        String cut = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\": \\\"Par\"},\"finish_reason\":\"length\"}";
+        List<ChatDelta> deltas = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var x = assertThrows(IllegalArgumentException.class,
+                () -> LlamaProvider.streamed(new ChatAssembly(deltas::add), onContent -> GenericTools.reply(cut, onContent, false)));
+        assertEquals("the reply was cut off at max_tokens (finish_reason \"length\") before its tool call or answer was "
+                + "complete: raise max_tokens", x.getMessage());
+        assertTrue(deltas.stream().noneMatch(d -> d.kind() == ChatDelta.Kind.TEXT), deltas.toString());
     }
 
     /** Images only to a vision model, refused before anything is loaded, as the server's 400 on messages words it. */

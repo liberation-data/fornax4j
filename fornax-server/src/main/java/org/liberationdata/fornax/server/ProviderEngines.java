@@ -195,18 +195,22 @@ final class ProviderEngines implements Engines {
     // ---- chat ----
 
     @Override public void checkChat(String model, boolean images, boolean tools) {
-        check(find(model, Capability.CHAT, false), images, tools);
+        check(find(model, Capability.CHAT, false), images, tools, null);
     }
 
     /**
      * The language engine's refusal: a model it doesn't run a 400 on {@code model}, images it can't take on
-     * {@code messages}, and tools for a model that can't call them ({@link JsonChat#checkTools}) on {@code tools}.
+     * {@code messages}, and tools for a model that can't call them ({@link JsonChat#checkTools}) on {@code tools}, with
+     * what it can't take of the request's tools when it is given ({@code requestJson}, else null).
      */
-    private void check(Found f, boolean images, boolean tools) {
+    private void check(Found f, boolean images, boolean tools, String requestJson) {
         try { chats.check(f, images); }
         catch (RuntimeException e) { throw provided(e, "messages"); }
         if (!tools) return;
-        try { chats.checkTools(f); }
+        try {
+            if (requestJson == null) chats.checkTools(f);
+            else chats.checkTools(f, requestJson);
+        }
         catch (RuntimeException e) { throw provided(e, "tools"); }
     }
 
@@ -217,7 +221,7 @@ final class ProviderEngines implements Engines {
     @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
             Stopper stop, LoadListener loads) {
         Found f = find(model, Capability.CHAT, true);
-        check(f, images, tools);   // again, now that its GGUF is here: a model downloaded just now has its template to read
+        check(f, images, tools, requestJson);   // again, now that its GGUF is here: a model downloaded just now has its template to read
         try { return chats.chatJson(f.id(), requestJson, onContent, stop, loads); }
         catch (RuntimeException e) {
             RuntimeException told = provided(e, null);
