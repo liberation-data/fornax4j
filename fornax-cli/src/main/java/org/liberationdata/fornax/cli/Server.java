@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -69,7 +70,7 @@ final class Server {
                                    just before the URL is printed
 
             curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
-            .formatted(FornaxServer.EMBEDDING_MODEL, FornaxServer.DEFAULT_PORT, FornaxServer.DEFAULT_PORT);
+            .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()), FornaxServer.DEFAULT_PORT, FornaxServer.DEFAULT_PORT);
 
     /**
      * The JDK HTTP server's limits on slow clients, which it reads once per JVM, when its classes load, so they are set

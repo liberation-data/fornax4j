@@ -120,8 +120,8 @@ non-streaming request runs to the end.
 ### Embeddings
 
 `input` is a string or a list of up to 2048 (as OpenAI's), none empty (token arrays aren't taken). The model is `qwen3-embedding-0.6b` (Qwen3-Embedding
-0.6B, 1024 dimensions) unless a request names another embedding GGUF by `org/name:TAG` or path (one the server was
-started with, or any with `--allow-downloads`). `dimensions` keeps
+0.6B, 1024 dimensions) unless a request names another: `bge-m3` (multilingual, 1024 dimensions), or an embedding GGUF
+by `org/name:TAG` or path (one the server was started with, or any with `--allow-downloads`). `dimensions` keeps
 the first n and normalises them again, which Qwen3-Embedding is trained for. `encoding_format: "base64"`, which the
 OpenAI clients ask for by default, is supported. Vectors are normalised, so a dot product is the cosine similarity.
 `usage` counts the tokens the texts took, as OpenAI's does (`prompt_tokens` and `total_tokens`, the same).
@@ -163,7 +163,7 @@ whisper doesn't know is a 400 naming `language`, and audio too long to resample 
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
-already downloaded (`fornax pull`), as is `qwen3-embedding-0.6b`. Any other is refused with a 404 (`model_not_found`, whose message says how to
+already downloaded (`fornax pull`), as are `qwen3-embedding-0.6b` and `bge-m3`. Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that whoever can call the server can't make it download many gigabytes. `--allow-downloads`
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
 or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is

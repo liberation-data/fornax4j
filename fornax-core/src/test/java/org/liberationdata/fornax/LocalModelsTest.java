@@ -70,6 +70,26 @@ class LocalModelsTest {
         assertEquals(Capability.EMBEDDING, m.use(silent), "no pooling type: the name decides, as before");
     }
 
+    /** An embedding model known by name is for embeddings, though its name doesn't say so and its file isn't here. */
+    @Test void anEmbeddingKnownByNameIsForEmbeddings() {
+        var m = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false,
+                Map.of("multi-m3", "someone/multi-m3-GGUF:multi-m3-q8_0.gguf"), PullListener.NONE, logged::add, SERVER);
+        assertEquals(Capability.EMBEDDING, m.use("multi-m3"));
+        assertEquals(Capability.EMBEDDING, m.use("MULTI-M3"), "in any case, as find takes it");
+        assertEquals(Capability.CHAT, LocalModels.use("multi-m3", Optional.empty()), "the name alone says chat");
+    }
+
+    /** An embedding model known by name's file, by that name in any case; nothing for a name it doesn't know. */
+    @Test void anEmbeddingsFileIsFoundByItsNameInAnyCase() throws Exception {
+        var m = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false,
+                Map.of("multi-m3", "someone/multi-m3-GGUF:multi-m3-q8_0.gguf"), PullListener.NONE, logged::add, SERVER);
+        Path file = Files.createDirectories(dir.resolve("models")).resolve("multi-m3-q8_0.gguf");
+        Files.write(file, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        assertEquals(Optional.of(file), m.embeddingFile("multi-m3"));
+        assertEquals(Optional.of(file), m.embeddingFile("MULTI-M3"), "as find and use take it");
+        assertEquals(Optional.empty(), m.embeddingFile("qwen3-4b"));
+    }
+
     /** With no file to read: the catalogue's kind, else the name. */
     @Test void withoutAFileTheCatalogueOrTheNameSays() {
         assertEquals(Capability.CHAT, LocalModels.use("qwen3-4b", Optional.empty()));

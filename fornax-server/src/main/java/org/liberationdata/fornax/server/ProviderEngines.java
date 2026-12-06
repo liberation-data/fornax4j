@@ -32,7 +32,6 @@ import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
-import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.LlamaProvider;
 import org.liberationdata.fornax.sd.DiffusionProvider;
 import org.liberationdata.fornax.tts.TtsProvider;
@@ -71,12 +70,12 @@ import java.util.stream.Stream;
  *
  * <p>A name is a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, {@code kokoro}, {@code whisper-base.en}), an
  * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, or a path to one. Embeddings take
- * {@link #EMBEDDING} by name, or a reference or path to an embedding GGUF.
+ * the embedding models known by name ({@link LocalRuntime#EMBEDDINGS}: {@link #EMBEDDING}, {@code bge-m3}), or a
+ * reference or path to an embedding GGUF.
  */
 final class ProviderEngines implements Engines {
-    /** The embedding model known by name. */
+    /** The embedding model a request that names none gets. */
     static final String EMBEDDING = "qwen3-embedding-0.6b";
-    private static final LlamaModel.Weights EMBEDDING_WEIGHTS = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
 
     /**
      * The providers the server runs transcription, images and speech on, made from their factories rather than found
@@ -334,8 +333,8 @@ final class ProviderEngines implements Engines {
 
     /**
      * The models it was started with, then what is here ({@link LocalModels#here}): those loaded or loading, the
-     * catalogue's downloaded models and {@link #EMBEDDING} if it is downloaded, as fornax-api's in-process providers
-     * list theirs.
+     * catalogue's downloaded models and the embedding models known by name that are downloaded, as fornax-api's
+     * in-process providers list theirs.
      */
     @Override public List<Listed> models() {
         Map<String, Listed> out = new LinkedHashMap<>();
@@ -387,7 +386,7 @@ final class ProviderEngines implements Engines {
         if (ModelReferences.isPath(id)) return models.onDisk(id);
         Found f = models.found(use, id).orElse(null);
         if (f != null && f.files().containsKey("gguf")) return Optional.of(f.file("gguf"));
-        if (use == Capability.EMBEDDING && id.equals(EMBEDDING)) return hub.find(EMBEDDING_WEIGHTS.repo, EMBEDDING_WEIGHTS.modelFile);
+        if (use == Capability.EMBEDDING && runtime.settings().embeddings().containsKey(id)) return models.embeddingFile(id);
         var set = ModelCatalog.byName(id);
         if (set.isPresent()) return set.get().parts().stream().filter(p -> p.role().equals("gguf")).findFirst().flatMap(hub::find);
         return models.onDisk(id);

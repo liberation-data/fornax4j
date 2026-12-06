@@ -8,6 +8,7 @@ import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.PullListener;
 
 import java.nio.file.Files;
@@ -55,7 +56,8 @@ class LocalRuntimeTest {
         assertEquals(1, d.parallel());
         assertEquals(List.of(), d.models());
         assertTrue(d.allowDownloads());
-        assertEquals(Map.of("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf"), d.embeddings());
+        assertEquals(Map.of("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf",
+                "bge-m3", "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf"), d.embeddings());
         assertSame(LocalModels.Wording.IN_PROCESS, d.wording());
         assertEquals(FornaxHub.standard().cacheRoot(), LocalRuntime.Settings.defaults().hub().cacheRoot(), "the standard hub");
     }
@@ -139,6 +141,47 @@ class LocalRuntimeTest {
             var e = assertThrows(UnknownModelException.class, () -> r.models().find("qwen3-4b", Capability.CHAT, false));
             assertTrue(e.getMessage().contains("Download it first: fornax pull qwen3-4b"), e.getMessage());
             assertEquals(Capability.EMBEDDING, r.models().use("qwen3-embedding-0.6b"));
+            assertEquals(Capability.EMBEDDING, r.models().use("bge-m3"), "known by name, though its name doesn't say");
+            var absent = assertThrows(UnknownModelException.class, () -> r.models().find("BGE-M3", Capability.EMBEDDING, false));
+            assertTrue(absent.getMessage().startsWith("no model bge-m3 here: it isn't downloaded"), absent.getMessage());
+            var chat = assertThrows(IllegalArgumentException.class, () -> r.models().find("qwen3-4b", Capability.EMBEDDING, false));
+            assertTrue(chat.getMessage().endsWith("; embeddings take qwen3-embedding-0.6b, bge-m3, or an embedding GGUF by "
+                    + "org/name:TAG or path"), "both, in their order: " + chat.getMessage());
+        }
+    }
+
+    /** bge-m3's reference is pinned to a commit: its file there is downloaded, and found without the Hub. */
+    @Test
+    void thePinnedEmbeddingIsFoundInItsCommitsSnapshot() throws Exception {
+        var ref = ModelRef.parse(LocalRuntime.EMBEDDINGS.get("bge-m3"));
+        Path file = dir.resolve("hf/models--" + ref.repo().replace("/", "--") + "/snapshots/" + ref.revision() + "/" + ref.tag());
+        Files.createDirectories(file.getParent());
+        Files.write(file, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            assertEquals("bge-m3", r.models().find("bge-m3", Capability.EMBEDDING, false).id());
+            assertEquals(file, r.models().find("bge-m3", Capability.EMBEDDING, true).file("gguf"), "offline: no Hub needed");
+            assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().anyMatch(h -> h.id().equals("bge-m3")));
+        }
+    }
+
+    /**
+     * Another commit's bge-m3 (an {@code hf download} without its revision, once main moves on) isn't the pinned file:
+     * it isn't listed or served as downloaded, since loading it would fetch the pinned one.
+     */
+    @Test
+    void anotherCommitsCopyOfThePinnedEmbeddingIsntIt() throws Exception {
+        var ref = ModelRef.parse(LocalRuntime.EMBEDDINGS.get("bge-m3"));
+        Path repo = dir.resolve("hf/models--" + ref.repo().replace("/", "--"));
+        String other = "0".repeat(40);
+        Path file = repo.resolve("snapshots/" + other + "/" + ref.tag());
+        Files.createDirectories(file.getParent());
+        Files.write(file, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), other);
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().noneMatch(h -> h.id().equals("bge-m3")));
+            var e = assertThrows(UnknownModelException.class, () -> r.models().find("bge-m3", Capability.EMBEDDING, false));
+            assertTrue(e.getMessage().startsWith("no model bge-m3 here: it isn't downloaded"), e.getMessage());
         }
     }
 

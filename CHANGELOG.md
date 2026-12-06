@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- bge-m3 (BAAI, ggml-org's Q8_0 GGUF, 0.6 GB, MIT) is an embedding model Fornax4j knows by name, for retrieval across
+  languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
+  `/v1/embeddings`. Its reference is pinned to the commit it was checked at
+  ([#347](https://github.com/liberation-data/fornax4j/issues/347)). An embedding model known by name is now taken
+  for embeddings even when its name doesn't contain "embed", and `LocalRuntime.EMBEDDINGS` keeps its order.
+
 - `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
   chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
   as long as its reasoning effort says, as gpt-oss-120b does

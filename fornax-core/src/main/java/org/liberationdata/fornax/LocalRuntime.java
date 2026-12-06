@@ -23,6 +23,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * What the in-process providers ({@link InProcessProvider}) of one {@code Fornax}, or of one Fornax4j Server, share:
@@ -43,11 +45,16 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * The embedding models known by name, each to its {@code org/name:file} reference: fornax-llama's
-     * {@code LlamaModel.Weights.QWEN3_EMBEDDING_0_6B}, which a test there pins this to. Here rather than in fornax-llama,
-     * as whichever provider makes the runtime first makes its {@link LocalModels}, and that need not be llama's.
+     * {@code LlamaModel.Weights.QWEN3_EMBEDDING_0_6B} and {@code BGE_M3}, which a test there pins this to. Here rather
+     * than in fornax-llama, as whichever provider makes the runtime first makes its {@link LocalModels}, and that need
+     * not be llama's. bge-m3's is at the commit it was checked at, so a download is that file (its sha256 is
+     * {@code aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173}). In this order, so lists and messages
+     * name them the same way every run.
      */
-    public static final Map<String, String> EMBEDDINGS =
-            Map.of("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf");
+    public static final Map<String, String> EMBEDDINGS = Collections.unmodifiableMap(Stream.of(
+            Map.entry("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf"),
+            Map.entry("bge-m3", "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf"))
+            .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (a, b) -> a, LinkedHashMap::new)));
 
     /**
      * How models are found and kept: one record, so a server states every choice once and the defaults are in one place.
@@ -103,7 +110,7 @@ public final class LocalRuntime implements AutoCloseable {
         /**
          * What {@code Fornax.open()}'s providers have always had, over this hub: the server's default budget and idle
          * timeout, an 8192-token context and one slot, no models of its own, downloads on first use (logged), the
-         * known embedding model, and refusals worded for an application ({@link LocalModels.Wording#IN_PROCESS}).
+         * known embedding models, and refusals worded for an application ({@link LocalModels.Wording#IN_PROCESS}).
          */
         public static Settings defaults(FornaxHub hub) {
             System.Logger logger = System.getLogger(LocalRuntime.class.getName());

@@ -64,6 +64,7 @@ class LlamaProviderTest {
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
             assertEquals(Set.of(Capability.CHAT), fornax.chat("qwen3-4b").capabilities());
             assertEquals(Set.of(Capability.EMBEDDING), fornax.embedder("qwen3-embedding-0.6b").capabilities());
+            assertEquals(Set.of(Capability.EMBEDDING), fornax.embedder("bge-m3").capabilities());
             var unknown = assertThrows(IllegalArgumentException.class, () -> fornax.open("no-such-model"));
             assertEquals("no model no-such-model here (models() lists them)", unknown.getMessage());
             var whisper = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
@@ -250,11 +251,16 @@ class LlamaProviderTest {
         assertSame(failed, LlamaProvider.chatError(failed));
     }
 
-    /** The embedding model every runtime knows by name is fornax-llama's own weights: the two can't drift apart. */
+    /** The embedding models every runtime knows by name are fornax-llama's own weights: the two can't drift apart. */
     @Test
-    void theRuntimesKnownEmbeddingIsLlamasWeights() {
-        var w = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
-        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", w.repo + ":" + w.modelFile), LocalRuntime.EMBEDDINGS);
+    void theRuntimesKnownEmbeddingsAreLlamasWeights() {
+        var qwen = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
+        var bge = LlamaModel.Weights.BGE_M3;
+        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", qwen.repo + ":" + qwen.modelFile,
+                "bge-m3", bge.repo + "@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:" + bge.modelFile), LocalRuntime.EMBEDDINGS);
+        assertEquals(bge, LlamaModel.Weights.named("bge-m3"));
+        // in this order every run, so lists and refusals name them the same way (Map.of's order changes run to run)
+        assertEquals(List.of("qwen3-embedding-0.6b", "bge-m3"), List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
     }
 
     /** A runtime with this context and parallel, over the test's hub, put where a server puts its own. */

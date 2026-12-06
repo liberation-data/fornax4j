@@ -380,6 +380,12 @@ public final class LlamaModel implements FailableModel {
          * image, video and audio embeddings, isn't used. Apache-2.0.
          */
         EMBEDDINGGEMMA_2("unsloth/embeddinggemma-2-GGUF", "embeddinggemma-2-Q8_0.gguf", null),
+        /**
+         * BAAI bge-m3 (Q8_0, 0.6 GB): 1024-dimension text embeddings in 100+ languages, so a text and its translation
+         * land close together; load it in {@link Mode#EMBED}. Queries and documents take no prefix. It pools the first
+         * token (CLS), as its GGUF says, and gives the dense vectors only. MIT.
+         */
+        BGE_M3("ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf", null),
         /** Qwen3-Reranker 0.6B (Q8_0): scores how well a document answers a query; load it in {@link Mode#RERANK}. Apache-2.0. */
         QWEN3_RERANKER_0_6B("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "qwen3-reranker-0.6b-q8_0.gguf", null),
         /**

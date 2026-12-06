@@ -111,6 +111,14 @@ class ProviderEnginesTest {
         }
     }
 
+    /** Started with an embedding model known by name, though its name doesn't say so: listed and picked as one. */
+    @Test void anEmbeddingKnownByNameIsListedAndPickedAsOne() {
+        try (var e = engines(false, "BGE-M3")) {
+            assertEquals("embedding", listedKind(e, "bge-m3"), "not downloaded, so no header to read");
+            assertEquals("BGE-M3", e.defaultModel(Capability.EMBEDDING));
+        }
+    }
+
     /** Listed by a reference's header once it is in the cache; until then by its name, as there's nothing to read. */
     @Test void aReferenceIsReadOnceItIsDownloaded() throws Exception {
         String ref = "someone/bge-m3-GGUF:Q8_0";
@@ -381,6 +389,8 @@ class ProviderEnginesTest {
         try (var e = engines(true, "QWEN3-EMBEDDING-0.6B", "Qwen3-4B")) {
             assertEquals("EMBEDDING:qwen3-embedding-0.6b", e.find("QWEN3-EMBEDDING-0.6B", Capability.EMBEDDING, false).key());
             assertEquals("EMBEDDING:qwen3-embedding-0.6b", e.find("qwen3-embedding-0.6b", Capability.EMBEDDING, false).key());
+            assertEquals("EMBEDDING:bge-m3", e.find("BGE-M3", Capability.EMBEDDING, false).key());
+            assertEquals(Capability.EMBEDDING, e.use("bge-m3"), "for embeddings, though its name doesn't say");
             assertEquals("CHAT:qwen3-4b", e.find("QWEN3-4B", Capability.CHAT, false).key());
             assertEquals("CHAT:" + REF.toUpperCase(java.util.Locale.ROOT), e.find(REF.toUpperCase(java.util.Locale.ROOT), Capability.CHAT, false).key(),
                     "a reference keeps its case");
@@ -600,6 +610,7 @@ class ProviderEnginesTest {
     @Test void aModelsCapabilitiesAreWhatARequestCanAskOfIt() throws Exception {
         downloaded("qwen3-0.6b", "qwen3-vl-4b", "flux2-klein", "qwen-image-edit", "kokoro", "whisper-base.en");
         Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), header(1024));
+        Files.write(dir.resolve("models/bge-m3-q8_0.gguf"), header(1024));
         try (var server = FornaxServer.builder().port(0).hub(hub()).log(s -> {}).build().start();
              var http = java.net.http.HttpClient.newHttpClient()) {
             var r = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port() + "/v1/models"))
@@ -616,6 +627,10 @@ class ProviderEnginesTest {
             assertEquals(List.of("embedding"), embed.get("capabilities"));
             assertEquals(1024, ((Number) embed.get("dimensions")).intValue());
             assertEquals(32768, ((Number) embed.get("context_length")).intValue());
+            var bge = byId.get("bge-m3");
+            assertEquals("embedding", bge.get("kind"));
+            assertEquals(List.of("embedding"), bge.get("capabilities"));
+            assertEquals(1024, ((Number) bge.get("dimensions")).intValue(), "its file's facts, before it is loaded");
             for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en"))
                 assertFalse(byId.get(id).containsKey("context_length"), id);
             assertEquals(List.of(), byId.get("qwen-image-edit").get("capabilities"));

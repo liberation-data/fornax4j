@@ -139,10 +139,12 @@ public final class LocalModels {
     // ---- what a model is for ----
 
     /**
-     * What a model is for, as {@link #use(String, Optional)} says with the GGUF it names when that is here to read: a
-     * path, or a reference already in the cache.
+     * What a model is for: embeddings for an embedding model known by name ({@code bge-m3}, whose name doesn't say
+     * so), else as {@link #use(String, Optional)} says with the GGUF it names when that is here to read: a path, or a
+     * reference already in the cache.
      */
     public Capability use(String name) {
+        if (embeddings.keySet().stream().anyMatch(name::equalsIgnoreCase)) return Capability.EMBEDDING;
         Capability known = read.get(name);
         if (known != null) return known;
         Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty() : onDisk(name);
@@ -285,10 +287,16 @@ public final class LocalModels {
                 Map.of(use == Capability.TRANSCRIPTION ? transcriptionRole : "gguf", files.get(role)), null);
     }
 
-    /** An embedding model known by name's file, if it is downloaded. */
-    private Optional<Path> embeddingFile(String name) {
-        ModelRef r = ModelRef.parse(embeddings.get(name));
-        return hub.find(r.repo(), r.tag());
+    /**
+     * An embedding model known by name's file, if it is downloaded: at the commit its reference pins ({@code bge-m3}),
+     * as another commit's file isn't the one a load would fetch; else in any snapshot. The name in any case, as
+     * {@link #canonical} takes it; empty for a name that isn't one.
+     */
+    public Optional<Path> embeddingFile(String name) {
+        String ref = embeddings.get(canonical(name, Capability.EMBEDDING));
+        if (ref == null) return Optional.empty();
+        ModelRef r = ModelRef.parse(ref);
+        return hub.find(new ModelSet.Part("gguf", List.of(new ModelSet.Source(r.repo(), r.tag(), r.revision()))));
     }
 
     /** Whether a name may be served whether or not it is downloaded: downloads are allowed, or this was started with it. */
