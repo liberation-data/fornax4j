@@ -22,6 +22,7 @@ import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.acestep.AceStepProvider;
 import org.liberationdata.fornax.demucs.DemucsProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.demucs.internal.Separations;
@@ -33,6 +34,7 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
+import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
@@ -42,6 +44,7 @@ import org.liberationdata.fornax.tts.TtsProvider;
 import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.WhisperProvider;
 import org.liberationdata.fornax.whisper.internal.Transcripts;
+import org.liberationdata.fornax.yue2.Yue2Provider;
 
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
@@ -58,7 +61,8 @@ import java.util.stream.Stream;
  * The server's engines, on the in-process providers a Java caller gets through fornax-api ({@code Fornax.open()}), so
  * each capability has one implementation: chat and embeddings run on fornax-llama's provider (or fornax-jitllm's, when
  * jitllm is the language engine), reranking on fornax-llama's (jitllm doesn't rerank), images, speech, transcription
- * and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs', all made here over one
+ * and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs', and songs on fornax-acestep's
+ * and fornax-yue2's (each its own engine's sets), all made here over one
  * {@link LocalRuntime} with the server's settings. Nothing is loaded here: the providers load
  * their own models. What stays is the server's: each request's model looked up first (a name that names nothing is a
  * 404 before anything is downloaded), what the providers throw as HTTP errors, and the listing.
@@ -82,12 +86,12 @@ final class ProviderEngines implements Engines {
     static final String EMBEDDING = "qwen3-embedding-0.6b";
 
     /**
-     * The providers the server runs transcription, images, speech and stem separation on, made from their factories
+     * The providers the server runs transcription, images, speech, stem separation and songs on, made from their factories
      * rather than found with {@link java.util.ServiceLoader}: the server depends on these engine modules, and a provider
      * found on the classpath besides would serve a route the server's own code doesn't.
      */
     static final List<LocalProvider.Factory> PROVIDERS = List.of(new WhisperProvider.Factory(), new DiffusionProvider.Factory(),
-            new TtsProvider.Factory(), new DemucsProvider.Factory());
+            new TtsProvider.Factory(), new DemucsProvider.Factory(), new AceStepProvider.Factory(), new Yue2Provider.Factory());
 
     /**
      * The language engine's provider, for chat and embeddings, then {@link #PROVIDERS}: fornax-llama's, or fornax-jitllm's
@@ -107,6 +111,8 @@ final class ProviderEngines implements Engines {
     private final LocalProvider imageProvider, speechProvider;
     private final Transcripts transcripts;
     private final Separations separations;
+    /** The providers that make songs, each for its own engines' sets ({@link Songs#engines}): ACE-Step's and YuE2's. */
+    private final List<Songs> songs;
     private final JsonChat chats, embedder;
     /** The provider that reranks, through {@link JsonChat#rerank}; null where none does (jitllm). */
     private final JsonChat reranker;
@@ -192,6 +198,9 @@ final class ProviderEngines implements Engines {
             if (!(provider(Capability.STEMS) instanceof Separations s))
                 throw new IllegalStateException("the stem separation provider gives no stems (Separations)");
             this.separations = s;
+            this.songs = providers.stream().filter(p -> p.capabilities().contains(Capability.SONG))
+                    .map(p -> p instanceof Songs g ? g : null).toList();
+            if (songs.contains(null)) throw new IllegalStateException("a song provider gives no songs (Songs)");
         } catch (RuntimeException e) {   // nobody else could close what was made: the runtime's pool has a reaper thread
             RuntimeException c = state.closeAfter(made);
             if (c != null) e.addSuppressed(c);
@@ -412,6 +421,22 @@ final class ProviderEngines implements Engines {
         Found f = find(model, Capability.STEMS, true);
         try { return separations.stems(f.id(), audio); }
         catch (RuntimeException e) { throw provided(e, "file"); }
+    }
+
+    // ---- songs ----
+
+    /**
+     * The provider for the set's engine, fornax-acestep's or fornax-yue2's, through {@link Songs}: the model found and
+     * leased as every route's is ({@link #find}), so a model of another kind is a 400 on {@code model}, and one not
+     * loaded where models load only when told to a 409.
+     */
+    @Override public Audio song(String model, Songs.Request request) {
+        Found f = find(model, Capability.SONG, true);
+        String engine = f.set().engine();
+        Songs provider = songs.stream().filter(g -> g.engines().isEmpty() || g.engines().contains(engine)).findFirst()
+                .orElseThrow(() -> new IllegalStateException(f.id() + " runs on " + engine + ", which no provider here has"));
+        try { return provider.song(f.id(), request); }
+        catch (RuntimeException e) { throw provided(e, null); }
     }
 
     /**

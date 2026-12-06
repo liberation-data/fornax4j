@@ -31,6 +31,7 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
+import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.LlamaProvider;
@@ -663,7 +664,7 @@ class ProviderEnginesTest {
 
     /** Every served kind's, over HTTP; qwen-image-edit is an image model this API has no request for. */
     @Test void aModelsCapabilitiesAreWhatARequestCanAskOfIt() throws Exception {
-        downloaded("qwen3-0.6b", "qwen3-vl-4b", "flux2-klein", "qwen-image-edit", "kokoro", "whisper-base.en");
+        downloaded("qwen3-0.6b", "qwen3-vl-4b", "flux2-klein", "qwen-image-edit", "kokoro", "whisper-base.en", "ace-step-turbo", "yue2");
         Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), header(1024));
         Files.write(dir.resolve("models/bge-m3-q8_0.gguf"), header(1024));
         try (var server = FornaxServer.builder().port(0).hub(hub()).log(s -> {}).build().start();
@@ -682,6 +683,11 @@ class ProviderEnginesTest {
             assertEquals(List.of("image"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
             assertEquals(List.of("transcription"), byId.get("whisper-base.en").get("capabilities"));
+            for (String song : List.of("ace-step-turbo", "yue2")) {   // each listed once, by its own engine's provider
+                assertEquals(List.of("song"), byId.get(song).get("capabilities"), song);
+                assertEquals("song", byId.get(song).get("kind"), song);
+                assertEquals(1, data.stream().filter(m -> song.equals(((java.util.Map<?, ?>) m).get("id"))).count(), song);
+            }
             var embed = byId.get(ProviderEngines.EMBEDDING);
             assertEquals(List.of("embedding"), embed.get("capabilities"));
             assertEquals(1024, ((Number) embed.get("dimensions")).intValue());
@@ -789,10 +795,10 @@ class ProviderEnginesTest {
     }
 
     @Test void aModelOfAKindNoEndpointTakesHasNoCapabilities() {
-        var song = ModelCatalog.all().stream().filter(m -> m.kind() == ModelSet.Kind.SONG).findFirst().orElseThrow();
-        try (var e = engines(false, song.id())) {
-            var listed = e.models().stream().filter(m -> m.id().equals(song.id())).findFirst().orElseThrow();
-            assertEquals("song", listed.kind());
+        var video = ModelCatalog.all().stream().filter(m -> m.kind() == ModelSet.Kind.VIDEO).findFirst().orElseThrow();
+        try (var e = engines(false, video.id())) {
+            var listed = e.models().stream().filter(m -> m.id().equals(video.id())).findFirst().orElseThrow();
+            assertEquals("video", listed.kind());
             assertEquals(List.of(), listed.capabilities());
             assertEquals(ModelFacts.NONE, listed.facts());
         }
@@ -841,7 +847,7 @@ class ProviderEnginesTest {
      * and fornax-whisper's are four: an engine that loads nothing, and that blocks, when asked to, until close() or the
      * request's Stopper stops it. No native library.
      */
-    static final class Fake extends InProcessProvider implements Transcripts, JsonChat, Separations {
+    static final class Fake extends InProcessProvider implements Transcripts, JsonChat, Separations, Songs {
         static final String REPLY = "{\"message\": {\"role\": \"assistant\", \"content\": \"Hi.\"}, \"finish_reason\": \"stop\"}";
         final List<String> loaded = new CopyOnWriteArrayList<>();
         final CountDownLatch started = new CountDownLatch(1);
@@ -873,7 +879,7 @@ class ProviderEnginesTest {
 
         Fake(Shared shared) {
             this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
-                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS));
+                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG));
         }
 
         Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
@@ -922,6 +928,18 @@ class ProviderEnginesTest {
                 if (audio.left().length == 0) throw new IllegalArgumentException("no audio to separate");
                 int n = audio.left().length;
                 return run(e, Stems.of(List.of("a", "b"), List.of(audio, new Audio(new float[n], new float[n], audio.sampleRate()))));
+            });
+        }
+
+        /** Every engine's song sets, as a provider made for none in particular runs them. */
+        @Override public Set<String> engines() { return Set.of(); }
+
+        /** A second of silence but its first sample, the request's seed in hundredths (within a WAV's range for a small seed). */
+        @Override public Audio song(String model, Songs.Request r) {
+            return call(model, Capability.SONG, (Engine e) -> {
+                float[] l = new float[48000];
+                l[0] = r.seed() / 100f;
+                return run(e, Audio.ofMono(l, 48000));
             });
         }
 
@@ -1037,7 +1055,7 @@ class ProviderEnginesTest {
                     .collect(java.util.stream.Collectors.toSet()));
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b") && m.loaded()), "listed from that pool");
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
-                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS), e.runtime().leasable(), "every use leases from a provider");
+                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG), e.runtime().leasable(), "every use leases from a provider");
         }
     }
 
@@ -1246,6 +1264,104 @@ class ProviderEnginesTest {
             assertEquals(404, assertThrows(ApiError.class, () -> e.separate("nobody/nothing-GGUF:Q8_0", AUDIO)).status);
             assertEquals(List.of(), fake.loaded, "refused before anything loaded");
         }
+    }
+
+    /** A song provider for one engine's sets, as fornax-acestep's and fornax-yue2's are: it says which it loaded, and makes a second of the request's seed. */
+    static final class Singer extends InProcessProvider implements Songs {
+        final String engine;
+        final List<String> loaded = new CopyOnWriteArrayList<>();
+
+        Singer(Shared shared, String engine) {
+            super(shared, EnumSet.of(Capability.SONG), Set.of(engine));
+            this.engine = engine;
+        }
+
+        @Override protected Model model(String id, Set<Capability> traits) { return null; }
+        @Override protected AutoCloseable load(Found f) { loaded.add(f.key()); return () -> {}; }
+        @Override protected void stop(AutoCloseable model) {}
+        @Override public Set<String> engines() { return Set.of(engine); }
+
+        @Override public Audio song(String model, Songs.Request r) {
+            return call(model, Capability.SONG, m -> Audio.ofMono(new float[] {r.seed()}, 48000));
+        }
+    }
+
+    Singer ace, yue;
+
+    /** {@link #faked}, with a song provider for each song engine: ACE-Step's first, as the server makes them. */
+    ProviderEngines sung(List<String> models) throws Exception {
+        downloaded("qwen3-0.6b", "flux2-klein", "ace-step-turbo", "ace-step", "yue2");
+        LocalProvider.Factory rest = (config, shared) -> fake = new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
+                Capability.RERANK, Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS));
+        LocalProvider.Factory aceStep = (config, shared) -> ace = new Singer(shared, "acestep.cpp");
+        LocalProvider.Factory yue2 = (config, shared) -> yue = new Singer(shared, "yue2.cpp");
+        return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, s -> {}, false),
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of(rest, aceStep, yue2));
+    }
+
+    static final Songs.Request SONG = new Songs.Request("folk", null, 1, 7, null);
+
+    /**
+     * A song runs on the provider for its set's engine, ACE-Step's or YuE2's, its model found and leased as every
+     * route's is, keyed for songs in the one pool, listed as a song model, and the default for a request that names
+     * none only where the server was started with one.
+     */
+    @Test void songsRunOnTheProviderForTheirSetsEngine() throws Exception {
+        try (var e = sung(List.of("yue2"))) {
+            assertEquals(7f, e.song("ace-step-turbo", SONG).left()[0]);
+            assertEquals(7f, e.song("yue2", SONG).left()[0]);
+            assertEquals(7f, e.song("song:yue2-3b", SONG).left()[0], "by its alias, as the same model");
+            assertEquals(List.of("SONG:ace-step-turbo"), ace.loaded);
+            assertEquals(List.of("SONG:yue2"), yue.loaded);
+            assertEquals(List.of(), fake.loaded);
+            assertEquals("song", listedKind(e, "ace-step"));
+            assertEquals(List.of("song"), e.models().stream().filter(m -> m.id().equals("yue2")).findFirst().orElseThrow().capabilities());
+            assertEquals("yue2", e.defaultModel(Capability.SONG));
+        }
+        try (var e = sung(List.of())) {
+            assertNull(e.defaultModel(Capability.SONG), "none by default: song models are large");
+        }
+    }
+
+    /**
+     * A song model is for songs alone: every other route refuses it as a 400 on model, and songs a chat, image, speech
+     * or stems model, or a reference or path (a song is a catalogue set), before anything loads.
+     */
+    @Test void aSongModelIsOnlyForSongs() throws Exception {
+        String demucs = htdemucs().toString();
+        try (var e = sung(List.of())) {
+            for (var call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> e.chat("ace-step", "{}", false, false, null, new Stopper(), LoadListener.NONE),
+                    () -> e.images("yue2", JOB),
+                    () -> e.speak("ace-step", "Hi", null, 0),
+                    () -> e.transcribe("yue2", AUDIO, null, null),
+                    () -> e.separate("ace-step", AUDIO),
+                    () -> e.song("qwen3-0.6b", SONG),
+                    () -> e.song("flux2-klein", SONG),
+                    () -> e.song("kokoro", SONG),
+                    () -> e.song(demucs, SONG),
+                    () -> e.song("someone/song-GGUF:Q8_0", SONG))) {
+                ApiError refused = assertThrows(ApiError.class, call);
+                assertEquals(400, refused.status, refused.getMessage());
+                assertEquals("model", refused.param, refused.getMessage());
+            }
+            assertEquals(List.of(), ace.loaded, "refused before anything loaded");
+            assertEquals(List.of(), yue.loaded);
+            assertEquals(List.of(), fake.loaded);
+        }
+    }
+
+    /** Engines whose song providers include one that gives no songs are refused when made. */
+    @Test void enginesWithASongProviderThatGivesNoSongsAreRefused() {
+        LocalProvider.Factory rest = (config, shared) -> new Fake(shared);
+        LocalProvider.Factory plain = (config, shared) -> new InProcessProvider(shared, EnumSet.of(Capability.SONG)) {
+            @Override protected Model model(String id, Set<Capability> traits) { return null; }
+            @Override protected AutoCloseable load(Found f) { return () -> {}; }
+            @Override protected void stop(AutoCloseable model) {}
+        };
+        var x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
+                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(rest, plain)));
+        assertEquals("a song provider gives no songs (Songs)", x.getMessage());
     }
 
     /** Engines whose providers have none for stem separation, or one that gives no stems, are refused when made. */
@@ -1490,7 +1606,7 @@ class ProviderEnginesTest {
             assertSame(pulls, s.pulls());
             assertSame(log, s.log());
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE, Capability.SPEECH,
-                    Capability.TRANSCRIPTION, Capability.STEMS), r.leasable());
+                    Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG), r.leasable());
         }
     }
 

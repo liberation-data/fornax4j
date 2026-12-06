@@ -63,6 +63,8 @@ public abstract class InProcessProvider implements LocalProvider {
     private final Set<Capability> capabilities;
     /** What it finds models for: its traits that are {@link LocalModels#USES}. */
     private final Set<Capability> uses;
+    /** The catalogue engines whose sets it runs ({@link ModelSet#engine}): every one when empty. */
+    private final Set<String> engines;
     /** For each call under way, what stops it: {@link #close} runs them all. */
     private final Set<Runnable> running = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
@@ -76,8 +78,18 @@ public abstract class InProcessProvider implements LocalProvider {
      *                     {@link LocalRuntime}, the one put there or else one with the default settings
      * @param capabilities every trait it can run, whatever the model ({@link LocalProvider#capabilities})
      */
+    protected InProcessProvider(Shared shared, Set<Capability> capabilities) { this(shared, capabilities, Set.of()); }
+
+    /**
+     * {@link #InProcessProvider(Shared, Set)} for the catalogue sets of these engines alone ({@link ModelSet#engine},
+     * such as {@code acestep.cpp}): for a use whose sets two engine modules run, as songs' are, so that each opens,
+     * lists, loads and calls its own, and leaves the other's to the provider that runs them.
+     *
+     * @param engines the engines whose sets it runs; empty for every one
+     */
     @SuppressWarnings("this-escape")
-    protected InProcessProvider(Shared shared, Set<Capability> capabilities) {
+    protected InProcessProvider(Shared shared, Set<Capability> capabilities, Set<String> engines) {
+        this.engines = Set.copyOf(engines);
         this.capabilities = Collections.unmodifiableSet(EnumSet.copyOf(capabilities));
         EnumSet<Capability> u = EnumSet.copyOf(capabilities);
         u.retainAll(LocalModels.USES);
@@ -91,7 +103,7 @@ public abstract class InProcessProvider implements LocalProvider {
 
             @Override public void pin(Found f, LoadListener loads) { InProcessProvider.this.pin(f, loads); }
         };
-        for (Capability use : uses) runtime.leases(use, leases);
+        for (Capability use : uses) runtime.leases(use, this.engines, leases);
     }
 
     // ---- what the engine module provides ----
@@ -125,6 +137,9 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     public Set<Capability> templateTraits(Path gguf) { return Set.of(); }
 
+    /** Whether it runs this catalogue set (null for a file or reference): every set, unless it was made for some engines. */
+    private boolean runs(ModelSet set) { return set == null || engines.isEmpty() || engines.contains(set.engine()); }
+
     /** The runtime its providers share: its settings say how models are loaded (a language model's context, slots). */
     protected final LocalRuntime runtime() { return runtime; }
 
@@ -147,6 +162,7 @@ public abstract class InProcessProvider implements LocalProvider {
         if (ModelReferences.isPath(id) && models.onDisk(id).isEmpty()) return null;   // no file there: names nothing
         Capability use = models.use(id);
         if (!uses.contains(use)) return null;
+        if (!runs(ModelCatalog.byName(id).orElse(null))) return null;   // another engine's set, for the provider that runs it
         Found f;
         try { f = models.find(id, use, false); }
         catch (UnknownModelException e) {
@@ -178,7 +194,8 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
-        return models.here(uses, this::templateTraits).stream().map(h -> new ModelInfo(h.id(), h.traits())).toList();
+        return models.here(uses, this::templateTraits).stream().filter(h -> runs(ModelCatalog.byName(h.id()).orElse(null)))
+                .map(h -> new ModelInfo(h.id(), h.traits())).toList();
     }
 
     /**
@@ -233,6 +250,9 @@ public abstract class InProcessProvider implements LocalProvider {
         // as the runtime's loading allows: a model not loaded is refused, not downloaded or loaded, when it loads none
         try {
             Found found = runtime.forCall(id, use);
+            if (!runs(found.set()))   // another engine's set: this provider's load can't load it
+                throw new IllegalArgumentException(found.id() + " runs on " + found.set().engine() + ", not on "
+                        + String.join(" or ", new java.util.TreeSet<>(engines)));
             if (runtime.pinsOnCall(found)) pin(found, loads);   // its host keeps it pinned: its load is a pin
             leased = lease(found, runtime.callAdmission(), loads);
         }

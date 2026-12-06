@@ -344,8 +344,9 @@ class CommandsTest {
         assertTrue(out.toString().contains("--load WHEN          on-request (default)"), out.toString());
         assertEquals(2, run("server", "-m"));
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
-        assertEquals(1, run("server", "-m", "ace-step-turbo", "--port", "0"));   // refused before anything is downloaded
-        assertTrue(err.toString().contains("ace-step-turbo is a song model; fornax server serves"), err.toString());
+        assertEquals(1, run("server", "-m", "ltx-2.5-distilled", "--port", "0"));   // refused before anything is downloaded
+        assertTrue(err.toString().contains("ltx-2.5-distilled is a video model; fornax server serves"), err.toString());
+        assertTrue(err.toString().contains("stem-separation and song models"), err.toString());
         assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));
         assertTrue(err.toString().contains("sam2.1-tiny is a segmentation model; fornax server serves"), err.toString());
         assertEquals(1, run("server", "-m", "grounding-dino-tiny", "--port", "0"));
@@ -367,8 +368,8 @@ class CommandsTest {
             assertTrue(e.getMessage().startsWith("can't listen on 127.0.0.1:" + taken.getLocalPort()), e.getMessage());
         }
         e = assertThrows(Main.Failure.class, () -> Server.run(args(Set.of("model", "port"), "--model", "qwen3-4b", "--model",
-                "ace-step-turbo", "--port", "0"), hub, System.out, System.err));
-        assertTrue(e.getMessage().contains("ace-step-turbo is a song model"), e.getMessage());
+                "ltx-2.5-distilled", "--port", "0"), hub, System.out, System.err));
+        assertTrue(e.getMessage().contains("ltx-2.5-distilled is a video model"), e.getMessage());
         // jitllm doesn't run vision models: one is refused before it is downloaded (here offline: a fetch would fail)
         Path sdk = Files.createDirectories(tmp.resolve("sdk"));
         Files.writeString(sdk.resolve("tornado-argfile"), "-server\n");

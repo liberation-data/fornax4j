@@ -1255,6 +1255,123 @@ class FornaxServerTest {
         assertEquals(1, engines.mostSeparating.get());
     }
 
+    // ---- /v1/audio/songs ----
+
+    /**
+     * The shape a client is built against, field for field and in order: the model as asked, wav, the song's rate,
+     * channels and seconds, the seed used, and the song as a base64 WAV; nothing else at the top. response_format wav
+     * is the default and may be named; each optional field reaches the engine as asked.
+     */
+    @Test void songs() throws Exception {
+        for (String extra : List.of("", ", \"response_format\": \"wav\"")) {
+            var r = post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"folk, warm voice\", \"lyrics\": \"[Verse] la\","
+                    + " \"duration\": 2, \"seed\": 42, \"steps\": 12" + extra + "}");
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals("application/json", r.headers().firstValue("Content-Type").orElseThrow());
+            Object j = json(r);
+            assertEquals(List.of("model", "response_format", "sample_rate", "channels", "duration", "seed", "audio"),
+                    List.copyOf(((Map<?, ?>) j).keySet()));
+            assertEquals("ace-step", get(j, "model"));
+            assertEquals("wav", get(j, "response_format"));
+            assertEquals(48000L, get(j, "sample_rate"));
+            assertEquals(2L, get(j, "channels"));
+            assertEquals(2.0, ((Number) get(j, "duration")).doubleValue(), 1e-9);
+            assertEquals(42L, get(j, "seed"));
+            Audio song = Audio.readWav(java.util.Base64.getDecoder().decode((String) get(j, "audio")));
+            assertEquals(48000, song.sampleRate());
+            assertEquals(96000, song.left().length);
+            assertEquals(0.5f, song.left()[48000], 1e-4f, "the left side as the engine made it");
+            assertEquals(0.5f, song.right()[48000], 1e-4f);
+            assertEquals(0.75f, song.right()[24000], 1e-4f, "the right side its own");
+        }
+        assertEquals(java.util.Collections.nCopies(2, "ace-step|Request[prompt=folk, warm voice, lyrics=[Verse] la, seconds=2, seed=42, steps=12]"),
+                engines.sung);
+    }
+
+    /** With only a model and a prompt: no lyrics (the set's own), 30 seconds, the set's steps, and a seed chosen and given back. */
+    @Test void aSongsOptionalFieldsHaveDefaults() throws Exception {
+        var r = post("/v1/audio/songs", "{\"model\": \"yue2\", \"prompt\": \"rock\"}");
+        assertEquals(200, r.statusCode(), r.body());
+        long seed = (Long) get(json(r), "seed");
+        assertTrue(seed >= 0 && seed <= FornaxServer.MAX_SONG_SEED, "seed " + seed);
+        assertEquals(List.of("yue2|Request[prompt=rock, lyrics=null, seconds=30, seed=" + seed + ", steps=null]"), engines.sung);
+        assertEquals(30.0, ((Number) get(json(r), "duration")).doubleValue(), 1e-9);
+    }
+
+    /** Each malformed or out-of-bounds field is a 400 naming it, before any engine runs; a model of another kind a 400, one naming nothing a 404. */
+    @Test void songsRefuseEachBadFieldByName() throws Exception {
+        String lyricsTooLong = "a".repeat(FornaxServer.MAX_LYRICS + 1);
+        Map<String, String> bad = new java.util.LinkedHashMap<>();
+        bad.put("\"prompt\": \"\"", "prompt");
+        bad.put("\"prompt\": 3", "prompt");
+        bad.put("\"prompt\": \"a\\u0000b\"", "prompt");
+        bad.put("\"prompt\": \"x\", \"lyrics\": 3", "lyrics");
+        bad.put("\"prompt\": \"x\", \"lyrics\": \"" + lyricsTooLong + "\"", "lyrics");
+        bad.put("\"prompt\": \"x\", \"lyrics\": \"a\\u0000b\"", "lyrics");
+        bad.put("\"prompt\": \"x\", \"duration\": 0", "duration");
+        bad.put("\"prompt\": \"x\", \"duration\": " + (FornaxServer.MAX_SONG_SECONDS + 1), "duration");
+        bad.put("\"prompt\": \"x\", \"duration\": 2.5", "duration");
+        bad.put("\"prompt\": \"x\", \"duration\": 4294967297", "duration");
+        bad.put("\"prompt\": \"x\", \"steps\": 0", "steps");
+        bad.put("\"prompt\": \"x\", \"steps\": 101", "steps");
+        bad.put("\"prompt\": \"x\", \"seed\": -1", "seed");
+        bad.put("\"prompt\": \"x\", \"seed\": 4294967296", "seed");
+        bad.put("\"prompt\": \"x\", \"seed\": \"7\"", "seed");
+        for (String format : List.of("flac", "mp3", "WAV", "")) bad.put("\"prompt\": \"x\", \"response_format\": \"" + format + "\"", "response_format");
+        for (var b : bad.entrySet()) {
+            var r = post("/v1/audio/songs", "{\"model\": \"ace-step\", " + b.getKey() + "}");
+            assertEquals(400, r.statusCode(), b.getKey());
+            assertEquals(b.getValue(), get(json(r), "error", "param"), b.getKey() + ": " + r.body());
+        }
+        assertTrue(get(json(post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"x\", \"duration\": 601}")), "error", "message")
+                .toString().contains("at most 600"));
+        assertEquals("model", get(json(post("/v1/audio/songs", "{\"prompt\": \"x\"}")), "error", "param"), "no model, and no default");
+        assertEquals(List.of(), engines.sung, "no engine was asked");
+
+        var lyricsAtTheBound = post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"x\", \"duration\": 1, \"seed\": 4294967295,"
+                + " \"steps\": 100, \"lyrics\": \"" + "a".repeat(FornaxServer.MAX_LYRICS) + "\"}");
+        assertEquals(200, lyricsAtTheBound.statusCode(), "each bound itself is allowed");
+
+        var chat = post("/v1/audio/songs", "{\"model\": \"qwen3-4b\", \"prompt\": \"x\"}");
+        assertEquals(400, chat.statusCode(), "a chat model");
+        assertEquals("model", get(json(chat), "error", "param"));
+        var missing = post("/v1/audio/songs", "{\"model\": \"missing\", \"prompt\": \"x\"}");
+        assertEquals(404, missing.statusCode());
+        assertEquals("model_not_found", get(json(missing), "error", "code"));
+        var get = getPath("/v1/audio/songs");
+        assertEquals(405, get.statusCode());
+        assertEquals("POST", get.headers().firstValue("Allow").orElseThrow());
+    }
+
+    /** The pool refusing the model's load for want of memory is the 409 every route gives, without the pool's key. */
+    @Test void aSongModelThatDoesntFitIsA409() throws Exception {
+        org.liberationdata.fornax.NoRoomException refused;
+        try (var pool = new org.liberationdata.fornax.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
+            refused = assertThrows(org.liberationdata.fornax.NoRoomException.class, () -> pool.acquire(
+                    "SONG:ace-step", 50, 1, org.liberationdata.fornax.ModelPool.Admission.STRICT, () -> () -> {}));
+        }
+        engines.songFailure = refused;
+        var r = post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"x\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        assertFalse(r.body().contains("SONG:"), r.body());
+    }
+
+    /** Songs are made one at a time: each is minutes of audio, held whole while it is sent. */
+    @Test void songsAreMadeOneAtATime() throws Exception {
+        engines.songMillis = 150;
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(3);
+        try {
+            List<java.util.concurrent.Future<HttpResponse<String>>> all = new ArrayList<>();
+            for (int i = 0; i < 3; i++)
+                all.add(pool.submit(() -> post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"x\", \"duration\": 1}")));
+            for (var f : all) assertEquals(200, f.get(10, TimeUnit.SECONDS).statusCode());
+        } finally { pool.shutdownNow(); }
+        assertEquals(1, engines.mostSinging.get());
+    }
+
     /** A multipart request with these fields and the file, to a URL. */
     static HttpRequest multipartRequest(String url, Map<String, String> fields, byte[] file) throws Exception {
         String boundary = "----fornax" + System.nanoTime();

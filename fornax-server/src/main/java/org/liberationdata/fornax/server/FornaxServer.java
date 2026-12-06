@@ -14,6 +14,7 @@ import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.WarmListener;
@@ -77,6 +78,8 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart)</li>
  *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
  *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
+ *   <li>{@code POST /v1/audio/songs}: a song from a prompt (its style) and lyrics, by a catalogue song set
+ *       (ACE-Step, YuE2), as a base64 WAV ({@link #songs})</li>
  * </ul>
  *
  * A request may name the models given to {@link Builder#model}, which are downloaded and loaded at {@link #start}
@@ -150,6 +153,8 @@ public final class FornaxServer implements AutoCloseable {
     private final java.util.concurrent.Semaphore transcribing = new java.util.concurrent.Semaphore(1);
     /** Held while a song is decoded, separated and its stems sent: one at a time (see {@link #stems}). */
     private final java.util.concurrent.Semaphore separating = new java.util.concurrent.Semaphore(1);
+    /** Held while a song is made and sent: one at a time (see {@link #songs}). */
+    private final java.util.concurrent.Semaphore singing = new java.util.concurrent.Semaphore(1);
     /** The chat generations running, which {@link #close} stops. */
     private final Set<Stopper> generating = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object stopped = new Object();
@@ -297,6 +302,7 @@ public final class FornaxServer implements AutoCloseable {
             case "/v1/audio/speech" -> post ? this::speech : null;
             case "/v1/audio/transcriptions" -> post ? this::transcriptions : null;
             case "/v1/audio/stems" -> post ? this::stems : null;
+            case "/v1/audio/songs" -> post ? this::songs : null;
             default -> throw new ApiError(404, "invalid_request_error", "no such endpoint: " + method + " " + path, null, "not_found");
         };
     }
@@ -887,6 +893,62 @@ public final class FornaxServer implements AutoCloseable {
         Audio audio = form.audio();
         checkSong(audio.left().length, audio.sampleRate());
         return engines.separate(model, audio);
+    }
+
+    // ---- /v1/audio/songs ----
+
+    /** The longest song {@code /v1/audio/songs} makes, in seconds: 10 minutes, acestep.cpp's own limit. */
+    static final int MAX_SONG_SECONDS = 600;
+    /** The song a request that names no {@code duration} gets, in seconds: as {@code fornax song}'s. */
+    static final int SONG_SECONDS = 30;
+    /** The most characters of lyrics a song takes: a long song's words several times over. */
+    static final int MAX_LYRICS = 8192;
+    /** The largest seed: yue2.cpp seeds its noise with 32 bits of it, so a larger one would make another's song. */
+    static final long MAX_SONG_SEED = 0xffff_ffffL;
+
+    /**
+     * Makes a song: {@code model}, a catalogue song set ({@code ace-step-turbo}, {@code ace-step}, {@code yue2}, ...; no
+     * default but the first the server was started with); {@code prompt}, its style; and, each optional,
+     * {@code lyrics} (null for the set's own: its lyric LM writes them where it has one, else an instrumental),
+     * {@code duration} in whole seconds (1 to {@link #MAX_SONG_SECONDS}, {@link #SONG_SECONDS} by default),
+     * {@code seed} (0 to {@link #MAX_SONG_SEED}, random by default), {@code steps} (1 to {@link #MAX_STEPS}, the set's
+     * own by default) and {@code response_format}, {@code wav} only yet (no FLAC or MP3 encoder here). The reply is
+     * {@code model}, {@code response_format}, {@code sample_rate}, {@code channels}, {@code duration} (the song's, in
+     * seconds) and {@code seed} (the one used, to make it again), and {@code audio}, the song as a base64 16-bit WAV,
+     * streamed ({@link Base64Json}). A song takes minutes; nothing times the request out. One song at a time is made
+     * and sent; others wait.
+     */
+    private void songs(HttpExchange ex) throws IOException {
+        Map<String, Object> body = Json.object(body(ex));
+        Songs.Request request = songRequest(body);
+        String model = ChatRequest.model(body, engines.defaultModel(Capability.SONG));
+        enter(singing);
+        try {
+            Audio song = engines.song(model, request);
+            base64Json(ex, Json.obj("model", model, "response_format", "wav", "sample_rate", song.sampleRate(), "channels", 2,
+                    "duration", song.seconds(), "seed", request.seed(), "audio", new Base64Json.Binary(song::wav)));
+        } finally { singing.release(); }
+    }
+
+    /** The song request, checked: each value past its bound is a 400 on its own parameter, before any model loads. */
+    static Songs.Request songRequest(Map<String, Object> body) {
+        if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
+        ProviderEngines.checkField("prompt", () -> Requests.prompt(prompt));
+        Object words = body.get("lyrics");
+        if (words != null && !(words instanceof String)) throw ApiError.badRequest("lyrics must be a string", "lyrics");
+        String lyrics = (String) words;
+        if (lyrics != null && lyrics.length() > MAX_LYRICS)
+            throw ApiError.badRequest("lyrics can be at most " + MAX_LYRICS + " characters", "lyrics");
+        if (lyrics != null && lyrics.indexOf('\0') >= 0) throw ApiError.badRequest("lyrics can't have a NUL in them", "lyrics");
+        Object format = body.get("response_format");
+        if (format != null && !"wav".equals(format))
+            throw ApiError.badRequest("response_format must be wav (no other format is encoded yet)", "response_format");
+        int seconds = body.get("duration") == null ? SONG_SECONDS
+                : (int) ChatRequest.whole(body.get("duration"), "duration", 1, MAX_SONG_SECONDS);
+        Integer steps = body.get("steps") == null ? null : (int) ChatRequest.whole(body.get("steps"), "steps", 1, MAX_STEPS);
+        long seed = body.get("seed") == null ? java.util.concurrent.ThreadLocalRandom.current().nextLong(MAX_SONG_SEED + 1)
+                : ChatRequest.whole(body.get("seed"), "seed", 0, MAX_SONG_SEED);
+        return new Songs.Request(prompt, lyrics, seconds, seed, steps);
     }
 
     /**

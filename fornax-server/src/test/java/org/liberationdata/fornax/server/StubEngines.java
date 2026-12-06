@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.demucs.Stems;
+import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
@@ -211,6 +212,35 @@ class StubEngines implements Engines {
             stems.add(new Audio(l, r, audio.sampleRate()));
         }
         return Stems.of(stemNames, stems);
+    }
+
+    /** What song was asked: the model and its checked request. */
+    final List<String> sung = new CopyOnWriteArrayList<>();
+    /** Thrown by song, or null for none: a pool that won't load the model, or won't load it now. */
+    volatile RuntimeException songFailure;
+    /** Songs being made now, the most at once, and how long each takes. */
+    final java.util.concurrent.atomic.AtomicInteger singing = new java.util.concurrent.atomic.AtomicInteger(), mostSinging = new java.util.concurrent.atomic.AtomicInteger();
+    volatile long songMillis;
+
+    /**
+     * A song at 48 kHz, as the engines make them, of the request's seconds: its left side ramps up and its right down,
+     * so a test can tell them apart. "missing" names nothing; "qwen3-4b" is a chat model, a 400 on model as the lookup
+     * refuses one.
+     */
+    @Override public Audio song(String model, Songs.Request r) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        if (model.equals("qwen3-4b")) throw ApiError.badRequest("qwen3-4b isn't a song model (it is for chat)", "model");
+        if (songFailure != null) throw songFailure;
+        mostSinging.accumulateAndGet(singing.incrementAndGet(), Math::max);
+        try { Thread.sleep(songMillis); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        finally { singing.decrementAndGet(); }
+        models.add(model);
+        sung.add(model + "|" + r);
+        int n = r.seconds() * 48_000;
+        float[] l = new float[n], right = new float[n];
+        for (int i = 0; i < n; i++) { l[i] = (float) i / n; right[i] = 1 - (float) i / n; }
+        return new Audio(l, right, 48_000);
     }
 
     /** flux2-klein's state in the listing: a test sets it to show a load. */

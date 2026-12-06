@@ -2,12 +2,13 @@ package org.liberationdata.fornax.cli;
 
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.acestep.AceStepModel;
+import org.liberationdata.fornax.acestep.AceStepProvider;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
-import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.yue2.Yue2Model;
+import org.liberationdata.fornax.yue2.Yue2Provider;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -77,17 +78,13 @@ final class Song {
     }
 
     /**
-     * The engine's request JSON: acestep.cpp's or yue2.cpp's, as the examples' Song and Yue2Song send it. lyrics null:
-     * the set writes its own if it has a lyric LM (an ACE-Step set with an {@code lm}, or YuE2), else an instrumental.
+     * The engine's request JSON: acestep.cpp's or yue2.cpp's, as Fornax4j Server sends it, with each set's own steps.
+     * lyrics null: the set writes its own if it has a lyric LM (an ACE-Step set with an {@code lm}, or YuE2), else an
+     * instrumental.
      */
     static String request(ModelSet m, String description, String lyrics, int seconds, long seed) {
-        if (m.engine().equals("acestep.cpp")) {
-            String words = lyrics != null ? lyrics : m.part("lm").isPresent() ? "" : "[Instrumental]";   // "": the LM writes them
-            return "{\"caption\": " + Json.quote(description) + ", \"lyrics\": " + Json.quote(words) + ", \"duration\": " + seconds
-                    + ", \"seed\": " + seed + ", \"lm_seed\": " + seed + ", \"inference_steps\": 8, \"guidance_scale\": 1.0, \"shift\": 3.0}";
-        }
-        return "{\"style\": " + Json.quote(description) + ", \"lyrics\": " + Json.quote(lyrics == null ? "" : lyrics)
-                + ", \"duration\": " + seconds + ", \"seed\": " + seed + ", \"lm_seed\": " + seed + "}";
+        return m.engine().equals("acestep.cpp") ? AceStepProvider.request(m, description, lyrics, seconds, seed, null)
+                : Yue2Provider.request(description, lyrics, seconds, seed, null);
     }
 
     /** The set's engine, loaded and kept loaded. */

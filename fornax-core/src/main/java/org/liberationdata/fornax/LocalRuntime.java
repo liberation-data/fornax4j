@@ -7,6 +7,8 @@ import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
 
 import java.nio.file.Path;
@@ -20,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -184,8 +187,17 @@ public final class LocalRuntime implements AutoCloseable {
     });
     /** Which models a call's load pins ({@link #savedPins}): none unless its host says. */
     private volatile java.util.function.Predicate<String> savedPinned = id -> false;
-    /** For each use, how the provider that runs it leases a model found for it: what {@link #warm} loads with. */
-    private final Map<Capability, Leases> leases = new ConcurrentHashMap<>();
+    /**
+     * For each use, how the providers that run it lease a model found for it, in the order registered: what
+     * {@link #warm} loads with. A use has one provider but songs, whose sets two engines run ({@link #leases(Capability,
+     * Set, Leases)}).
+     */
+    private final Map<Capability, List<Registered>> leases = new ConcurrentHashMap<>();
+
+    /** A provider's way to lease a use's models, for the catalogue engines it runs: all of them when empty. */
+    private record Registered(Set<String> engines, Leases leases) {
+        boolean runs(String engine) { return engines.isEmpty() || engine == null || engines.contains(engine); }
+    }
 
     /**
      * How a provider leases and pins the models it runs, with its own loader, size and slots for each: what
@@ -259,10 +271,17 @@ public final class LocalRuntime implements AutoCloseable {
      * uses when it is made. The first provider made for a use keeps it, as {@code Fornax.open} asks the first that
      * opens a name.
      */
-    public void leases(Capability use, Leases lease) {
+    public void leases(Capability use, Leases lease) { leases(use, Set.of(), lease); }
+
+    /**
+     * {@link #leases(Capability, Leases)} for the catalogue sets of these engines alone ({@link ModelSet#engine}, such
+     * as {@code acestep.cpp}): a use two engine modules run, each its own sets, as songs are. The first provider made
+     * for an engine keeps it; an empty set is every engine, as {@link #leases(Capability, Leases)} is.
+     */
+    public void leases(Capability use, Set<String> engines, Leases lease) {
         Objects.requireNonNull(use, "use");
         Objects.requireNonNull(lease, "lease");
-        leases.putIfAbsent(use, lease);
+        leases.computeIfAbsent(use, u -> new CopyOnWriteArrayList<>()).add(new Registered(Set.copyOf(engines), lease));
     }
 
     /** The uses some provider has registered a way to lease models for ({@link #leases}): the ones {@link #warm} loads. */
@@ -387,13 +406,17 @@ public final class LocalRuntime implements AutoCloseable {
         return settings.loading() == Loading.ON_REQUEST && savedPinned.test(f.id());
     }
 
-    /** How {@code name}'s models are leased for {@code use}, or {@link #warm}'s refusal if no provider here runs it. */
+    /**
+     * How {@code name}'s models are leased for {@code use}: by the first provider registered for it that runs its
+     * catalogue set's engine; or {@link #warm}'s refusal if no provider here runs it.
+     */
     private Leases leases(String name, Capability use) {
-        var lease = leases.get(use);
-        if (lease == null)
-            throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT)
-                    + ", which no engine module here runs");
-        return lease;
+        String engine = ModelCatalog.byName(name).map(ModelSet::engine).orElse(null);
+        for (Registered r : leases.getOrDefault(use, List.of()))
+            if (r.runs(engine)) return r.leases();
+        if (engine != null && leases.containsKey(use))   // the use is run here, by another engine than this set's
+            throw new IllegalStateException(name + " runs on " + engine + ", which no engine module here has");
+        throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT) + ", which no engine module here runs");
     }
 
     /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */
