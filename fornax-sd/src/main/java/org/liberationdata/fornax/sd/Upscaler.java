@@ -8,6 +8,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -19,10 +20,9 @@ import static java.lang.foreign.ValueLayout.ADDRESS;
  *
  * <p>Threads: calls run one at a time, in arrival order, from any thread. {@link #upscale} runs on the calling thread;
  * {@link #upscaleAsync} runs on this upscaler's own platform thread and returns a {@link CompletableFuture}, so a
- * virtual thread awaiting one doesn't pin its carrier. stable-diffusion.cpp has no way to stop an upscale part way
- * (sd_cancel_generation takes a diffusion context, not an upscaler), so a pass always runs to the end: cancelling a
- * queued future stops it starting, and {@link #close()}, safe from any thread and idempotent, waits for a pass in
- * progress.
+ * virtual thread awaiting one doesn't pin its carrier. {@link #cancel()}, or cancelling the future, stops an upscale
+ * part way, at its next tile: smaller tiles stop sooner. {@link #close()}, safe from any thread and idempotent, waits
+ * for a pass in progress.
  *
  * <pre>{@code
  * try (var up = new Upscaler(esrgan)) {
@@ -70,8 +70,16 @@ public final class Upscaler implements AutoCloseable {
         var file = model.getFileName();
         thread = new ModelThread(file == null ? "upscaler" : file.toString(), () -> {
             try { Sd.upscaler_free.invokeExact(u); } catch (Throwable t) { throw new RuntimeException(t); }
-        });
+        }, () -> {
+            try { Sd.upscaler_cancel.invokeExact(u); } catch (Throwable t) { throw new RuntimeException(t); }
+        }, null);
     }
+
+    /**
+     * Stops the upscale in progress (from any thread) at its next tile; that call throws a {@link CancellationException}.
+     * A call that hasn't started isn't affected: cancel its future instead.
+     */
+    public void cancel() { thread.cancel(); }
 
     /** How much one pass enlarges an image: 4 for RealESRGAN_x4plus. */
     public int scale() { return scale; }
@@ -85,6 +93,7 @@ public final class Upscaler implements AutoCloseable {
      *
      * @throws IllegalStateException when the GPU device was lost, before or during the run: no image is returned, and
      *         every later run and load fails the same way until the process restarts
+     * @throws CancellationException when {@link #cancel()} stopped it
      */
     public BufferedImage upscale(BufferedImage image, int factor) {
         int repeats = repeats(scale, factor);
@@ -94,7 +103,7 @@ public final class Upscaler implements AutoCloseable {
     /** {@link #upscale(BufferedImage)}, on this upscaler's thread. */
     public CompletableFuture<BufferedImage> upscaleAsync(BufferedImage image) { return upscaleAsync(image, scale); }
 
-    /** {@link #upscale(BufferedImage, int)}, on this upscaler's thread. Cancelling the future only stops a queued call. */
+    /** {@link #upscale(BufferedImage, int)}, on this upscaler's thread. Cancelling the future stops the upscale. */
     public CompletableFuture<BufferedImage> upscaleAsync(BufferedImage image, int factor) {
         int repeats = repeats(scale, factor);
         return thread.submit(c -> upscaleOn(c, image, repeats));
@@ -116,6 +125,7 @@ public final class Upscaler implements AutoCloseable {
                 try {
                     Sd.LOST.check();   // the run may have returned 0 with an image of zeros
                     call.rethrow();
+                    if (status == Sd.SD_STATUS_CANCELLED) throw new CancellationException("sd_upscale was cancelled");
                     Sd.check(status, "sd_upscale");
                     return DiffusionModel.fromTensor((MemorySegment) Sd.result_get_image.invokeExact(result, 0L));
                 } finally {

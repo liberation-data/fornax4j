@@ -172,7 +172,7 @@ firing, stops that call only: if it is still queued, it never starts. Cancelling
 | `LlamaModel` | after the current token, in every call (with or without a callback), and during reasoning and tool calls in `chatJson`; `embed` and `rerank` within the batch being computed on CPU, after it on a GPU | the text so far (`extract`, `embed` and `rerank` throw `CancellationException`: cut-off JSON or a partial list is no use) |
 | `TtsModel` | between chunks, in a streaming call (with `onChunk` or a subscriber) | the audio so far |
 | `DiffusionModel` (images and video) | at the next step, through `sd_cancel_generation` | throws `CancellationException` |
-| `Upscaler` | doesn't: stable-diffusion.cpp has no cancel for an upscaler, so a pass runs to the end | the upscaled image |
+| `Upscaler` | at the next tile, through `sd_upscaler_cancel` (a Fornax patch to stable-diffusion.cpp) | throws `CancellationException` |
 | `AceStepModel` | between LM tokens, DiT steps and VAE tiles | throws `CancellationException` |
 | `Yue2Model` | between LM tokens, diffusion steps and VAE tiles | throws `CancellationException` |
 | `DemucsModel` | within the segment being computed on the CPU and Metal; between segments (about 7.8 s of audio each) on Vulkan and HIP | throws `CancellationException` |

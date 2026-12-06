@@ -47,6 +47,7 @@ public final class Sd {
     static final MethodHandle upscaler_get_scale = fn("sd_upscaler_get_scale", FunctionDescriptor.of(JAVA_INT, ADDRESS));
     static final MethodHandle upscaler_set_progress_callback =   // patch 0027
             fn("sd_upscaler_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+    static final MethodHandle upscaler_cancel = fn("sd_upscaler_cancel", FunctionDescriptor.ofVoid(ADDRESS));   // patch 0028
     // context + generation
     static final MethodHandle ctx_create = fn("sd_ctx_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle ctx_set_file_access_callback = fn("sd_ctx_set_file_access_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));

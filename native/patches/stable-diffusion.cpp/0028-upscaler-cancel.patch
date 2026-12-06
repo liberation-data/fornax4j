@@ -1,0 +1,43 @@
+upscaler: sd_upscaler_cancel, so a host can stop an upscale part way (fornax#377)
+
+An upscaler runs on a generation context of its own, which sd_cancel_generation can't reach: it takes an sd_ctx_t.
+sd_upscaler_cancel is sd_cancel_generation (SD_CANCEL_ALL) for an upscaler's context. The run stops at its next tile:
+each tile's progress report checks the run's cancel flag, and sd_upscale returns SD_STATUS_CANCELLED.
+
+diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
+index 00386b3..eaa8c70 100644
+--- a/include/stable-diffusion.h
++++ b/include/stable-diffusion.h
+@@ -369,6 +369,9 @@ SD_API sd_status_t sd_upscaler_set_progress_callback(
+     sd_generation_progress_cb_t callback,
+     void* userdata,
+     const sd_progress_options_t* options);
++// sd_cancel_generation for an upscaler (a Fornax patch). Thread-safe: stops the sd_upscale running on it at its next
++// tile, and that call returns SD_STATUS_CANCELLED. Like sd_cancel_generation, a cancel while it is idle does nothing.
++SD_API void sd_upscaler_cancel(sd_upscaler_t* upscaler);
+ 
+ // Reads model metadata only; returns 0 if it is not a recognized RGB upscaler.
+ SD_API int sd_upscaler_probe_scale(const char* model_path);
+diff --git a/src/api/upscaler.cpp b/src/api/upscaler.cpp
+index 157c623..e188255 100644
+--- a/src/api/upscaler.cpp
++++ b/src/api/upscaler.cpp
+@@ -77,6 +77,18 @@ sd_status_t sd_upscaler_set_progress_callback(sd_upscaler_t* upscaler, sd_genera
+     });
+ }
+ 
++void sd_upscaler_cancel(sd_upscaler_t* upscaler) {
++    if (!upscaler)
++        return;
++    auto& context = upscaler->context;
++    std::lock_guard<std::recursive_mutex> lock(context.mutex);
++    if (!context.executing)
++        return;
++    context.cancellation.store(SD_CANCEL_ALL);
++    if (context.active_run)
++        context.active_run->set_cancelled(true);
++}
++
+ int sd_upscaler_get_scale(const sd_upscaler_t* upscaler) {
+     sd::api::clear_error();
+     if (!upscaler || !upscaler->model) {
