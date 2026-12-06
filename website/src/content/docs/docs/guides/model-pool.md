@@ -56,8 +56,9 @@ Closing the pool unloads everything.
   own memory-pressure level, the figure it goes by when it kills a process. Otherwise, or where free memory can't be
   read, `acquire` throws a `NoRoomException` that says what the model needs, what is free and which models hold the
   rest, pinned ones included (`needed()`, `available()`, `budget()`, `floor()`, `holders()`). Nothing is unloaded for a
-  load that is then refused. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the floor and the
-  pin cap.
+  load that is then refused, unless unloading idle models gives the machine back less memory than the pool counted
+  on, which it checks once they are gone. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the
+  floor and the pin cap.
 
   A big shared machine keeps the headroom its other heavy jobs need, while a laptop, for which 16 GiB would be all or
   half its memory, can still load and pin:

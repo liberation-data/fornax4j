@@ -351,6 +351,19 @@ class ModelPoolFailedTest {
         try (var pool = new ModelPool(100, null, 0, 50, MadeUp.roomy(), new Stranded())) { use(pool, "big", 500); }
     }
 
+    /** A pinned model stays as surely as one in use: a load that can't fit beside it and what is kept unloads nothing. */
+    @Test void whileAnythingIsKeptALoadThatCantFitBesideAPinnedModelUnloadsNothing() throws Exception {
+        try (var pool = new ModelPool(100, null, 0, 100, MadeUp.roomy(), stranded)) {
+            fail(pool, "x", 10, true);
+            pool.unload("x");
+            assertTrue(pool.pin("p", 60, Fake::new));
+            Fake u = use(pool, "u", 20);
+            refused("doesn't fit", () -> use(pool, "b", 35));   // 10 kept + 60 pinned + 35 is over 100, u gone or not
+            assertEquals(1, u.closed.getCount(), "u isn't unloaded for a load that is refused");
+            assertEquals(80, pool.loadedBytes());
+        }
+    }
+
     @Test void manySmallKeysCantAddUp() throws Exception {
         try (var pool = new ModelPool(400, null, stranded)) {
             for (String k : new String[] {"a", "b", "c"}) {

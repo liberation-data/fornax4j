@@ -290,8 +290,10 @@ public final class ModelPool implements AutoCloseable {
         if (slot == null) return false;
         synchronized (budgetLock) {
             boolean was = slot.pinned;
+            // its idle time starts now, not when it was last used while pinned. Before the flag: the reaper reads both
+            // without budgetLock, the flag first, so once it sees the model unpinned it sees the clock restarted too
+            if (was) slot.lastUsed = Instant.now();
             slot.pinned = false;
-            if (was) slot.lastUsed = Instant.now();   // its idle time starts now, not when it was last used while pinned
             return was;
         }
     }
@@ -524,15 +526,16 @@ public final class ModelPool implements AutoCloseable {
 
     /**
      * Throws if key may not be loaded (a lost device, or failed models' kept memory), or wouldn't fit beside the kept
-     * memory if every idle model were unloaded. Holds budgetLock.
+     * memory if every idle unpinned model were unloaded. Holds budgetLock.
      */
     private void refuse(String key, long needed, Slot requester) {
         for (Slot s : snapshot()) if (s != requester) retire(s, false);   // a lost device is known before anything loads
         String no = stranded.refusal(key, budget);
         if (no != null) throw new ModelFailedException(no);
         if (stranded.bytes() == 0) return;
-        long stays = reservedBytes() + stranded.bytes();
-        for (Slot s : snapshot()) if (s.model != null && s.use.availablePermits() < s.concurrency) stays += s.size;
+        long stays = reservedBytes() + stranded.bytes();   // with the models in use and the pinned ones, never unloaded
+        for (Slot s : snapshot())
+            if (s.model != null && (s.pinned || s.use.availablePermits() < s.concurrency)) stays += s.size;
         if (stays + needed > budget) throw noRoom(key);
     }
 
