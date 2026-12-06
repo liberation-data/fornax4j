@@ -13,10 +13,12 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -29,13 +31,19 @@ import static org.junit.jupiter.api.Assertions.*;
 class JitLlmProviderTest {
     @TempDir Path dir;
     final SharedState shared = new SharedState();
+    /** The header of a BERT embedding model, as bge-m3's GGUF has it. */
+    static final byte[] BERT = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
 
     @AfterEach
     void closeShared() { shared.close(); }
 
-    /** A runtime with this parallel, worded as a server words its refusals, put where a server puts its own. */
+    /**
+     * A runtime with this parallel, worded as a server words its refusals, put where a server puts its own; its model
+     * folder is {@code models} in the test's directory.
+     */
     JitLlmProvider provider(int parallel) {
-        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).token(null).build();
         var d = LocalRuntime.Settings.defaults(hub);
         var wording = new LocalModels.Wording("this server", (name, download) -> "Start it with -m " + name, "GET /v1/models lists it");
         shared.put(LocalRuntime.class, new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), d.idleTimeout(),
@@ -76,6 +84,45 @@ class JitLlmProviderTest {
             var refused = assertThrows(ModelRefusedException.class, () -> p.check(vision, false));
             assertEquals("qwen3-vl-4b is a vision model, which this server's language engine (jitllm) doesn't run", refused.getMessage());
             assertThrows(ModelRefusedException.class, () -> p.check(vision, true));
+        }
+    }
+
+    /**
+     * An embedding model whose GGUF says BERT is refused for itself, by its header and not its name: by path, and
+     * known by name (bge-m3) once its file is here. Another embedding model, or one whose file isn't here, isn't.
+     */
+    @Test void refusesBertEmbeddingModelsByTheirHeader() throws Exception {
+        try (var p = provider(1)) {
+            var models = LocalRuntime.in(shared).models();
+            Path bert = Files.write(dir.resolve("multi.gguf"), BERT);
+            Path qwen = Files.write(dir.resolve("embed.gguf"),
+                    GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
+            var refused = assertThrows(ModelRefusedException.class,
+                    () -> p.check(models.find(bert.toString(), Capability.EMBEDDING, false), false));
+            assertEquals(bert + " is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", refused.getMessage());
+            p.check(models.find(qwen.toString(), Capability.EMBEDDING, false), false);
+            p.check(models.find("bge-m3", Capability.EMBEDDING, false), false);   // not here: the load refuses it
+            Files.write(Files.createDirectories(dir.resolve("models")).resolve("bge-m3-q8_0.gguf"), BERT);
+            refused = assertThrows(ModelRefusedException.class,
+                    () -> p.check(models.find("bge-m3", Capability.EMBEDDING, false), false));
+            assertEquals("bge-m3 is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", refused.getMessage());
+        }
+    }
+
+    /**
+     * A BERT embedding model downloaded since check() is refused when it would load, as the lookup refuses a model,
+     * and not with jitllm's own refusal of the file, which blames vision.
+     */
+    @Test void aBertEmbeddingModelIsRefusedBeforeItLoads() throws Exception {
+        try (var p = provider(1)) {
+            Path bert = Files.write(dir.resolve("multi.gguf"), BERT);
+            Found f = new Found("EMBEDDING:bge-m3", "bge-m3", Capability.EMBEDDING, Map.of("gguf", bert), null);
+            var refused = assertThrows(IllegalArgumentException.class, () -> p.load(f));
+            assertFalse(refused instanceof ModelRefusedException, "the lease makes it one, as it does the lookup's");
+            assertEquals("bge-m3 is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", refused.getMessage());
         }
     }
 

@@ -10,14 +10,17 @@ import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.llama.LlamaModel;
 
+import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -31,7 +34,7 @@ import java.util.function.Consumer;
  * {@code Embedder}. The server makes it from its {@link Factory} when its language engine is jitllm.
  *
  * <p>jitllm has no slots: a model answers one request at a time, and a runtime with {@code parallel} above 1 is
- * refused. It runs no vision models, and takes no images.
+ * refused. It runs no vision models and no BERT models (bge-m3), and takes no images.
  */
 public final class JitLlmProvider extends InProcessProvider implements JsonChat {
 
@@ -55,8 +58,13 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
-    /** A chat model with the runtime's context, or an embedding model with {@link #embeddingContext}. */
+    /**
+     * A chat model with the runtime's context, or an embedding model with {@link #embeddingContext}. A BERT embedding
+     * model is refused first, as {@link #check} refuses it: check() can't read a file not yet downloaded, and jitllm's
+     * own refusal of the file would blame vision.
+     */
     @Override protected AutoCloseable load(Found f) {
+        if (f.use() == Capability.EMBEDDING && bert(f.file("gguf"))) throw bertRefused(f);
         String gguf = f.file("gguf").toString();
         int context = runtime().settings().contextSize();
         try {
@@ -101,14 +109,37 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
 
     /**
      * A vision model is refused whether or not the request has images (jitllm has no mmproj to load), and images to
-     * any model; the refusals name what serves the model ("this server") as the runtime's wording does.
+     * any model; the refusals name what serves the model ("this server") as the runtime's wording does. So is an
+     * embedding model whose GGUF, if it is on disk, says it is a BERT model (bge-m3): jitllm has no BERT, and its
+     * header says so whatever the model is called.
      */
     @Override public void check(Found f, boolean images) {
-        String engine = runtime().settings().wording().serves() + "'s language engine (jitllm)";
         if (f.set() != null && f.set().kind() == Kind.VISION)
-            throw new ModelRefusedException(new IllegalArgumentException(f.id() + " is a vision model, which " + engine + " doesn't run"));
-        if (images) throw new IllegalArgumentException(engine + " takes no images");
+            throw new ModelRefusedException(
+                    new IllegalArgumentException(f.id() + " is a vision model, which " + engine() + " doesn't run"));
+        if (f.use() == Capability.EMBEDDING && onDisk(f).filter(JitLlmProvider::bert).isPresent())
+            throw new ModelRefusedException(bertRefused(f));
+        if (images) throw new IllegalArgumentException(engine() + " takes no images");
     }
+
+    /** How its refusals name it, after the runtime's wording: "this server's language engine (jitllm)". */
+    private String engine() { return runtime().settings().wording().serves() + "'s language engine (jitllm)"; }
+
+    private IllegalArgumentException bertRefused(Found f) {
+        return new IllegalArgumentException(
+                f.id() + " is a BERT model, which " + engine() + " doesn't run; the llama.cpp engine does");
+    }
+
+    /** The model's GGUF, if it is on disk: found with its files, or, before they are fetched, the one already here. */
+    private Optional<Path> onDisk(Found f) {
+        Path p = f.files().get("gguf");
+        if (p != null) return Optional.of(p);
+        var models = runtime().models();
+        return models.embeddingFile(f.id()).or(() -> models.onDisk(f.id()));
+    }
+
+    /** Whether a GGUF's header says BERT's architecture: false for one it can't read, which the load then reports. */
+    static boolean bert(Path gguf) { return "bert".equals(GgufHeader.read(gguf).get("general.architecture")); }
 
     /** The model's {@code cancel()} stops it: one request at a time, so it stops only this one. */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,

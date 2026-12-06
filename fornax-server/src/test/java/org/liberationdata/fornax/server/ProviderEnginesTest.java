@@ -456,6 +456,21 @@ class ProviderEnginesTest {
     }
 
     /**
+     * Started on jitllm with an embedding model whose GGUF says BERT (bge-m3's architecture, here under another name):
+     * warm refuses it as a 400 on model, before anything loads, by its header and not its name.
+     */
+    @Test void jitllmRefusesABertEmbeddingModelAtStart() throws Exception {
+        String bert = gguf("multi.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
+        try (var e = jitllm(false, bert)) {
+            ApiError startup = assertThrows(ApiError.class, e::warm);
+            assertEquals(400, startup.status);
+            assertEquals("model", startup.param);
+            assertEquals(bert + " is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", startup.getMessage());
+        }
+    }
+
+    /**
      * The language engine's refusals, before anything is loaded, are the HTTP errors they were when the server ran the
      * engines itself, word for word: a model jitllm doesn't run a 400 on model, images a model can't take on messages.
      */

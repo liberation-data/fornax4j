@@ -17,6 +17,9 @@
   (`qwen3-embedding-0.6b`'s too). For that, `LocalModels.Wording.howToServe` is now a `BiFunction` of the model's
   name and what downloads it (its reference, for an embedding model known by name; else the name): a caller with its
   own `Wording` takes `(name, download) -> ...` where it took `name -> ...`.
+  jitllm has no BERT models, so Fornax4j Server on `--engine jitllm` refuses an embedding model whose GGUF says it is
+  one (bge-m3) as a model it doesn't run, a 400 on `model` naming the llama.cpp engine, at start or on the request,
+  rather than failing to load it with a message about vision models.
 
 - `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
   chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for

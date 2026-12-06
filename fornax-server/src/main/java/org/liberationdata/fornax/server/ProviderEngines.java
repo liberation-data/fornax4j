@@ -179,15 +179,19 @@ final class ProviderEngines implements Engines {
     /**
      * Loads (downloading first if need be) each model the server was started with, for what {@link LocalModels#use}
      * says it is: {@link LocalRuntime#warm}, through the provider for that use, which logs each "loaded ... in ...s". A
-     * chat model this server's language engine can't run (a vision model on jitllm) fails first, before anything is
-     * downloaded. What the lookup refuses fails as the HTTP error a request would get ({@link #apiError}), which
+     * chat or embedding model this server's language engine can't run (a vision model on jitllm, or a BERT model whose
+     * file is here) fails first, before anything is downloaded. What the lookup refuses fails as the HTTP error a request would get ({@link #apiError}), which
      * {@link FornaxServer#start} reports by its message.
      */
     void warm() { warm(WarmListener.NONE); }
 
     /** {@link #warm()}, telling {@code listener} which model loads next ({@link FornaxServer.Preloading}). */
     void warm(WarmListener listener) {
-        for (String name : configured) if (models.use(name) == Capability.CHAT) checkChat(name, false);
+        for (String name : configured) {
+            Capability use = models.use(name);
+            if (use == Capability.CHAT) checkChat(name, false);
+            else if (use == Capability.EMBEDDING) checkEmbedding(find(name, use, false));
+        }
         try { runtime.warm(listener); }
         catch (IllegalArgumentException | UncheckedIOException e) { throw apiError(e); }
     }
@@ -233,6 +237,12 @@ final class ProviderEngines implements Engines {
     }
 
     // ---- embeddings ----
+
+    /** The language engine's refusal of an embedding model (a BERT model on jitllm): a 400 on {@code model}. */
+    private void checkEmbedding(Found f) {
+        try { embedder.check(f, false); }
+        catch (RuntimeException e) { throw provided(e, "input"); }
+    }
 
     /**
      * The language engine's provider's embeddings. A text it refuses (one longer than the context) is a 400 on

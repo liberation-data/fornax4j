@@ -151,7 +151,8 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * Its pool, its threads and its {@link LocalModels}, made now; nothing is loaded or downloaded.
      *
-     * @throws IllegalArgumentException for an embedding model known by name whose reference doesn't name its file
+     * @throws IllegalArgumentException for an embedding reference that doesn't name its file, or a sha256 that isn't
+     *                                  one, is for a reference that isn't at a commit, or is for none of the references
      */
     public LocalRuntime(Settings settings) {
         this.settings = Objects.requireNonNull(settings, "settings");

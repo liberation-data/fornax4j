@@ -80,7 +80,7 @@ class LocalModelsTest {
         assertEquals(Capability.CHAT, LocalModels.use("multi-m3", Optional.empty()), "the name alone says chat");
     }
 
-    /** An embedding model known by name's file, by that name in any case; nothing for a name it doesn't know. */
+    /** The file of an embedding model known by name, by that name in any case; nothing for a name it doesn't know. */
     @Test void anEmbeddingsFileIsFoundByItsNameInAnyCase() throws Exception {
         var m = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false,
                 Map.of("multi-m3", "someone/multi-m3-GGUF:multi-m3-q8_0.gguf"), Map.of(), PullListener.NONE, logged::add, SERVER);

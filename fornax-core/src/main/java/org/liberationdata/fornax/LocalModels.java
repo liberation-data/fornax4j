@@ -329,7 +329,7 @@ public final class LocalModels {
         return embeddingSource(name).flatMap(s -> hub.find(new ModelSet.Part("gguf", List.of(s))));
     }
 
-    /** An embedding model known by name's file on the Hub: its reference's, with the sha256 it pins, if any. */
+    /** The file on the Hub of an embedding model known by name: its reference's, with the sha256 it pins, if any. */
     private Optional<ModelSet.Source> embeddingSource(String name) {
         return Optional.ofNullable(embeddings.get(canonical(name, Capability.EMBEDDING))).map(this::source);
     }
