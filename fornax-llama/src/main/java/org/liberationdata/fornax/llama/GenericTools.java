@@ -110,15 +110,27 @@ final class GenericTools {
         if (schema instanceof Map<?, ?> m) {
             Map<String, Object> out = new LinkedHashMap<>();
             m.forEach((k, v) -> out.put((String) k, "$ref".equals(k) && v instanceof String r && r.startsWith("#")
-                    ? at + r.substring(1) : VALUES.contains(k) ? v : rebased(v, at)));
+                    ? at + r.substring(1) : VALUES.contains(k) ? v
+                    : NAMED.contains(k) && v instanceof Map<?, ?> named ? schemas(named, at) : rebased(v, at)));
             return out;
         }
         if (schema instanceof List<?> l) return l.stream().map(v -> rebased(v, at)).toList();
         return schema;
     }
 
+    /** Named schemas, each rebased: a name here ({@code default}, {@code enum}) is a parameter's, not a keyword. */
+    private static Map<String, Object> schemas(Map<?, ?> named, String at) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        named.forEach((k, v) -> out.put((String) k, rebased(v, at)));
+        return out;
+    }
+
     /** What holds values rather than schemas, where a {@code "$ref"} is data. */
     private static final Set<String> VALUES = Set.of("enum", "const", "default", "example", "examples");
+
+    /** What holds schemas by name, whose names are anything a tool's author chose. */
+    private static final Set<String> NAMED = Set.of("properties", "patternProperties", "$defs", "definitions",
+            "dependentSchemas");
 
     /** An object with this one property, required. */
     private static Map<String, Object> only(String name, Map<String, Object> schema) {

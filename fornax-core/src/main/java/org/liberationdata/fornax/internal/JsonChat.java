@@ -52,8 +52,8 @@ public interface JsonChat {
     void check(Found model, boolean images);
 
     /**
-     * Refuses a chat with tools on a model that can't call them, before anything is loaded: a chat template without a
-     * tool-call format would have the engine drop the tools without a word. A model whose GGUF isn't downloaded yet
+     * Refuses a chat with tools on a model that can't call them, before anything is loaded: one the engine would answer
+     * with the tools dropped without a word (a chat template it can't read). A model whose GGUF isn't downloaded yet
      * passes here, and is checked once it is, before the chat runs. Nothing by default: an engine that runs no tools
      * refuses them itself (jitllm).
      *
@@ -74,9 +74,9 @@ public interface JsonChat {
     default void checkTools(Found model, String requestJson) { checkTools(model); }
 
     /**
-     * What the chat template in this GGUF can do beyond chat, {@code TOOLS} and {@code THINKING}, read from its header
-     * without loading the model: the traits {@code GET /v1/models} lists, as the in-process providers list them. None by
-     * default: an engine that runs no tools says so (jitllm).
+     * What the chat template in this GGUF can do beyond chat, {@code TOOLS}, {@code GENERIC_TOOLS} and
+     * {@code THINKING}, read from its header without loading the model: the traits {@code GET /v1/models} lists, as the
+     * in-process providers list them. None by default: an engine that runs no tools says so (jitllm).
      */
     default Set<Capability> templateTraits(Path gguf) { return Set.of(); }
 

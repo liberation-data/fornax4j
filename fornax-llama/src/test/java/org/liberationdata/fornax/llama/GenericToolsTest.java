@@ -78,6 +78,21 @@ class GenericToolsTest {
         assertEquals(List.of("c", "f"), Json.get(resolve(one, single), "enum"), single);
     }
 
+    /** A parameter or definition named as a value keyword ({@code default}, {@code enum}) is still a schema. */
+    @Test void aParameterNamedAsAValueKeywordStillHasItsReferencesRebased() {
+        String tool = """
+            {"type":"function","function":{"name":"set",
+              "parameters":{"type":"object","properties":{"default":{"$ref":"#/$defs/enum"}},
+                "$defs":{"enum":{"type":"object","properties":{"unit":{"$ref":"#/$defs/Unit"}}},"Unit":{"enum":["c","f"]}}}}}""";
+        Object schema = Json.get(request("""
+            {"messages":[{"role":"user","content":"x"}],"tools":[%s]}""".formatted(tool)), "json_schema");
+        Object args = Json.get(schema, "oneOf", 0, "properties", "tool_call", "properties", "arguments");
+        String ref = (String) Json.get(args, "properties", "default", "$ref");
+        assertSame(Json.get(args, "$defs", "enum"), resolve(schema, ref), ref);
+        String unit = (String) Json.get(args, "$defs", "enum", "properties", "unit", "$ref");
+        assertEquals(List.of("c", "f"), Json.get(resolve(schema, unit), "enum"), unit);
+    }
+
     @Test void requiredLeavesOnlyTheCalls() {
         Object req = request("""
             {"messages":[{"role":"user","content":"x"}],"tools":%s,"tool_choice":"required"}""".formatted(TOOLS));
