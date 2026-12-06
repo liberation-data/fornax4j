@@ -89,7 +89,8 @@ class JitLlmProviderTest {
 
     /**
      * An embedding model whose GGUF says BERT is refused for itself, by its header and not its name: by path, and
-     * known by name (bge-m3) once its file is here. Another embedding model, or one whose file isn't here, isn't.
+     * known by name (bge-m3) once its file is here, and by a reference whose file is in the cache. Another embedding
+     * model, or one whose file isn't here, isn't.
      */
     @Test void refusesBertEmbeddingModelsByTheirHeader() throws Exception {
         try (var p = provider(1)) {
@@ -107,6 +108,16 @@ class JitLlmProviderTest {
             refused = assertThrows(ModelRefusedException.class,
                     () -> p.check(models.find("bge-m3", Capability.EMBEDDING, false), false));
             assertEquals("bge-m3 is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", refused.getMessage());
+            String ref = "org/x-GGUF:Q8_0";   // a reference, its file in the cache though nothing was fetched
+            p.check(models.find(ref, Capability.EMBEDDING, false), false);
+            String commit = "c".repeat(40);
+            Path repo = dir.resolve("hf/models--org--x-GGUF");
+            Files.writeString(Files.createDirectories(repo.resolve("refs")).resolve("main"), commit);
+            Files.write(Files.createDirectories(repo.resolve("snapshots/" + commit)).resolve("x-Q8_0.gguf"), BERT);
+            refused = assertThrows(ModelRefusedException.class,
+                    () -> p.check(models.find(ref, Capability.EMBEDDING, false), false));
+            assertEquals(ref + " is a BERT model, which this server's language engine (jitllm) doesn't run; "
                     + "the llama.cpp engine does", refused.getMessage());
         }
     }

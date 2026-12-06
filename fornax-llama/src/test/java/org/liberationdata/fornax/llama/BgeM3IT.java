@@ -6,9 +6,11 @@ import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Vectors;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.llama.EmbeddingsIT.Reference;
 import org.liberationdata.fornax.llama.LlamaModel.Mode;
 import org.liberationdata.fornax.llama.LlamaModel.Weights;
 
+import java.io.IOException;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -16,8 +18,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Runs bge-m3 (#347) when its file at the commit it is pinned to is in the Hugging Face cache and the native library is
- * built; skipped otherwise. What it is for: a sentence and its translations embed close together, and unrelated
- * sentences, in any of the languages, don't. It prints each pair's cosines.
+ * built; skipped otherwise. Its vectors match llama.cpp's own llama-embedding on the same file and texts
+ * (scripts/embedding-reference.sh writes them), as BERT's graph and its first-token pooling are new to Fornax4j. What it
+ * is for: a sentence and its translations embed close together, and unrelated sentences, in any of the languages,
+ * don't. It prints each pair's cosines.
  */
 class BgeM3IT {
     static final Weights W = Weights.BGE_M3;
@@ -43,6 +47,18 @@ class BgeM3IT {
     @Test
     void embedsInOneThousandAndTwentyFourDimensions() {
         assertEquals(1024, model.embeddingSize());
+    }
+
+    @Test
+    void matchesLlamaEmbedding() throws IOException {
+        List<Reference> ref = EmbeddingsIT.reference("bge-m3");
+        float[][] v = model.embed(ref.stream().map(Reference::text).toList());
+        assertEquals(ref.size(), v.length);
+        for (int i = 0; i < v.length; i++) {
+            double cos = Vectors.cosine(v[i], ref.get(i).embedding());
+            System.out.printf("llama-embedding parity, text %d: cosine %.7f%n", i, cos);
+            assertTrue(cos > 0.999, "text " + i + ": cosine " + cos);
+        }
     }
 
     @Test

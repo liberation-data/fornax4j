@@ -471,6 +471,21 @@ class ProviderEnginesTest {
     }
 
     /**
+     * A request on jitllm for an embedding model whose GGUF says BERT is refused when the model would load: a 400 on
+     * model, with the engine's refusal, as at start.
+     */
+    @Test void jitllmRefusesABertEmbeddingModelOnTheRequest() throws Exception {
+        String bert = gguf("multi.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
+        try (var e = jitllm(false, bert)) {
+            ApiError refused = assertThrows(ApiError.class, () -> e.embed(bert, List.of("x")));
+            assertEquals(400, refused.status);
+            assertEquals("model", refused.param);
+            assertEquals(bert + " is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", refused.getMessage());
+        }
+    }
+
+    /**
      * The language engine's refusals, before anything is loaded, are the HTTP errors they were when the server ran the
      * engines itself, word for word: a model jitllm doesn't run a 400 on model, images a model can't take on messages.
      */
