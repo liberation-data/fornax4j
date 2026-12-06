@@ -11,7 +11,7 @@
   whose file only the Hub can name). A load or pin
   unloads nothing to make room, and one that doesn't fit, or a pin past the pin cap, is a `409` (`insufficient_memory`)
   naming the models that hold the memory. An unload waits for the model's running requests, and unpins it; an unpin
-  leaves it loaded. Each answer is the model's listing, and every error has `id` and `pinned` beside `error`.
+  leaves it loaded; a web page `--cors` allows may send the `DELETE` (its preflight allows it). Each answer is the model's listing, and every error has `id` and `pinned` beside `error`.
   `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pins last until the server stops. Pinned models
   take at most `--pin-cap-gb` together (`FornaxServer.Builder.pinCapBytes`; by default half of `--budget-gb`, as
   before); a cap over the budget is refused at start. `LocalRuntime.Settings` has `pinCapBytes` after `budgetBytes`,

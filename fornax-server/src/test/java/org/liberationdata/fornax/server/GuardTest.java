@@ -170,6 +170,11 @@ class GuardTest {
         assertEquals("https://app.example", header(pre, "Access-Control-Allow-Origin"));
         assertTrue(header(pre, "Access-Control-Allow-Methods").contains("POST"));
         assertEquals("authorization, content-type, x-stainless-os", header(pre, "Access-Control-Allow-Headers"));
+        // DELETE /v1/models/{id}/pin is a method a page can't send without the preflight allowing it
+        String unpin = send("OPTIONS", "/v1/models/qwen3-4b/pin", null, host(), "Origin: https://app.example",
+                "Access-Control-Request-Method: DELETE");
+        assertEquals(204, status(unpin), unpin);
+        assertTrue(header(unpin, "Access-Control-Allow-Methods").contains("DELETE"), unpin);
         String reply = send("POST", "/v1/chat/completions", CHAT, host(), "Origin: https://app.example");
         assertEquals(200, status(reply));
         assertEquals("https://app.example", header(reply, "Access-Control-Allow-Origin"));

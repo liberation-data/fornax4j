@@ -488,6 +488,23 @@ class ProviderEnginesTest {
     }
 
     /**
+     * A load or pin of a model on disk the language engine doesn't run is refused as a request for it is, a 400 on
+     * model, before anything loads.
+     */
+    @Test void jitllmRefusesToLoadOrPinABertEmbeddingModel() throws Exception {
+        String bert = gguf("multi.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
+        try (var e = jitllm(false, bert)) {
+            for (var action : List.of(Engines.Action.LOAD, Engines.Action.PIN)) {
+                ApiError refused = assertThrows(ApiError.class, () -> e.manage(bert, action), action.toString());
+                assertEquals(400, refused.status);
+                assertEquals("model", refused.param);
+                assertTrue(refused.getMessage().contains("is a BERT model"), refused.getMessage());
+            }
+            assertTrue(e.runtime().pool().entries().isEmpty(), "nothing loaded");
+        }
+    }
+
+    /**
      * The language engine's refusals, before anything is loaded, are the HTTP errors they were when the server ran the
      * engines itself, word for word: a model jitllm doesn't run a 400 on model, images a model can't take on messages.
      */

@@ -115,7 +115,7 @@ final class Guard {
         response.set("Access-Control-Allow-Origin", origin);
         response.add("Vary", "Origin");
         if (!preflight) return;
-        response.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        response.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");   // DELETE: a model's /pin
         String asked = request.getFirst("Access-Control-Request-Headers");
         response.set("Access-Control-Allow-Headers", asked != null && HEADER_LIST.matcher(asked.strip()).matches()
                 ? asked.strip() : "Authorization, Content-Type");
