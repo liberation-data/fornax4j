@@ -125,8 +125,10 @@ class LocalModelsTest {
         blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         blob.write(gguf);
         String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
+        var asked = new AtomicInteger();
         var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
         api.createContext("/", x -> {
+            asked.incrementAndGet();
             try (x) {
                 byte[] body = x.getRequestURI().getPath().startsWith("/api/models/")
                         ? ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"scorer-Q8_0.gguf\",\"size\":"
@@ -151,6 +153,10 @@ class LocalModelsTest {
             assertEquals(Capability.CHAT, m.use(ref), "not downloaded: its name says chat");
             assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, true)).startsWith(ref + " is a reranker"));
             assertTrue(m.found(Capability.CHAT, ref).isEmpty(), "not remembered as found");
+            int before = asked.get();
+            assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, true)).startsWith(ref + " is a reranker"),
+                    "the file the refused download left behind is refused again");
+            assertEquals(before, asked.get(), "by its header on disk, before the Hub is asked again");
             assertEquals(Capability.RERANK, m.use(ref), "its header, read once it is here");
             assertEquals("RERANK:" + ref, m.find(ref, Capability.RERANK, true).key());
         } finally {

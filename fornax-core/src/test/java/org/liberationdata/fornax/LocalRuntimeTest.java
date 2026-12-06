@@ -409,6 +409,21 @@ class LocalRuntimeTest {
         } finally { api.stop(0); }
     }
 
+    /**
+     * A lookup's refusal whose model is for the use it was looked up for (a transcription model the server doesn't
+     * serve) fails the start as it was thrown: warm looks again only for a model it now knows is for another use, as a
+     * reranker its name didn't say was one is.
+     */
+    @Test
+    void warmRethrowsARefusalThatLeavesTheUseAsItWas() {
+        try (var r = new LocalRuntime(settings(List.of("qwen3-asr-0.6b")))) {
+            r.leases(Capability.TRANSCRIPTION, leasing(f -> { throw new AssertionError("refused before it is leased"); }));
+            var e = assertThrows(IllegalArgumentException.class, r::warm);
+            assertTrue(e.getMessage().startsWith("qwen3-asr-0.6b transcribes through llama.cpp"), e.getMessage());
+            assertEquals(List.of(), r.pool().entries());
+        }
+    }
+
     /** A model whose use no provider here runs fails the start, rather than every request for it after. */
     @Test
     void warmRefusesAModelNoProviderHereRuns() throws Exception {
