@@ -223,18 +223,11 @@ public final class LlamaModel implements AutoCloseable {
 
         /** From a Java2D image (any type). */
         public static Image of(BufferedImage img) {
-            int w = img.getWidth(), h = img.getHeight();
-            byte[] rgb = new byte[w * h * 3];
-            int[] row = new int[w];
-            for (int y = 0, o = 0; y < h; y++) {
-                img.getRGB(0, y, w, 1, row, 0, w);
-                for (int x = 0; x < w; x++) {
-                    int p = row[x];
-                    rgb[o++] = (byte) (p >> 16);
-                    rgb[o++] = (byte) (p >> 8);
-                    rgb[o++] = (byte) p;
-                }
-            }
+            int w = img.getWidth();
+            int h = img.getHeight();
+     
+            byte[] rgb = org.liberationdata.fornax.GreyLevels.rgb(img);
+
             return new Image(w, h, rgb);
         }
 

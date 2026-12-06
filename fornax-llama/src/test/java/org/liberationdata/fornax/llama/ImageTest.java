@@ -27,11 +27,34 @@ class ImageTest {
 
     @Test
     void packsRgbRowByRow() {
-        Image i = Image.of(twoPixels());
-        assertEquals(2, i.width());
-        assertEquals(1, i.height());
-        assertArrayEquals(new byte[] {(byte) 0xFF, 0, 0, 0, (byte) 0x80, (byte) 0xFF}, i.rgb());
-    }
+    Image i = Image.of(twoPixels());
+
+    assertEquals(2, i.width());
+    assertEquals(1, i.height());
+
+    assertArrayEquals(
+        new byte[] {(byte) 0xFF, 0, 0, 0, (byte) 0x80, (byte) 0xFF},
+        i.rgb()
+    );
+}
+
+    @Test
+    void preservesGrayscalePixelIntensity() {
+    BufferedImage img = new BufferedImage(
+        1, 1, BufferedImage.TYPE_BYTE_GRAY
+    );
+
+    img.getRaster().setSample(0, 0, 0, 100);
+
+    Image image = Image.of(img);
+
+    byte[] expected = {100, 100, 100};
+
+    assertArrayEquals(expected, image.rgb());
+}
+
+
+
 
     @Test
     void decodesPngBytesAndFiles(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
