@@ -492,7 +492,16 @@ project(':fornax-cli') {
     distributions {
         main {
             distributionBaseName = 'fornax-cli'
-            contents { filesMatching('bin/fornax') { it.permissions { unix('rwxr-xr-x') } } }
+            contents {
+                from(rootProject.file('LICENSE'))
+                from(rootProject.file('NOTICE'))
+
+                filesMatching('bin/fornax') {
+                    it.permissions {
+                        unix('rwxr-xr-x')
+                    }
+                }
+            }
         }
     }
     // ./gradlew :fornax-cli:run --args='info'
