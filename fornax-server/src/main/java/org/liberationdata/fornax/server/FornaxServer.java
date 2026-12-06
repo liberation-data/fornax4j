@@ -251,6 +251,7 @@ public final class FornaxServer implements AutoCloseable {
      * transcriptions; speech, which the engine decodes in one go, is waited for), and unloads every model.
      */
     @Override public void close() {
+        if (pins != null) pins.close();   // first: a start pinning the saved models again drops none as the engines close
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
         synchronized (stopped) { if (!started) { started = true; http.start(); } }

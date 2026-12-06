@@ -37,7 +37,8 @@ import java.util.function.Consumer;
  * budget) is logged with the reason and dropped from the file, which then says what is pinned, as {@code GET
  * /v1/models} does: a pin that stayed in the file but not in the server could never be unpinned through the routes
  * (a model not on disk is a 404 to them). A file that can't be read or isn't a pins file is logged too, and the server
- * starts with nothing pinned; it is left as it is until the next save replaces it.
+ * starts with nothing pinned; it is left as it is until the next save replaces it. A server closed meanwhile
+ * ({@link #close}) stops there, and drops nothing: its engines refuse every pin then, which says nothing of the pins.
  */
 final class SavedPins {
     /** The file's name in the data directory. */
@@ -49,6 +50,8 @@ final class SavedPins {
     private final Consumer<String> log;
     /** The canonical ids saved, in the order pinned. Under this object's lock, with the save that follows a change. */
     private final Set<String> ids = new LinkedHashSet<>();
+    /** Set as the server closes, before its engines: a {@link #restore} under way then stops, dropping nothing. */
+    private volatile boolean closed;
 
     SavedPins(Path dataDir, Consumer<String> log) {
         this.file = dataDir.resolve(FILE);
@@ -76,6 +79,7 @@ final class SavedPins {
                 changed |= !pinned.equals(id);
                 log.accept("pinned " + pinned + " again, as saved in " + file);
             } catch (RuntimeException | Error e) {   // as a route's: an Error (a native library that won't link) too
+                if (closed) return;   // the rest stay saved, for the next start
                 changed = true;
                 ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
                 log.accept("not pinning " + id + " again, as saved in " + file + ": " + told.getMessage()
@@ -101,6 +105,9 @@ final class SavedPins {
     synchronized void failed(Engines engines) {
         if (ids.removeIf(id -> !engines.pinned(id))) save();
     }
+
+    /** The server is closing: a {@link #restore} under way drops no pin it then can't pin. */
+    void close() { closed = true; }
 
     private void save() {
         try { write(file, ids); }

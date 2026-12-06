@@ -843,6 +843,27 @@ class ModelRoutesTest {
         assertEquals(false, get(listed(CHAT), "pinned"), "gone with the server");
     }
 
+    /**
+     * A server closed while it pins the saved models again, whose engines then refuse every pin, drops none of them
+     * from the file: they aren't pins that can't be honoured, and the next start pins them all again.
+     */
+    @Test void aServerClosedWhileRestoringKeepsItsSavedPins() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"a\", \"b\"]}");
+        FornaxServer[] closing = new FornaxServer[1];
+        var stub = new StubEngines() {
+            @Override public Listed manage(String model, Action action) {
+                if (closed) throw new IllegalStateException("pool is closed");
+                closing[0].close();   // as the first saved pin loads
+                return super.manage(model, action);
+            }
+        };
+        closing[0] = FornaxServer.builder().port(0).engines(stub).dataDir(data).log(logged::add).build();
+        try { closing[0].start(); }
+        catch (IllegalStateException e) { /* started after its close: its HTTP server can't be */ }
+        assertEquals(List.of("a", "b"), saved(), logged.toString());
+    }
+
     /** With models loaded only when told to, the saved pins are pinned at start all the same, and serve requests. */
     @Test void explicitRestoresPins() throws Exception {
         assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
