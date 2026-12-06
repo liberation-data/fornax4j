@@ -311,6 +311,15 @@ class PlacementRoutesTest {
         assertFalse(studio.isLoaded(VISION) || studio.isLoaded(OCR), "nor run here");
     }
 
+    /** With neither the reader nor a filler served, the refusal names the request's own model, not the filler. */
+    @Test void inspectWithNeitherTheReaderNorAFillerServedNamesTheReader() throws Exception {
+        downloadOcrAndFiller();
+        remote.served = Map.of();
+        assertNotServed("/api/inspect", readTheInvoice(), studio.catalog().find(OCR).orElseThrow().name());
+        assertTrue(remote.chats.isEmpty(), "neither step ran there");
+        assertFalse(studio.isLoaded(VISION) || studio.isLoaded(OCR), "nor here");
+    }
+
     private void downloadOcrAndFiller() throws Exception {
         Path cache = dir.resolve("hub");
         for (var w : List.of(LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.QWEN3_VL_4B)) {

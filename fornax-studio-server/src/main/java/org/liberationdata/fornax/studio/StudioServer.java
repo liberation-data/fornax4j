@@ -719,6 +719,7 @@ public final class StudioServer {
         long maxTokens = Json.num(req, "maxTokens", Json.num(d, "maxTokens", 1024));
         double temperature = Json.dbl(req, "temperature", Json.dbl(d, "temperature", 0));
         var served = placement.served();   // the server's models, asked once for the reader and the filler; null for none
+        var where = place(m, served, Capability.CHAT, Capability.VISION);   // the request's own model first
         Catalog.Model filler = null;
         Placement.Where fillerWhere = null;
         if (ocr && schema != null) {
@@ -749,7 +750,6 @@ public final class StudioServer {
         if (schema != null && filler == null) ask.put("json_schema", schema);
         if (!Json.bool(d, "thinking", true)) ask.put("enable_thinking", false);
         int width = picture.getWidth(), height = picture.getHeight();
-        var where = place(m, served, Capability.CHAT, Capability.VISION);
         if (filler != null && fillerWhere == null) fillerWhere = place(filler, served, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
