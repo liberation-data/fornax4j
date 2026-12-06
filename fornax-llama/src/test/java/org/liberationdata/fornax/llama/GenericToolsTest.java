@@ -116,6 +116,11 @@ class GenericToolsTest {
              "tools":%s}""".formatted(TOOLS));
         assertEquals("Be brief.", Json.get(parts, "messages", 0, "content", 0, "text"), "parts kept");
         assertTrue(((String) Json.get(parts, "messages", 0, "content", 1, "text")).startsWith("You have these tools:"));
+        Object none = request("""
+            {"messages":[{"role":"system"},{"role":"user","content":"x"}],"tools":%s}""".formatted(TOOLS));
+        assertTrue(((String) Json.get(none, "messages", 0, "content")).startsWith("You have these tools:"),
+                "no content: the note alone");
+        assertEquals(2, ((List<?>) Json.get(none, "messages")).size());
     }
 
     @Test void earlierCallsAndResultsBecomeTextTheTemplateCanHold() {
@@ -150,13 +155,15 @@ class GenericToolsTest {
               {"role":"user","content":"And the time?"},
               {"role":"assistant","tool_calls":[
                 {"id":"b","type":"function","function":{"name":"get_time","arguments":{"zone":"UTC"}}}]},
-              {"role":"tool","tool_call_id":"b"}],"tools":%s}""".formatted(TOOLS));
+              {"role":"tool","tool_call_id":"b"},{"role":"tool","tool_call_id":"b","content":{"zone":"UTC"}}],
+             "tools":%s}""".formatted(TOOLS));
         assertTrue(((String) Json.get(req, "messages", 0, "content")).startsWith("You have these tools:"));
         assertEquals("{\"tool_call\":{\"name\":\"get_weather\",\"arguments\":\"Paris\"}}", Json.get(req, "messages", 2, "content"));
         assertEquals("Tool result: {\"type\":\"image_url\",\"image_url\":{\"url\":\"u\"}}\n\nAnd the time?",
                 Json.get(req, "messages", 3, "content"), "the run ends at the next message");
         assertEquals("{\"tool_call\":{\"name\":\"get_time\",\"arguments\":{\"zone\":\"UTC\"}}}", Json.get(req, "messages", 4, "content"));
-        assertEquals("Tool result: ", Json.get(req, "messages", 5, "content"));
+        assertEquals("Tool result: \n\nTool result: {\"zone\":\"UTC\"}", Json.get(req, "messages", 5, "content"),
+                "content that is neither text nor parts: as JSON");
         assertEquals(6, ((List<?>) Json.get(req, "messages")).size());
     }
 
