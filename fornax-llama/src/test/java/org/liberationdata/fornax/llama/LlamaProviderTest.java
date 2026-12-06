@@ -298,7 +298,7 @@ class LlamaProviderTest {
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
         var d = LocalRuntime.Settings.defaults(hub);
         shared.put(LocalRuntime.class, new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), d.idleTimeout(),
-                contextSize, parallel, List.of(), true, d.embeddings(), d.wording(), d.pulls(), d.log())));
+                contextSize, parallel, List.of(), true, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log())));
         return new LlamaProvider(shared, (gguf, tokens) -> {
             kvAsked.add(gguf + "@" + tokens);
             return 1000L * tokens;

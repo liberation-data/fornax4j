@@ -23,8 +23,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * What the in-process providers ({@link InProcessProvider}) of one {@code Fornax}, or of one Fornax4j Server, share:
@@ -44,22 +42,26 @@ import java.util.stream.Stream;
 public final class LocalRuntime implements AutoCloseable {
 
     /**
-     * The embedding models known by name, each to its {@code org/name:file} reference: fornax-llama's
+     * The embedding models known by name, each to its {@code org/name[@revision]:file} reference: fornax-llama's
      * {@code LlamaModel.Weights.QWEN3_EMBEDDING_0_6B} and {@code BGE_M3}, which a test there pins this to. Here rather
      * than in fornax-llama, as whichever provider makes the runtime first makes its {@link LocalModels}, and that need
      * not be llama's. bge-m3's is at the commit it was checked at, so a download is that file ({@link #EMBEDDING_SHA256}
      * has its hash). In this order, so lists and messages name them the same way every run.
      */
-    public static final Map<String, String> EMBEDDINGS = Collections.unmodifiableMap(Stream.of(
-            Map.entry("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf"),
-            Map.entry("bge-m3", "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf"))
-            .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (a, b) -> a, LinkedHashMap::new)));
+    public static final Map<String, String> EMBEDDINGS = embeddings();
+
+    private static Map<String, String> embeddings() {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf");
+        m.put("bge-m3", "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf");
+        return Collections.unmodifiableMap(m);
+    }
 
     /**
      * The sha256 of each file {@link #EMBEDDINGS} pins to a commit, by its reference: its first download is checked
      * against it, and the same file under another commit of the repo (a snapshot that links to the blob of that hash)
-     * is it too, as a catalogue file's is. By
-     * reference rather than by name, as the hash is the file's at that commit, not whatever a caller calls bge-m3.
+     * is it too, as a catalogue file's is. By reference rather than by name, as the hash is the file's at that commit,
+     * not whatever a caller calls bge-m3.
      */
     public static final Map<String, String> EMBEDDING_SHA256 = Map.of(EMBEDDINGS.get("bge-m3"),
             "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173");
@@ -76,13 +78,15 @@ public final class LocalRuntime implements AutoCloseable {
      *                       downloaded, and which {@link #warm} loads
      * @param allowDownloads whether a name not among them, and not downloaded, may be: it is downloaded on first use
      * @param embeddings     the embedding models known by name ({@link #EMBEDDINGS})
+     * @param embeddingSha256 the sha256 of each of their references pinned to a commit ({@link #EMBEDDING_SHA256})
      * @param wording        how refusals name what serves the models ({@link LocalModels.Wording})
      * @param pulls          told each download's progress
      * @param log            where "downloading ...", "loading ..." and "loaded ..." go
      */
     public record Settings(FornaxHub hub, long budgetBytes, Duration idleTimeout, int contextSize, int parallel,
                            List<String> models, boolean allowDownloads, Map<String, String> embeddings,
-                           LocalModels.Wording wording, PullListener pulls, Consumer<String> log) {
+                           Map<String, String> embeddingSha256, LocalModels.Wording wording, PullListener pulls,
+                           Consumer<String> log) {
 
         /** The context a language model gets by default: llama.cpp's chat default, as Fornax4j Server's. */
         public static final int DEFAULT_CONTEXT = 8192;
@@ -110,6 +114,7 @@ public final class LocalRuntime implements AutoCloseable {
                 throw new IllegalArgumentException("parallel needs each slot's context size: set contextSize (not 0)");
             models = List.copyOf(models);
             embeddings = Collections.unmodifiableMap(new LinkedHashMap<>(embeddings));
+            embeddingSha256 = Map.copyOf(embeddingSha256);
         }
 
         /** {@link #defaults(FornaxHub)} with the standard hub: what {@code Fornax.open()} runs with. */
@@ -123,8 +128,8 @@ public final class LocalRuntime implements AutoCloseable {
         public static Settings defaults(FornaxHub hub) {
             System.Logger logger = System.getLogger(LocalRuntime.class.getName());
             return new Settings(hub, ModelPool.DEFAULT_BUDGET_BYTES, ModelPool.DEFAULT_IDLE_TIMEOUT, DEFAULT_CONTEXT, 1,
-                    List.of(), true, EMBEDDINGS, LocalModels.Wording.IN_PROCESS, PullListener.logging(),
-                    s -> logger.log(System.Logger.Level.INFO, s));
+                    List.of(), true, EMBEDDINGS, EMBEDDING_SHA256, LocalModels.Wording.IN_PROCESS,
+                    PullListener.logging(), s -> logger.log(System.Logger.Level.INFO, s));
         }
     }
 
@@ -153,7 +158,8 @@ public final class LocalRuntime implements AutoCloseable {
         this.pool = new ModelPool(settings.budgetBytes(), settings.idleTimeout());
         try {
             this.models = new LocalModels(settings.hub(), pool, settings.models(), settings.allowDownloads(),
-                    settings.embeddings(), settings.pulls(), settings.log(), settings.wording());
+                    settings.embeddings(), settings.embeddingSha256(), settings.pulls(), settings.log(),
+                    settings.wording());
         } catch (RuntimeException e) {   // an embedding that isn't a reference: nobody else could stop the pool's reaper
             close();
             throw e;

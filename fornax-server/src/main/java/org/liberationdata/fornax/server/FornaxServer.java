@@ -1003,7 +1003,8 @@ public final class FornaxServer implements AutoCloseable {
          */
         LocalRuntime.Settings settings() {
             return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes, idleTimeout, contextSize,
-                    parallel, models, allowDownloads, LocalRuntime.EMBEDDINGS, ProviderEngines.WORDING, pulls, log);
+                    parallel, models, allowDownloads, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
+                    ProviderEngines.WORDING, pulls, log);
         }
 
         /** A test's engines instead of Fornax's. */

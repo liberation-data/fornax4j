@@ -48,7 +48,8 @@ class LocalModelsTest {
     }
 
     LocalModels models(FornaxHub hub, ModelPool pool, boolean allowDownloads, String... configured) {
-        return new LocalModels(hub, pool, List.of(configured), allowDownloads, EMBEDDINGS, PullListener.NONE, logged::add, SERVER);
+        return new LocalModels(hub, pool, List.of(configured), allowDownloads, EMBEDDINGS, Map.of(), PullListener.NONE,
+                logged::add, SERVER);
     }
 
     private Path gguf(String name, Object... header) throws IOException {
@@ -73,7 +74,7 @@ class LocalModelsTest {
     /** An embedding model known by name is for embeddings, though its name doesn't say so and its file isn't here. */
     @Test void anEmbeddingKnownByNameIsForEmbeddings() {
         var m = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false,
-                Map.of("multi-m3", "someone/multi-m3-GGUF:multi-m3-q8_0.gguf"), PullListener.NONE, logged::add, SERVER);
+                Map.of("multi-m3", "someone/multi-m3-GGUF:multi-m3-q8_0.gguf"), Map.of(), PullListener.NONE, logged::add, SERVER);
         assertEquals(Capability.EMBEDDING, m.use("multi-m3"));
         assertEquals(Capability.EMBEDDING, m.use("MULTI-M3"), "in any case, as find takes it");
         assertEquals(Capability.CHAT, LocalModels.use("multi-m3", Optional.empty()), "the name alone says chat");
@@ -82,7 +83,7 @@ class LocalModelsTest {
     /** An embedding model known by name's file, by that name in any case; nothing for a name it doesn't know. */
     @Test void anEmbeddingsFileIsFoundByItsNameInAnyCase() throws Exception {
         var m = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false,
-                Map.of("multi-m3", "someone/multi-m3-GGUF:multi-m3-q8_0.gguf"), PullListener.NONE, logged::add, SERVER);
+                Map.of("multi-m3", "someone/multi-m3-GGUF:multi-m3-q8_0.gguf"), Map.of(), PullListener.NONE, logged::add, SERVER);
         Path file = Files.createDirectories(dir.resolve("models")).resolve("multi-m3-q8_0.gguf");
         Files.write(file, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
         assertEquals(Optional.of(file), m.embeddingFile("multi-m3"));
@@ -175,10 +176,33 @@ class LocalModelsTest {
 
     @Test void anEmbeddingReferenceMustNameItsFile() {
         var x = assertThrows(IllegalArgumentException.class, () -> new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(),
-                false, Map.of("e", "someone/e-GGUF"), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS));
-        assertEquals("e: someone/e-GGUF isn't an org/name:file reference", x.getMessage());
+                false, Map.of("e", "someone/e-GGUF"), Map.of(), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS));
+        assertEquals("e: someone/e-GGUF isn't an org/name[@revision]:file reference", x.getMessage());
         assertThrows(IllegalArgumentException.class, () -> new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(),
-                false, Map.of("e", "not a reference"), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS));
+                false, Map.of("e", "not a reference"), Map.of(), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS));
+    }
+
+    /**
+     * A caller's own pinned embedding model, with the sha256 it gives: the file under another commit that links to the
+     * blob of that hash is it. A hash for a reference that isn't at a commit fails when it is made, not on first use.
+     */
+    @Test void aCallersPinnedEmbeddingIsFoundByTheHashItGives() throws Exception {
+        String commit = "a".repeat(40), sha = "b".repeat(64);
+        String ref = "someone/multi-m3-GGUF@" + commit + ":multi-m3-q8_0.gguf";
+        Path repo = dir.resolve("hf/models--someone--multi-m3-GGUF");
+        Path blob = Files.createDirectories(repo.resolve("blobs")).resolve(sha);
+        Files.write(blob, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        Path file = Files.createDirectories(repo.resolve("snapshots/" + "0".repeat(40))).resolve("multi-m3-q8_0.gguf");
+        Files.createSymbolicLink(file, file.getParent().relativize(blob));
+        var unhashed = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false, Map.of("multi-m3", ref),
+                Map.of(), PullListener.NONE, logged::add, SERVER);
+        assertEquals(Optional.empty(), unhashed.embeddingFile("multi-m3"), "without its hash, another commit's isn't it");
+        var hashed = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false, Map.of("multi-m3", ref),
+                Map.of(ref, sha), PullListener.NONE, logged::add, SERVER);
+        assertEquals(Optional.of(file), hashed.embeddingFile("multi-m3"));
+        String unpinned = "someone/multi-m3-GGUF:multi-m3-q8_0.gguf";
+        assertThrows(IllegalArgumentException.class, () -> new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(),
+                false, Map.of("multi-m3", unpinned), Map.of(unpinned, sha), PullListener.NONE, s -> {}, SERVER));
     }
 
     // ---- what is refused, and how ----
@@ -226,7 +250,7 @@ class LocalModelsTest {
         assertEquals("qwen3-4b is " + ModelCatalog.require("qwen3-4b").kind().aNoun()
                         + "; embeddings take tiny-embed, or an embedding GGUF by org/name:TAG or path",
                 badRequest(() -> m.find("qwen3-4b", Capability.EMBEDDING, false)));
-        var none = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), true, Map.of(), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS);
+        var none = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), true, Map.of(), Map.of(), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS);
         assertTrue(badRequest(() -> none.find("qwen3-4b", Capability.EMBEDDING, false))
                 .endsWith("; embeddings take an embedding GGUF by org/name:TAG or path"), "none known by name");
         assertTrue(badRequest(() -> m.find("qwen3-4b", Capability.VISION, false)).startsWith("VISION isn't a use"));
@@ -374,17 +398,17 @@ class LocalModelsTest {
         var w = LocalModels.Wording.IN_PROCESS;
         var none = PullListener.NONE;
         List<org.junit.jupiter.api.function.Executable> nulls = List.of(
-                () -> new LocalModels(null, pool, List.of(), false, Map.of(), none, s -> {}, w),
-                () -> new LocalModels(hub(), null, List.of(), false, Map.of(), none, s -> {}, w),
-                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), null, s -> {}, w),
-                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), none, null, w),
-                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), none, s -> {}, null));
+                () -> new LocalModels(null, pool, List.of(), false, Map.of(), Map.of(), none, s -> {}, w),
+                () -> new LocalModels(hub(), null, List.of(), false, Map.of(), Map.of(), none, s -> {}, w),
+                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), Map.of(), null, s -> {}, w),
+                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), Map.of(), none, null, w),
+                () -> new LocalModels(hub(), pool, List.of(), false, Map.of(), Map.of(), none, s -> {}, null));
         for (var call : nulls) assertThrows(NullPointerException.class, call);
     }
 
     @Test
     void aRefusalNamesItsCallerAsTheWordingSays() {
-        var app = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false, EMBEDDINGS, PullListener.NONE, s -> {},
+        var app = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false, EMBEDDINGS, Map.of(), PullListener.NONE, s -> {},
                 LocalModels.Wording.IN_PROCESS);
         for (String name : List.of(REF, "qwen3-4b", "/no/such/model.gguf", "not a name at all")) {
             String m = assertThrows(UnknownModelException.class, () -> app.find(name, Capability.CHAT, false)).getMessage();

@@ -85,7 +85,7 @@ class ProviderEnginesTest {
     static LocalRuntime.Settings settings(FornaxHub hub, List<String> models, int contextSize, int parallel, PullListener pulls,
                                           java.util.function.Consumer<String> log, boolean allowDownloads) {
         return new LocalRuntime.Settings(hub, 1L << 30, null, contextSize, parallel, models, allowDownloads,
-                LocalRuntime.EMBEDDINGS, ProviderEngines.WORDING, pulls, log);
+                LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, ProviderEngines.WORDING, pulls, log);
     }
 
     private Path gguf(String name, Object... header) throws Exception {

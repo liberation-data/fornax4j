@@ -26,8 +26,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -98,8 +98,10 @@ public final class LocalModels {
     private final ModelPool pool;
     private final List<String> configured;
     private final boolean allowDownloads;
-    /** The embedding models known by name, to their {@code org/name:file} references, in the caller's order. */
+    /** The embedding models known by name, to their {@code org/name[@revision]:file} references, in caller's order. */
     private final Map<String, String> embeddings;
+    /** The sha256 of each of those references pinned to a commit, by reference: the caller's, as the references are. */
+    private final Map<String, String> embeddingSha256;
     private final PullListener pulls;
     private final Consumer<String> log;
     private final Map<String, Found> found = new ConcurrentHashMap<>();
@@ -119,18 +121,28 @@ public final class LocalModels {
     /**
      * @param configured     the models this was started with, which may be named whether or not they are downloaded
      * @param allowDownloads whether a name not among them, and not downloaded, may be: it is downloaded on first use
-     * @param embeddings     the embedding models known by name, each to its {@code org/name:file} reference
-     *                       ({@code qwen3-embedding-0.6b}); the caller's, as only the engine module knows its weights
+     * @param embeddings     the embedding models known by name, each to its {@code org/name[@revision]:file}
+     *                       reference ({@code qwen3-embedding-0.6b}); the caller's, as only the engine module knows its
+     *                       weights
+     * @param embeddingSha256 the sha256 of each of those references that is pinned to a commit, by reference
+     *                       ({@link LocalRuntime#EMBEDDING_SHA256}): a download of it is checked against that, and the
+     *                       file under another commit, linked to the blob of that hash, is it too
      * @param log            where "downloading ..." and "loading ..." go
      * @param wording        how its refusals name the caller ({@link Wording#IN_PROCESS} for one in this process)
-     * @throws IllegalArgumentException for an embedding reference that doesn't name its file
+     * @throws IllegalArgumentException for an embedding reference that doesn't name its file, or a sha256 that isn't
+     *                                  one or is for a reference that isn't at a commit
      * @throws NullPointerException     for a null argument: each is used only later, in a download, a load or a refusal
      */
     public LocalModels(FornaxHub hub, ModelPool pool, List<String> configured, boolean allowDownloads,
-                       Map<String, String> embeddings, PullListener pulls, Consumer<String> log, Wording wording) {
-        for (var e : embeddings.entrySet())
+                       Map<String, String> embeddings, Map<String, String> embeddingSha256, PullListener pulls,
+                       Consumer<String> log, Wording wording) {
+        this.embeddingSha256 = Map.copyOf(embeddingSha256);
+        for (var e : embeddings.entrySet()) {
             if (ModelRef.tryParse(e.getValue()).filter(r -> r.tag() != null).isEmpty())
-                throw new IllegalArgumentException(e.getKey() + ": " + e.getValue() + " isn't an org/name:file reference");
+                throw new IllegalArgumentException(e.getKey() + ": " + e.getValue()
+                        + " isn't an org/name[@revision]:file reference");
+            source(e.getValue());   // a bad hash fails here, not on the model's first use
+        }
         this.hub = Objects.requireNonNull(hub, "hub");
         this.pool = Objects.requireNonNull(pool, "pool");
         this.configured = List.copyOf(configured);
@@ -303,7 +315,7 @@ public final class LocalModels {
     /**
      * The file of an embedding model known by name, if it is downloaded: at the commit its reference pins, where it
      * pins one ({@code bge-m3}), as another commit's file isn't the one a load would fetch, or under another commit
-     * as the blob of the sha256 {@link LocalRuntime#EMBEDDING_SHA256} has for that reference; else in any snapshot;
+     * as the blob of the sha256 it was given for that reference; else in any snapshot;
      * then, by file name, in the model folders ({@link FornaxHub#find(ModelSet.Part)}), whatever version that file is.
      * The name may be in any case, as {@link #canonical} takes it; empty for a name that isn't one.
      */
@@ -313,10 +325,13 @@ public final class LocalModels {
 
     /** An embedding model known by name's file on the Hub: its reference's, with the sha256 it pins, if any. */
     private Optional<ModelSet.Source> embeddingSource(String name) {
-        String ref = embeddings.get(canonical(name, Capability.EMBEDDING));
-        if (ref == null) return Optional.empty();
-        ModelRef r = ModelRef.parse(ref);
-        return Optional.of(new ModelSet.Source(r.repo(), r.tag(), r.revision(), LocalRuntime.EMBEDDING_SHA256.get(ref)));
+        return Optional.ofNullable(embeddings.get(canonical(name, Capability.EMBEDDING))).map(this::source);
+    }
+
+    /** A reference's file on the Hub, with its sha256 if one is given for it. */
+    private ModelSet.Source source(String reference) {
+        ModelRef r = ModelRef.parse(reference);
+        return new ModelSet.Source(r.repo(), r.tag(), r.revision(), embeddingSha256.get(reference));
     }
 
     /** Whether a name may be served whether or not it is downloaded: downloads are allowed, or this was started with it. */

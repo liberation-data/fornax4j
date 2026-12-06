@@ -70,7 +70,8 @@ final class Server {
                                    just before the URL is printed
 
             curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
-            .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()), FornaxServer.DEFAULT_PORT, FornaxServer.DEFAULT_PORT);
+            .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()), FornaxServer.DEFAULT_PORT,
+                    FornaxServer.DEFAULT_PORT);
 
     /**
      * The JDK HTTP server's limits on slow clients, which it reads once per JVM, when its classes load, so they are set

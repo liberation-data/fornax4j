@@ -413,7 +413,7 @@ public final class LlamaModel implements FailableModel {
         public final String repo, modelFile, mmprojFile;
         /**
          * The commit these weights are pinned to and the model file's sha256 there ({@link #BGE_M3}), or null for weights
-         * that aren't pinned here: the catalogue pins its own models' files ({@link HfCache#find}).
+         * not pinned to a commit (most; catalogue models are pinned by the catalogue, {@link HfCache#find}).
          */
         public final String revision, sha256;
         private final boolean vision, audio;
@@ -452,7 +452,9 @@ public final class LlamaModel implements FailableModel {
          * pins, for its models.
          */
         public String downloadCommand() {
-            if (revision != null) return HfCache.downloadCommand(source(modelFile));   // pinned weights have no mmproj
+            if (revision != null)
+                return mmprojFile == null ? HfCache.downloadCommand(source(modelFile))
+                        : HfCache.downloadCommand(source(modelFile), source(mmprojFile));
             return mmprojFile == null ? HfCache.downloadCommand(repo, modelFile) : HfCache.downloadCommand(repo, modelFile, mmprojFile);
         }
 

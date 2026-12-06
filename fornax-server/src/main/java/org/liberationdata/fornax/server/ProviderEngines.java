@@ -386,7 +386,10 @@ final class ProviderEngines implements Engines {
         if (ModelReferences.isPath(id)) return models.onDisk(id);
         Found f = models.found(use, id).orElse(null);
         if (f != null && f.files().containsKey("gguf")) return Optional.of(f.file("gguf"));
-        if (use == Capability.EMBEDDING && runtime.settings().embeddings().containsKey(id)) return models.embeddingFile(id);
+        if (use == Capability.EMBEDDING) {
+            var e = models.embeddingFile(id);
+            if (e.isPresent()) return e;
+        }
         var set = ModelCatalog.byName(id);
         if (set.isPresent()) return set.get().parts().stream().filter(p -> p.role().equals("gguf")).findFirst().flatMap(hub::find);
         return models.onDisk(id);

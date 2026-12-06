@@ -7,10 +7,14 @@
   `/v1/embeddings`. It is pinned to the commit it was checked at, with its file's sha256, as a catalogue model is
   ([#347](https://github.com/liberation-data/fornax4j/issues/347)): `Weights` has a `revision` and `sha256` for that,
   `Weights.BGE_M3.downloadCommand()` gives the `--revision`, a first-use download is checked against the sha256, and
-  the same file under another commit, linked to its blob, counts as downloaded. An embedding model known by name is now taken for embeddings even when its name doesn't
-  contain "embed", and `LocalRuntime.EMBEDDINGS` keeps its order. An application's refusal of one that isn't
-  downloaded now says `fornax pull` with its reference, which `fornax pull` takes, rather than its name, which it
-  doesn't (`qwen3-embedding-0.6b`'s too).
+  the same file under another commit, linked to its blob, counts as downloaded. `LocalRuntime.Settings` and
+  `LocalModels` take the hashes as `embeddingSha256`, beside `embeddings` (`LocalRuntime.EMBEDDING_SHA256` by
+  default). An embedding model known by name is now taken for embeddings even when its name doesn't contain "embed",
+  and `LocalRuntime.EMBEDDINGS` keeps its order. An application's refusal of one that isn't downloaded now says
+  `fornax pull` with its reference, which `fornax pull` takes, rather than its name, which it doesn't
+  (`qwen3-embedding-0.6b`'s too). For that, `LocalModels.Wording.howToServe` is now a `BiFunction` of the model's
+  name and what downloads it (its reference, for an embedding model known by name; else the name): a caller with its
+  own `Wording` takes `(name, download) -> ...` where it took `name -> ...`.
 
 - `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
   chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
