@@ -226,12 +226,15 @@ abstract class ChatContract {
         assertEquals("messages can't be empty", assertThrows(IllegalArgumentException.class, () -> chat().chat(List.of())).getMessage());
     }
 
-    /** Listed by the name it was opened with, and with the traits it opens with, wherever it runs. */
+    /**
+     * Listed by the name it was opened with, and with the traits it opens with, wherever it runs: a chat model, and
+     * whatever its template adds ({@code tools}, read from the GGUF).
+     */
     @Test
     void isListedAsItOpens() {
-        assertTrue(fornax().models(Capability.CHAT).contains(new ModelInfo(Sides.CHAT, Set.of(Capability.CHAT))),
-                fornax().models().toString());
-        assertEquals(Set.of(Capability.CHAT), fornax().open(Sides.CHAT).capabilities());
+        Set<Capability> opened = fornax().open(Sides.CHAT).capabilities();
+        assertTrue(opened.contains(Capability.CHAT), opened::toString);
+        assertTrue(fornax().models(Capability.CHAT).contains(new ModelInfo(Sides.CHAT, opened)), fornax().models().toString());
     }
 
     @Test
