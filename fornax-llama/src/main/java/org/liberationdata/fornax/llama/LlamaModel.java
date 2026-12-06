@@ -346,6 +346,12 @@ public final class LlamaModel implements FailableModel {
         /** Qwen3.5 9B (Q4_K_M): as {@link #QWEN3_5_4B}, larger; thinking off for direct answers. Apache-2.0. */
         QWEN3_5_9B("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", "mmproj-F16.gguf"),
         /**
+         * Google Gemma 4 E4B (instruction tuned, Q8_0, about 8 GB, with a Q8_0 mmproj): chat, images and audio, for
+         * 16 GB machines. Its mmproj has a vision and an audio encoder, so a user message may carry {@link Audio} as well as an
+         * {@link Image}: ask about a recording, or have it transcribed. Apache-2.0.
+         */
+        GEMMA4_E4B("ggml-org/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q8_0.gguf", "mmproj-gemma-4-E4B-it-Q8_0.gguf", true, true),
+        /**
          * Google Gemma 4 26B-A4B (UD-Q4_K_M, about 17 GB): a mixture of experts with about 4B parameters active per
          * token, chat and images, for 32 GB machines. Apache-2.0.
          */

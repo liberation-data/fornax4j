@@ -102,6 +102,17 @@ class SpeechToText {
         // --8<-- [end:qwen3asr]
     }
 
+    void gemma4() throws Exception {
+        // --8<-- [start:gemma4]
+        try (var gemma = new LlamaModel(LlamaModel.Weights.GEMMA4_E4B)) {
+            var o = LlamaModel.Options.DEFAULT.withTemperature(0).withMaxTokens(512).withThinking(false);
+            Audio call = Audio.readWav(new File("call.wav"));
+            String answer = gemma.chat(List.of(Message.user("What does the caller want, and by when?", call)), o).text();
+            System.out.println(answer);
+        }
+        // --8<-- [end:gemma4]
+    }
+
     String qwen3AsrLong(LlamaModel asr, Audio talk, LlamaModel.Options greedy) {
         // --8<-- [start:qwen3asrlong]
         var text = new StringBuilder();

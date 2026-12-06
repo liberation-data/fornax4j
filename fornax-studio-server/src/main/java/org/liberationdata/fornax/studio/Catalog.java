@@ -85,7 +85,7 @@ final class Catalog {
     /** The vision language models the Inspect window offers, as Fornax names them; the first is its default. */
     static final List<LlamaModel.Weights> VISION = List.of(
             LlamaModel.Weights.QWEN3_VL_4B, LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.MEDGEMMA_4B, LlamaModel.Weights.OCRIA_1,
-            LlamaModel.Weights.QWEN3_5_4B, LlamaModel.Weights.QWEN3_5_9B, LlamaModel.Weights.GEMMA4_26B,
+            LlamaModel.Weights.QWEN3_5_4B, LlamaModel.Weights.QWEN3_5_9B, LlamaModel.Weights.GEMMA4_E4B, LlamaModel.Weights.GEMMA4_26B,
             LlamaModel.Weights.INKLING_2_MINI);
 
     // GGUFs in the cache that aren't chat models: the song engines' own weights, ERNIE-Image's diffusion model, embedders,
@@ -306,6 +306,7 @@ final class Catalog {
                         case OCRIA_1 -> "OCRia-1 4B";
                         case QWEN3_5_4B -> "Qwen3.5 4B";
                         case QWEN3_5_9B -> "Qwen3.5 9B";
+                        case GEMMA4_E4B -> "Gemma 4 E4B";
                         case GEMMA4_26B -> "Gemma 4 26B-A4B";
                         case INKLING_2_MINI -> "Inkling-2-Mini";
                         default -> w.name();
