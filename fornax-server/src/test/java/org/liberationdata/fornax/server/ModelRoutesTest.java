@@ -682,17 +682,22 @@ class ModelRoutesTest {
     }
 
     /**
-     * An unload of a pinned model that unpins it and then fails (its engine's close throws) is saved too: the route
-     * fails, but the model is no longer pinned, so a restart doesn't pin it again.
+     * An unload of a pinned model that unpins it and then fails (its engine's close throws, an {@link Error} too) is
+     * saved too: the route fails, but the model is no longer pinned, so a restart doesn't pin it again.
      */
     @Test void anUnloadThatUnpinsAndThenFailsIsSaved() throws Exception {
-        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
-        fake.closeFailure = new IllegalStateException("the engine won't close");
-        var r = post("/v1/models/" + CHAT + "/unload");
-        assertNotEquals(200, r.statusCode(), r.body());
-        assertEquals(false, get(json(r), "pinned"), r.body());
-        assertEquals(List.of(), saved(), "unpinned, so saved");
-        fake.closeFailure = null;
+        for (boolean error : List.of(false, true)) {
+            assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+            assertEquals(List.of(CHAT), saved());
+            if (error) fake.closeError = new InternalError("the engine crashed closing");
+            else fake.closeFailure = new IllegalStateException("the engine won't close");
+            var r = post("/v1/models/" + CHAT + "/unload");
+            assertNotEquals(200, r.statusCode(), r.body());
+            assertEquals(false, get(json(r), "pinned"), error + ": " + r.body());
+            assertEquals(List.of(), saved(), error + ": unpinned, so saved");
+            fake.closeFailure = null;
+            fake.closeError = null;
+        }
     }
 
     /**

@@ -55,8 +55,6 @@ final class SavedPins {
         this.log = log;
     }
 
-    Path file() { return file; }
-
     /**
      * Pins each saved model again, through the route's own path, logging what isn't, and saves the set again if any
      * was dropped (or saved under a name that isn't its canonical id). Never throws for a pin or a file.

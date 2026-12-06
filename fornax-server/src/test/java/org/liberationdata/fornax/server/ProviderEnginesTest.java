@@ -826,6 +826,8 @@ class ProviderEnginesTest {
         volatile Error loadError;
         /** Thrown by an engine's close, or null. */
         volatile RuntimeException closeFailure;
+        /** Thrown by an engine's close, as a native library's {@link Error} is, or null. */
+        volatile Error closeError;
         /** Held by load until it counts down (at most 10 seconds), with {@link #loadStarted} counted down; or null. */
         volatile CountDownLatch loadGate;
         volatile CountDownLatch loadStarted = new CountDownLatch(1);
@@ -844,7 +846,10 @@ class ProviderEnginesTest {
 
         final class Engine implements AutoCloseable {
             volatile boolean stopped;
-            @Override public void close() { if (closeFailure != null) throw closeFailure; }
+            @Override public void close() {
+                if (closeFailure != null) throw closeFailure;
+                if (closeError != null) throw closeError;
+            }
         }
 
         @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }

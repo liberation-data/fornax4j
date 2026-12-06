@@ -539,7 +539,7 @@ public final class FornaxServer implements AutoCloseable {
     private void manage(HttpExchange ex, String id, Engines.Action action) throws IOException {
         Engines.Listed m;
         try { m = engines.manage(id, action); }
-        catch (RuntimeException e) {
+        catch (RuntimeException | Error e) {   // an Error (an engine's native close) too: the unpin it left is saved
             ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
             // as handle() logs what isn't an ApiError (a failed model's detail, which its 503 doesn't say); a 500 it logs
             if (!(e instanceof ApiError) && told.status != 500)
