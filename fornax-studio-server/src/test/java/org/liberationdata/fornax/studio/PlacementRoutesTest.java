@@ -276,13 +276,26 @@ class PlacementRoutesTest {
      * are a 409 naming the problem, never a run here; an explicit load and an image, which run only here, still run.
      */
     @Test void withAnInvalidSettingsServerTheStatusSaysWhyAndNothingIsPlacedButWhatRunsOnlyHereRuns() throws Exception {
-        serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/?k=fxk_secret-key", Placement.MARKER, "settings",
+        serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/", Placement.MARKER, "settings",
                 "FORNAX_API_KEY", "fxk_secret-key")::get));
         var status = call("GET", "/api/placement", null);
         assertEquals(200, status.statusCode());
         assertEquals(Json.obj("placement", "server", "server", "http://gpu-box:8080", "provided", false, "valid", false,
                 "problem", Placement.KEY_IN_CLEAR, "local", "on"), Json.object(status.body()));
-        String expected = Placement.KEY_IN_CLEAR + "; nothing ran on this computer instead (change the server in Settings)";
+        assertEachPlacedRequestIsRefusedWith(Placement.KEY_IN_CLEAR);
+
+        assertEquals(200, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode(), "an explicit load here");
+        assertTrue(studio.isLoaded(OTHER));
+        String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
+        assertFalse(events(image, "done").isEmpty(), image);
+        var loaded = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(409, loaded.statusCode(), "a model loaded here is still not placed: the server was never asked");
+        assertEquals(0, remote.requests.get());
+    }
+
+    /** Chat, tools and inspect are each a 409 with {@code problem}, never the key, and nothing runs here instead. */
+    private void assertEachPlacedRequestIsRefusedWith(String problem) throws Exception {
+        String expected = problem + "; nothing ran on this computer instead (change the server in Settings)";
         var png = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", png);
         String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
@@ -295,28 +308,111 @@ class PlacementRoutesTest {
             assertFalse(r.body().contains("fxk_"), r.body());
         }
         assertFalse(studio.isLoaded(OTHER) || studio.isLoaded(QWEN), "nothing ran here instead");
+    }
 
-        assertEquals(200, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode(), "an explicit load here");
-        assertTrue(studio.isLoaded(OTHER));
-        String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
-        assertFalse(events(image, "done").isEmpty(), image);
-        var loaded = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
-        assertEquals(409, loaded.statusCode(), "a model loaded here is still not placed: the server was never asked");
-        assertEquals(0, remote.requests.get());
+    /**
+     * A server saved in Settings with user info, a query or a fragment, which the check refuses, starts the backend
+     * invalid as any unusable server does: its status says why, without them, and what would ask it is a 409.
+     */
+    @Test void aSettingsServerWithAUserAQueryOrAFragmentIsInvalidAsTheCheckSays() throws Exception {
+        serve(Placement.of(Map.of("FORNAX_SERVER", remote.url().replace("http://", "http://me:pw@") + "/?k=fxk_secret-key",
+                Placement.MARKER, "settings")::get));
+        var status = call("GET", "/api/placement", null);
+        assertEquals(Json.obj("placement", "server", "server", remote.url(), "provided", false, "valid", false,
+                "problem", Placement.CHECK_URL_PARTS, "local", "on"), Json.object(status.body()));
+        assertFalse(status.body().contains("pw") || status.body().contains("fxk_"), status.body());
+        assertEachPlacedRequestIsRefusedWith(Placement.CHECK_URL_PARTS);
+        assertEquals(0, remote.requests.get(), "never asked");
+    }
+
+    /** A backend whose server is Settings' to choose, none chosen yet: the check's only use. */
+    private void serveSettings() throws Exception {
+        serve(Placement.of(Map.of(Placement.MARKER, "settings")::get));
     }
 
     @Test void theCheckRouteNeverEchoesTheKeyOrTheServersWords() throws Exception {
+        serveSettings();
         remote.key = "fxk_right";
         var r = call("POST", "/api/placement/check", "{\"url\": \"" + remote.url() + "\", \"key\": \"fxk_wrong-one\"}");
         assertEquals(200, r.statusCode());
         assertEquals("key-refused", Json.object(r.body()).get("status"));
         assertFalse(r.body().contains("fxk_wrong-one") || r.body().contains("SERVER-SAID"), r.body());
-        var ok = Json.object(call("POST", "/api/placement/check", "{\"url\": \"" + remote.url() + "\", \"key\": \"fxk_right\"}").body());
-        assertEquals(List.of("ok", 1L), List.of(ok.get("status"), ok.get("models")));
+        var ok = Json.object(call("POST", "/api/placement/check",
+                "{\"url\": \"" + remote.url() + "/\", \"key\": \"fxk_right\"}").body());
+        assertEquals(List.of("ok", 1L), List.of(ok.get("status"), ok.get("models")), "trailing slash");
         var plain = Json.object(call("POST", "/api/placement/check", "{\"url\": \"http://unreachable.invalid:9\"}").body());
         assertNotNull(plain.get("warning"), plain.toString());
         assertEquals(400, call("POST", "/api/placement/check", "{\"url\": 7}").statusCode());
         assertEquals(400, call("POST", "/api/placement/check", "{\"url\": \"ftp://x\", \"key\": \"fxk_k\"}").statusCode());
+    }
+
+    /** Of a server's answer that isn't a list of models, only its status is said: never its body, error or not. */
+    @Test void theCheckRouteNeverEchoesTheServersAnswer() throws Exception {
+        serveSettings();
+        String said = "STUB-BODY-Zq81-SHOWN";
+        for (int status : new int[] {500, 404, 200}) {
+            remote.listStatus = status;
+            remote.listBody = "{\"error\": {\"message\": \"" + said + "\"}, \"detail\": \"" + said + "\"}";
+            var r = call("POST", "/api/placement/check", "{\"url\": \"" + remote.url() + "\"}");
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals("failed", Json.object(r.body()).get("status"));
+            String expected = status == 200 ? "the server answered, but not with a list of models"
+                    : "the server answered with HTTP " + status;
+            assertEquals(expected, Json.object(r.body()).get("message"));
+            assertFalse(r.body().contains(said), r.body());
+        }
+    }
+
+    /** A server that redirects is a failure, and where it pointed is never asked, so the key goes nowhere else. */
+    @Test void theCheckRouteDoesntFollowARedirectSoTheKeyReachesOnlyTheServerChecked() throws Exception {
+        serveSettings();
+        try (var elsewhere = new StubFornaxServer()) {
+            remote.listStatus = 302;
+            remote.listLocation = elsewhere.url() + "/v1/models";
+            var r = call("POST", "/api/placement/check",
+                    "{\"url\": \"" + remote.url() + "\", \"key\": \"fxk_secret-key\"}");
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals(Json.obj("status", "failed", "reachable", true, "ok", false, "models", null,
+                    "message", "the server answered with HTTP 302", "warning", null), Json.object(r.body()));
+            assertFalse(r.body().contains(elsewhere.url()) || r.body().contains("fxk_"), r.body());
+            assertEquals(1, remote.requests.get());
+            assertEquals(0, elsewhere.requests.get(), "the redirect's target was never asked, with the key or without");
+        }
+    }
+
+    /** Only the server's own URL is checked: one with user info, a query or a fragment is refused, and nothing asked. */
+    @Test void theCheckRouteRefusesAUrlWithAUserAQueryOrAFragment() throws Exception {
+        serveSettings();
+        String host = remote.url().substring("http://".length());
+        for (String url : List.of("http://someone:pw@" + host, "http://someone@" + host,
+                remote.url() + "/?next=elsewhere", remote.url() + "/v1?x=1", remote.url() + "#models")) {
+            var r = call("POST", "/api/placement/check", "{\"url\": \"" + url + "\"}");
+            assertEquals(400, r.statusCode(), url);
+            assertEquals(Placement.CHECK_URL_PARTS, Json.object(r.body()).get("error"), url);
+        }
+        assertEquals(0, remote.requests.get());
+    }
+
+    /** A provided server isn't Settings' to change, so there is nothing to check: refused, and no server is asked. */
+    @Test void theCheckRouteIsRefusedWhenTheServerIsProvided() throws Exception {
+        try (var other = new StubFornaxServer()) {
+            for (var placement : List.of(new Placement(remote.url(), null, true, true),
+                    Placement.of(Map.of(Placement.MARKER, "provided")::get))) {
+                serve(placement);
+                for (String url : List.of(remote.url(), other.url())) {
+                    var r = call("POST", "/api/placement/check",
+                            "{\"url\": \"" + url + "\", \"key\": \"fxk_secret-key\"}");
+                    assertEquals(409, r.statusCode(), r.body());
+                    assertEquals(Placement.CHECK_PROVIDED, Json.object(r.body()).get("error"));
+                }
+                for (String unread : List.of("{\"url\": 7}", "not json")) {   // a 409 before the body is read: never a 400
+                    var r = call("POST", "/api/placement/check", unread);
+                    assertEquals(409, r.statusCode(), unread + ": " + r.body());
+                    assertEquals(Placement.CHECK_PROVIDED, Json.object(r.body()).get("error"), unread);
+                }
+            }
+            assertEquals(0, remote.requests.get() + other.requests.get());
+        }
     }
 
     @Test void thePlacementRoutesNeedTheStudiosSecret() throws Exception {

@@ -9,6 +9,8 @@ import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.net.http.HttpClient;
@@ -19,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -100,7 +103,7 @@ class PlacementTest {
         for (String marker : Arrays.asList(null, "provided")) {
             var e = assertThrows(IllegalArgumentException.class,
                     () -> of("FORNAX_SERVER", "http://gpu-box:8080", "FORNAX_API_KEY", "fxk_secret", Placement.MARKER, marker));
-            assertTrue(e.getMessage().contains("in the clear") && !e.getMessage().contains("fxk_secret"), e.getMessage());
+            assertEquals(Placement.KEY_IN_CLEAR, e.getMessage(), "fixed words: never the key, nor the URL");
             for (String url : List.of("ftp://x", "not a url", "gpu-box:8080"))
                 assertThrows(IllegalArgumentException.class, () -> of("FORNAX_SERVER", url, Placement.MARKER, marker), url);
         }
@@ -124,7 +127,7 @@ class PlacementTest {
 
     /** Set in Settings, a key that would go over plain http to another computer starts the backend invalid. */
     @Test void aSettingsKeyForPlainHttpToAnotherComputerStartsInvalid() {
-        try (var p = of("FORNAX_SERVER", "http://me:pw@gpu-box:8080/v1?k=fxk_secret", Placement.MARKER, "settings",
+        try (var p = of("FORNAX_SERVER", "http://gpu-box:8080/v1/", Placement.MARKER, "settings",
                 "FORNAX_API_KEY", "fxk_secret")) {
             assertEquals(Json.obj("placement", "server", "server", "http://gpu-box:8080/v1", "provided", false, "valid", false,
                     "problem", Placement.KEY_IN_CLEAR, "local", "on"), p.status());
@@ -160,19 +163,87 @@ class PlacementTest {
 
     /** The status never says the key, nor a URL's user info, query or fragment. */
     @Test void theStatusHasNoKey() {
+        try (var p = new Placement(server.url() + "/base/", "fxk_secret", true, false)) {
+            String status = Json.write(p.status());
+            assertFalse(status.contains("fxk_secret"), status);
+            assertEquals(server.url() + "/base", p.server());
+            assertEquals("off", p.status().get("local"));
+        }
         String withUser = server.url().replace("http://", "http://someone:pw@") + "/base/?token=t#f";
-        try (var p = new Placement(withUser, "fxk_secret", true, false)) {
+        try (var p = of("FORNAX_SERVER", withUser, Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
             String status = Json.write(p.status());
             assertFalse(status.contains("fxk_secret"), status);
             assertFalse(status.contains("pw") || status.contains("token") || status.contains("#f"), status);
             assertEquals(server.url() + "/base", p.server());
-            assertEquals("off", p.status().get("local"));
         }
+    }
+
+    /**
+     * A server's URL with user info, a query or a fragment is refused as the check refuses it, in its words: set in
+     * Settings it starts the backend invalid, never asked; provided, it stops the backend, before FornaxConfig, whose
+     * words would repeat it.
+     */
+    @Test void aServerUrlWithAUserAQueryOrAFragmentIsRefusedAsTheCheckRefusesIt() {
+        String host = server.url().substring("http://".length());
+        for (String url : List.of("http://someone:pw@" + host, "http://someone@" + host, server.url() + "/?k=fxk_secret",
+                server.url() + "/v1?x=1", server.url() + "#models", "http://me:pw@gpu-box:8080/v1?k=fxk_secret")) {
+            try (var p = of("FORNAX_SERVER", url, Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
+                assertFalse(p.valid(), url);
+                assertEquals(Placement.CHECK_URL_PARTS, p.problem(), url);
+                assertEquals(Placement.CHECK_URL_PARTS, Placement.problem(url, null), "with no key too: " + url);
+                String status = Json.write(p.status());
+                assertFalse(status.contains("pw") || status.contains("fxk_") || status.contains("#models"), status);
+                var e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, Set.of(Capability.CHAT)));
+                assertEquals(Placement.CHECK_URL_PARTS
+                        + "; nothing ran on this computer instead (change the server in Settings)", e.getMessage());
+            }
+            for (String marker : Arrays.asList(null, "provided")) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> of("FORNAX_SERVER", url, "FORNAX_API_KEY", "fxk_secret", Placement.MARKER, marker), url);
+                assertEquals(Placement.CHECK_URL_PARTS, e.getMessage(), url);
+            }
+            var e = assertThrows(IllegalArgumentException.class, () -> Placement.check(http, url, null), url);
+            assertEquals(Placement.CHECK_URL_PARTS, e.getMessage(), "the check agrees: " + url);
+        }
+        // A host URI can't parse leaves the user info in the authority: provided, it is refused before FornaxConfig.
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> of("FORNAX_SERVER", "http://me:pw@gpu_box:8080", "FORNAX_API_KEY", "fxk_secret"));
+        assertEquals(Placement.CHECK_URL_PARTS, e.getMessage());
+        // Without the slashes URI has no authority at all (opaque), though a browser reads user info or a query there.
+        for (String opaque : List.of("http:me:pw@gpu-box:8080", "http:gpu-box:8080?k=fxk_secret")) {
+            e = assertThrows(IllegalArgumentException.class, () -> of("FORNAX_SERVER", opaque), opaque);
+            assertEquals(Placement.CHECK_URL_PARTS, e.getMessage(), opaque);
+        }
+        assertEquals(0, server.requests.get());
+    }
+
+    /**
+     * A provided URL that passes {@code hasUrlParts} but that FornaxConfig refuses stops the backend in fixed words,
+     * with no cause: FornaxConfig's words repeat the URL, and a start-up failure prints the whole cause chain.
+     */
+    @Test void aProvidedUrlFornaxConfigRefusesStopsTheBackendWithoutRepeatingIt() {
+        for (String url : List.of("ftp://gpu-box/hunter2-pw", "http://me:hunter2-pw/", "https://me:hunter2-pw",
+                "gpu-box:hunter2-pw")) {
+            for (String marker : Arrays.asList(null, "provided")) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> of("FORNAX_SERVER", url, "FORNAX_API_KEY", "fxk_secret", Placement.MARKER, marker), url);
+                assertEquals(Placement.SERVER_NOT_A_URL, e.getMessage(), url);
+                assertNull(e.getCause(), url);
+                var printed = new StringWriter();
+                e.printStackTrace(new PrintWriter(printed));
+                assertFalse(printed.toString().contains("hunter2") || printed.toString().contains("fxk_"), url);
+            }
+        }
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> of("FORNAX_SERVER", "http://gpu-box:8080/hunter2-pw", "FORNAX_API_KEY", "fxk_secret"));
+        assertEquals(Placement.KEY_IN_CLEAR, e.getMessage());
+        assertNull(e.getCause());
+        assertEquals(0, server.requests.get());
     }
 
     @Test void refusesWhatFornaxConfigRefusesAndAnUnknownLocalSetting() {
         var e = assertThrows(IllegalArgumentException.class, () -> new Placement("http://gpu-box:8080", "fxk_secret", true, true));
-        assertTrue(e.getMessage().contains("in the clear") && !e.getMessage().contains("fxk_secret"), e.getMessage());
+        assertEquals(Placement.KEY_IN_CLEAR, e.getMessage(), "fixed words: never the key, nor the URL");
         assertThrows(IllegalArgumentException.class, () -> new Placement("ftp://x", null, true, true));
         assertEquals("FORNAX_LOCAL is on or off", assertThrows(IllegalArgumentException.class, () -> of("FORNAX_LOCAL", "no")).getMessage());
         try (var p = of("FORNAX_LOCAL", "OFF")) { assertEquals("off", p.status().get("local")); }
@@ -343,6 +414,79 @@ class PlacementTest {
         assertFalse(Json.write(insecure).contains("fxk_secret"));
         assertTrue(Placement.loopback("localhost") && Placement.loopback("127.1.2.3") && Placement.loopback("[::1]"));
         assertFalse(Placement.loopback("127.0.0.1.evil.com"));
+    }
+
+    /**
+     * The check asks the URL as written, the one fornax-api's client will ask, not {@code shown}'s, which decodes the
+     * path: {@code /a%2Fb} there is {@code /a/b}, another path. An upper-case scheme is still http.
+     */
+    @Test void theCheckAsksTheUrlTheBackendWillUse() {
+        String url = server.url() + "/a%2Fb/";
+        assertEquals("failed", Placement.check(http, url, null).get("status"), "the stub's 404");
+        try (var p = new Placement(url, null, true, true)) {
+            assertThrows(Placement.ServerFailure.class, () -> p.place(QWEN, Set.of(Capability.CHAT)));
+        }
+        assertEquals(List.of("/a%2Fb/v1/models", "/a%2Fb/v1/models"), server.paths, "the check's, then the backend's");
+        var upper = Placement.check(http, server.url().replace("http://", "HTTP://") + "/v1/", null);
+        assertEquals("ok", upper.get("status"), upper.toString());
+    }
+
+    /**
+     * A server that hangs, or begins its answer and then trickles it, is hung up on within the check's time: the
+     * answer's start within {@link Placement#checkTimeout}, the whole check within twice that, and its connection is
+     * closed, so nothing is left reading it.
+     */
+    @Test void theCheckHangsUpOnAServerThatHangsOrTrickles() throws Exception {
+        Duration before = Placement.checkTimeout;
+        Placement.checkTimeout = Duration.ofMillis(300);
+        try {
+            server.trickleList = true;
+            long t0 = System.nanoTime();
+            var slow = Placement.check(http, server.url(), null);
+            assertTrue(System.nanoTime() - t0 < Duration.ofSeconds(5).toNanos(), "within the check's time");
+            assertEquals(Json.obj("status", "unreachable", "reachable", false, "ok", false, "models", null,
+                    "message", "the server didn't answer in time", "warning", null), slow);
+            assertTrue(server.hungUpOn.await(10, TimeUnit.SECONDS), "the trickling answer was hung up on");
+
+            server.trickleList = false;
+            server.hangList = true;
+            t0 = System.nanoTime();
+            var hung = Placement.check(http, server.url(), null);
+            assertTrue(System.nanoTime() - t0 < Duration.ofSeconds(5).toNanos(), "within the check's time");
+            assertEquals(List.of("unreachable", "can't reach the server"), List.of(hung.get("status"), hung.get("message")));
+        } finally {
+            Placement.checkTimeout = before;
+        }
+    }
+
+    /**
+     * Only a 2xx's body is read: another answer is said by its status at once, and its body, which may never end, is
+     * left unread.
+     */
+    @Test void theCheckReadsNoBodyButA2xxs() {
+        Duration before = Placement.checkTimeout;
+        Placement.checkTimeout = Duration.ofMillis(300);
+        try {
+            server.trickleList = true;
+            server.listStatus = 500;
+            var r = Placement.check(http, server.url(), null);
+            assertEquals(List.of("failed", "the server answered with HTTP 500"), List.of(r.get("status"), r.get("message")),
+                    "its status, not a wait for a body that never ends");
+        } finally {
+            Placement.checkTimeout = before;
+        }
+    }
+
+    /** A check whose caller is interrupted stops waiting at once, says so, and leaves the caller interrupted. */
+    @Test void anInterruptedCheckSaysSoAndKeepsTheInterrupt() {
+        server.hangList = true;
+        Thread.currentThread().interrupt();
+        long t0 = System.nanoTime();
+        var r = Placement.check(http, server.url(), null);
+        assertTrue(Thread.interrupted(), "still interrupted");
+        assertTrue(System.nanoTime() - t0 < Duration.ofSeconds(5).toNanos(), "at once, not after the check's time");
+        assertEquals(Json.obj("status", "unreachable", "reachable", false, "ok", false, "models", null,
+                "message", "the check was interrupted", "warning", null), r);
     }
 
     @Test void theCheckRefusesWhatIsntAUrlOrAKeyInFixedWords() {

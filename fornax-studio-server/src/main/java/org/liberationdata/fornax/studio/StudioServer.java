@@ -63,7 +63,7 @@ import java.util.regex.Pattern;
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
  * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off"} ({@link Placement#status})
- * POST /api/placement/check {url, key?}  asks a Fornax4j Server for its models: status, reachable, ok, models, message, warning ({@link Placement#check})
+ * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 when provided
  * </pre>
  *
  * Where models run ({@link Placement}): chat, the tool-calling demo and inspect run a model on the Fornax4j Server
@@ -71,9 +71,10 @@ import java.util.regex.Pattern;
  * provided it or Studio's settings chose it) when it serves it, and here otherwise; their status and done events say
  * where ({@code ranOn}: "this computer" or the server's URL). A server that can't be reached or refuses the key is the
  * request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that can't be used
- * (not a URL, or a key for plain http to another computer) leaves the backend running, the status saying why, and
- * those requests a 409 naming the problem, while what runs only here still runs. {@code FORNAX_LOCAL=off} refuses
- * every model that would run here. Images, songs, video and transcription run here.
+ * (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer) leaves the
+ * backend running, the status saying why, and those requests a 409 naming the problem, while what runs only here
+ * still runs. {@code FORNAX_LOCAL=off} refuses every model that would run here. Images, songs, video and transcription
+ * run here.
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
@@ -113,8 +114,13 @@ public final class StudioServer {
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
     /** Where each model runs: here, or on a Fornax4j Server. */
     private final Placement placement;
-    /** What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else. */
-    private final HttpClient checks = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    /**
+     * What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else, and no
+     * longer than {@link Placement#checkTimeout} to connect, so a server that isn't there is said quickly.
+     */
+    private final HttpClient checks = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)   // the JDK's default, set so that no change of it goes unseen
+            .connectTimeout(Placement.checkTimeout).build();
 
     StudioServer(Studio studio, int port) throws IOException {
         this(studio, port, Mp4.find(setting("fornax.studio.ffmpeg", "FORNAX_STUDIO_FFMPEG", "")));
@@ -181,6 +187,9 @@ public final class StudioServer {
         route("/api/models/pull/cancel", "POST", ex -> json(ex, 200, Json.obj("cancelled", pulls.cancel(Json.str(body(ex), "id", null)))));
         route("/api/placement", "GET", ex -> json(ex, 200, placement.status()));
         route("/api/placement/check", "POST", ex -> {
+            // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
+            // the body is read, and before anything is asked of any server.
+            if (placement.provided()) throw new Placement.InvalidServer(Placement.CHECK_PROVIDED);
             var b = body(ex);
             if (b.get("url") != null && !(b.get("url") instanceof String) || b.get("key") != null && !(b.get("key") instanceof String))
                 throw new IllegalArgumentException("url and key are strings");
