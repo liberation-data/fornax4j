@@ -123,6 +123,44 @@ class FornaxServerTest {
         assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, get(e.body(), "error", "message"));
     }
 
+    /**
+     * The detail is logged before the error goes out, so a client that has its error finds it in the log: with the log
+     * held, the reply waits for it. A failed model's 503 and a 500 (an ApiError, caught on its own) both.
+     */
+    @Test void aFailuresDetailIsLoggedBeforeItsReply() throws Exception {
+        assertLoggedBeforeReply(new org.liberationdata.fornax.ModelFailedException("a computation failed in /home/someone/models/m.gguf"), 503);
+        assertLoggedBeforeReply(ApiError.server("qwen3-4b: /home/someone/models/m.gguf: permission denied"), 500);
+    }
+
+    private void assertLoggedBeforeReply(RuntimeException failure, int status) throws Exception {
+        var holding = new java.util.concurrent.CountDownLatch(1);
+        var held = new java.util.concurrent.CountDownLatch(1);
+        var lines = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        try (var s = FornaxServer.builder().port(0).engines(engines).maxBodyBytes(1 << 20).log(l -> {
+                lines.add(l);
+                if (l.contains("/home/someone/models/m.gguf")) {
+                    held.countDown();
+                    try { holding.await(30, java.util.concurrent.TimeUnit.SECONDS); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }
+            }).build().start()) {
+            engines.failure = failure;
+            var client = java.net.http.HttpClient.newHttpClient();
+            var reply = client.sendAsync(java.net.http.HttpRequest.newBuilder(
+                            java.net.URI.create("http://127.0.0.1:" + s.port() + "/v1/chat/completions"))
+                    .header("Content-Type", "application/json")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"))
+                    .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertTrue(held.await(30, java.util.concurrent.TimeUnit.SECONDS), "the detail was logged: " + lines);
+            Thread.sleep(500);
+            assertFalse(reply.isDone(), "the reply waited for the log");
+            holding.countDown();
+            assertEquals(status, reply.get(30, java.util.concurrent.TimeUnit.SECONDS).statusCode());
+        } finally {
+            holding.countDown();
+        }
+    }
+
     /** A failure mid-stream is told the same short message, in an error event; the detail goes to the server's log. */
     @Test void aFailedModelMidStreamIsToldTheSameMessage() throws Exception {
         engines.failure = new org.liberationdata.fornax.ModelFailedException("a computation failed in /home/someone/models/m.gguf");
