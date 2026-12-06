@@ -485,7 +485,16 @@ class CommandsTest {
         assertEquals(Path.of("/data/fornax/server"), Server.defaultDataDir("Linux", Map.of("XDG_DATA_HOME", "/data")::get, "/home/jb"));
         assertEquals(Path.of("/home/jb/.local/share/fornax/server"),
                 Server.defaultDataDir("Linux", Map.of("XDG_DATA_HOME", "relative")::get, "/home/jb"), "not a full path: ignored");
-        assertEquals(tmp.resolve("d"), Server.dataDir(args(Set.of("data-dir"), "--data-dir", tmp.resolve("d").toString())));
+        assertEquals(tmp.resolve("d"), Server.dataDir(args(Set.of("data-dir"), "--data-dir", tmp.resolve("d").toString()),
+                Map.of(Server.DATA_DIR_ENV, tmp.resolve("e").toString())::get));
+    }
+
+    /** {@code --data-dir}'s default is {@code FORNAX_DATA_DIR}, unless blank, and else the platform's place. */
+    @Test
+    void theDataDirDefaultsToFornaxDataDir() {
+        assertEquals(tmp.resolve("e"), Server.dataDir(args(Set.of("data-dir")), Map.of(Server.DATA_DIR_ENV, tmp.resolve("e").toString())::get));
+        assertEquals(Server.defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home")),
+                Server.dataDir(args(Set.of("data-dir")), Map.of(Server.DATA_DIR_ENV, " ")::get), "blank: none");
     }
 
     /**

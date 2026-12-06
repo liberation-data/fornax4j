@@ -104,8 +104,8 @@ final class Server {
      * {@code --data-dir}: {@value #DATA_DIR_ENV} if set, else the platform's place for an application's own data
      * ({@link #defaultDataDir}).
      */
-    static Path dataDir(Args a) {
-        String dir = a.option("data-dir", blankAsNone(System.getenv(DATA_DIR_ENV)));
+    static Path dataDir(Args a, java.util.function.UnaryOperator<String> env) {
+        String dir = a.option("data-dir", blankAsNone(env.apply(DATA_DIR_ENV)));
         if (dir != null && dir.isBlank()) throw new UsageException("--data-dir needs a directory");
         return dir != null ? Path.of(dir)
                 : defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home"));
@@ -164,7 +164,7 @@ final class Server {
         if (pinCap > budget)
             throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + a.option("budget-gb", "24") + "): pinned models are kept within the budget");
         var loading = loading(a);
-        Path dataDir = dataDir(a);
+        Path dataDir = dataDir(a, System::getenv);
         int idle = a.intOption("idle-minutes", 15);
         if (idle < 0) throw new UsageException("--idle-minutes must be 0 or more");
         int ctx = a.intOption("ctx", 8192);
