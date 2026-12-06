@@ -52,6 +52,8 @@ class ModelRoutesTest {
     private final HttpClient http = HttpClient.newHttpClient();
     /** The server's data directory, where its pins are saved; null for none. */
     private Path data;
+    /** Told of each provider made, before its server starts: for a test to set it up. */
+    private java.util.function.Consumer<ProviderEnginesTest.Fake> made = f -> {};
 
     /** Writes the made-up machine's /proc/meminfo: 16 GiB, of which {@code availableBytes} is free. */
     private void free(long availableBytes) throws Exception {
@@ -80,7 +82,11 @@ class ModelRoutesTest {
         if (server != null) server.close();
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
-        LocalProvider.Factory factory = (config, shared) -> fake = new ProviderEnginesTest.Fake(shared);
+        LocalProvider.Factory factory = (config, shared) -> {
+            fake = new ProviderEnginesTest.Fake(shared);
+            made.accept(fake);
+            return fake;
+        };
         var d = ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, logged::add, allowDownloads);
         var settings = new LocalRuntime.Settings(d.hub(), d.budgetBytes(), d.pinCapBytes(), d.idleTimeout(), d.contextSize(),
                 d.parallel(), d.models(), d.allowDownloads(), loading, d.embeddings(), d.embeddingSha256(),
@@ -730,6 +736,34 @@ class ModelRoutesTest {
         assertEquals(200, send("GET", "/health").statusCode());
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("can't read the saved pins")), logged.toString());
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A saved pin whose load throws an {@link Error} (a native library that won't link, say), as a route's would be a
+     * 500, is logged and dropped as any other: the server starts, and the next start doesn't try it again.
+     */
+    @Test void aSavedPinWhoseLoadThrowsAnErrorIsLoggedAndSkipped() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        made = f -> f.loadError = new UnsatisfiedLinkError("no libllama here");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(200, send("GET", "/health").statusCode(), "started");
+        assertEquals(false, get(listed(CHAT), "pinned"));
+        String said = String.join("\n", logged);
+        assertTrue(said.contains("not pinning " + CHAT + " again") && said.contains("no libllama here"), said);
+        assertEquals(List.of(), saved(), "dropped");
+    }
+
+    /**
+     * A pins file that is a FIFO, which no one writes, is refused as one that isn't a pins file, rather than opened: an
+     * open would wait for a writer, and the server would never start.
+     */
+    @Test void aPinsFileThatIsAFifoIsLoggedAndTheServerStarts() throws Exception {
+        Files.createDirectories(data);
+        ApiKeysTest.mkfifo(data.resolve(SavedPins.FILE));
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> restart(LocalRuntime.Loading.ON_REQUEST));
+        assertEquals(200, send("GET", "/health").statusCode());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("can't read the saved pins in " + data.resolve(SavedPins.FILE))),
+                logged.toString());
     }
 
     /**

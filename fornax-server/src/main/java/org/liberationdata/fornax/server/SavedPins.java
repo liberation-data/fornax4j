@@ -77,7 +77,7 @@ final class SavedPins {
                 ids.add(pinned);
                 changed |= !pinned.equals(id);
                 log.accept("pinned " + pinned + " again, as saved in " + file);
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {   // as a route's: an Error (a native library that won't link) too
                 changed = true;
                 ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
                 log.accept("not pinning " + id + " again, as saved in " + file + ": " + told.getMessage()
@@ -112,9 +112,12 @@ final class SavedPins {
      * The ids a pins file holds.
      *
      * @throws NoSuchFileException for no file
-     * @throws IllegalArgumentException for one that isn't a pins file (over {@link #MAX_BYTES} included)
+     * @throws IllegalArgumentException for one that isn't a pins file (over {@link #MAX_BYTES} included), or isn't a
+     *     regular file: a FIFO no one writes would hold the open, and the start, for ever
      */
     static List<String> read(Path file) throws IOException {
+        if (!Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class).isRegularFile())
+            throw new IllegalArgumentException("it " + ApiKeys.NOT_REGULAR);
         byte[] content;
         try (InputStream in = Files.newInputStream(file)) { content = in.readNBytes(MAX_BYTES + 1); }
         if (content.length > MAX_BYTES) throw new IllegalArgumentException("it is over 1 MiB, too big to be a pins file");

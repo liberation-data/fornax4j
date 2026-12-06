@@ -822,6 +822,8 @@ class ProviderEnginesTest {
         volatile RuntimeException refusal;
         /** Thrown by load (once past {@link #loadGate}), or null. */
         volatile RuntimeException loadFailure;
+        /** Thrown by load, as a native library's {@link UnsatisfiedLinkError} is, or null. */
+        volatile Error loadError;
         /** Held by load until it counts down (at most 10 seconds), with {@link #loadStarted} counted down; or null. */
         volatile CountDownLatch loadGate;
         volatile CountDownLatch loadStarted = new CountDownLatch(1);
@@ -853,6 +855,7 @@ class ProviderEnginesTest {
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
             if (loadFailure != null) throw loadFailure;   // after the gate: a load that fails once others wait on it
+            if (loadError != null) throw loadError;
             loaded.add(f.key());
             return new Engine();
         }
