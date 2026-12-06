@@ -212,6 +212,34 @@ class PlacementRoutesTest {
         assertFalse(studio.isLoaded(QWEN) || studio.isLoaded(OTHER));
     }
 
+    /**
+     * A server's 409, a model it has no room for or one it hasn't loaded (fornax-api's {@code NoRoomException} and
+     * {@code NotLoadedException}), is the server's failure as any other is, naming it: the stream's error, or a 502
+     * before the stream; never this computer's 409, and nothing runs here.
+     */
+    @Test void aServersConflictIsAnErrorNamingIt() throws Exception {
+        String noRoom = "{\"error\": {\"message\": \"qwen3-0.6b needs 2 GB, 1 GB is free SERVER-SAID\", \"code\": \"insufficient_memory\"},"
+                + " \"id\": \"qwen3-0.6b\", \"pinned\": false, \"needed_bytes\": 2000, \"available_bytes\": 1000, \"holders\": []}";
+        String notLoaded = "{\"error\": {\"message\": \"qwen3-0.6b isn't loaded SERVER-SAID\", \"code\": \"model_not_loaded\"},"
+                + " \"id\": \"qwen3-0.6b\", \"pinned\": false, \"size_bytes\": 1000}";
+        for (String body : List.of(noRoom, notLoaded)) {
+            remote.chatStatus = 409;
+            remote.chatBody = body;
+            String error = event(chat(QWEN), "error").get("message").toString();
+            assertTrue(error.contains(remote.url()) && error.contains("SERVER-SAID"), error);
+            remote.chatStatus = 0;
+            remote.listStatus = 409;
+            remote.listBody = body;
+            var r = call("POST", "/api/chat", "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+            assertEquals(502, r.statusCode(), r.body());
+            String before = Json.object(r.body()).get("error").toString();
+            assertTrue(before.contains(remote.url()) && before.contains("SERVER-SAID"), before);
+            remote.listStatus = 200;
+            remote.listBody = null;
+        }
+        assertFalse(studio.isLoaded(QWEN));
+    }
+
     @Test void aKeyRefusedBeforeTheStreamIsA502InFixedWords() throws Exception {
         remote.key = "fxk_right";
         var r = call("POST", "/api/chat", "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
