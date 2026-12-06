@@ -30,7 +30,7 @@ class LlamaProviderSlotsIT {
         Path gguf = p.get();
         var d = LocalRuntime.Settings.defaults();
         var runtime = new LocalRuntime(new LocalRuntime.Settings(d.hub(), d.budgetBytes(), d.idleTimeout(), 2048, 2,
-                List.of(), true, d.embeddings(), d.wording(), d.pulls(), s -> {}));
+                List.of(), true, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), s -> {}));
         try (var shared = new SharedState()) {
             shared.put(LocalRuntime.class, runtime);
             try (var provider = new LlamaProvider(shared)) {

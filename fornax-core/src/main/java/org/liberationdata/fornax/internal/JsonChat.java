@@ -39,11 +39,12 @@ public interface JsonChat {
     char REASONING_MARK = '\u0001';
 
     /**
-     * Refuses a chat this engine can't run before anything is loaded or downloaded, so that a stream can still answer
-     * with an error status: images to a model that isn't a vision model, or a model the engine doesn't run.
+     * Refuses a chat or embedding model this engine can't run before anything is loaded or downloaded, so that a stream
+     * can still answer with an error status: a model the engine doesn't run, or, for chat, images to a model that isn't
+     * a vision model.
      *
-     * @param model  the model found for chat ({@code LocalModels.find}), its files fetched or not
-     * @param images whether the request has images in it
+     * @param model  the model found for its use (chat or embeddings, {@code LocalModels.find}), its files fetched or not
+     * @param images whether the request has images in it (only a chat's can)
      * @throws org.liberationdata.fornax.ModelRefusedException for the model itself (the engine doesn't run it): the
      *                                                         model's fault
      * @throws IllegalArgumentException                        for the request's messages (images the model can't take)

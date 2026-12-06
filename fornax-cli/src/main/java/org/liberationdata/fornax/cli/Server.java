@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -58,7 +59,7 @@ final class Server {
                                    (default 1); each gets its own --ctx, which --budget-gb counts. Vision models: 1
               --engine E           what runs language and embedding models: llama.cpp (default) or jitllm, a Java
                                    engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
-                                   schemas, images or --parallel)
+                                   schemas, images, --parallel or BERT embedding models such as bge-m3)
               --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
                                    models and catalogue models already downloaded)
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
@@ -69,7 +70,8 @@ final class Server {
                                    just before the URL is printed
 
             curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
-            .formatted(FornaxServer.EMBEDDING_MODEL, FornaxServer.DEFAULT_PORT, FornaxServer.DEFAULT_PORT);
+            .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()), FornaxServer.DEFAULT_PORT,
+                    FornaxServer.DEFAULT_PORT);
 
     /**
      * The JDK HTTP server's limits on slow clients, which it reads once per JVM, when its classes load, so they are set

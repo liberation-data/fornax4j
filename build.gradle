@@ -347,6 +347,7 @@ project(':fornax-jitllm') {
     dependencies {
         api project(':fornax-llama')   // its Message, Options and Result: code written for LlamaModel runs on JitLlmModel
         api "io.github.beehive-lab:jitllm:${jitllmVersion}-jdk22plus"
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, for the provider's tests
     }
     // The tests that run a model need a TornadoVM SDK (TORNADOVM_HOME) and -PjitllmModel=path/to/model.gguf
     tasks.withType(Test).configureEach {

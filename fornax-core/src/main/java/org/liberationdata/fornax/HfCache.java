@@ -73,13 +73,32 @@ public final class HfCache {
     }
 
     /**
+     * A file by its {@link Source}, in the cache at {@link #root()}, found as {@link Source#in} finds it: at a commit,
+     * that commit's file or another commit's link to the blob of its sha256; at a branch, the snapshot the branch's ref
+     * names, then main's, then any.
+     * For a file whose Source is known, such as one pinned outside the catalogue.
+     */
+    public static Optional<Path> find(Source source) { return find(root(), source); }
+
+    /** {@link #find(Source)} in the cache at {@code root}. */
+    public static Optional<Path> find(Path root, Source source) { return source.in(root); }
+
+    /**
      * Like {@link #find} but fails with the {@code hf download} command that would fetch the file: at the commit the
      * catalogue pins it to, since another version at that path isn't it.
      */
     public static Path require(String repo, String path) {
-        return find(repo, path).orElseThrow(() -> new IllegalStateException(
-                "Not in the Hugging Face cache (" + root() + "): " + repo + " " + path
-                        + "\n  fetch it with: " + downloadCommand(repo, path)));
+        return find(repo, path).orElseThrow(() -> missing(repo, path, downloadCommand(repo, path)));
+    }
+
+    /** Like {@link #find(Source)} but fails with the {@code hf download} command that fetches it, at its revision. */
+    public static Path require(Source source) {
+        return find(source).orElseThrow(() -> missing(source.repo(), source.file(), downloadCommand(source)));
+    }
+
+    private static IllegalStateException missing(String repo, String path, String command) {
+        return new IllegalStateException("Not in the Hugging Face cache (" + root() + "): " + repo + " " + path
+                + "\n  fetch it with: " + command);
     }
 
     /**
@@ -89,6 +108,24 @@ public final class HfCache {
     public static String downloadCommand(String repo, String... paths) {
         String revision = paths.length == 0 ? "" : ModelCatalog.source(repo, paths[0]).map(s -> " --revision " + s.revision()).orElse("");
         return "hf download " + repo + " " + String.join(" ", paths) + revision;
+    }
+
+    /**
+     * The {@code hf download} command for these files, of one repo at one revision (a vision model's GGUF and its
+     * mmproj, say): with {@code --revision} unless that is {@code main}, so what it fetches is what
+     * {@link #find(Source)} looks for.
+     *
+     * @throws IllegalArgumentException for files of different repos or revisions, which one command can't fetch
+     */
+    public static String downloadCommand(Source first, Source... more) {
+        List<String> files = new ArrayList<>(List.of(first.file()));
+        for (Source s : more) {
+            if (!s.repo().equals(first.repo()) || !s.revision().equals(first.revision()))
+                throw new IllegalArgumentException("one command fetches one repo at one revision: " + first + ", " + s);
+            files.add(s.file());
+        }
+        return "hf download " + first.repo() + " " + String.join(" ", files)
+                + (first.revision().equals("main") ? "" : " --revision " + first.revision());
     }
 
     /** The first of several (repo, path) pairs that is present; pairs are given flat: repo1, path1, repo2, path2... */

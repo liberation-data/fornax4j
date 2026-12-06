@@ -112,7 +112,10 @@ public final class FornaxServer implements AutoCloseable {
 
     /** The port it listens on unless told otherwise. */
     public static final int DEFAULT_PORT = 54154;
-    /** The embedding model {@code /v1/embeddings} knows by name (Qwen3-Embedding 0.6B), and uses when a request names none. */
+    /**
+     * The embedding model {@code /v1/embeddings} uses when a request names none (Qwen3-Embedding 0.6B), one of those it
+     * knows by name ({@link LocalRuntime#EMBEDDINGS}).
+     */
     public static final String EMBEDDING_MODEL = ProviderEngines.EMBEDDING;
 
     private final HttpServer http;
@@ -1000,7 +1003,8 @@ public final class FornaxServer implements AutoCloseable {
          */
         LocalRuntime.Settings settings() {
             return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes, idleTimeout, contextSize,
-                    parallel, models, allowDownloads, LocalRuntime.EMBEDDINGS, ProviderEngines.WORDING, pulls, log);
+                    parallel, models, allowDownloads, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
+                    ProviderEngines.WORDING, pulls, log);
         }
 
         /** A test's engines instead of Fornax's. */

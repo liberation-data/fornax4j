@@ -43,7 +43,8 @@ class ProviderEnginesIT {
     /** Engines as a server makes them, over the standard hub, with no downloads and these models to start with. */
     static ProviderEngines engines(String... models) {
         return new ProviderEngines(new org.liberationdata.fornax.LocalRuntime.Settings(FornaxHub.standard(), 32L << 30, null,
-                8192, 1, List.of(models), false, org.liberationdata.fornax.LocalRuntime.EMBEDDINGS, ProviderEngines.WORDING,
+                8192, 1, List.of(models), false, org.liberationdata.fornax.LocalRuntime.EMBEDDINGS,
+                org.liberationdata.fornax.LocalRuntime.EMBEDDING_SHA256, ProviderEngines.WORDING,
                 PullListener.NONE, s -> {}), FornaxServer.LanguageEngine.LLAMA_CPP);
     }
 

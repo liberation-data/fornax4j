@@ -85,7 +85,7 @@ class ProviderEnginesTest {
     static LocalRuntime.Settings settings(FornaxHub hub, List<String> models, int contextSize, int parallel, PullListener pulls,
                                           java.util.function.Consumer<String> log, boolean allowDownloads) {
         return new LocalRuntime.Settings(hub, 1L << 30, null, contextSize, parallel, models, allowDownloads,
-                LocalRuntime.EMBEDDINGS, ProviderEngines.WORDING, pulls, log);
+                LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, ProviderEngines.WORDING, pulls, log);
     }
 
     private Path gguf(String name, Object... header) throws Exception {
@@ -108,6 +108,14 @@ class ProviderEnginesTest {
             assertEquals("chat", listedKind(e, reranker), "a reranker isn't an embedding model, whatever its name");
             assertEquals("chat", listedKind(e, chat));
             assertEquals("embedding", listedKind(e, silent), "no pooling type: the name decides, as before");
+        }
+    }
+
+    /** Started with an embedding model known by name, though its name doesn't say so: listed and picked as one. */
+    @Test void anEmbeddingKnownByNameIsListedAndPickedAsOne() {
+        try (var e = engines(false, "BGE-M3")) {
+            assertEquals("embedding", listedKind(e, "bge-m3"), "not downloaded, so no header to read");
+            assertEquals("BGE-M3", e.defaultModel(Capability.EMBEDDING));
         }
     }
 
@@ -381,6 +389,8 @@ class ProviderEnginesTest {
         try (var e = engines(true, "QWEN3-EMBEDDING-0.6B", "Qwen3-4B")) {
             assertEquals("EMBEDDING:qwen3-embedding-0.6b", e.find("QWEN3-EMBEDDING-0.6B", Capability.EMBEDDING, false).key());
             assertEquals("EMBEDDING:qwen3-embedding-0.6b", e.find("qwen3-embedding-0.6b", Capability.EMBEDDING, false).key());
+            assertEquals("EMBEDDING:bge-m3", e.find("BGE-M3", Capability.EMBEDDING, false).key());
+            assertEquals(Capability.EMBEDDING, e.use("bge-m3"), "for embeddings, though its name doesn't say");
             assertEquals("CHAT:qwen3-4b", e.find("QWEN3-4B", Capability.CHAT, false).key());
             assertEquals("CHAT:" + REF.toUpperCase(java.util.Locale.ROOT), e.find(REF.toUpperCase(java.util.Locale.ROOT), Capability.CHAT, false).key(),
                     "a reference keeps its case");
@@ -443,6 +453,38 @@ class ProviderEnginesTest {
         }
         assertThrows(IllegalArgumentException.class, () -> engines(hub(), List.of(),
                 2048, 4, PullListener.NONE, s -> {}, false, FornaxServer.LanguageEngine.JITLLM));
+    }
+
+    /**
+     * Started on jitllm with an embedding model whose GGUF says BERT (bge-m3's architecture, here under another name):
+     * warm refuses it as a 400 on model, by its header and not its name, before anything loads: an embedding model
+     * started before it, which would fail otherwise as jitllm loads it, is never reached.
+     */
+    @Test void jitllmRefusesABertEmbeddingModelAtStart() throws Exception {
+        String bert = gguf("multi.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
+        String first = gguf("embed.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 3L).toString();
+        try (var e = jitllm(false, first, bert)) {
+            ApiError startup = assertThrows(ApiError.class, e::warm);
+            assertEquals(400, startup.status);
+            assertEquals("model", startup.param);
+            assertEquals(bert + " is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", startup.getMessage());
+        }
+    }
+
+    /**
+     * A request on jitllm for an embedding model whose GGUF says BERT is refused when the model would load: a 400 on
+     * model, with the engine's refusal, as at start.
+     */
+    @Test void jitllmRefusesABertEmbeddingModelOnTheRequest() throws Exception {
+        String bert = gguf("multi.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
+        try (var e = jitllm(false, bert)) {
+            ApiError refused = assertThrows(ApiError.class, () -> e.embed(bert, List.of("x")));
+            assertEquals(400, refused.status);
+            assertEquals("model", refused.param);
+            assertEquals(bert + " is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", refused.getMessage());
+        }
     }
 
     /**
@@ -600,6 +642,7 @@ class ProviderEnginesTest {
     @Test void aModelsCapabilitiesAreWhatARequestCanAskOfIt() throws Exception {
         downloaded("qwen3-0.6b", "qwen3-vl-4b", "flux2-klein", "qwen-image-edit", "kokoro", "whisper-base.en");
         Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), header(1024));
+        Files.write(dir.resolve("models/bge-m3-q8_0.gguf"), header(1024));
         try (var server = FornaxServer.builder().port(0).hub(hub()).log(s -> {}).build().start();
              var http = java.net.http.HttpClient.newHttpClient()) {
             var r = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port() + "/v1/models"))
@@ -616,6 +659,10 @@ class ProviderEnginesTest {
             assertEquals(List.of("embedding"), embed.get("capabilities"));
             assertEquals(1024, ((Number) embed.get("dimensions")).intValue());
             assertEquals(32768, ((Number) embed.get("context_length")).intValue());
+            var bge = byId.get("bge-m3");
+            assertEquals("embedding", bge.get("kind"));
+            assertEquals(List.of("embedding"), bge.get("capabilities"));
+            assertEquals(1024, ((Number) bge.get("dimensions")).intValue(), "its file's facts, before it is loaded");
             for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en"))
                 assertFalse(byId.get(id).containsKey("context_length"), id);
             assertEquals(List.of(), byId.get("qwen-image-edit").get("capabilities"));

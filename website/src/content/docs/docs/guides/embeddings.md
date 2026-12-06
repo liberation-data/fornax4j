@@ -1,6 +1,6 @@
 ---
 title: "Embeddings and reranking"
-description: Embed text and rerank documents from Java with Qwen3-Embedding, EmbeddingGemma 2 and Qwen3-Reranker through llama.cpp, and search your own documents in memory, with no vector database.
+description: Embed text and rerank documents from Java with Qwen3-Embedding, EmbeddingGemma 2, bge-m3 and Qwen3-Reranker through llama.cpp, and search your own documents in memory, with no vector database.
 ---
 
 An embedding model turns a text into a vector, so that texts about the same thing get vectors that point the same way.
@@ -104,6 +104,28 @@ embedders find the right page about equally well. EmbeddingGemma 2 put it in the
 first for 11 (mean reciprocal rank 0.83); Qwen3-Embedding 0.6B put it in the top five for 15 and first for 11
 (0.82). EmbeddingGemma 2 was faster: 4.3 against 6.9 seconds for the 375 passages on a Radeon 8060S (Vulkan). To run
 it yourself, see `scripts/RetrievalEval.java`.
+
+### bge-m3
+
+BAAI's bge-m3 is for retrieval across languages: a text and its translation embed close together, so a question in
+one language finds passages in another. 1024-dimension vectors, 100+ languages, from a 0.6 GB GGUF. MIT.
+
+```sh
+hf download ggml-org/bge-m3-Q8_0-GGUF bge-m3-q8_0.gguf --revision 9eba04c5d75ba5a1595e45de734d36bef4e5cb98
+```
+
+Load it as the others, `new LlamaModel(Weights.BGE_M3, Mode.EMBED)`, or by name: `fornax.embedder("bge-m3")`, or
+`"model": "bge-m3"` on Fornax4j Server's `/v1/embeddings`.
+
+- **No prefix.** Queries and documents are embedded as they are, with `EmbedOptions.DEFAULT`.
+- **Dense vectors only.** The GGUF pools the first token (CLS), as bge-m3's dense retrieval does; its sparse and
+  multi-vector outputs aren't there.
+- **All 1024 numbers.** Unlike Qwen3-Embedding it isn't trained to be cut short (Matryoshka), so keep the whole
+  vector: on Fornax4j Server, leave `dimensions` out.
+
+On a Radeon 8060S (Vulkan), an English sentence scored a cosine of 0.73 with its French translation and 0.80 with its
+German one, against 0.36 or less with unrelated sentences. `BgeM3IT` prints these cosines
+(`./gradlew :fornax-llama:test --tests '*BgeM3IT' -Pfornax.backend=vulkan`, with the model downloaded).
 
 ## Rerank
 

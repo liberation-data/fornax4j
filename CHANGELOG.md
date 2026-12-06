@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- bge-m3 (BAAI, ggml-org's Q8_0 GGUF, 0.6 GB, MIT) is an embedding model Fornax4j knows by name, for retrieval across
+  languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
+  `/v1/embeddings`. It is pinned to the commit it was checked at, with its file's sha256, as a catalogue model is
+  ([#347](https://github.com/liberation-data/fornax4j/issues/347)): `Weights` has a `revision` and `sha256` for that,
+  `Weights.BGE_M3.downloadCommand()` gives the `--revision`, a first-use download is checked against the sha256, and
+  the same file under another commit, linked to its blob, counts as downloaded. `LocalRuntime.Settings` and
+  `LocalModels` take the hashes as `embeddingSha256`, beside `embeddings` (`LocalRuntime.EMBEDDING_SHA256` by
+  default). `HfCache` finds and fetches a file by its `ModelSet.Source` (`find(Source)`, `find(Path, Source)`,
+  `require(Source)`, `downloadCommand(Source, Source...)`), and `LocalModels.embeddingFile(name)` is public. An
+  embedding model known by name is now taken for embeddings even when its name doesn't contain "embed", and
+  `LocalRuntime.EMBEDDINGS` keeps its order. An application's refusal of one that isn't downloaded now says
+  `fornax pull` with its reference, which `fornax pull` takes, rather than its name, which it doesn't
+  (`qwen3-embedding-0.6b`'s too). For that, `LocalModels.Wording.howToServe` is now a `BiFunction` of the model's
+  name and the name it is downloaded by, which `fornax pull` takes (its reference, for an embedding model known by
+  name; else the name): a caller with its own `Wording` takes `(name, download) -> ...` where it took `name -> ...`.
+  jitllm has no BERT models, so Fornax4j Server on `--engine jitllm` refuses an embedding model whose GGUF says it is
+  one (bge-m3) as a model it doesn't run, a 400 on `model` naming the llama.cpp engine, at start or on the request,
+  rather than failing to load it with a message about vision models.
 - Two small document OCR models are in the catalogue (#360), about 1.4 GB and 1.1 GB with their mmproj, both from ggml-org:
   `glm-ocr` (GLM-OCR 0.9B, MIT, `LlamaModel.Weights.GLM_OCR`), which takes a task prompt such as "Text Recognition:",
   and `lightonocr-2-1b` (LightOnOCR-2 1B, Apache-2.0, `LlamaModel.Weights.LIGHTONOCR_2_1B`), which writes a page as

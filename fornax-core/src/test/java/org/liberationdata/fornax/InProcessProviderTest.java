@@ -56,7 +56,7 @@ class InProcessProviderTest {
     static LocalRuntime.Settings settings(FornaxHub hub, boolean allowDownloads, String... models) {
         var d = LocalRuntime.Settings.defaults(hub);
         return new LocalRuntime.Settings(hub, d.budgetBytes(), d.idleTimeout(), d.contextSize(), d.parallel(), List.of(models),
-                allowDownloads, Map.of("tiny-embedding", "org/tiny-embedding-GGUF:tiny.gguf"), d.wording(), d.pulls(), d.log());
+                allowDownloads, Map.of("tiny-embedding", "org/tiny-embedding-GGUF:tiny.gguf"), Map.of(), d.wording(), d.pulls(), d.log());
     }
 
     FornaxHub hub() {

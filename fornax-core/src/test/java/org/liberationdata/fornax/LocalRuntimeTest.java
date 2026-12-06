@@ -7,14 +7,18 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
+import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.PullListener;
 
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -31,7 +35,7 @@ class LocalRuntimeTest {
 
     LocalRuntime.Settings settings(List<String> models) {
         return new LocalRuntime.Settings(hub(), 1L << 30, null, 2048, 1, models, false, LocalRuntime.EMBEDDINGS,
-                LocalModels.Wording.IN_PROCESS, PullListener.NONE, logged::add);
+                LocalRuntime.EMBEDDING_SHA256, LocalModels.Wording.IN_PROCESS, PullListener.NONE, logged::add);
     }
 
     Path chatGguf(String name) throws Exception {
@@ -55,7 +59,9 @@ class LocalRuntimeTest {
         assertEquals(1, d.parallel());
         assertEquals(List.of(), d.models());
         assertTrue(d.allowDownloads());
-        assertEquals(Map.of("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf"), d.embeddings());
+        assertEquals(Map.of("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf",
+                "bge-m3", "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf"), d.embeddings());
+        assertEquals(LocalRuntime.EMBEDDING_SHA256, d.embeddingSha256());
         assertSame(LocalModels.Wording.IN_PROCESS, d.wording());
         assertEquals(FornaxHub.standard().cacheRoot(), LocalRuntime.Settings.defaults().hub().cacheRoot(), "the standard hub");
     }
@@ -65,16 +71,16 @@ class LocalRuntimeTest {
     void refusesSettingsNoModelCouldLoadWith() {
         var d = settings(List.of());
         assertThrows(IllegalArgumentException.class, () -> new LocalRuntime.Settings(d.hub(), 0, null, 2048, 1, List.of(), false,
-                Map.of(), d.wording(), d.pulls(), d.log()), "no budget");
+                Map.of(), Map.of(), d.wording(), d.pulls(), d.log()), "no budget");
         assertThrows(IllegalArgumentException.class, () -> new LocalRuntime.Settings(d.hub(), 1, null, -1, 1, List.of(), false,
-                Map.of(), d.wording(), d.pulls(), d.log()), "a negative context");
+                Map.of(), Map.of(), d.wording(), d.pulls(), d.log()), "a negative context");
         assertThrows(IllegalArgumentException.class, () -> new LocalRuntime.Settings(d.hub(), 1, null, 2048, 0, List.of(), false,
-                Map.of(), d.wording(), d.pulls(), d.log()), "no slots");
+                Map.of(), Map.of(), d.wording(), d.pulls(), d.log()), "no slots");
         var e = assertThrows(IllegalArgumentException.class, () -> new LocalRuntime.Settings(d.hub(), 1, null, 0, 2, List.of(),
-                false, Map.of(), d.wording(), d.pulls(), d.log()));
+                false, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()));
         assertEquals("parallel needs each slot's context size: set contextSize (not 0)", e.getMessage());
         assertThrows(NullPointerException.class, () -> new LocalRuntime.Settings(null, 1, null, 2048, 1, List.of(), false,
-                Map.of(), d.wording(), d.pulls(), d.log()));
+                Map.of(), Map.of(), d.wording(), d.pulls(), d.log()));
         var models = new java.util.ArrayList<>(List.of("qwen3-4b"));
         var s = settings(models);
         models.add("kokoro");
@@ -90,7 +96,7 @@ class LocalRuntimeTest {
         var d = settings(List.of());
         for (Duration idle : List.of(Duration.ZERO, Duration.ofMinutes(-1))) {
             var e = assertThrows(IllegalArgumentException.class, () -> new LocalRuntime.Settings(d.hub(), 1, idle, 2048, 1,
-                    List.of(), false, Map.of(), d.wording(), d.pulls(), d.log()));
+                    List.of(), false, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()));
             assertEquals("idleTimeout must be more than 0 (null never unloads an idle model), not " + idle, e.getMessage());
         }
     }
@@ -100,7 +106,7 @@ class LocalRuntimeTest {
     void aRuntimeThatFailsToBeMadeLeavesNoThreads() {
         var d = settings(List.of());
         var bad = new LocalRuntime.Settings(d.hub(), 1, Duration.ofMinutes(15), 2048, 1, List.of(), false,
-                Map.of("e", "not a reference"), d.wording(), d.pulls(), d.log());
+                Map.of("e", "not a reference"), Map.of(), d.wording(), d.pulls(), d.log());
         long before = reapers();
         assertThrows(IllegalArgumentException.class, () -> new LocalRuntime(bad));
         long deadline = System.nanoTime() + 5_000_000_000L;   // a thread shut down ends soon after, not at once
@@ -139,7 +145,111 @@ class LocalRuntimeTest {
             var e = assertThrows(UnknownModelException.class, () -> r.models().find("qwen3-4b", Capability.CHAT, false));
             assertTrue(e.getMessage().contains("Download it first: fornax pull qwen3-4b"), e.getMessage());
             assertEquals(Capability.EMBEDDING, r.models().use("qwen3-embedding-0.6b"));
+            assertEquals(Capability.EMBEDDING, r.models().use("bge-m3"), "known by name, though its name doesn't say");
+            var absent = assertThrows(UnknownModelException.class, () -> r.models().find("BGE-M3", Capability.EMBEDDING, false));
+            assertTrue(absent.getMessage().startsWith("no model bge-m3 here: it isn't downloaded"), absent.getMessage());
+            // fornax pull takes an alias or a reference, not these names: the refusal gives the reference
+            assertTrue(absent.getMessage().contains("Download it first: fornax pull " + LocalRuntime.EMBEDDINGS.get("bge-m3")
+                    + "."), absent.getMessage());
+            var qwen = assertThrows(UnknownModelException.class,
+                    () -> r.models().find("qwen3-embedding-0.6b", Capability.EMBEDDING, false));
+            assertTrue(qwen.getMessage().contains("fornax pull Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf."),
+                    qwen.getMessage());
+            var chat = assertThrows(IllegalArgumentException.class, () -> r.models().find("qwen3-4b", Capability.EMBEDDING, false));
+            assertTrue(chat.getMessage().endsWith("; embeddings take qwen3-embedding-0.6b, bge-m3, or an embedding GGUF by "
+                    + "org/name:TAG or path"), "both, in their order: " + chat.getMessage());
         }
+    }
+
+    /** bge-m3's reference is pinned to a commit: its file there is downloaded, and found without the Hub. */
+    @Test
+    void thePinnedEmbeddingIsFoundInItsCommitsSnapshot() throws Exception {
+        var ref = ModelRef.parse(LocalRuntime.EMBEDDINGS.get("bge-m3"));
+        Path file = dir.resolve("hf/models--" + ref.repo().replace("/", "--") + "/snapshots/" + ref.revision() + "/" + ref.tag());
+        Files.createDirectories(file.getParent());
+        Files.write(file, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            assertEquals("bge-m3", r.models().find("bge-m3", Capability.EMBEDDING, false).id());
+            assertEquals(file, r.models().find("bge-m3", Capability.EMBEDDING, true).file("gguf"), "offline: no Hub needed");
+            assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().anyMatch(h -> h.id().equals("bge-m3")));
+        }
+    }
+
+    /**
+     * Another commit's bge-m3 (an {@code hf download} without its revision, once main moves on) isn't the pinned file:
+     * it isn't listed or served as downloaded, since loading it would fetch the pinned one.
+     */
+    @Test
+    void anotherCommitsCopyOfThePinnedEmbeddingIsntIt() throws Exception {
+        var ref = ModelRef.parse(LocalRuntime.EMBEDDINGS.get("bge-m3"));
+        Path repo = dir.resolve("hf/models--" + ref.repo().replace("/", "--"));
+        String other = "0".repeat(40);
+        Path file = repo.resolve("snapshots/" + other + "/" + ref.tag());
+        Files.createDirectories(file.getParent());
+        Files.write(file, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), other);
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().noneMatch(h -> h.id().equals("bge-m3")));
+            var e = assertThrows(UnknownModelException.class, () -> r.models().find("bge-m3", Capability.EMBEDDING, false));
+            assertTrue(e.getMessage().startsWith("no model bge-m3 here: it isn't downloaded"), e.getMessage());
+            assertTrue(e.getMessage().contains("fornax pull " + LocalRuntime.EMBEDDINGS.get("bge-m3")), "the pinned one: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Another commit's bge-m3 that links to the blob of the pinned file's sha256 is the pinned file, as a catalogue
+     * file's copy is: listed, found, and served offline from that snapshot.
+     */
+    @Test
+    void anotherCommitsLinkToThePinnedEmbeddingsBlobIsIt() throws Exception {
+        String reference = LocalRuntime.EMBEDDINGS.get("bge-m3");
+        var ref = ModelRef.parse(reference);
+        Path repo = dir.resolve("hf/models--" + ref.repo().replace("/", "--"));
+        Path blob = repo.resolve("blobs/" + LocalRuntime.EMBEDDING_SHA256.get(reference));
+        Files.createDirectories(blob.getParent());
+        Files.write(blob, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        Path file = repo.resolve("snapshots/" + "0".repeat(40) + "/" + ref.tag());
+        Files.createDirectories(file.getParent());
+        Files.createSymbolicLink(file, file.getParent().relativize(blob));
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().anyMatch(h -> h.id().equals("bge-m3")));
+            assertEquals(Optional.of(file), r.models().embeddingFile("bge-m3"));
+            assertEquals(file, r.models().find("bge-m3", Capability.EMBEDDING, true).file("gguf"), "offline: no Hub needed");
+        }
+    }
+
+    /**
+     * A pinned embedding model's first download is checked against its sha256, not the hash the Hub gives: a Hub (a
+     * local stand-in) that gives another is refused before anything is downloaded.
+     */
+    @Test
+    void thePinnedEmbeddingsDownloadIsCheckedAgainstItsSha256() throws Exception {
+        String reference = LocalRuntime.EMBEDDINGS.get("bge-m3");
+        var ref = ModelRef.parse(reference);
+        String otherHash = "d".repeat(64);
+        var api = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            x.getResponseHeaders().add("X-Repo-Commit", ref.revision());
+            x.getResponseHeaders().add("X-Linked-Etag", "\"" + otherHash + "\"");
+            x.getResponseHeaders().add("X-Linked-Size", "10");
+            x.sendResponseHeaders(200, -1);
+            x.close();
+        });
+        api.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
+        var d = settings(List.of());
+        try (var r = new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), null, d.contextSize(), 1, d.models(),
+                true, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()))) {
+            var e = assertThrows(UncheckedIOException.class, () -> r.models().find("bge-m3", Capability.EMBEDDING, true));
+            var hubError = assertInstanceOf(HubException.class, e.getCause());
+            assertEquals(HubException.Reason.CHECKSUM_MISMATCH, hubError.reason());
+            assertTrue(e.getMessage().contains(otherHash) && e.getMessage().contains(LocalRuntime.EMBEDDING_SHA256.get(reference)),
+                    e.getMessage());
+            assertEquals(Optional.empty(), r.models().embeddingFile("bge-m3"), "nothing downloaded");
+        } finally { api.stop(0); }
     }
 
     /**
@@ -215,7 +325,7 @@ class LocalRuntimeTest {
                 .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
         var d = settings(List.of(ref));
         try (var r = new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), null, d.contextSize(), 1, d.models(),
-                false, d.embeddings(), d.wording(), d.pulls(), d.log()))) {
+                false, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()))) {
             assertEquals(Capability.CHAT, r.models().use(ref), "before: its name says chat");
             List<Found> leased = new CopyOnWriteArrayList<>();
             r.leases(Capability.CHAT, f -> { throw new AssertionError("leased for its name, not its header"); });

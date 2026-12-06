@@ -29,10 +29,12 @@ import org.liberationdata.fornax.internal.Stopper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /** fornax-llama's provider without a model or the native library: what it opens, refuses and reads. */
 class LlamaProviderTest {
@@ -84,6 +86,7 @@ class LlamaProviderTest {
             assertTrue(qwen.contains(Capability.CHAT) && Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING).containsAll(qwen),
                     qwen.toString());
             assertEquals(Set.of(Capability.EMBEDDING), fornax.embedder("qwen3-embedding-0.6b").capabilities());
+            assertEquals(Set.of(Capability.EMBEDDING), fornax.embedder("bge-m3").capabilities());
             var unknown = assertThrows(IllegalArgumentException.class, () -> fornax.open("no-such-model"));
             assertEquals("no model no-such-model here (models() lists them)", unknown.getMessage());
             var whisper = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
@@ -270,11 +273,58 @@ class LlamaProviderTest {
         assertSame(failed, LlamaProvider.chatError(failed));
     }
 
-    /** The embedding model every runtime knows by name is fornax-llama's own weights: the two can't drift apart. */
+    /** The embedding models every runtime knows by name are fornax-llama's own weights: the two can't drift apart. */
     @Test
-    void theRuntimesKnownEmbeddingIsLlamasWeights() {
-        var w = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
-        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", w.repo + ":" + w.modelFile), LocalRuntime.EMBEDDINGS);
+    void theRuntimesKnownEmbeddingsAreLlamasWeights() {
+        var qwen = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
+        var bge = LlamaModel.Weights.BGE_M3;
+        String bgeRef = bge.repo + "@" + bge.revision + ":" + bge.modelFile;
+        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", qwen.repo + ":" + qwen.modelFile, "bge-m3", bgeRef),
+                LocalRuntime.EMBEDDINGS);
+        assertEquals(java.util.Map.of(bgeRef, bge.sha256), LocalRuntime.EMBEDDING_SHA256);
+        assertNull(qwen.revision, "the repo's main, as its reference has it");
+        assertEquals(bge, LlamaModel.Weights.named("bge-m3"));
+        // in this order every run, so lists and refusals name them the same way (Map.of's order changes run to run)
+        assertEquals(List.of("qwen3-embedding-0.6b", "bge-m3"), List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
+    }
+
+    /**
+     * Pinned weights are their commit's file, or the blob of its sha256 under another commit, never another version at
+     * that path; and their download command fetches that commit, as their failure to load says.
+     */
+    @Test
+    void pinnedWeightsAreTheirCommitsFile() throws Exception {
+        var w = LlamaModel.Weights.BGE_M3;
+        assertEquals("hf download " + w.repo + " " + w.modelFile + " --revision " + w.revision, w.downloadCommand());
+        Path repo = dir.resolve("models--" + w.repo.replace("/", "--"));
+        Path other = Files.createDirectories(repo.resolve("snapshots/" + "0".repeat(40))).resolve(w.modelFile);
+        Files.writeString(other, "another version");
+        assertEquals(Optional.empty(), w.find(dir, w.modelFile), "another commit's file at that path");
+        Path blob = Files.createDirectories(repo.resolve("blobs")).resolve(w.sha256);
+        Files.writeString(blob, "gguf");
+        Files.delete(other);
+        Files.createSymbolicLink(other, other.getParent().relativize(blob));
+        assertEquals(Optional.of(other), w.find(dir, w.modelFile), "another commit's link to its blob");
+        Path pinned = Files.createDirectories(repo.resolve("snapshots/" + w.revision)).resolve(w.modelFile);
+        Files.writeString(pinned, "gguf");
+        assertEquals(Optional.of(pinned), w.find(dir, w.modelFile), "its commit's own first");
+        assumeFalse(w.downloaded(), "downloaded here, so model() doesn't fail");
+        var e = assertThrows(IllegalStateException.class, w::model);
+        assertTrue(e.getMessage().endsWith("fetch it with: " + w.downloadCommand()), e.getMessage());
+    }
+
+    /** Weights' download command in each shape: pinned or not, with an mmproj or without, both files at the pin. */
+    @Test
+    void theDownloadCommandFetchesEveryFileAtThePin() {
+        String commit = "a".repeat(40);
+        assertEquals("hf download org/X-GGUF x.gguf --revision " + commit,
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, commit));
+        assertEquals("hf download org/X-GGUF x.gguf mmproj.gguf --revision " + commit,
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", commit));
+        assertEquals("hf download org/X-GGUF x.gguf",
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, null));
+        assertEquals("hf download org/X-GGUF x.gguf mmproj.gguf",
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", null));
     }
 
     /** A runtime with this context and parallel, over the test's hub, put where a server puts its own. */
@@ -282,7 +332,7 @@ class LlamaProviderTest {
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
         var d = LocalRuntime.Settings.defaults(hub);
         shared.put(LocalRuntime.class, new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), d.idleTimeout(),
-                contextSize, parallel, List.of(), true, d.embeddings(), d.wording(), d.pulls(), d.log())));
+                contextSize, parallel, List.of(), true, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log())));
         return new LlamaProvider(shared, (gguf, tokens) -> {
             kvAsked.add(gguf + "@" + tokens);
             return 1000L * tokens;

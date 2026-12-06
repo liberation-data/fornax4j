@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Writes fornax-llama/src/test/resources/embeddings/<model>.txt, the reference EmbeddingsIT (qwen3-embedding-0.6b) and
-# EmbeddingGemmaIT (embeddinggemma-2) compare Fornax's embeddings with: llama.cpp's own llama-embedding, built from the
-# pinned llama.cpp (native/engines.properties), on the same model and texts. One line per text: the text (with \n for
-# a newline), a tab, then the normalised embedding.
+# Writes fornax-llama/src/test/resources/embeddings/<model>.txt, the reference EmbeddingsIT (qwen3-embedding-0.6b),
+# EmbeddingGemmaIT (embeddinggemma-2) and BgeM3IT (bge-m3) compare Fornax's embeddings with: llama.cpp's own
+# llama-embedding, built from the pinned llama.cpp (native/engines.properties), on the same model and texts. One line
+# per text: the text (with \n for a newline), a tab, then the normalised embedding.
 #
-#   scripts/embedding-reference.sh [path/to/llama-embedding] [qwen3-embedding-0.6b|embeddinggemma-2]
+#   scripts/embedding-reference.sh [path/to/llama-embedding] [qwen3-embedding-0.6b|embeddinggemma-2|bge-m3]
 #
 # Build llama-embedding with the same backend as the shim, for example (Vulkan):
 #   cmake -S engines-src/llama.cpp -B engines-src/llama.cpp/build-ref-vulkan -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -33,6 +33,13 @@ case $NAME in
             "title: none | text: The kiln fires clay into stoneware at about 1200 degrees Celsius."
             "title: none | text: Nashville is the capital of Tennessee and the home of country music."
             "task: search result | query: How hot does a kiln get?"
+        ) ;;
+    bge-m3)   # at the commit LocalRuntime.EMBEDDINGS pins; no prefixes
+        MODEL=$HUB/models--ggml-org--bge-m3-Q8_0-GGUF/snapshots/9eba04c5d75ba5a1595e45de734d36bef4e5cb98/bge-m3-q8_0.gguf
+        TEXTS=(
+            "The kiln fires stoneware at about 1300 degrees."
+            "Le four cuit le grès à environ 1300 degrés."
+            "Nashville is the capital of Tennessee."
         ) ;;
     *) echo "unknown model: $NAME" >&2; exit 2 ;;
 esac
