@@ -21,8 +21,8 @@ import static java.lang.foreign.ValueLayout.ADDRESS;
  * <p>Threads: calls run one at a time, in arrival order, from any thread. {@link #upscale} runs on the calling thread;
  * {@link #upscaleAsync} runs on this upscaler's own platform thread and returns a {@link CompletableFuture}, so a
  * virtual thread awaiting one doesn't pin its carrier. {@link #cancel()}, or cancelling the future, stops an upscale
- * part way, at its next tile: smaller tiles stop sooner. {@link #close()}, safe from any thread and idempotent, waits
- * for a pass in progress.
+ * part way, at its next tile: smaller tiles stop sooner. {@link #close()}, safe from any thread and idempotent, stops
+ * a pass in progress the same way and waits for it.
  *
  * <pre>{@code
  * try (var up = new Upscaler(esrgan)) {
@@ -149,6 +149,6 @@ public final class Upscaler implements AutoCloseable {
         return repeats;
     }
 
-    /** Waits for a pass in progress, then frees the model. Idempotent, and safe from any thread. */
+    /** Stops a pass in progress at its next tile and waits for it, then frees the model. Idempotent, and safe from any thread. */
     @Override public void close() { thread.close(); }
 }

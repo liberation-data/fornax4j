@@ -44,7 +44,7 @@ class UpscalerIT {
     /**
      * An upscale of many tiles (a 512x512 image in 16-pixel tiles: 1024 of them) stopped part way, by cancel() and by
      * cancelling its future: each ends with a CancellationException long before the pass could, and the upscaler
-     * upscales again after.
+     * upscales again after. Then close() stops one the same way.
      */
     @Test
     void anUpscaleStopsPartWay() throws Exception {
@@ -76,6 +76,14 @@ class UpscalerIT {
                     "cancelling the future stopped the pass, which the next call waited for");
 
             assertEquals(64, up.upscale(small).getWidth(), "a cancel doesn't stay: the next upscale runs");
+
+            CompletableFuture<BufferedImage> closing = up.upscaleAsync(big);
+            Thread.sleep(Math.max(200, 3 * tile / 1_000_000));
+            asked = System.nanoTime();
+            up.close();
+            assertThrows(CancellationException.class, closing::join);
+            assertTrue(System.nanoTime() - asked < Math.max(5_000_000_000L, 20 * tile),
+                    "close stopped the pass rather than waiting for its 1024 tiles");
         }
     }
 }

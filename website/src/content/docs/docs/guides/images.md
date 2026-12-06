@@ -276,7 +276,7 @@ and keep each GPU dispatch short.
 
 `upscaleAsync` runs on the upscaler's own thread, as `generateAsync` does (see [Threading](/docs/guides/threading/)).
 `cancel()`, or cancelling the future, stops an upscale part way, at its next tile (smaller tiles stop sooner), and
-the call throws `CancellationException`. `close()` waits for a pass that has started.
+the call throws `CancellationException`. `close()` stops a pass that has started the same way, and waits for it.
 
 ## Z-Image
 
