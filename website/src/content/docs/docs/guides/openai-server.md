@@ -88,7 +88,8 @@ check, so the server's own JVM doesn't load the library to list models ([isolati
 `capabilities` are empty for a model this server lists but can't run a
 request on: `qwen-image-edit`, which needs a picture to edit, and a vision model with `--engine jitllm`.
 
-`GET /health` answers `{"status": "ok"}`. Errors are OpenAI's: the HTTP status and
+`GET /health` answers `{"status": "ok", "load": "on-request"}`: `load` is how models load
+([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
@@ -195,7 +196,7 @@ trust, run the server with `FORNAX_ISOLATION=process`.
 An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-4b`), loaded once; an
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.
 
-A model is loaded on first use and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus the KV cache of a model with slots), the least recently used are
+A model is loaded on first use (unless [`--load explicit`](#loading-only-when-told-to---load-explicit)) and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus the KV cache of a model with slots), the least recently used are
 unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If the models in use still leave too little
 of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory and at
 least 16 GiB, but at most a quarter); otherwise the request gets a `409` with code `insufficient_memory`, whose
@@ -252,6 +253,31 @@ curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qw
 
 Pins last until the server stops: a restart starts with none.
 
+### Loading only when told to: `--load explicit`
+
+By default (`--load on-request`) a request that names a model on disk but not loaded loads it, unloading idle models
+to make room. A host that shares the machine with other work (a desktop app) can start the server with
+`--load explicit` (`.loading(LocalRuntime.Loading.EXPLICIT)`) so that no client quietly loads a 20 GB model: only
+`POST /v1/models/{id}/load` and `/pin` load one then, and the `-m` models still load at start. A request for a model
+that isn't loaded, of any kind (chat, embeddings, images, speech, transcription), is a `409` and loads nothing:
+
+```json
+{"error": {"message": "qwen3-4b is not loaded; load it first (it needs 2.5 GB). This server loads a model only when told to: POST /v1/models/{id}/load or /pin",
+  "type": "invalid_request_error", "param": "model", "code": "model_not_loaded"},
+ "id": "qwen3-4b", "pinned": false, "size_bytes": 2684354560}
+```
+
+`size_bytes` is what loading it takes of `--budget-gb` (the `resident_bytes` it will have), for a host weighing
+whether to load it. Like `insufficient_memory`, the 409 has `x-should-retry: false`, so OpenAI's SDKs don't send it
+again by themselves. A model loaded or pinned answers as ever. A request for a model that a `/load` or `/pin` is
+loading waits for that load and runs on it, or, if the load fails, is refused. Once a model is unloaded (with
+`/unload`, after `--idle-minutes`, or after it failed), requests for it are refused again until it is loaded.
+
+Nothing is downloaded for a request either, `--allow-downloads` or not: a model not on disk is a 404 that says to
+download it (`fornax pull`) and then load it. With `--load explicit`, `--allow-downloads` only lets requests and the
+model routes name any model on disk (an `org/name:TAG` reference, a path), not just the `-m` ones and catalogue models.
+`GET /health` says which way the server loads (`"load": "explicit"`).
+
 ### Many clients at once: `--parallel`
 
 `--parallel N` (`.parallel(N)`) loads each language model with N
@@ -288,6 +314,9 @@ fornax server [-m MODEL]... [options]
   --budget-gb N        memory for loaded models, by their files' size (default 24)
   --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                        at most all of it)
+  --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
+                       it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
+                       client quietly loads a large one (the -m models still load at start)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)
@@ -297,7 +326,8 @@ fornax server [-m MODEL]... [options]
                        engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
                        schemas, images, --parallel or BERT embedding models such as bge-m3)
   --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
-                       models and catalogue models already downloaded)
+                       models and catalogue models already downloaded); with --load explicit, any model
+                       on disk, as nothing is downloaded then but the -m models
   --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                        stdin, which closes when that program ends, however it ends. A terminal,
                        /dev/null or a file as stdin is refused (Linux and macOS)

@@ -23,6 +23,8 @@ import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelFacts;
+import org.liberationdata.fornax.hub.ModelRef;
+import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
@@ -108,6 +110,24 @@ final class ProviderEngines implements Engines {
             (name, download) -> "Start it with -m " + name + ", or with --allow-downloads to let requests name any model "
                     + "(downloaded on first use)",
             "GET /v1/models lists what is here");
+    /**
+     * {@link #WORDING} for a server that loads models only when told to ({@code --load explicit}), where no request
+     * downloads or loads one: a catalogue model (or an embedding model known by name) is pulled and then loaded or
+     * pinned; a reference or path is named at start, or let in by --allow-downloads to be loaded once on disk.
+     */
+    static final LocalModels.Wording EXPLICIT_WORDING = new LocalModels.Wording(WORDING.serves(),
+            (name, download) -> ModelReferences.isPath(name) || ModelRef.tryParse(name).isPresent()
+                    ? "Start it with -m " + name + " (loaded at start), or with --allow-downloads to let one on disk be "
+                    + "loaded or pinned: POST /v1/models/{id}/load or /pin"
+                    : "Download it first (fornax pull " + download + "), then load or pin it: "
+                    + "POST /v1/models/{id}/load or /pin",
+            WORDING.whereListed());
+
+    /** How the refusals of a server that loads models as {@code loading} says read. */
+    static LocalModels.Wording wording(LocalRuntime.Loading loading) {
+        return loading == LocalRuntime.Loading.EXPLICIT ? EXPLICIT_WORDING : WORDING;
+    }
+
     private final LocalModels models;
     private final boolean jitllm;   // language and embedding models run on jitllm, not llama.cpp
 
@@ -503,9 +523,12 @@ final class ProviderEngines implements Engines {
     /**
      * The model a request names, for use ({@link LocalModels#find}), its refusals as the HTTP errors they are: a name
      * that names nothing here a 404, a request about a model that is there a 400, the Hub or the disk failing a 500.
+     * With {@code fetch}, its files as the request's call takes them ({@link LocalRuntime#forCall}): downloaded first if
+     * need be, or, where models load only when told to, only if on disk already (else a 404), the call then refused if
+     * the model isn't loaded ({@link ApiError#notLoaded}).
      */
     Found find(String model, Capability use, boolean fetch) {
-        try { return models.find(model, use, fetch); }
+        try { return fetch ? runtime.forCall(model, use) : models.find(model, use, false); }
         catch (RuntimeException e) { throw apiError(e); }
     }
 

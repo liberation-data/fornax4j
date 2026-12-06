@@ -77,7 +77,8 @@ import java.util.function.Consumer;
  * a 404 ({@code model_not_found}) unless {@link Builder#allowDownloads} lets a request name any model Fornax can load
  * (a catalogue alias, an {@code org/name[:TAG]} reference or a path), downloaded the first time. Models are kept
  * loaded in a {@link ModelPool} (least recently used unloaded to stay within the budget, and idle ones after the idle
- * timeout).
+ * timeout). With {@link Builder#loading} {@link LocalRuntime.Loading#EXPLICIT}, a request loads nothing: one for a
+ * model that isn't loaded is a 409 ({@code model_not_loaded}), and only the model routes load one.
  *
  * <p>Who may call it: it listens on 127.0.0.1 unless told otherwise; on loopback, it refuses a request whose
  * {@code Host} isn't a loopback name or address with its port (DNS rebinding); it refuses a request from a web page
@@ -124,6 +125,8 @@ public final class FornaxServer implements AutoCloseable {
     private final HttpServer http;
     private final ExecutorService executor;
     private final Engines engines;
+    /** Whether a request loads the model it names, or only the model routes load one: what {@code /health} says. */
+    private final LocalRuntime.Loading loading;
     private final Guard guard;
     private final Consumer<String> log;
     private final long maxBody;
@@ -144,6 +147,7 @@ public final class FornaxServer implements AutoCloseable {
     private FornaxServer(Builder b) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
+        this.loading = b.loading;
         // a bad keys file: before the port is taken
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys(b.apiKey, b.keysFile, log, b.nanos));
         this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
@@ -257,7 +261,7 @@ public final class FornaxServer implements AutoCloseable {
 
     private Route route(String method, String path) {
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
-        if (path.equals("/health")) return get ? ex -> json(ex, 200, Json.obj("status", "ok")) : null;
+        if (path.equals("/health")) return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading))) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -533,6 +537,11 @@ public final class FornaxServer implements AutoCloseable {
             throw told.about(id, engines.pinned(id));
         }
         json(ex, 200, modelJson(m));
+    }
+
+    /** How {@code /health} and {@code fornax server --load} name a loading: {@code on-request} or {@code explicit}. */
+    static String loadWord(LocalRuntime.Loading loading) {
+        return loading.name().toLowerCase(Locale.ROOT).replace('_', '-');
     }
 
     /** {"status": "loaded" | "loading" | "not_loaded"}, with "progress" while loading where the engine says how far. */
@@ -850,8 +859,10 @@ public final class FornaxServer implements AutoCloseable {
             if (ex.getResponseCode() == -1) {
                 if (!drained(ex)) ex.getResponseHeaders().set("Connection", "close");
                 if ("model_failed".equals(e.code)) ex.getResponseHeaders().set("x-should-retry", "false");   // it may fail the next one too
-                // OpenAI's SDKs send a 409 again by themselves; this one waits for a person to free memory, not a second
-                else if ("insufficient_memory".equals(e.code)) ex.getResponseHeaders().set("x-should-retry", "false");
+                // OpenAI's SDKs send a 409 again by themselves; these wait for someone to free memory or load the
+                // model, not a second
+                else if ("insufficient_memory".equals(e.code) || "model_not_loaded".equals(e.code))
+                    ex.getResponseHeaders().set("x-should-retry", "false");
                 else if (e.status == 503) ex.getResponseHeaders().set("Retry-After", "1");
                 json(ex, e.status, e.body());
             }
@@ -914,6 +925,7 @@ public final class FornaxServer implements AutoCloseable {
         private long maxBodyBytes = 64L << 20;
         private long maxBufferedBytes = 256L << 20;
         private boolean allowDownloads;
+        private LocalRuntime.Loading loading = LocalRuntime.Loading.ON_REQUEST;
         private LanguageEngine languageEngine = LanguageEngine.LLAMA_CPP;
         private Preloading preloading;
         private Engines engines;
@@ -1045,6 +1057,19 @@ public final class FornaxServer implements AutoCloseable {
          */
         public Builder allowDownloads(boolean allow) { this.allowDownloads = allow; return this; }
 
+        /**
+         * Whether a request loads the model it names (default {@link LocalRuntime.Loading#ON_REQUEST}), or only
+         * {@code POST /v1/models/{id}/load} and {@code /pin} load one ({@link LocalRuntime.Loading#EXPLICIT}): then a
+         * request for a model on disk but not loaded is a 409 ({@code model_not_loaded}) that says its size, and nothing
+         * is loaded or downloaded for it, {@link #allowDownloads} or not. A request for a model being loaded waits for
+         * that load. The {@link #model} models are still loaded at start. For a host sharing the machine with other work,
+         * so that no client quietly loads a large model. {@code /health} says which ({@code "load"}).
+         */
+        public Builder loading(LocalRuntime.Loading loading) {
+            this.loading = Objects.requireNonNull(loading, "loading");
+            return this;
+        }
+
         /** What runs the language and embedding models (default {@link LanguageEngine#LLAMA_CPP}). */
         public Builder languageEngine(LanguageEngine engine) { this.languageEngine = Objects.requireNonNull(engine, "engine"); return this; }
 
@@ -1075,7 +1100,8 @@ public final class FornaxServer implements AutoCloseable {
         LocalRuntime.Settings settings() {
             return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes,
                     pinCapBytes < 0 ? budgetBytes / 2 : pinCapBytes, idleTimeout, contextSize, parallel, models,
-                    allowDownloads, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, ProviderEngines.WORDING, pulls, log);
+                    allowDownloads, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
+                    ProviderEngines.wording(loading), pulls, log);
         }
 
         /** A test's engines instead of Fornax's. */

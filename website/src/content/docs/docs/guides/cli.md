@@ -245,7 +245,9 @@ takes (or `--api-key K`, one key you choose). With `--exit-on-stdin-eof`, it sto
 that starts it as a child process with a pipe to its stdin ([run it as a child
 process](/docs/guides/openai-server/#run-it-as-a-child-process---exit-on-stdin-eof)), and with `--progress-file F` it
 writes how far its start has got to `F`, for that app's bar ([show its
-startup](/docs/guides/openai-server/#show-its-startup---progress-file)). See
+startup](/docs/guides/openai-server/#show-its-startup---progress-file)). With `--load explicit`, a request loads
+nothing: one for a model not loaded is a 409, and only `POST /v1/models/{id}/load` or `/pin` load one ([loading only
+when told to](/docs/guides/openai-server/#loading-only-when-told-to---load-explicit)). See
 [OpenAI-compatible server](/docs/guides/openai-server/) and its [API keys](/docs/guides/openai-server/#api-keys).
 
 ## The launcher
