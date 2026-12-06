@@ -23,7 +23,8 @@ import java.util.stream.Collectors;
  *
  * <p>The template has no roles for tool calls and results, and some (Gemma's) insist that user and assistant take
  * turns, so earlier turns' calls are written back as the same JSON in the assistant's message, and the results that
- * follow them as one user message.
+ * follow them as one user message; in a request that calls no tools too ({@code tool_choice} {@code none}), whose
+ * history has them.
  *
  * <p>What it can't do: one tool call a turn; the answer comes whole at the end rather than streamed, as it is JSON until
  * the reply is complete; and a response schema can't be sent with tools, as the tools are the schema.
@@ -36,6 +37,30 @@ final class GenericTools {
         Object req = Json.parse(requestJson);
         List<Object> tools = Json.list(Json.get(req, "tools"));
         return tools != null && !tools.isEmpty() && !"none".equals(Json.get(req, "tool_choice"));
+    }
+
+    /**
+     * Whether this engine request's messages hold tool calls or results: earlier rounds through this format, which the
+     * template can't render as they are, so a request that calls no tools still has them written as text
+     * ({@link #history}).
+     */
+    static boolean hasToolTurns(String requestJson) {
+        List<Object> messages = Json.list(Json.get(Json.parse(requestJson), "messages"));
+        return messages != null && messages.stream().anyMatch(m -> "tool".equals(Json.get(m, "role"))
+                || Json.list(Json.get(m, "tool_calls")) instanceof List<Object> calls && !calls.isEmpty());
+    }
+
+    /**
+     * A request that calls no tools ({@code tool_choice} {@code none}, or none given) with its earlier calls and results
+     * written as text, as {@link #request} writes them, and no note or schema; a response schema it has is kept.
+     */
+    static String history(String requestJson) {
+        Map<String, Object> req = new LinkedHashMap<>(Json.map(Json.parse(requestJson)));
+        req.remove("tools");
+        req.remove("tool_choice");
+        req.remove("parallel_tool_calls");
+        req.put("messages", messages(Json.list(req.get("messages")), null));
+        return Json.write(req);
     }
 
     /**
@@ -120,6 +145,8 @@ final class GenericTools {
     /**
      * The messages with the note added to the first system message (or one of its own first), each assistant's tool
      * calls as the JSON it would have replied with, and the tool results after them as one user message.
+     *
+     * @param note the note, or null for none ({@link #history})
      */
     static List<Object> messages(List<Object> in, String note) {
         List<Object> out = new ArrayList<>();
@@ -133,7 +160,7 @@ final class GenericTools {
                 continue;
             }
             flush(results, out);
-            if (!noted && ("system".equals(role) || "developer".equals(role))) {
+            if (!noted && note != null && ("system".equals(role) || "developer".equals(role))) {
                 m.put("role", "system");
                 m.put("content", withNote(m.get("content"), note));
                 noted = true;
@@ -145,7 +172,7 @@ final class GenericTools {
             out.add(m);
         }
         flush(results, out);
-        if (!noted) out.addFirst(Json.obj("role", "system", "content", note));
+        if (!noted && note != null) out.addFirst(Json.obj("role", "system", "content", note));
         return out;
     }
 

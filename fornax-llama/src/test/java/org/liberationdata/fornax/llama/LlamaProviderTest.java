@@ -15,6 +15,7 @@ import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.Tool;
+import org.liberationdata.fornax.api.ToolCall;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Json;
@@ -446,6 +447,14 @@ class LlamaProviderTest {
             assertNull(p.genericRequest(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"), request), "a format of its own");
             assertNull(p.genericRequest("qwen3-4b", request), "not downloaded");
             assertNull(p.genericRequest(plain, LlamaProvider.request(List.of(Message.user("Hi")))), "no tools");
+            var called = List.of(Message.user("Weather in Brisbane?"),
+                    Message.assistant("", List.of(new ToolCall("a", "weather", "{}"))), Message.tool("a", "24C"));
+            Object after = Json.parse(p.genericRequest(plain, LlamaProvider.request(called)));
+            assertEquals("Tool result: 24C", Json.get(after, "messages", 2, "content"),
+                    "no tools now, but earlier calls and results: written as text all the same");
+            assertNull(Json.get(after, "json_schema"));
+            assertNull(p.genericRequest(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"), LlamaProvider.request(called)),
+                    "a format of its own renders them itself");
         }
     }
 

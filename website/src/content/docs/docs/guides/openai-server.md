@@ -97,7 +97,8 @@ tool-call format, with llama-server's templates and parsers. A request takes:
   lists `generic_tools` too has no tool-call format in its template, so the tools go through Fornax4j's generic
   format: the reply is held to a JSON schema of a call to one of the tools or (unless `tool_choice` is `required` or
   a function) an answer, and a system note lists the tools. Earlier calls and their results go back as text, so a
-  template where user and assistant must take turns (Gemma's) still takes them. It does less than a template's own
+  template where user and assistant must take turns (Gemma's) still takes them; so they do in a request that calls no
+  tools (`tool_choice: "none"`, or no `tools`). It does less than a template's own
   format: one tool call a turn; with `stream: true` the answer comes in one piece at the end, as it is JSON until the
   reply is complete; a request with both `tools` and `response_format` is a 400 on `tools`; and a reply cut off by
   `max_tokens` comes back as the JSON written so far

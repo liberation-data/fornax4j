@@ -145,6 +145,37 @@ class GenericToolsTest {
         assertEquals(7, ((List<?>) Json.get(req, "messages")).size());
     }
 
+    /**
+     * A request that calls no tools ({@code tool_choice} none, or none given) after earlier rounds of them still has
+     * those calls and results written as text, with no note or schema: the template has no roles for them.
+     */
+    @Test void earlierCallsAndResultsBecomeTextInARequestThatCallsNoTools() {
+        String history = """
+            [{"role":"user","content":"Weather in Paris?"},
+             {"role":"assistant","tool_calls":[
+               {"id":"a","type":"function","function":{"name":"get_weather","arguments":"{\\"city\\":\\"Paris\\"}"}}]},
+             {"role":"tool","tool_call_id":"a","content":"18C"}]""";
+        String none = "{\"messages\":" + history + ",\"tools\":" + TOOLS + ",\"tool_choice\":\"none\"}";
+        assertTrue(GenericTools.hasToolTurns(none));
+        assertFalse(GenericTools.hasToolTurns("{\"messages\":[{\"role\":\"user\",\"content\":\"x\"},"
+                + "{\"role\":\"assistant\",\"content\":\"y\",\"tool_calls\":[]}]}"));
+        for (String json : List.of(none, "{\"messages\":" + history + ",\"temperature\":0}")) {
+            Object req = Json.parse(GenericTools.history(json));
+            assertNull(Json.get(req, "tools"));
+            assertNull(Json.get(req, "tool_choice"));
+            assertNull(Json.get(req, "json_schema"), "no schema: it calls no tools");
+            assertEquals("user", Json.get(req, "messages", 0, "role"), "no note");
+            assertEquals("{\"tool_call\":{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}}",
+                    Json.get(req, "messages", 1, "content"));
+            assertEquals("user", Json.get(req, "messages", 2, "role"));
+            assertEquals("Tool result: 18C", Json.get(req, "messages", 2, "content"));
+            assertEquals(3, ((List<?>) Json.get(req, "messages")).size());
+        }
+        assertEquals(0L, ((Number) Json.get(Json.parse(GenericTools.history("""
+            {"messages":[{"role":"user","content":"x"}],"temperature":0,"json_schema":{"type":"object"}}""")),
+                "temperature")).longValue(), "the rest kept, a response schema too");
+    }
+
     @Test void toolsAndAResponseSchemaTogetherAreRefused() {
         var x = assertThrows(IllegalArgumentException.class, () -> GenericTools.request("gemma-2-2b", """
             {"messages":[{"role":"user","content":"x"}],"tools":%s,"json_schema":{"type":"object"}}""".formatted(TOOLS)));

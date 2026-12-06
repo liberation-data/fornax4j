@@ -156,14 +156,17 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /**
      * The request the engine is sent instead, through {@link GenericTools}, for tools to a model whose GGUF is on disk
-     * and whose template has no tool-call format ({@link ChatTemplates#generic}); else null, for the request as it is.
+     * and whose template has no tool-call format ({@link ChatTemplates#generic}), or for earlier calls and results
+     * there in a request that calls none ({@link GenericTools#history}); else null, for the request as it is.
      *
      * @throws IllegalArgumentException for what the generic format can't take, naming the model
      */
     String genericRequest(String model, String requestJson) {
-        if (!GenericTools.callsTools(requestJson)) return null;
+        boolean calls = GenericTools.callsTools(requestJson);
+        if (!calls && !GenericTools.hasToolTurns(requestJson)) return null;
         return runtime().models().gguf(model, Capability.CHAT).filter(templates::generic)
-                .map(gguf -> GenericTools.request(model, requestJson)).orElse(null);
+                .map(gguf -> calls ? GenericTools.request(model, requestJson) : GenericTools.history(requestJson))
+                .orElse(null);
     }
 
     /**
@@ -178,12 +181,14 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /**
      * {@link #chatJsonOn}, or through {@link GenericTools} for tools to a model whose template has no tool-call format:
-     * its reply is JSON until it is complete, so the answer reaches {@code onContent} whole, at the end.
+     * its reply is JSON until it is complete, so the answer reaches {@code onContent} whole, at the end. A request there
+     * that calls no tools but has earlier calls and results is streamed as any other, with them written as text.
      */
     private String chatOn(LlamaModel m, String model, String requestJson, Consumer<String> onContent, Stopper stop) {
         String generic = genericRequest(model, requestJson);
-        return generic == null ? chatJsonOn(m, requestJson, onContent, stop)
-                : GenericTools.reply(chatJsonOn(m, generic, null, stop), onContent);
+        if (generic == null) return chatJsonOn(m, requestJson, onContent, stop);
+        if (!GenericTools.callsTools(requestJson)) return chatJsonOn(m, generic, onContent, stop);   // history alone
+        return GenericTools.reply(chatJsonOn(m, generic, null, stop), onContent);
     }
 
     /** A request on a leased model, stopped by {@code stop} alone: the server's chat and fornax-api's streamed one. */

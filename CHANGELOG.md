@@ -8,8 +8,8 @@
   template (ChatML), for example. llama.cpp's own reading of the template says which (its autoparser finds no tool
   format), as for `tools`. The tools become a JSON schema the reply is held to, a call to one of them or an answer,
   with a system note listing them; a call comes back as `tool_calls`, finish reason `tool_calls`, and earlier calls and
-  results go back as text, so a template that wants user and assistant to take turns still renders. Such a model lists
-  `tools` and a new trait, `generic_tools` (`Capability.GENERIC_TOOLS`), in `GET /v1/models` and `capabilities()`. It
+  results go back as text (in a request that calls no tools too), so a template that wants user and assistant to take
+  turns still renders. Such a model lists `tools` and a new trait, `generic_tools` (`Capability.GENERIC_TOOLS`), in `GET /v1/models` and `capabilities()`. It
   does less than a template's own format: one call a turn, the answer delivered in one piece at the end rather than
   streamed, and tools with a response schema are refused (a 400 on `tools`, an `IllegalArgumentException` in-process).
   A model whose template can't be read is still refused tools. `LlamaModel.chatJson` itself is unchanged.

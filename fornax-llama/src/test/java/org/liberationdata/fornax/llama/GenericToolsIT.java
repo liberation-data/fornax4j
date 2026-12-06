@@ -23,8 +23,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * Gemma 2 2B calls tools through the generic format, in-process as a server runs it: its chat template has no tool-call
  * format (llama.cpp's autoparser finds none), so without it the tools would be dropped. It calls the tool a question
  * needs, with the arguments it asks for; answers a question no tool fits; and answers from a tool's result on the next
- * turn, which the template, insisting that user and assistant take turns, could not hold as a tool message. At
- * temperature 0 with a seed. Skipped when the model isn't in the Hugging Face cache or the native library isn't built.
+ * turn, which the template, insisting that user and assistant take turns, could not hold as a tool message (and on
+ * one without tools, it still renders). At temperature 0 with a seed. Skipped when the model isn't in the Hugging
+ * Face cache or the native library isn't built.
  */
 class GenericToolsIT {
     static final String REPO = "bartowski/gemma-2-2b-it-GGUF", FILE = "gemma-2-2b-it-Q4_K_M.gguf";
@@ -85,5 +86,22 @@ class GenericToolsIT {
         System.out.println("from the result: " + r);
         assertEquals(List.of(), r.toolCalls(), r.toString());
         assertTrue(r.text().contains("18"), r.text());
+    }
+
+    /**
+     * A turn that calls no tools after one that did is answered, not refused by the template: the earlier call and
+     * result still go back as text it holds. What the model makes of them is its own affair.
+     */
+    @Test void itAnswersFromAToolsResultOnATurnWithoutTools() {
+        var question = Message.user("What's the weather like in Paris right now?");
+        Reply call = chat.chat(ask(List.of(question)), d -> {});
+        assertEquals(1, call.toolCalls().size(), call.toString());
+        Reply r = chat.chat(ChatRequest.of(List.of(question, call.message(),
+                Message.tool(call.toolCalls().getFirst().id(), "{\"temperature_c\": 18, \"sky\": \"cloudy\"}")))
+                .withTemperature(0).withSeed(1).withMaxTokens(256), d -> {});
+        System.out.println("from the result, no tools: " + r);
+        assertEquals(List.of(), r.toolCalls(), r.toString());
+        assertEquals("stop", r.finishReason(), r.toString());
+        assertFalse(r.text().isBlank(), r.toString());
     }
 }
