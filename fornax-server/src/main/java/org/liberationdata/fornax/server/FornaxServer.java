@@ -303,14 +303,15 @@ public final class FornaxServer implements AutoCloseable {
             r.handle(ex);
             status[0] = ex.getResponseCode();
         } catch (ApiError e) {
-            status[0] = error(ex, e);
-            // a 500's body has its paths cut (ApiError.body): the log keeps them for whoever runs the server
+            // a 500's body has its paths cut (ApiError.body): the log keeps them for whoever runs the server. Logged
+            // before the reply goes out, so that a client that has its error finds the detail in the log already.
             if (e.status == 500) log.accept("error in " + method + " " + path + ": " + e.getMessage());
+            status[0] = error(ex, e);
         } catch (CancellationException e) {
             status[0] = 499;   // the client went away mid-stream: there is no one to tell
         } catch (RuntimeException | IOException | Error e) {
+            if (!(e instanceof IOException)) log.accept("error in " + method + " " + path + ": " + e);   // before the reply, as above
             status[0] = error(ex, ApiError.server(e));
-            if (!(e instanceof IOException)) log.accept("error in " + method + " " + path + ": " + e);
         } finally {
             release(ex);
             ex.close();
