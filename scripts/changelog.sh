@@ -32,7 +32,7 @@ malformed() {
   [[ $b =~ $name_re ]] || { echo "$b: not <number>.<kind>.md, with kind one of ${kinds[*]}"; return; }
   ! grep -q $'\r' "$f" || { echo "$b: has CRLF line ends; save it with LF ones"; return; }
   first=$(grep -m1 -v '^[[:space:]]*$' "$f" || true)
-  [[ $first == "- "* ]] || { echo "$b: starts with a bullet (\"- \"), as CHANGELOG.md's entries do"; return; }
+  [[ $first == "- "* ]] || { echo "$b: doesn't start with a bullet (\"- \"), as CHANGELOG.md's entries do"; return; }
   if grep -n -v -E '^(- |  |$)' "$f" | head -1 | grep -q .; then
     echo "$b: line $(grep -n -v -E '^(- |  |$)' "$f" | head -1 | cut -d: -f1) is neither a bullet nor indented under one"
   fi

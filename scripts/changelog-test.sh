@@ -67,9 +67,9 @@ mkdir "$d/only"; ( export CHANGELOG_ROOT=$d/only; mkdir "$d/only/changelog.d"; p
 
 # --- fragments that aren't well formed
 frag 12.feature.md '- A kind there isn'"'"'t.'; expect 1 "12.feature.md: not <number>.<kind>.md" -- section; rm "$d/changelog.d/12.feature.md"
-frag 13.added.md 'No bullet.'; expect 1 "13.added.md: starts with a bullet" -- section
+frag 13.added.md 'No bullet.'; expect 1 "13.added.md: doesn't start with a bullet" -- section
 frag 13.added.md '- A bullet,' 'then a line out of it.'; expect 1 "13.added.md: line 2 is neither" -- section
-frag 13.added.md '## A heading'; expect 1 "starts with a bullet" -- section; rm "$d/changelog.d/13.added.md"
+frag 13.added.md '## A heading'; expect 1 "13.added.md: doesn't start with a bullet" -- section; rm "$d/changelog.d/13.added.md"
 printf -- '- CRLF.\r\n' > "$d/changelog.d/13.added.md"; expect 1 "13.added.md: has CRLF line ends" -- section; rm "$d/changelog.d/13.added.md"
 frag notanumber.added.md '- x'; expect 1 "notanumber.added.md: not <number>.<kind>.md" -- section; rm "$d/changelog.d/notanumber.added.md"
 
@@ -81,7 +81,7 @@ expect 1 "changes shipped code but adds no changelog.d/<number>.<kind>.md" -- ch
 frag 30.fixed.md '- Fixed thirty.'; git -C "$d" add -A; git -C "$d" commit -qm fragment
 expect 0 "changelog: ok (1 fragment(s))" -- check main
 frag 31.fixed.md 'not a bullet'; git -C "$d" add -A; git -C "$d" commit -qm bad
-expect 1 "31.fixed.md: starts with a bullet" -- check main
+expect 1 "31.fixed.md: doesn't start with a bullet" -- check main
 # a base that isn't there (not fetched) fails, rather than finding nothing changed
 expect 1 "no merge base of nosuchref and HEAD" -- check nosuchref
 git -C "$d" checkout -q main
@@ -117,7 +117,7 @@ expect 1 "no fragments in changelog.d" -- release 0.3.0
 expect 1 "not a version" -- release v0.3
 # a fragment that isn't well formed stops the release before CHANGELOG.md is written or a fragment deleted
 frag 40.fixed.md 'not a bullet'; before=$(cat "$d/CHANGELOG.md")
-expect 1 "40.fixed.md: starts with a bullet" -- release 0.3.0
+expect 1 "40.fixed.md: doesn't start with a bullet" -- release 0.3.0
 [ "$(cat "$d/CHANGELOG.md")" = "$before" ] && [ -e "$d/changelog.d/40.fixed.md" ] || fail "a refused release changed things"
 rm "$d/changelog.d/40.fixed.md"
 
