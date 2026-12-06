@@ -111,6 +111,7 @@ others need more. All are Apache-2.0. Measured on the Radeon 8060S with Vulkan:
 | `gpt-oss-20b` | OpenAI's gpt-oss-20b, a mixture of experts (about 3.6B active), text only; calls tools, and reasons before it answers | about 12 GB | about 60 tokens a second |
 | `gemma4-26b` | Gemma 4 26B-A4B, a mixture of experts (about 4B active), with images | about 22 GB | about 38 tokens a second |
 | `inkling-2-mini` | Thinking Machines' Inkling-2-Mini 26B, with images, a 1M-token context; reasons before it answers | about 32 GB | about 22 tokens a second |
+| `qwen3-coder-30b` | Qwen3-Coder 30B-A3B Instruct, a mixture of experts (about 3B active), text only; for code and tool calls, answers without reasoning | about 17 GB | about 69 tokens a second |
 | `gpt-oss-120b` | OpenAI's gpt-oss-120b, a mixture of experts (about 5B active), text only; reasons before it answers | about 65 GB | about 40 tokens a second |
 
 gpt-oss's reasoning (its "analysis") comes back in `Result.reasoning()`, apart from the answer, like any other

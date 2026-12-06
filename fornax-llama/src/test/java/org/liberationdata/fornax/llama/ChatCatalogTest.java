@@ -16,6 +16,7 @@ class ChatCatalogTest {
     @Test void eachChatAndVisionSetHasItsWeightsFiles() {
         Map<String, Weights> sets = Map.ofEntries(Map.entry("qwen3-4b", Weights.QWEN3_4B), Map.entry("gpt-oss-120b", Weights.GPT_OSS_120B),
                 Map.entry("gpt-oss-20b", Weights.GPT_OSS_20B),
+                Map.entry("qwen3-coder-30b", Weights.QWEN3_CODER_30B),
                 Map.entry("qwen3-vl-4b", Weights.QWEN3_VL_4B), Map.entry("paddleocr-vl", Weights.PADDLEOCR_VL),
                 Map.entry("medgemma-4b", Weights.MEDGEMMA_4B), Map.entry("ocria-1", Weights.OCRIA_1),
                 Map.entry("qwen3.5-4b", Weights.QWEN3_5_4B), Map.entry("qwen3.5-9b", Weights.QWEN3_5_9B),

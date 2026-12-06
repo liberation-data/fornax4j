@@ -362,6 +362,12 @@ public final class LlamaModel implements FailableModel {
          */
         GPT_OSS_20B("ggml-org/gpt-oss-20b-GGUF", "gpt-oss-20b-MXFP4.gguf", null),
         /**
+         * Qwen3-Coder 30B-A3B Instruct (Q4_K_M, 18 GB): text only, for code and tool calling (a coding agent's loop);
+         * a mixture of experts with about 3.3B parameters active per token, for 32 GB machines. It answers without
+         * reasoning first. Apache-2.0.
+         */
+        QWEN3_CODER_30B("ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", null),
+        /**
          * OpenAI gpt-oss-120b (MXFP4, 63 GB): text only; a mixture of experts with about 5B parameters active per token,
          * for 128 GB machines (it needs about 65 GB of GPU memory). It reasons before answering, for as long as
          * {@link Options#withReasoningEffort} says: "low", "medium" (its default) or "high". Apache-2.0.
