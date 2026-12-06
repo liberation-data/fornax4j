@@ -4,7 +4,8 @@
 
 - `Upscaler` stops an upscale part way: `cancel()`, or cancelling `upscaleAsync`'s future, stops it at its next tile,
   and the call throws `CancellationException` ([#377](https://github.com/liberation-data/fornax4j/issues/377)). Before,
-  a pass that had started always ran to the end. Smaller tiles (`new Upscaler(path, tileSize)`) stop sooner. A Fornax
+  a pass that had started always ran to the end, and `close()` waited for it; now `close()` stops it the same way, then
+  waits. Smaller tiles (`new Upscaler(path, tileSize)`) stop sooner. A Fornax
   patch to stable-diffusion.cpp adds `sd_upscaler_cancel`, its `sd_cancel_generation` for an upscaler.
 
 - Two small document OCR models are in the catalogue (#360), about 1.4 GB and 1.1 GB with their mmproj, both from ggml-org:
