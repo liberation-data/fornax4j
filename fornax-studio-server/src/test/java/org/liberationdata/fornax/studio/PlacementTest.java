@@ -169,9 +169,10 @@ class PlacementTest {
 
     /**
      * While invalid, nothing is placed, not even a model the server mightn't serve: it never answered, so a run here
-     * would be a silent fallback. What runs only here still does, unless models here are off.
+     * would be a silent fallback. The placement itself doesn't refuse what has no remote path (its routes do,
+     * {@link Features}), unless models here are off.
      */
-    @Test void whileInvalidNoModelIsPlacedAndWhatRunsOnlyHereStillDoes() {
+    @Test void whileInvalidNoModelIsPlaced() {
         try (var p = of("FORNAX_SERVER", "http://gpu-box:8080", Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
             var e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, Set.of(Capability.CHAT)));
             assertEquals(Placement.KEY_IN_CLEAR + "; nothing ran on this computer instead (change the server in Settings)",
