@@ -685,7 +685,7 @@ public final class ApiKeys {
                     while (b.hasRemaining()) ch.write(b);
                     ch.force(true);
                 }
-                if (keep != null) keepAccess(view(tmp), keep);
+                if (keep != null) keepAccess(dir.resolve(tmp), view(tmp), keep);
                 rename(tmp);
                 made = false;
                 if (secure == null) { syncDirectory(dir); return; }
@@ -756,10 +756,10 @@ public final class ApiKeys {
                 + owner.getName() + " fornax server keys ...), so that the file stays theirs and the server can read it");
     }
 
-    /** {@link #keepAccess(PosixFileAttributeView, PosixFileAttributes)} for a file by its path, through its directory. */
+    /** {@link #keepAccess(Path, PosixFileAttributeView, PosixFileAttributes)} for a file by its path, through its directory. */
     static void keepAccess(Path tmp, PosixFileAttributes old) throws IOException {
         try (DirectoryStream<Path> dir = Files.newDirectoryStream(tmp.toAbsolutePath().getParent())) {
-            keepAccess(secureStreams && dir instanceof SecureDirectoryStream<Path> secure
+            keepAccess(tmp, secureStreams && dir instanceof SecureDirectoryStream<Path> secure
                     ? secure.getFileAttributeView(tmp.getFileName(), PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
                     : Files.getFileAttributeView(tmp, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS), old);
         }
@@ -777,12 +777,15 @@ public final class ApiKeys {
      * chmod would follow it. A link is then refused, and the write with it. It is refused here, from the view's own
      * attributes (read without following it), rather than left to chgrp and chmod to fail on: they don't everywhere.
      * macOS changes a link's own mode, so a chmod through the directory succeeds there, and a view by path, where there
-     * is no {@link SecureDirectoryStream}, follows the link even when told not to.
+     * is no {@link SecureDirectoryStream}, follows the link even when told not to. A swap after that look could still
+     * get past it, but only root or the writer could make one, as {@link #walk} and {@link #safeDirectory} saw to.
+     * {@code tmp} is the file's path, for the message.
      */
-    static void keepAccess(PosixFileAttributeView view, PosixFileAttributes old) throws IOException {
+    static void keepAccess(Path tmp, PosixFileAttributeView view, PosixFileAttributes old) throws IOException {
         PosixFileAttributes now = view.readAttributes();
         if (now.isSymbolicLink())
-            throw new FileSystemException(null, null, "the temporary file was replaced by a symbolic link, so nothing was written");
+            throw new IOException("the temporary file " + tmp + " was replaced by a symbolic link while this was working "
+                    + "in its directory, so nothing was written: look at what is there before running this again");
         boolean group = now.group().equals(old.group());
         try { if (!group) { view.setGroup(old.group()); group = true; } }
         catch (IOException e) { /* not permitted: the writer's own, which gets no access */ }

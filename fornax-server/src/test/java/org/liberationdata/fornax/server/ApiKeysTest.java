@@ -196,7 +196,8 @@ class ApiKeysTest {
         Files.setPosixFilePermissions(victim, PosixFilePermissions.fromString("rw-------"));
         Path link = Files.createSymbolicLink(dir.resolve("tmp"), victim);
         var group = Files.readAttributes(victim, PosixFileAttributes.class).group();
-        assertThrows(java.io.IOException.class, () -> ApiKeys.keepAccess(link, old(victim, group, "rw-rw-rw-")));
+        assertEquals(linkRefused(link), assertThrows(java.io.IOException.class,
+                () -> ApiKeys.keepAccess(link, old(victim, group, "rw-rw-rw-"))).getMessage());
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(victim)));
     }
 
@@ -212,12 +213,18 @@ class ApiKeysTest {
         var group = Files.readAttributes(victim, PosixFileAttributes.class).group();
         ApiKeys.secureStreams = false;
         try {
-            assertThrows(java.io.IOException.class, () -> ApiKeys.keepAccess(link, old(victim, group, "rw-rw-rw-")));
+            assertEquals(linkRefused(link), assertThrows(java.io.IOException.class,
+                    () -> ApiKeys.keepAccess(link, old(victim, group, "rw-rw-rw-"))).getMessage());
         } finally {
             ApiKeys.secureStreams = true;
         }
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(victim)));
         assertTrue(Files.isSymbolicLink(link), "the link left as it was");
+    }
+
+    private static String linkRefused(Path tmp) {
+        return "the temporary file " + tmp + " was replaced by a symbolic link while this was working in its directory, so "
+                + "nothing was written: look at what is there before running this again";
     }
 
     @Test void aFileSomeoneElseOwnsIsntRewritten() throws Exception {
