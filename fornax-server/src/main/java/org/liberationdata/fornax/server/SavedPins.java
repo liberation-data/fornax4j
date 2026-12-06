@@ -41,7 +41,8 @@ import java.util.function.Consumer;
  * during a download again; a name that names nothing here; over the pin cap or the memory budget; a load that throws) is
  * logged with the reason and kept: it is pinned at the next start that can, and until then {@code GET /v1/models} lists
  * it, if it is on disk, as pinned and not loaded, as the model routes' answers do. A load of such a model is a pin
- * ({@link #pinsOnLoad}, {@link #pinLoaded}), so the pin is honoured as soon as it can be; one that then fails fails the
+ * (a model route's {@link #pinsOnLoad}, the start's {@link #pinLoaded}, and a request's, through the runtime's
+ * {@link org.liberationdata.fornax.LocalRuntime#savedPins}, which {@link #saved} answers), so the pin is honoured as soon as it can be; one that then fails fails the
  * load, and the pin stays saved. A file that can't be read or isn't a pins file is logged too, and the
  * server starts with nothing pinned; it is left as it is until the next save replaces it. A server closed meanwhile
  * ({@link #close}) stops there and saves nothing.

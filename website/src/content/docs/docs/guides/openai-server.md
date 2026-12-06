@@ -262,9 +262,10 @@ Pins are absolute, so the file says what you pinned, not only what is pinned now
 at start (the model isn't on disk, say on a disk not mounted yet or while it is downloaded again; its name names
 nothing here; it doesn't fit the pin cap or the budget; or its load fails) is logged with the reason and kept, and the
 server starts without it. The next start that can pins it again. Meanwhile `GET /v1/models` lists it, if its model is
-on disk, with `"pinned": true` and state `not_loaded`, and so does every model route's answer, errors included. A load
-of it is a pin, so the pin is honoured as soon as it can be: `POST /load`, a request's load with `--load on-request`,
-or an `-m` model at start pins it, through the same checks as `POST /pin` (the pin cap and the budget, nothing
+on disk, with `"pinned": true` and state `not_loaded`, and so does every model route's answer, errors included, and
+a request's `model_not_loaded` 409 with `--load explicit`. A load
+of it is a pin, so the pin is honoured as soon as it can be: `POST /load`, a request's load with `--load on-request`
+(one it downloads first, with `--allow-downloads`, too), or an `-m` model at start pins it, through the same checks as `POST /pin` (the pin cap and the budget, nothing
 unloaded to make room). If that pin fails, the load fails with it (a 409 that says why, or a start that fails for an
 `-m` model), and the pin stays saved: unpin it to load the model unpinned. Only an unpin or an unload lets a saved pin go. For a saved
 pin whose model isn't on disk, or isn't known, either one answers `200` instead of the `404` it gives any other such

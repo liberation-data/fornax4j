@@ -204,9 +204,10 @@ public abstract class InProcessProvider implements LocalProvider {
      * {@code work} on the model by this name, found for {@code use} (downloaded first if it isn't yet) and leased from
      * the pool (loaded first if it isn't), on the calling thread; or, where the runtime loads models only when told to
      * ({@link LocalRuntime.Loading#EXPLICIT}), only a model on disk and loaded already: one that isn't loaded is refused
-     * with a {@link NotLoadedException}, and nothing is downloaded or loaded for it. A call {@link #close} cuts off fails with "this
-     * Fornax is closed", whatever the engine gave back; a model that failed fails it with fornax-api's
-     * {@link org.liberationdata.fornax.api.ModelFailedException}, with the engine's as its cause.
+     * with a {@link NotLoadedException}, and nothing is downloaded or loaded for it. A model its host keeps pinned
+     * ({@link LocalRuntime#pinsOnCall}) is pinned first, and a pin that fails fails the call. A call {@link #close}
+     * cuts off fails with "this Fornax is closed", whatever the engine gave back; a model that failed fails it with
+     * fornax-api's {@link org.liberationdata.fornax.api.ModelFailedException}, with the engine's as its cause.
      *
      * @throws ModelRefusedException if the lookup refuses the model for this use (another kind, a file that isn't a
      *                               GGUF): what {@link LocalModels#find} or the lease throws as an
@@ -230,7 +231,11 @@ public abstract class InProcessProvider implements LocalProvider {
         checkOpen();
         ModelPool.Lease<AutoCloseable> leased;
         // as the runtime's loading allows: a model not loaded is refused, not downloaded or loaded, when it loads none
-        try { leased = lease(runtime.forCall(id, use), runtime.callAdmission(), loads); }
+        try {
+            Found found = runtime.forCall(id, use);
+            if (runtime.pinsOnCall(found)) pin(found, loads);   // its host keeps it pinned: its load is a pin
+            leased = lease(found, runtime.callAdmission(), loads);
+        }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
             if (closed || runtime.closed()) throw closed(e);
             if (e instanceof IllegalArgumentException refused && !(e instanceof UnknownModelException))

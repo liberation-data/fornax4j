@@ -45,7 +45,9 @@
   An unreadable file is logged, and the server starts with nothing pinned. A save that fails is logged as a warning;
   the route still answers 200. `fornax server --data-dir DIR` sets the directory (default `FORNAX_DATA_DIR`, else
   `fornax/server` in `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` or
-  `~/.local/share` elsewhere); `FornaxServer.Builder.dataDir` in Java, which saves nothing without one.
+  `~/.local/share` elsewhere); `FornaxServer.Builder.dataDir` in Java, which saves nothing without one. For this,
+  `LocalRuntime` has `savedPins` and `pinsOnCall`, through which every provider call pins such a model before it
+  leases it, downloaded first if need be.
 - fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
   token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
   answers wrongly). The URL itself is kept as given for the requests.

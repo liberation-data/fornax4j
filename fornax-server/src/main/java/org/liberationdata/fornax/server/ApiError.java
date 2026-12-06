@@ -92,9 +92,9 @@ final class ApiError extends RuntimeException {
      * A 409: a request named a model that isn't loaded, on a server that loads models only when told to
      * ({@code --load explicit}), so nothing was loaded for it. Like {@link #insufficientMemory}, a conflict with the
      * server's state that goes away once the model is loaded ({@code POST /v1/models/{id}/load} or {@code /pin}). Its
-     * body says the model's {@code id}, that it isn't {@code pinned} (a model route's error says both), and the
-     * {@code size_bytes} loading it takes, for a host weighing whether to load it; the message names it by id, not by
-     * pool key, a path cut to its file name.
+     * body says the model's {@code id}, that it isn't {@code pinned} (unless the server has it saved as pinned; a model
+     * route's error says both), and the {@code size_bytes} loading it takes, for a host weighing whether to load it;
+     * the message names it by id, not by pool key, a path cut to its file name.
      */
     static ApiError notLoaded(NotLoadedException e) {
         String key = e.key(), id = key.substring(key.indexOf(':') + 1);

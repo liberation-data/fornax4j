@@ -182,6 +182,8 @@ public final class LocalRuntime implements AutoCloseable {
         t.setDaemon(true);
         return t;
     });
+    /** Which models a call's load pins ({@link #savedPins}): none unless its host says. */
+    private volatile java.util.function.Predicate<String> savedPinned = id -> false;
     /** For each use, how the provider that runs it leases a model found for it: what {@link #warm} loads with. */
     private final Map<Capability, Leases> leases = new ConcurrentHashMap<>();
 
@@ -357,6 +359,24 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public ModelPool.Admission callAdmission() {
         return settings.loading() == Loading.EXPLICIT ? ModelPool.Admission.EXISTING : ModelPool.Admission.ON_DEMAND;
+    }
+
+    /**
+     * The models its host keeps pinned, by id ({@link Found#id}), even when not pinned now: Fornax4j Server's saved
+     * pins, one kept from a start that couldn't honour it. A call that leases one, where calls load models
+     * ({@link Loading#ON_REQUEST}), pins it first ({@link #pinsOnCall}), downloaded first if need be: its load is a pin,
+     * held to the pin cap and the strict budget, and a pin that fails fails the call. None unless set (in-process).
+     */
+    public void savedPins(java.util.function.Predicate<String> saved) {
+        this.savedPinned = Objects.requireNonNull(saved, "saved");
+    }
+
+    /**
+     * Whether a call pins the model {@link #forCall} gave it before it leases it ({@link #savedPins}): the one place
+     * a call's load becomes a pin, so that every call, whatever it is for, loads such a model alike.
+     */
+    public boolean pinsOnCall(Found f) {
+        return settings.loading() == Loading.ON_REQUEST && savedPinned.test(f.id());
     }
 
     /** How {@code name}'s models are leased for {@code use}, or {@link #warm}'s refusal if no provider here runs it. */

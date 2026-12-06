@@ -52,6 +52,8 @@ class ModelRoutesTest {
     private final HttpClient http = HttpClient.newHttpClient();
     /** The server's data directory, where its pins are saved; null for none. */
     private Path data;
+    /** The Hub the server downloads from, a test's own on loopback; null for an offline one. */
+    private URI hubEndpoint;
     /** Told of each provider made, before its server starts: for a test to set it up. */
     private java.util.function.Consumer<ProviderEnginesTest.Fake> made = f -> {};
 
@@ -80,8 +82,9 @@ class ModelRoutesTest {
      */
     private void start(LocalRuntime.Loading loading, List<String> models, boolean allowDownloads) throws Exception {
         if (server != null) server.close();
-        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
-                .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
+        var hubs = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))));
+        FornaxHub hub = hubEndpoint == null ? hubs.offline(true).build()
+                : hubs.offline(false).token(null).endpoint(hubEndpoint).build();
         LocalProvider.Factory factory = (config, shared) -> {
             fake = new ProviderEnginesTest.Fake(shared);
             fake.extra = f -> 300 * MB;
@@ -1023,6 +1026,76 @@ class ModelRoutesTest {
         assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
         assertEquals(true, get(listed(CHAT), "pinned"));
         assertEquals(List.of(CHAT), saved());
+    }
+
+    /**
+     * With models loaded only when told to, a request for a model whose saved pin was kept still loads nothing, even
+     * once its pin could be honoured: it is refused as not loaded, its error saying it is pinned, as the listing does,
+     * and only a load or pin route pins it.
+     */
+    @Test void explicitRefusesARequestForAModelWithAKeptSavedPin() throws Exception {
+        chatPinKeptOverTheCap(LocalRuntime.Loading.EXPLICIT, List.of());
+        assertEquals(200, send("DELETE", "/v1/models/" + IMAGE + "/pin").statusCode());
+        for (boolean stream : List.of(false, true)) {
+            var r = chat(CHAT, stream);
+            assertEquals(409, r.statusCode(), stream + ": " + r.body());
+            assertEquals("model_not_loaded", get(json(r), "error", "code"));
+            assertEquals(true, get(json(r), "pinned"), stream + ": as listed");
+        }
+        assertEquals(List.of("IMAGE:" + IMAGE), fake.loaded, "nothing loaded for the request");
+        assertEquals(false, engines.pinned(CHAT));
+        assertEquals(List.of(CHAT), saved(), "kept");
+    }
+
+    /**
+     * With downloads allowed, a request for a model whose saved pin was kept because it wasn't on disk downloads it and
+     * loads it pinned, as any request's load of a saved pin is a pin. The Hub is the test's own, on loopback, which
+     * answers for the file itself, as huggingface.co does for a small one.
+     */
+    @Test void aRequestThatDownloadsAModelWithAKeptSavedPinPinsIt() throws Exception {
+        String ref = "someone/tiny-GGUF:tiny-Q8_0.gguf", commit = "c".repeat(40);
+        byte[] gguf = ProviderEnginesTest.header(1024);
+        var blob = new java.io.ByteArrayOutputStream();
+        blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        blob.write(gguf);
+        String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
+        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            try (x) {
+                byte[] body = x.getRequestURI().getPath().startsWith("/api/models/")
+                        ? ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"tiny-Q8_0.gguf\",\"size\":"
+                                + gguf.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                        : gguf;
+                x.getResponseHeaders().set("X-Repo-Commit", commit);
+                x.getResponseHeaders().set("ETag", "\"" + etag + "\"");
+                if (x.getRequestMethod().equals("HEAD")) {
+                    x.getResponseHeaders().set("Content-Length", String.valueOf(body.length));
+                    x.sendResponseHeaders(200, -1);
+                } else {
+                    x.sendResponseHeaders(200, body.length);
+                    x.getResponseBody().write(body);
+                }
+            }
+        });
+        api.start();
+        try {
+            hubEndpoint = URI.create("http://127.0.0.1:" + api.getAddress().getPort());
+            Files.createDirectories(data);
+            Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + ref + "\"]}");
+            logged.clear();
+            start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning " + ref + " again")), logged.toString());
+            assertEquals(List.of(), fake.loaded, "not on disk at start: kept");
+
+            var r = chat(ref, false);
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals(List.of("CHAT:" + ref), fake.loaded, "downloaded and loaded");
+            assertEquals(true, engines.pinned(ref), "pinned in the pool");
+            assertEquals(List.of(ref), saved());
+        } finally {
+            server.close();
+            api.stop(0);
+        }
     }
 
     /**
