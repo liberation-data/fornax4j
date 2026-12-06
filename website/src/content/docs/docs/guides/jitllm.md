@@ -73,6 +73,7 @@ jitllm runs text in and text out. These stay with llama.cpp, and the server answ
 - tool calls (`tools`, unless `tool_choice` is `"none"`)
 - JSON schemas, grammars and `response_format` other than text
 - images and vision models
+- bge-m3, and other embedding models of BERT's architecture, which jitllm has no model for (Qwen3-Embedding runs)
 - reranking
 - `--parallel` above 1: a jitllm model answers one request at a time
 - `--gpu-layers`: jitllm runs every layer on the GPU

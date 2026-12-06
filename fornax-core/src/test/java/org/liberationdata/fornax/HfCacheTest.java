@@ -74,6 +74,34 @@ class HfCacheTest {
         assertEquals("hf download org/Model-GGUF a.gguf", HfCache.downloadCommand("org/Model-GGUF", "a.gguf"));
     }
 
+    /**
+     * A file pinned outside the catalogue, by its Source: its commit's file or the blob of its sha256, never another
+     * version at that path; its command fetches that commit, and require fails with it.
+     */
+    @Test
+    void aSourcePinnedOutsideTheCatalogueIsFoundAndFetchedAtItsCommit() throws Exception {
+        String commit = "a".repeat(40), sha = "b".repeat(64);
+        var pinned = new Source("org/Model-GGUF", "a.gguf", commit, sha);
+        link("org/Model-GGUF", "0".repeat(40), "a.gguf", "another-version");
+        assertEquals(Optional.empty(), HfCache.find(root, pinned), "another version at that path");
+        Path linked = link("org/Model-GGUF", "1".repeat(40), "a.gguf", sha);
+        assertEquals(Optional.of(linked), HfCache.find(root, pinned), "another commit's link to its blob");
+
+        assertEquals("hf download org/Model-GGUF a.gguf --revision " + commit, HfCache.downloadCommand(pinned));
+        assertEquals("hf download org/Model-GGUF a.gguf mmproj.gguf --revision " + commit,
+                HfCache.downloadCommand(pinned, new Source("org/Model-GGUF", "mmproj.gguf", commit)));
+        assertEquals("hf download org/Model-GGUF a.gguf", HfCache.downloadCommand(new Source("org/Model-GGUF", "a.gguf")),
+                "main needs no --revision");
+        assertThrows(IllegalArgumentException.class,
+                () -> HfCache.downloadCommand(pinned, new Source("org/Model-GGUF", "mmproj.gguf", "c".repeat(40))));
+        assertThrows(IllegalArgumentException.class, () -> HfCache.downloadCommand(pinned, new Source("other/Repo", "x.gguf", commit)));
+
+        var absent = new Source("org/No-Such-GGUF", "a.gguf", commit, sha);   // in no cache, the real one included
+        var e = assertThrows(IllegalStateException.class, () -> HfCache.require(absent));
+        assertTrue(e.getMessage().startsWith("Not in the Hugging Face cache (") && e.getMessage()
+                .endsWith("org/No-Such-GGUF a.gguf\n  fetch it with: " + HfCache.downloadCommand(absent)), e.getMessage());
+    }
+
     @Test
     void aFileOutsideTheCatalogueIsInAnySnapshotRefsMainFirst() throws Exception {
         link("org/Model-GGUF", "c1", "a.gguf", "old");

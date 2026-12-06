@@ -83,8 +83,8 @@ public final class LocalModels {
         }
 
         /**
-         * For a model loaded in this process, which loads what is downloaded: fornax pull downloads one, by its alias,
-         * or an embedding model known by name by its reference ({@link LocalRuntime#EMBEDDINGS}), as pull doesn't know
+         * For a model loaded in this process, which loads what is downloaded: fornax pull downloads one by its alias;
+         * an embedding model known by name ({@link LocalRuntime#EMBEDDINGS}) by its reference, as pull doesn't take
          * those names.
          */
         public static final Wording IN_PROCESS = new Wording("this application",
@@ -148,7 +148,7 @@ public final class LocalModels {
      * reference already in the cache.
      */
     public Capability use(String name) {
-        if (embeddings.keySet().stream().anyMatch(name::equalsIgnoreCase)) return Capability.EMBEDDING;
+        if (embeddings.containsKey(canonical(name, Capability.EMBEDDING))) return Capability.EMBEDDING;
         Capability known = read.get(name);
         if (known != null) return known;
         Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty() : onDisk(name);
@@ -297,7 +297,8 @@ public final class LocalModels {
     /**
      * The file of an embedding model known by name, if it is downloaded: at the commit its reference pins, where it
      * pins one ({@code bge-m3}), as another commit's file isn't the one a load would fetch, or under another commit
-     * as the blob of the sha256 {@link LocalRuntime#EMBEDDING_SHA256} has for that reference; else in any snapshot.
+     * as the blob of the sha256 {@link LocalRuntime#EMBEDDING_SHA256} has for that reference; else in any snapshot;
+     * then, by file name, in the model folders ({@link FornaxHub#find(ModelSet.Part)}), whatever version that file is.
      * The name may be in any case, as {@link #canonical} takes it; empty for a name that isn't one.
      */
     public Optional<Path> embeddingFile(String name) {

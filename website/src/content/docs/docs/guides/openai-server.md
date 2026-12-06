@@ -120,7 +120,8 @@ non-streaming request runs to the end.
 ### Embeddings
 
 `input` is a string or a list of up to 2048 (as OpenAI's), none empty (token arrays aren't taken). The model is `qwen3-embedding-0.6b` (Qwen3-Embedding
-0.6B, 1024 dimensions) unless a request names another: `bge-m3` (multilingual, 1024 dimensions), or an embedding GGUF
+0.6B, 1024 dimensions) unless a request names another: `bge-m3` (multilingual, 1024 dimensions; refused with a 400 under `--engine jitllm`, which doesn't run its BERT
+architecture), or an embedding GGUF
 by `org/name:TAG` or path (one the server was started with, or any with `--allow-downloads`). `dimensions` keeps
 the first n and normalises them again, which Qwen3-Embedding is trained for; bge-m3 isn't, so leave `dimensions` out
 for it. `encoding_format: "base64"`, which the
