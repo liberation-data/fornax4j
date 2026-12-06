@@ -485,7 +485,8 @@ class FornaxTest {
         try {
             URI bUrl = URI.create("http://127.0.0.1:" + b.getAddress().getPort());
             try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(bUrl, null).build())) {
-                for (String reply : List.of("{}", "[]", "null", "{\"data\": 5}")) {
+                for (String reply : List.of("{}", "[]", "null", "{\"data\": 5}", "{\"data\": [5]}",
+                        "{\"data\": [{\"id\": \"a\"}, {\"name\": \"b\"}]}")) {
                     body.set(reply);
                     var e = assertThrows(IllegalStateException.class, fornax::models, reply);
                     assertEquals(bUrl + "/v1 answered with something that isn't a list of models", e.getMessage());

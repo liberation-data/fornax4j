@@ -4,9 +4,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.llama.LlamaModel;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
@@ -242,7 +245,7 @@ class PlacementTest {
 
     /** A list that isn't one, or a 404 from a URL that isn't a Fornax4j Server's, is the server's error: never "none here". */
     @Test void aModelListThatIsntOneIsTheServersErrorNotAListOfNone() {
-        for (String body : List.of("{}", "[]", "{\"data\": 5}")) {
+        for (String body : List.of("{}", "[]", "{\"data\": 5}", "{\"data\": [{\"name\": \"qwen3-0.6b\"}]}")) {
             server.listBody = body;
             try (var p = new Placement(server.url(), null, true, true)) {
                 var e = assertThrows(Placement.ServerFailure.class, () -> p.place(QWEN, Set.of(Capability.CHAT)), body);
@@ -307,6 +310,28 @@ class PlacementTest {
         assertEquals(List.of("unreachable", false, false), List.of(r.get("status"), r.get("reachable"), r.get("ok")));
         var f = Placement.check(http, server.url() + "/other", null);   // its routes are under /v1/ only: a 404
         assertEquals(List.of("failed", "the server answered with HTTP 404"), List.of(f.get("status"), f.get("message")));
+        for (String body : List.of("{}", "not json SERVER-SAID", "{\"data\": 5}")) {
+            server.listBody = body;
+            var notAList = Placement.check(http, server.url(), null);
+            assertEquals(Json.obj("status", "failed", "reachable", true, "ok", false, "models", null,
+                    "message", "the server answered, but not with a list of models", "warning", null), notAList, body);
+        }
+    }
+
+    /**
+     * What isn't the server's failure stays as it is: a model that failed there, as one here would, or a request it
+     * found wrong (a 400); a connection lost is the server's, in fixed words.
+     */
+    @Test void aFailureIsTheServersOnlyWhenTheServerFailed() {
+        try (var p = new Placement(server.url(), null, true, true)) {
+            var failed = new ModelFailedException("the model ran out of memory");
+            assertSame(failed, p.failure(failed));
+            var wrong = new IllegalArgumentException("a conversation longer than the model's context");
+            assertSame(wrong, p.failure(wrong));
+            var lost = p.failure(new UncheckedIOException(new IOException("lost the connection to SERVER-SAID")));
+            assertEquals(Placement.ServerFailure.class, lost.getClass());
+            assertEquals("can't reach the server (" + server.url() + "); nothing ran on this computer instead", lost.getMessage());
+        }
     }
 
     /** Plain http to another computer is warned of; with a key, which fornax-api wouldn't send there, it isn't tried. */

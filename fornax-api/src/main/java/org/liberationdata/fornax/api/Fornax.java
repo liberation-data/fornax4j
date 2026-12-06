@@ -101,6 +101,10 @@ public final class Fornax implements AutoCloseable {
      * The models that have every one of {@code traits} (all of them with none), from the default server or, with no
      * default server, from the engines here. With a default server, the models a per-model setting runs in-process (or
      * on another server) aren't among them: a setting from the environment names one model, and can't be listed.
+     *
+     * @throws IllegalStateException from a default server that answers with something that isn't a list of models,
+     *         rather than taking it for none, or that refuses the key or fails
+     * @throws java.io.UncheckedIOException for a default server that can't be reached, naming it
      */
     public List<ModelInfo> models(Capability... traits) {
         Set<Capability> want = traits.length == 0 ? EnumSet.noneOf(Capability.class) : EnumSet.copyOf(Arrays.asList(traits));

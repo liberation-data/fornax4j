@@ -62,8 +62,8 @@ import java.util.function.UnaryOperator;
  * with the traits the request needs, runs there, and any other runs here. Never a fallback: the server is asked first,
  * and a server that can't be reached, refuses the key or fails is the request's error, naming it, and nothing runs
  * here instead; with a server set in Settings that can't be used, which was never asked, every such request is an
- * error naming the problem, as only a server that answered can say it doesn't serve a model. Images, songs, video and transcription run here, as fornax-api's remote side doesn't cover what the
- * studio asks of them yet.
+ * error naming the problem, as only a server that answered can say it doesn't serve a model. Images, songs, video and
+ * transcription run here, as fornax-api's remote side doesn't cover what the studio asks of them yet.
  *
  * <p>The studio knows a model by its own id ({@link Catalog}); a server by the names Fornax gives it in
  * {@code /v1/models} ({@link #serverName}): the catalogue's set ids ({@code qwen3-4b}, {@code qwen3-vl-4b}), and the
@@ -163,14 +163,22 @@ final class Placement implements AutoCloseable {
      */
     static String problem(String server, String key) {
         if (server == null || server.equalsIgnoreCase("local")) return null;
-        URI u;
-        try { u = new URI(server); }
-        catch (URISyntaxException e) { return NOT_A_URL; }
-        if (u.getHost() == null || !("http".equalsIgnoreCase(u.getScheme()) || "https".equalsIgnoreCase(u.getScheme())))
-            return NOT_A_URL;
-        if (key != null && !"https".equalsIgnoreCase(u.getScheme()) && !loopback(u.getHost())) return KEY_IN_CLEAR;
-        return null;
+        URI u = httpUrl(server);
+        if (u == null) return NOT_A_URL;
+        return key != null && inClear(u) ? KEY_IN_CLEAR : null;
     }
+
+    /** {@code s} as an http(s) URL with a host, as {@link FornaxConfig} takes a server, or null when it isn't one. */
+    private static URI httpUrl(String s) {
+        URI u;
+        try { u = s == null || s.isBlank() ? null : new URI(s.strip()); }
+        catch (URISyntaxException e) { return null; }
+        boolean http = u != null && ("http".equalsIgnoreCase(u.getScheme()) || "https".equalsIgnoreCase(u.getScheme()));
+        return http && u.getHost() != null ? u : null;
+    }
+
+    /** Plain http to another computer: anyone on the network can read what goes there, a key among it. */
+    private static boolean inClear(URI u) { return "http".equalsIgnoreCase(u.getScheme()) && !loopback(u.getHost()); }
 
     /** {@code s} as {@link #shown} shows it, or null when it hasn't a scheme and a host to show. */
     private static String shownOrNull(String s) {
@@ -414,13 +422,10 @@ final class Placement implements AutoCloseable {
      * @throws IllegalArgumentException for a URL that isn't http(s), or a key that isn't one, in fixed words
      */
     static Map<String, Object> check(HttpClient http, String url, String key) {
-        URI u;
-        try { u = url == null || url.isBlank() ? null : new URI(url.strip()); }
-        catch (URISyntaxException e) { u = null; }
-        if (u == null || u.getHost() == null || !("http".equalsIgnoreCase(u.getScheme()) || "https".equalsIgnoreCase(u.getScheme())))
-            throw new IllegalArgumentException("the server must be an http(s) URL");
+        URI u = httpUrl(url);
+        if (u == null) throw new IllegalArgumentException("the server must be an http(s) URL");
         if (key != null && !key.matches("[\\x21-\\x7e]{1,512}")) throw new IllegalArgumentException("the key isn't a key");
-        String warning = "http".equalsIgnoreCase(u.getScheme()) && !loopback(u.getHost())
+        String warning = inClear(u)
                 ? "plain http to another computer: anyone on the network can read the prompts and replies; use https" : null;
         if (key != null && warning != null)
             return result("insecure", false, null, "a key isn't sent over plain http to another computer: use https", warning);

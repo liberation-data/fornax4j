@@ -85,8 +85,9 @@ final class RemoteServer {
     }
 
     /**
-     * The server's models. A reply that isn't a list of them is the server's fault, not a list of none: an app that
-     * runs here what a server doesn't serve would otherwise run everything here, as if the server had answered.
+     * The server's models. A reply that isn't a list of them, or a list with an entry that isn't a model (one with an
+     * id), is the server's fault, not a list of none or fewer: an app that runs here what a server doesn't serve would
+     * otherwise run here what the server may serve, as if the server had answered.
      */
     List<ModelInfo> models() {
         List<ModelInfo> out = new ArrayList<>();
@@ -94,7 +95,9 @@ final class RemoteServer {
         if (data == null) throw new IllegalStateException(base + " answered with something that isn't a list of models");
         for (Object o : data) {
             Map<String, Object> m = Json.map(o);
-            if (m != null && m.get("id") instanceof String id) out.add(new ModelInfo(id, traits(m)));
+            if (m == null || !(m.get("id") instanceof String id))
+                throw new IllegalStateException(base + " answered with something that isn't a list of models");
+            out.add(new ModelInfo(id, traits(m)));
         }
         return out;
     }
