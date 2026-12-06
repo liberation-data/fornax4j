@@ -333,8 +333,9 @@ final class ProviderEngines implements Engines {
     // ---- models ----
 
     /**
-     * The models it was started with, then what is here ({@link LocalModels#here}): those loaded, the catalogue's
-     * downloaded models and {@link #EMBEDDING} if it is downloaded, as fornax-api's in-process providers list theirs.
+     * The models it was started with, then what is here ({@link LocalModels#here}): those loaded or loading, the
+     * catalogue's downloaded models and {@link #EMBEDDING} if it is downloaded, as fornax-api's in-process providers
+     * list theirs.
      */
     @Override public List<Listed> models() {
         Map<String, Listed> out = new LinkedHashMap<>();

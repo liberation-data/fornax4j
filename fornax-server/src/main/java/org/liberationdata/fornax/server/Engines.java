@@ -72,7 +72,7 @@ interface Engines extends AutoCloseable {
     /** language null to detect it; prompt null for none. */
     Transcript transcribe(String model, Audio audio, String language, String prompt);
 
-    /** The models this server would serve: those it was started with, those loaded, and what is downloaded. */
+    /** The models this server would serve: those it was started with, those loaded or loading, and what is downloaded. */
     List<Listed> models();
 
     /** The model a request for use (chat, embeddings, images, speech or transcription) that names none gets, or null. */
