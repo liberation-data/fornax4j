@@ -3,10 +3,17 @@ package org.liberationdata.fornax.sd;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * What Sd's default log sink prints of a line stable-diffusion.cpp logged, which may name a file or carry text from a
@@ -15,11 +22,14 @@ import static org.junit.jupiter.api.Assertions.*;
 class EngineLogTest {
 
     /** What EngineLog.print writes to stderr for an error line. */
-    static String printed(String text) {
+    static String printed(String text) { return printed(Sd.SD_LOG_ERROR, text); }
+
+    /** What EngineLog.print writes to stderr for a line at this level. */
+    static String printed(int level, String text) {
         PrintStream err = System.err;
         var out = new ByteArrayOutputStream();
         System.setErr(new PrintStream(out, true, StandardCharsets.UTF_8));
-        try { EngineLog.print(3, text); } finally { System.setErr(err); }
+        try { EngineLog.print(level, text); } finally { System.setErr(err); }
         return out.toString(StandardCharsets.UTF_8);
     }
 
@@ -55,5 +65,49 @@ class EngineLogTest {
     void whatIsntValidUtf8IsAQuestionMark() {
         // The upcall's text is decoded from UTF-8, which turns a byte that isn't part of it into U+FFFD.
         assertEquals("a?b", printed("a\ufffdb"));
+    }
+
+    @Test
+    void quietPrintsErrorsOnlyVerboseAddsInfoAndDebugEverything() {
+        assertEquals(Sd.SD_LOG_ERROR, EngineLog.threshold(null));       // a warning isn't printed
+        assertEquals(Sd.SD_LOG_INFO, EngineLog.threshold("1"));         // nor a verbose line
+        assertEquals(Sd.SD_LOG_DEBUG, EngineLog.threshold("DEBUG"));
+    }
+
+    @Test
+    void aWarningIsntPrintedByDefault() {
+        assumeTrue(System.getenv("FORNAX_VERBOSE") == null, "FORNAX_VERBOSE is set");
+        assertEquals("", printed(Sd.SD_LOG_WARN, "a warning\n"));
+        assertEquals("an error\n", printed(Sd.SD_LOG_ERROR, "an error\n"));
+    }
+
+    /** sd_log_level_t's order in the header native/build.sh fetched, when there is one: Sd's numbers follow it. */
+    @Test
+    void theLevelsAreNumberedAsStableDiffusionCppNumbersThem() throws Exception {
+        Path header = Path.of(System.getProperty("user.dir")).resolveSibling("engines-src/stable-diffusion.cpp/include/stable-diffusion.h");
+        assumeTrue(Files.exists(header), "stable-diffusion.cpp not fetched");
+        assertEquals(Map.of("SD_LOG_DEBUG", Sd.SD_LOG_DEBUG, "SD_LOG_VERBOSE", Sd.SD_LOG_VERBOSE, "SD_LOG_INFO", Sd.SD_LOG_INFO,
+                "SD_LOG_WARN", Sd.SD_LOG_WARN, "SD_LOG_ERROR", Sd.SD_LOG_ERROR), enumValues(Files.readString(header), "sd_log_level_t"));
+    }
+
+    /** A C enum's names and values, numbered as C numbers them: from 0, or on from an {@code = N}; comments skipped. */
+    static Map<String, Integer> enumValues(String c, String name) {
+        Matcher m = Pattern.compile("enum\\s+" + name + "\\s*\\{([^}]*)}").matcher(c);
+        assertTrue(m.find(), "no enum " + name);
+        Map<String, Integer> values = new LinkedHashMap<>();
+        int next = 0;
+        for (String e : m.group(1).replaceAll("(?s)/\\*.*?\\*/|//[^\n]*", "").split(",")) {
+            String[] nv = e.split("=");
+            if (nv[0].isBlank()) continue;
+            if (nv.length > 1) next = Integer.decode(nv[1].strip());
+            values.put(nv[0].strip(), next++);
+        }
+        return values;
+    }
+
+    @Test
+    void anEnumIsReadAsCNumbersIt() {
+        assertEquals(Map.of("A", 0, "B", 1, "C", 5, "D", 6),
+                enumValues("typedef void (*cb)(enum e x);\nenum e {\n  A, // first\n  /* B, */ B,\n  C = 5,\n  D,\n};", "e"));
     }
 }
