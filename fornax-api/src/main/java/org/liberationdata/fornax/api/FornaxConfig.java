@@ -170,17 +170,16 @@ public final class FornaxConfig {
      * A server as a message or {@link #toString} shows it: without user info, a query or a fragment, any of which may
      * hold a password or a token, so that one never reaches a log or a start-up failure. Taken from the text, as the
      * value may not parse as a URI: the user info is what comes before the last {@code @} in the authority, which
-     * starts after the scheme and any slashes ({@code http:me:pw@host} has none) and ends at the next {@code /}. A
-     * {@code ?} or {@code #} ends it too, but only in a value that parses with a host: in one that doesn't, it may be
-     * in a password ({@code http://me:pw#1@host}).
+     * starts after the scheme and any slashes ({@code http:me:pw@host} has none). In a value that parses with a host,
+     * the authority ends at the next {@code /}, {@code ?} or {@code #}; in one that doesn't, any of them may be in a
+     * password ({@code http://me:p/w#1@host}), so the user info is what comes before the value's last {@code @}.
      */
     static String shown(String value) {
         Matcher scheme = SCHEME.matcher(value);
         int start = scheme.lookingAt() ? scheme.end() : 0;
         while (start < value.length() && value.charAt(start) == '/') start++;
-        String ends = hasHost(value) ? "/?#" : "/";
-        int end = start;
-        while (end < value.length() && ends.indexOf(value.charAt(end)) < 0) end++;
+        int end = hasHost(value) ? start : value.length();
+        while (end < value.length() && "/?#".indexOf(value.charAt(end)) < 0) end++;
         int at = value.lastIndexOf('@', end - 1);
         String s = at >= start ? value.substring(0, start) + value.substring(at + 1) : value;
         int cut = s.length();

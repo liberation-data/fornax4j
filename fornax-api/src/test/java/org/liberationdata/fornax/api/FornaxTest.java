@@ -632,6 +632,8 @@ class FornaxTest {
                 Map.of("FORNAX_SERVER", "http:/me:hunter2@gpu-box"),                                // one slash
                 Map.of("FORNAX_SERVER", "http:me:hunter2@gpu-box//v1"),                             // opaque, // later
                 Map.of("FORNAX_SERVER", "hunter2@gpu-box:8080"),                                    // no scheme
+                Map.of("FORNAX_SERVER", "http://me:hunter2/@gpu-box"),                              // / in the password
+                Map.of("FORNAX_SERVER", "1http://me:hunter2@gpu-box"),                              // not a scheme
                 Map.of("fornax.server", "https://me:hunter2@a", "FORNAX_SERVER", "https://me:hunter2@b", "FORNAX_API_KEY", "k"));
         for (Map<String, String> settings : refused) {
             var e = assertThrows(IllegalArgumentException.class, () -> FornaxConfig.fromSettings(settings::get), settings.toString());
@@ -687,6 +689,9 @@ class FornaxTest {
         assertEquals("http:/gpu-box", FornaxConfig.shown("http:/me:pw@gpu-box"));
         assertEquals("http:gpu-box//v1", FornaxConfig.shown("http:me:pw@gpu-box//v1"));
         assertEquals("gpu-box:8080", FornaxConfig.shown("token@gpu-box:8080"));
+        assertEquals("http://gpu-box", FornaxConfig.shown("http://me:p/w@gpu-box"), "a / in a password, as no host ends there");
+        assertEquals("http://gpu-box", FornaxConfig.shown("http://my_host/a@gpu-box"), "with no host, up to the last @");
+        assertEquals("gpu-box", FornaxConfig.shown("1http://me:pw@gpu-box"), "no scheme, so no authority to start from");
     }
 
     private static void assertNoPassword(Throwable e) {
