@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# changelog.sh against a repository made up here: the section the fragments make, in CHANGELOG.md's format; a release
+# written in and its fragments deleted; and a pull request's check.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
+export CHANGELOG_ROOT=$d GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org
+cl() { "$here/changelog.sh" "$@"; }
+fail() { echo "FAILED: $*"; exit 1; }
+# expect STATUS TEXT -- ARGS: changelog.sh ARGS exits STATUS and says TEXT
+expect() {
+  local want=$1 text=$2 got=0 out; shift 3
+  out=$(cl "$@" 2>&1) || got=$?
+  [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || fail "changelog.sh $*: expected $want and '$text', got $got: $out"
+}
+
+git -C "$d" init -q -b main
+mkdir -p "$d/changelog.d" "$d/fornax-x/src/main" "$d/fornax-x/src/test" "$d/website"
+printf 'How to write a fragment.\n' > "$d/changelog.d/README.md"
+cat > "$d/CHANGELOG.md" <<'EOF'
+# Changelog
+
+## 0.1.0 (2026-01-01)
+
+- The first one.
+EOF
+echo a > "$d/fornax-x/src/main/A.java"
+git -C "$d" add -A && git -C "$d" commit -qm base
+
+frag() { printf '%s\n' "${@:2}" > "$d/changelog.d/$1"; }
+
+# --- the section: kinds in order, each by its number; security under its own heading; a backslash kept
+frag 20.fixed.md '- Fixed twenty.'
+frag 3.added.md '- Added three, over' '  two lines.'
+frag 100.added.md '- Added a hundred.'
+frag 20-2.fixed.md '- Fixed twenty, again.'
+frag 7.changed.md '- Changed seven: `"\n\n"` stays as it is.'
+frag 9.removed.md '- Removed nine.'
+frag 5.security.md '- A security fix.'
+want='- Added three, over
+  two lines.
+- Added a hundred.
+- Changed seven: `"\n\n"` stays as it is.
+- Fixed twenty.
+- Fixed twenty, again.
+- Removed nine.
+
+### Security
+
+- A security fix.'
+got=$(cl section); [ "$got" = "$want" ] || fail "section:
+$got"
+
+# a blank line in a fragment, before or after, isn't carried into the section
+printf '\n- Added three.\n\n' > "$d/changelog.d/3.added.md"
+out=$(cl section); [ "${out%%$'\n'*}" = '- Added three.' ] || fail "a padded fragment's blank line was kept: $out"
+frag 3.added.md '- Added three, over' '  two lines.'
+
+# only security fixes: no blank line above the heading
+mkdir "$d/only"; ( export CHANGELOG_ROOT=$d/only; mkdir "$d/only/changelog.d"; printf -- '- S.\n' > "$d/only/changelog.d/1.security.md"
+  out=$("$here/changelog.sh" section); [ "${out%%$'\n'*}" = '### Security' ] ) || fail "security alone"
+
+# --- fragments that aren't well formed
+frag 12.feature.md '- A kind there isn'"'"'t.'; expect 1 "12.feature.md: not <number>.<kind>.md" -- section; rm "$d/changelog.d/12.feature.md"
+frag 13.added.md 'No bullet.'; expect 1 "13.added.md: starts with a bullet" -- section
+frag 13.added.md '- A bullet,' 'then a line out of it.'; expect 1 "13.added.md: line 2 is neither" -- section
+frag 13.added.md '## A heading'; expect 1 "starts with a bullet" -- section; rm "$d/changelog.d/13.added.md"
+frag notanumber.added.md '- x'; expect 1 "notanumber.added.md: not <number>.<kind>.md" -- section; rm "$d/changelog.d/notanumber.added.md"
+
+# --- a pull request's check (against main)
+git -C "$d" add -A && git -C "$d" commit -qm fragments
+git -C "$d" checkout -q -b pr
+echo b >> "$d/fornax-x/src/main/A.java"; git -C "$d" commit -qam code
+expect 1 "changes shipped code but adds no changelog.d/<number>.<kind>.md" -- check main
+frag 30.fixed.md '- Fixed thirty.'; git -C "$d" add -A; git -C "$d" commit -qm fragment
+expect 0 "changelog: ok (1 fragment(s))" -- check main
+frag 31.fixed.md 'not a bullet'; git -C "$d" add -A; git -C "$d" commit -qm bad
+expect 1 "31.fixed.md: starts with a bullet" -- check main
+git -C "$d" checkout -q main
+# a change that ships nothing needs no fragment: tests, docs
+git -C "$d" checkout -q -b docs; echo t > "$d/fornax-x/src/test/T.java"; echo w > "$d/website/w.md"
+git -C "$d" add -A; git -C "$d" commit -qm docs; expect 0 "changelog: ok (0 fragment(s))" -- check main
+# an entry written into CHANGELOG.md, as before, is sent to a fragment
+git -C "$d" checkout -q main; git -C "$d" checkout -q -b old-way
+sed -i 's/^## 0.1.0/- An entry the old way.\n\n## 0.1.0/' "$d/CHANGELOG.md"; git -C "$d" commit -qam old
+expect 1 "CHANGELOG.md is changed: a new entry goes in changelog.d" -- check main
+git -C "$d" checkout -q main
+
+# --- the release: the section under its heading, above the last release; the fragments deleted
+git -C "$d" checkout -q -b release
+expect 0 "CHANGELOG.md has 0.2.0 (2026-02-02); the fragments are deleted" -- release 0.2.0 2026-02-02
+grep -qx '## 0.2.0 (2026-02-02)' "$d/CHANGELOG.md" || fail "no heading"
+[ "$(grep -n '^## ' "$d/CHANGELOG.md" | head -2 | cut -d: -f2-)" = "## 0.2.0 (2026-02-02)
+## 0.1.0 (2026-01-01)" ] || fail "the new section isn't above the last release: $(cat "$d/CHANGELOG.md")"
+awk '/^## 0.2.0/{f=1;next} /^## 0.1.0/{exit} f' "$d/CHANGELOG.md" | sed '1{/^$/d}' | sed '${/^$/d}' > "$d/released"
+[ "$(cat "$d/released")" = "$want" ] || fail "the released section:
+$(cat "$d/released")"
+[ "$(ls "$d/changelog.d")" = README.md ] || fail "fragments left: $(ls "$d/changelog.d")"
+git -C "$d" commit -qam release
+expect 0 "changelog: ok" -- check main          # the release commit passes the check
+expect 1 "already has 0.2.0" -- release 0.2.0
+expect 1 "no fragments in changelog.d" -- release 0.3.0
+expect 1 "not a version" -- release v0.3
+echo "changelog.sh: all checks passed"
