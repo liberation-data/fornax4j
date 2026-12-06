@@ -15,8 +15,8 @@
   `LocalRuntime.EMBEDDINGS` keeps its order. An application's refusal of one that isn't downloaded now says
   `fornax pull` with its reference, which `fornax pull` takes, rather than its name, which it doesn't
   (`qwen3-embedding-0.6b`'s too). For that, `LocalModels.Wording.howToServe` is now a `BiFunction` of the model's
-  name and what downloads it (its reference, for an embedding model known by name; else the name): a caller with its
-  own `Wording` takes `(name, download) -> ...` where it took `name -> ...`.
+  name and the name it is downloaded by, which `fornax pull` takes (its reference, for an embedding model known by
+  name; else the name): a caller with its own `Wording` takes `(name, download) -> ...` where it took `name -> ...`.
   jitllm has no BERT models, so Fornax4j Server on `--engine jitllm` refuses an embedding model whose GGUF says it is
   one (bge-m3) as a model it doesn't run, a 400 on `model` naming the llama.cpp engine, at start or on the request,
   rather than failing to load it with a message about vision models.

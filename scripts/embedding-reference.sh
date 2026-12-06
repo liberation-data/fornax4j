@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Writes fornax-llama/src/test/resources/embeddings/<model>.txt, the reference EmbeddingsIT (qwen3-embedding-0.6b),
-# EmbeddingGemmaIT (embeddinggemma-2) and BgeM3IT (bge-m3) compare Fornax's embeddings with: llama.cpp's own llama-embedding, built from the
-# pinned llama.cpp (native/engines.properties), on the same model and texts. One line per text: the text (with \n for
-# a newline), a tab, then the normalised embedding.
+# EmbeddingGemmaIT (embeddinggemma-2) and BgeM3IT (bge-m3) compare Fornax's embeddings with: llama.cpp's own
+# llama-embedding, built from the pinned llama.cpp (native/engines.properties), on the same model and texts. One line
+# per text: the text (with \n for a newline), a tab, then the normalised embedding.
 #
 #   scripts/embedding-reference.sh [path/to/llama-embedding] [qwen3-embedding-0.6b|embeddinggemma-2|bge-m3]
 #
