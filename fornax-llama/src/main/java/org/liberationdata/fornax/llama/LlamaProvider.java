@@ -355,7 +355,10 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         return new IllegalArgumentException(EngineFailure.withoutCode(e), e);
     }
 
-    /** A chat or embedding model: every interface llama.cpp has, its traits saying which it may be used as. */
+    /**
+     * A chat, embedding or reranking model: every interface llama.cpp has, its traits saying which it may be used as (a
+     * reranker's, {@code RERANK} alone, none of them: fornax-api has no interface for reranking yet).
+     */
     final class Handle extends InProcessProvider.Handle implements Chat, Embedder {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
 

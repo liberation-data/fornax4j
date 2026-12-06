@@ -114,6 +114,7 @@ class LlamaProviderTest {
             var reranker = p.open(gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L));
             assertEquals(Set.of(Capability.RERANK), reranker.capabilities());
             assertThrows(UnsupportedCapabilityException.class, () -> reranker.as(Chat.class));
+            assertThrows(UnsupportedCapabilityException.class, () -> reranker.as(Embedder.class));
             assertNull(p.open("whisper-base.en"));
             assertNull(p.open("kokoro"));
         }
