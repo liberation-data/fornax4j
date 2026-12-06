@@ -11,6 +11,7 @@ import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Wav;
+import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.internal.JsonChat;
@@ -74,6 +75,8 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
  *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart)</li>
+ *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
+ *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
  * </ul>
  *
  * A request may name the models given to {@link Builder#model}, which are downloaded and loaded at {@link #start}
@@ -145,6 +148,8 @@ public final class FornaxServer implements AutoCloseable {
     private final SavedPins pins;
     /** Held while a transcription's audio is decoded and transcribed: one at a time (see {@link #transcriptions}). */
     private final java.util.concurrent.Semaphore transcribing = new java.util.concurrent.Semaphore(1);
+    /** Held while a song is decoded, separated and its stems sent: one at a time (see {@link #stems}). */
+    private final java.util.concurrent.Semaphore separating = new java.util.concurrent.Semaphore(1);
     /** The chat generations running, which {@link #close} stops. */
     private final Set<Stopper> generating = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object stopped = new Object();
@@ -252,8 +257,8 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * Stops answering, waits a moment for requests in flight, stops the generations still running (chats, images and
-     * transcriptions; speech, which the engine decodes in one go, is waited for), and unloads every model.
+     * Stops answering, waits a moment for requests in flight, stops the generations still running (chats, images,
+     * transcriptions and separations; speech, which the engine decodes in one go, is waited for), and unloads every model.
      */
     @Override public void close() {
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
@@ -291,6 +296,7 @@ public final class FornaxServer implements AutoCloseable {
             case "/v1/images/generations" -> post ? this::images : null;
             case "/v1/audio/speech" -> post ? this::speech : null;
             case "/v1/audio/transcriptions" -> post ? this::transcriptions : null;
+            case "/v1/audio/stems" -> post ? this::stems : null;
             default -> throw new ApiError(404, "invalid_request_error", "no such endpoint: " + method + " " + path, null, "not_found");
         };
     }
@@ -826,6 +832,44 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
+     * The longest song {@code /v1/audio/stems} separates, in seconds: 15 minutes. A song's stems are held whole (as
+     * floats: a 15-minute stereo song's four are about 1.3 GB at 44.1 kHz) until they are sent, and their WAVs as base64
+     * are over 5 times the 16-bit input's size, so the bound is on what a request makes, not only what it sends: a WAV
+     * at a low rate or in 8 bits is long for its size. A longer one is split first.
+     */
+    static final int MAX_STEMS_SECONDS = 15 * 60;
+
+    /**
+     * Splits a song into its stems: the multipart form {@code /v1/audio/transcriptions} takes ({@link AudioForm}), a
+     * WAV {@code file} and the {@code model}, a stems.cpp GGUF (no default but the first the server was started with);
+     * {@code response_format} {@code wav}, the only one yet (no FLAC or MP3 encoder here), taken so that a client can
+     * name it. The reply is {@code model}, {@code sample_rate} (the file's: the stems are at its rate and length),
+     * {@code channels} (2: the stems are stereo, a mono file's each side the same) and {@code stems}, each stem by the
+     * model's name for it, in the model's order, as base64 16-bit WAV, streamed ({@link Base64Json}). A song longer
+     * than {@link #MAX_STEMS_SECONDS} is a 400 on {@code file}, before any model is loaded; one larger than the body
+     * limit, a 413 before its body is read. One song at a time is decoded, separated and sent, as its stems are large;
+     * others wait with their bytes, which the buffering limit counts.
+     */
+    private void stems(HttpExchange ex) throws IOException {
+        var form = AudioForm.parse(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex), engines.defaultModel(Capability.STEMS));
+        String model = form.model();
+        if (!"wav".equals(form.field("response_format", "wav")))
+            throw ApiError.badRequest("response_format must be wav (no other format is encoded yet)", "response_format");
+        enter(separating);
+        try {
+            Audio audio = form.audio();
+            if (audio.left().length == 0) throw ApiError.badRequest("file has no samples to separate", "file");
+            if (audio.seconds() > MAX_STEMS_SECONDS)
+                throw ApiError.badRequest(String.format(Locale.ROOT, "file is %.1f minutes long; /v1/audio/stems separates at "
+                        + "most %d minutes of audio: split it first", audio.seconds() / 60, MAX_STEMS_SECONDS / 60), "file");
+            Stems stems = engines.separate(model, audio);
+            Map<String, Object> named = new LinkedHashMap<>();   // in the model's order
+            stems.asMap().forEach((name, stem) -> named.put(name, new Base64Json.Binary(stem::wav)));
+            base64Json(ex, Json.obj("model", model, "sample_rate", stems.sampleRate(), "channels", 2, "stems", named));
+        } finally { separating.release(); }
+    }
+
+    /**
      * Waits for {@code gate}, which an audio route holds while it decodes and runs one request's audio; a server stopping
      * meanwhile is a 503.
      */
@@ -1150,10 +1194,11 @@ public final class FornaxServer implements AutoCloseable {
         /**
          * A model to download and load at start: a catalogue alias ({@code qwen3-4b}), an {@code org/name[:TAG]}
          * reference or a path. The first chat model answers requests that name none (the first reranker, reranking
-         * requests that name none). A reference or path is loaded for reranking when its GGUF header's pooling type is
-         * rank, for embeddings when it says it is an embedding model, and for chat when the type says otherwise; with no
-         * pooling type, for embeddings when its name says "embed", else for chat (and before it is downloaded, with no
-         * header to read, for reranking when its name says "rerank").
+         * requests that name none; the first stems model, stem separation's). A reference or path is loaded for stem
+         * separation when its GGUF header is stems.cpp's, for reranking when its header's pooling type is rank, for
+         * embeddings when it says it is an embedding model, and for chat when the type says otherwise; with no pooling
+         * type, for embeddings when its name says "embed", else for chat (and before it is downloaded, with no header to
+         * read, for stem separation when its name says "demucs", for reranking when it says "rerank").
          */
         public Builder model(String model) { models.add(Objects.requireNonNull(model, "model").strip()); return this; }
 

@@ -1038,6 +1038,177 @@ class FornaxServerTest {
     }
 
     HttpResponse<String> multipart(Map<String, String> fields, byte[] file) throws Exception {
+        return multipart("/v1/audio/transcriptions", fields, file);
+    }
+
+    /** A multipart audio request to a route, as OpenAI's clients send one: the fields, then the file. */
+    HttpResponse<String> multipart(String path, Map<String, String> fields, byte[] file) throws Exception {
+        return http.send(multipartRequest("http://127.0.0.1:" + server.port() + path, fields, file), HttpResponse.BodyHandlers.ofString());
+    }
+
+    // ---- /v1/audio/stems ----
+
+    /** A WAV of a stereo ramp, each side its own, at this rate: stems the stub scales are told apart by their samples. */
+    static byte[] song(int rate, int frames) {
+        float[] l = new float[frames], r = new float[frames];
+        for (int i = 0; i < frames; i++) { l[i] = 0.5f * i / frames; r[i] = -0.25f * i / frames; }
+        return new Audio(l, r, rate).wav();
+    }
+
+    HttpResponse<String> stems(Map<String, String> fields, byte[] file) throws Exception {
+        return multipart("/v1/audio/stems", fields, file);
+    }
+
+    /**
+     * The shape a client is built against, field for field and in order: the model as asked, the file's rate, 2
+     * channels, and each stem by the model's name for it, in the model's order, as a base64 WAV of the file's rate and
+     * length; nothing else at the top. response_format wav is the default and may be named.
+     */
+    @Test void stems() throws Exception {
+        byte[] song = song(44100, 4410);
+        Audio in = Audio.readWav(song);
+        for (var fields : List.of(Map.of("model", "htdemucs"), Map.of("model", "htdemucs", "response_format", "wav"))) {
+            var r = stems(fields, song);
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals("application/json", r.headers().firstValue("Content-Type").orElseThrow());
+            Object j = json(r);
+            assertEquals(List.of("model", "sample_rate", "channels", "stems"), List.copyOf(((Map<?, ?>) j).keySet()));
+            assertEquals("htdemucs", get(j, "model"));
+            assertEquals(44100L, get(j, "sample_rate"));
+            assertEquals(2L, get(j, "channels"));
+            Map<?, ?> stems = (Map<?, ?>) get(j, "stems");
+            assertEquals(List.of("drums", "bass", "other", "vocals"), List.copyOf(stems.keySet()), "the model's own order");
+            for (int s = 0; s < 4; s++) {
+                Audio stem = Audio.readWav(java.util.Base64.getDecoder().decode((String) stems.get(List.of("drums", "bass", "other", "vocals").get(s))));
+                assertEquals(44100, stem.sampleRate());
+                assertEquals(in.left().length, stem.left().length, "the file's length");
+                float k = (s + 1) / 4f;
+                for (int i = 0; i < in.left().length; i += 97) {
+                    assertEquals(in.left()[i] * k, stem.left()[i], 1e-4, "left " + i);
+                    assertEquals(in.right()[i] * k, stem.right()[i], 1e-4, "right " + i);
+                }
+            }
+        }
+        assertEquals(List.of("htdemucs|44100|4410", "htdemucs|44100|4410"), engines.separated);
+    }
+
+    /** A six-stem model's stems in its order; a file at another rate comes back at that rate, as the stems are. */
+    @Test void stemsKeepTheModelsOrderAndTheFilesRate() throws Exception {
+        engines.stemNames = List.of("drums", "bass", "other", "vocals", "guitar", "piano");
+        var r = stems(Map.of("model", "htdemucs_6s"), song(22050, 2205));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of("drums", "bass", "other", "vocals", "guitar", "piano"), List.copyOf(((Map<?, ?>) get(json(r), "stems")).keySet()));
+        assertEquals(22050L, get(json(r), "sample_rate"));
+        assertEquals(22050, Audio.readWav(java.util.Base64.getDecoder().decode((String) get(json(r), "stems", "piano"))).sampleRate());
+    }
+
+    /** Each malformed field is a 400 naming it, before any engine runs; a model of another kind a 400, one naming nothing a 404. */
+    @Test void stemsRefuseEachBadFieldByName() throws Exception {
+        byte[] song = song(44100, 441);
+        for (String format : List.of("flac", "mp3", "WAV", "json", "")) {
+            var r = stems(Map.of("model", "htdemucs", "response_format", format), song);
+            assertEquals(400, r.statusCode(), format);
+            assertEquals("response_format", get(json(r), "error", "param"), format);
+            assertTrue(get(json(r), "error", "message").toString().contains("must be wav"), r.body());
+        }
+        assertEquals("model", get(json(stems(Map.of(), song)), "error", "param"), "no model, and no default");
+        assertEquals("model", get(json(stems(Map.of("model", "  "), song)), "error", "param"));
+        for (byte[] bad : List.of("not a wav".getBytes(StandardCharsets.UTF_8), song(4000, 441), song(44100, 0))) {
+            var r = stems(Map.of("model", "htdemucs"), bad);
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("file", get(json(r), "error", "param"), r.body());
+        }
+        var notMultipart = post("/v1/audio/stems", "{\"model\": \"htdemucs\"}");
+        assertEquals(400, notMultipart.statusCode());
+        assertTrue(get(json(notMultipart), "error", "message").toString().contains("multipart/form-data"), notMultipart.body());
+        var noFile = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/stems"))
+                .header("Content-Type", "multipart/form-data; boundary=b0")
+                .POST(HttpRequest.BodyPublishers.ofString("--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm\r\n--b0--\r\n")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, noFile.statusCode(), noFile.body());
+        assertEquals("file", get(json(noFile), "error", "param"));
+        var noBoundary = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/stems"))
+                .header("Content-Type", "multipart/form-data").POST(HttpRequest.BodyPublishers.ofString("x")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, noBoundary.statusCode(), noBoundary.body());
+        assertEquals(List.of(), engines.separated, "no engine was asked");
+
+        var chat = stems(Map.of("model", "qwen3-4b"), song);
+        assertEquals(400, chat.statusCode(), "a chat model");
+        assertEquals("model", get(json(chat), "error", "param"));
+        var missing = stems(Map.of("model", "missing"), song);
+        assertEquals(404, missing.statusCode());
+        assertEquals("model_not_found", get(json(missing), "error", "code"));
+    }
+
+    /**
+     * A song longer than MAX_STEMS_SECONDS is a 400 on file that names the limit, before any engine runs, however few
+     * bytes it is (here 8 kHz mono, within this server's body limit).
+     */
+    @Test void stemsHaveADurationBound() throws Exception {
+        int rate = 8000, frames = (FornaxServer.MAX_STEMS_SECONDS + 1) * rate;
+        byte[] wav = Audio.ofMono(new float[frames], rate).wav();
+        try (var roomy = FornaxServer.builder().port(0).engines(engines).log(s -> {}).maxBodyBytes(64L << 20).build().start()) {
+            var r = http.send(multipartRequest("http://127.0.0.1:" + roomy.port() + "/v1/audio/stems", Map.of("model", "htdemucs"), wav),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("file", get(json(r), "error", "param"));
+            assertTrue(get(json(r), "error", "message").toString().contains("at most 15 minutes"), r.body());
+        }
+        assertEquals(15 * 60, FornaxServer.MAX_STEMS_SECONDS);
+        assertEquals(List.of(), engines.separated, "no engine was asked");
+    }
+
+    /** A song larger than the body limit is a 413 (this server's is 1 MB); a method other than POST a 405 saying POST. */
+    @Test void stemsTakeAtMostTheBodyLimitAndOnlyPost() throws Exception {
+        byte[] big = song(44100, 300_000);   // 1.2 MB
+        int status = 0;
+        HttpResponse<String> r = null;
+        for (int i = 0; i < 10 && status != 413; i++) {   // past the drain, the 413 can be lost to the reset, as above
+            try { r = stems(Map.of("model", "htdemucs"), big); status = r.statusCode(); }
+            catch (java.io.IOException reset) { /* again */ }
+        }
+        assertEquals(413, status);
+        assertEquals("request_too_large", get(json(r), "error", "code"));
+        assertEquals(List.of(), engines.separated);
+        var get = getPath("/v1/audio/stems");
+        assertEquals(405, get.statusCode());
+        assertEquals("POST", get.headers().firstValue("Allow").orElseThrow());
+        assertEquals("method_not_allowed", get(json(get), "error", "code"));
+    }
+
+    /** The pool refusing the model's load for want of memory is the 409 every route gives, without the pool's key. */
+    @Test void aStemsModelThatDoesntFitIsA409() throws Exception {
+        org.liberationdata.fornax.NoRoomException refused;
+        try (var pool = new org.liberationdata.fornax.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
+            refused = assertThrows(org.liberationdata.fornax.NoRoomException.class, () -> pool.acquire(
+                    "STEMS:/models/htdemucs.gguf", 50, 1, org.liberationdata.fornax.ModelPool.Admission.STRICT, () -> () -> {}));
+        }
+        engines.separateFailure = refused;
+        var r = stems(Map.of("model", "/models/htdemucs.gguf"), song(44100, 441));
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+        assertFalse(r.body().contains("STEMS:"), r.body());
+    }
+
+    /** Stems are separated one song at a time: a song's stems are large, so the others wait with their bytes. */
+    @Test void songsAreSeparatedOneAtATime() throws Exception {
+        engines.separateMillis = 150;
+        byte[] song = song(44100, 441);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(3);
+        try {
+            List<java.util.concurrent.Future<HttpResponse<String>>> all = new ArrayList<>();
+            for (int i = 0; i < 3; i++) all.add(pool.submit(() -> stems(Map.of("model", "htdemucs"), song)));
+            for (var f : all) assertEquals(200, f.get(10, TimeUnit.SECONDS).statusCode());
+        } finally { pool.shutdownNow(); }
+        assertEquals(1, engines.mostSeparating.get());
+    }
+
+    /** A multipart request with these fields and the file, to a URL. */
+    static HttpRequest multipartRequest(String url, Map<String, String> fields, byte[] file) throws Exception {
         String boundary = "----fornax" + System.nanoTime();
         var out = new java.io.ByteArrayOutputStream();
         for (var f : fields.entrySet())
@@ -1047,9 +1218,8 @@ class FornaxServerTest {
                 .getBytes(StandardCharsets.UTF_8));
         out.write(file);
         out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/transcriptions"))
-                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
+        return HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray())).build();
     }
 
     @Test void closingStopsAGenerationInFlight() throws Exception {

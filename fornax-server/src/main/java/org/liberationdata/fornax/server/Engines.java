@@ -6,6 +6,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
@@ -87,6 +88,12 @@ interface Engines extends AutoCloseable {
     /** language null to detect it; prompt null for none. */
     Transcript transcribe(String model, Audio audio, String language, String prompt);
 
+    /**
+     * The audio split into the model's stems, in the model's order, each stereo at the audio's rate and length. A model
+     * that isn't a stem-separation model is a 400 on {@code model}.
+     */
+    Stems separate(String model, Audio audio);
+
     /** The models this server would serve: those it was started with, those loaded or loading, and what is downloaded. */
     List<Listed> models();
 
@@ -126,8 +133,8 @@ interface Engines extends AutoCloseable {
     String canonical(String model);
 
     /**
-     * The model a request for use (chat, embeddings, reranking, images, speech or transcription) that names none gets,
-     * or null.
+     * The model a request for use (chat, embeddings, reranking, images, speech, transcription or stem separation) that
+     * names none gets, or null.
      */
     String defaultModel(Capability use);
 

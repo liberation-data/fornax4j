@@ -21,6 +21,8 @@ import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speaker;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.demucs.Stems;
+import org.liberationdata.fornax.demucs.internal.Separations;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -839,7 +841,7 @@ class ProviderEnginesTest {
      * and fornax-whisper's are four: an engine that loads nothing, and that blocks, when asked to, until close() or the
      * request's Stopper stops it. No native library.
      */
-    static final class Fake extends InProcessProvider implements Transcripts, JsonChat {
+    static final class Fake extends InProcessProvider implements Transcripts, JsonChat, Separations {
         static final String REPLY = "{\"message\": {\"role\": \"assistant\", \"content\": \"Hi.\"}, \"finish_reason\": \"stop\"}";
         final List<String> loaded = new CopyOnWriteArrayList<>();
         final CountDownLatch started = new CountDownLatch(1);
@@ -871,7 +873,7 @@ class ProviderEnginesTest {
 
         Fake(Shared shared) {
             this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
-                    Capability.SPEECH, Capability.TRANSCRIPTION));
+                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS));
         }
 
         Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
@@ -912,6 +914,15 @@ class ProviderEnginesTest {
 
         @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
             return call(model, Capability.TRANSCRIPTION, (Engine e) -> run(e, new Transcript(" Hi.", language, List.of())));
+        }
+
+        /** Two stems, "a" the input and "b" silence, at its rate and length; empty audio refused as stems.cpp's model does. */
+        @Override public Stems stems(String model, Audio audio) {
+            return call(model, Capability.STEMS, (Engine e) -> {
+                if (audio.left().length == 0) throw new IllegalArgumentException("no audio to separate");
+                int n = audio.left().length;
+                return run(e, Stems.of(List.of("a", "b"), List.of(audio, new Audio(new float[n], new float[n], audio.sampleRate()))));
+            });
         }
 
         @Override public void check(Found f, boolean images) { if (refusal != null) throw refusal; }
@@ -1026,7 +1037,7 @@ class ProviderEnginesTest {
                     .collect(java.util.stream.Collectors.toSet()));
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b") && m.loaded()), "listed from that pool");
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
-                    Capability.SPEECH, Capability.TRANSCRIPTION), e.runtime().leasable(), "every use leases from a provider");
+                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS), e.runtime().leasable(), "every use leases from a provider");
         }
     }
 
@@ -1179,6 +1190,81 @@ class ProviderEnginesTest {
         }
     }
 
+    /** A stems.cpp GGUF as HTDemucs' header has it, in the test's directory. */
+    Path htdemucs() throws Exception {
+        return gguf("htdemucs-42M-v1.0-F32.gguf", "general.architecture", "htdemucs", "general.name", "htdemucs",
+                "stems.model", "htdemucs", "stems.samplerate", 44100, "stems.audio_channels", 2);
+    }
+
+    /**
+     * Stem separation runs on the provider for it, its model found and leased as every route's is, keyed for stem
+     * separation in the one pool, listed as a stems model, and the default for a request that names none; audio the
+     * engine refuses is a 400 on file.
+     */
+    @Test void stemsRunOnTheStemSeparationProvider() throws Exception {
+        String demucs = htdemucs().toString();
+        try (var e = faked(List.of(demucs), s -> {})) {
+            Audio song = Audio.ofMono(new float[] {0.5f, -0.25f, 0.125f}, 44100);
+            var stems = e.separate(demucs, song);
+            assertEquals(List.of("a", "b"), stems.names());
+            assertArrayEquals(song.left(), stems.get("a").left());
+            assertEquals(44100, stems.sampleRate());
+            assertEquals(List.of("STEMS:" + demucs), fake.loaded);
+            assertEquals("stems", listedKind(e, demucs));
+            assertEquals(List.of("stems"), e.models().stream().filter(m -> m.id().equals(demucs)).findFirst().orElseThrow().capabilities());
+            assertEquals(demucs, e.defaultModel(Capability.STEMS));
+            ApiError empty = assertThrows(ApiError.class, () -> e.separate(demucs, Audio.ofMono(new float[0], 44100)));
+            assertEquals(400, empty.status);
+            assertEquals("file", empty.param);
+        }
+        try (var e = engines(false)) {
+            assertNull(e.defaultModel(Capability.STEMS), "none downloaded by default");
+        }
+    }
+
+    /**
+     * A stems model is for stem separation alone: every other route refuses it as a 400 on model, and stem separation a
+     * chat model, a reranker or an embedding model, before anything loads; a name that names nothing is a 404.
+     */
+    @Test void aStemsModelIsOnlyForStemSeparation() throws Exception {
+        String demucs = htdemucs().toString();
+        try (var e = faked(List.of(), s -> {})) {
+            for (var call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> e.chat(demucs, "{}", false, false, null, new Stopper(), LoadListener.NONE),
+                    () -> e.checkChat(demucs, false, false),
+                    () -> e.embed(demucs, List.of("a")),
+                    () -> e.rerank(demucs, "q", List.of("a")),
+                    () -> e.transcribe(demucs, AUDIO, null, null),
+                    () -> e.separate("qwen3-0.6b", AUDIO),
+                    () -> e.separate(reranker(), AUDIO),
+                    () -> e.separate(embedding(), AUDIO),
+                    () -> e.separate("whisper-base.en", AUDIO))) {
+                ApiError refused = assertThrows(ApiError.class, call);
+                assertEquals(400, refused.status, refused.getMessage());
+                assertEquals("model", refused.param, refused.getMessage());
+            }
+            assertEquals(404, assertThrows(ApiError.class, () -> e.separate("nobody/nothing-GGUF:Q8_0", AUDIO)).status);
+            assertEquals(List.of(), fake.loaded, "refused before anything loaded");
+        }
+    }
+
+    /** Engines whose providers have none for stem separation, or one that gives no stems, are refused when made. */
+    @Test void enginesWithoutAStemsProviderAreRefused() {
+        LocalProvider.Factory noStems = (config, shared) -> new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
+                Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION));
+        var x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
+                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(noStems)));
+        assertEquals("no provider here runs STEMS", x.getMessage());
+        LocalProvider.Factory plain = (config, shared) -> new InProcessProvider(shared, EnumSet.of(Capability.STEMS)) {
+            @Override protected Model model(String id, Set<Capability> traits) { return null; }
+            @Override protected AutoCloseable load(Found f) { return () -> {}; }
+            @Override protected void stop(AutoCloseable model) {}
+        };
+        x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
+                PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(noStems, plain)));
+        assertEquals("the stem separation provider gives no stems (Separations)", x.getMessage());
+    }
+
     /**
      * A pair the engine refuses is a 400 on documents with the provider's message, the engine's code in the log; with no
      * provider that reranks (jitllm), a reranker is a 400 on model, listed with no capabilities, before anything loads.
@@ -1196,7 +1282,8 @@ class ProviderEnginesTest {
         }
         String reranker = gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
         LocalProvider.Factory language = (config, shared) -> fake = new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING));
-        LocalProvider.Factory rest = (config, shared) -> new Fake(shared, EnumSet.of(Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION));
+        LocalProvider.Factory rest = (config, shared) -> new Fake(shared, EnumSet.of(Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION,
+                Capability.STEMS));
         try (var e = new ProviderEngines(settings(hub(), List.of(reranker), 0, 1, PullListener.NONE, s -> {}, false),
                 FornaxServer.LanguageEngine.JITLLM, List.of(language, rest))) {
             ApiError refused = assertThrows(ApiError.class, () -> e.rerank(reranker, "q", List.of("a")));
@@ -1399,7 +1486,7 @@ class ProviderEnginesTest {
             assertSame(pulls, s.pulls());
             assertSame(log, s.log());
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE, Capability.SPEECH,
-                    Capability.TRANSCRIPTION), r.leasable());
+                    Capability.TRANSCRIPTION, Capability.STEMS), r.leasable());
         }
     }
 
