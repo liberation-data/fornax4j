@@ -5,6 +5,7 @@ import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.ModelRefusedException;
@@ -128,9 +129,19 @@ final class ProviderEngines implements Engines {
      */
     ProviderEngines(LocalRuntime.Settings settings, FornaxServer.LanguageEngine languageEngine,
                     List<LocalProvider.Factory> factories) {
+        this(settings, languageEngine, factories, MemoryReader.thisMachine());
+    }
+
+    /**
+     * {@link #ProviderEngines(LocalRuntime.Settings, FornaxServer.LanguageEngine, List)} on the machine {@code memory}
+     * reads ({@link LocalRuntime#LocalRuntime(LocalRuntime.Settings, MemoryReader)}): a test's, so that its explicit
+     * loads and pins don't hang on the memory free where it runs.
+     */
+    ProviderEngines(LocalRuntime.Settings settings, FornaxServer.LanguageEngine languageEngine,
+                    List<LocalProvider.Factory> factories, MemoryReader memory) {
         this.jitllm = languageEngine == FornaxServer.LanguageEngine.JITLLM;
         this.configured = settings.models();
-        this.runtime = new LocalRuntime(settings);
+        this.runtime = new LocalRuntime(settings, memory);
         this.pool = runtime.pool();
         this.models = runtime.models();
         this.state = new SharedState();

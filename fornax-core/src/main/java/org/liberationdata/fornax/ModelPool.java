@@ -176,7 +176,12 @@ public final class ModelPool implements AutoCloseable {
      * of half the budget.
      */
     public ModelPool(long budgetBytes, Duration idleTimeout) {
-        this(budgetBytes, idleTimeout, defaultFloorBytes(), budgetBytes / 2);
+        this(budgetBytes, idleTimeout, MemoryReader.thisMachine());
+    }
+
+    /** {@link #ModelPool(long, Duration)} on the machine {@code memory} reads (a test's made-up one), its floor that machine's default. */
+    ModelPool(long budgetBytes, Duration idleTimeout, MemoryReader memory) {
+        this(budgetBytes, idleTimeout, defaultFloorBytes(memory), budgetBytes / 2, memory, Stranded.PROCESS);
     }
 
     /**

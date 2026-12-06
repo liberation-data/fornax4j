@@ -169,9 +169,19 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws IllegalArgumentException for an embedding reference that doesn't name its file, or a sha256 that isn't
      *                                  one, is for a reference that isn't at a commit, or is for none of the references
      */
-    public LocalRuntime(Settings settings) {
+    public LocalRuntime(Settings settings) { this(settings, MemoryReader.thisMachine()); }
+
+    /**
+     * {@link #LocalRuntime(Settings)}, with its pool's free-memory floor held against the machine {@code memory} reads,
+     * and that machine's default floor ({@link ModelPool#defaultFloorBytes}): a test's made-up machine
+     * ({@link MemoryReader#linux}), so that what an explicit load or a pin does doesn't hang on the memory free where
+     * the test runs.
+     *
+     * @throws IllegalArgumentException as {@link #LocalRuntime(Settings)} throws it
+     */
+    public LocalRuntime(Settings settings, MemoryReader memory) {
         this.settings = Objects.requireNonNull(settings, "settings");
-        this.pool = new ModelPool(settings.budgetBytes(), settings.idleTimeout());
+        this.pool = new ModelPool(settings.budgetBytes(), settings.idleTimeout(), Objects.requireNonNull(memory, "memory"));
         try {
             this.models = new LocalModels(settings.hub(), pool, settings.models(), settings.allowDownloads(),
                     settings.embeddings(), settings.embeddingSha256(), settings.pulls(), settings.log(),

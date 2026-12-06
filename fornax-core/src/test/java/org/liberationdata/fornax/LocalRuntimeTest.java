@@ -395,7 +395,7 @@ class LocalRuntimeTest {
     @Test
     void loadIsStrictAndPinPinsThroughTheUsesLeases() throws Exception {
         String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
-        try (var r = new LocalRuntime(settings(List.of(a, b, "qwen3-4b")))) {
+        try (var r = new LocalRuntime(settings(List.of(a, b, "qwen3-4b")), MadeUp.small())) {   // not this machine's free memory
             List<ModelPool.Admission> admissions = new CopyOnWriteArrayList<>();
             r.leases(Capability.CHAT, new LocalRuntime.Leases() {
                 @Override public ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission,

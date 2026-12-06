@@ -12,7 +12,8 @@
   naming the models that hold the memory. An unload waits for the model's running requests, and unpins it; an unpin
   leaves it loaded. Each answer is the model's listing, and every error has `id` and `pinned` beside `error`.
   `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pins last until the server stops. For this,
-  `LocalRuntime` has `load(Found)` and `pin(Found)`, and a provider registers `LocalRuntime.Leases` (a lease by
+  `LocalRuntime` has `load(Found)` and `pin(Found)`, a constructor that takes the `MemoryReader` its pool's floor is
+  held against (a test's made-up machine), and a provider registers `LocalRuntime.Leases` (a lease by
   `Admission`, and a pin) where it registered a function; `LocalModels` has `findDownloaded`, `downloaded`, `pin`, and
   a `lease` that takes an `Admission`.
 - fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a

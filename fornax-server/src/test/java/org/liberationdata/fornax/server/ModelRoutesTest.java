@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -33,7 +34,8 @@ import static org.liberationdata.fornax.Json.get;
  * {@code POST /v1/models/{id}/load}, {@code /unload}, {@code /pin} and {@code DELETE /v1/models/{id}/pin}, over the
  * server's own engines and pool with a provider that loads nothing ({@link ProviderEnginesTest.Fake}). Four catalogue
  * models are "downloaded" (files of a header), each counted as 300 MB in the 1 GB budget, whose pin cap is half of it:
- * three fit, and one pinned beside another doesn't.
+ * three fit, and one pinned beside another doesn't. The machine is a made-up one ({@link #machine}), a 16 GiB one with
+ * 6 GiB free, whose floor is 4 GiB: what the routes do doesn't hang on the memory free where the test runs.
  */
 class ModelRoutesTest {
     static final String KEY = "the-key";
@@ -47,7 +49,15 @@ class ModelRoutesTest {
     private final List<String> logged = new CopyOnWriteArrayList<>();
     private final HttpClient http = HttpClient.newHttpClient();
 
+    /** Writes the made-up machine's /proc/meminfo: 16 GiB, of which {@code availableBytes} is free. */
+    private void free(long availableBytes) throws Exception {
+        Path meminfo = dir.resolve("machine/proc/meminfo");
+        Files.createDirectories(meminfo.getParent());
+        Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (availableBytes >> 10) + " kB\n");
+    }
+
     @BeforeEach void start() throws Exception {
+        free(6L << 30);
         for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION))
             for (var p : ModelCatalog.require(id).parts()) {
                 Path f = dir.resolve("models").resolve(p.primary().file());
@@ -58,7 +68,7 @@ class ModelRoutesTest {
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
         LocalProvider.Factory factory = (config, shared) -> fake = new ProviderEnginesTest.Fake(shared);
         engines = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of(), 0, 1, PullListener.NONE, logged::add, false),
-                FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory), MemoryReader.linux(dir.resolve("machine")));
         fake.extra = f -> 300 * MB;
         server = FornaxServer.builder().port(0).engines(engines).apiKey(KEY).log(logged::add).build().start();
     }
@@ -133,6 +143,25 @@ class ModelRoutesTest {
         assertEquals(false, get(json(r), "pinned"));
         assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
         assertEquals(Set.of("CHAT:" + CHAT, "IMAGE:" + IMAGE, "SPEECH:" + SPEECH), loaded(), "nothing unloaded for it");
+    }
+
+    /**
+     * A load that fits in the budget but would leave the machine less than its free-memory floor (4 GiB on a 16 GiB
+     * machine) is a 409 that says so, and nothing is loaded; with more free, it loads.
+     */
+    @Test void aLoadThatWouldBreakTheFloorIsA409() throws Exception {
+        free((4L << 30) + 100 * MB);   // 0.3 GB more would leave under 4 GiB
+        var r = post("/v1/models/" + CHAT + "/load");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
+        assertEquals(false, get(json(r), "pinned"));
+        assertEquals(409, post("/v1/models/" + CHAT + "/pin").statusCode(), "a pin is held to it too");
+        assertEquals(List.of(), fake.loaded);
+
+        free(6L << 30);
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
     }
 
     /**

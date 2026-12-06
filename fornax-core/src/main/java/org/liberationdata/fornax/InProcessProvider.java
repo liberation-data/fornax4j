@@ -309,7 +309,9 @@ public abstract class InProcessProvider implements LocalProvider {
     final ModelPool pool() { return runtime.pool(); }
 
     /**
-     * {@link #lease(Found)}, telling {@code loads} when {@link #load} runs for it: the pool runs the loader only for a
+     * The model from the pool, loaded on demand ({@link ModelPool.Admission#ON_DEMAND}) unless it already is, with its
+     * {@link #slots} and its {@link #extraBytes} counted in its size: what calls lease through. {@code loads} is told
+     * when {@link #load} runs for it: the pool runs the loader only for a
      * model not loaded, and only for the one call that loads it, so this tells no one of a load that doesn't happen.
      * {@link LoadListener#loaded} is told once the lease is held, outside the pool's loader: a listener that throws
      * then gives back a model that has loaded, rather than leave the pool with a load it can't account for.
