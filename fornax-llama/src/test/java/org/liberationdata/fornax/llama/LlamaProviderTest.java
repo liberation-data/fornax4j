@@ -296,15 +296,15 @@ class LlamaProviderTest {
     /** Weights' download command in each shape: pinned or not, with an mmproj or without, both files at the pin. */
     @Test
     void theDownloadCommandFetchesEveryFileAtThePin() {
-        String commit = "a".repeat(40), sha = "b".repeat(64);
+        String commit = "a".repeat(40);
         assertEquals("hf download org/X-GGUF x.gguf --revision " + commit,
-                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, commit, sha));
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, commit));
         assertEquals("hf download org/X-GGUF x.gguf mmproj.gguf --revision " + commit,
-                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", commit, sha));
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", commit));
         assertEquals("hf download org/X-GGUF x.gguf",
-                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, null, null));
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, null));
         assertEquals("hf download org/X-GGUF x.gguf mmproj.gguf",
-                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", null, null));
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", null));
     }
 
     /** A runtime with this context and parallel, over the test's hub, put where a server puts its own. */

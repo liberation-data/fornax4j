@@ -451,14 +451,14 @@ public final class LlamaModel implements FailableModel {
          * The {@code hf download} command that fetches these weights: at the commit they are pinned to, or the catalogue
          * pins, for its models.
          */
-        public String downloadCommand() { return downloadCommand(repo, modelFile, mmprojFile, revision, sha256); }
+        public String downloadCommand() { return downloadCommand(repo, modelFile, mmprojFile, revision); }
 
         /** {@link #downloadCommand()} for weights of these files, so each shape is tested without a constant of it. */
-        static String downloadCommand(String repo, String modelFile, String mmprojFile, String revision, String sha256) {
+        static String downloadCommand(String repo, String modelFile, String mmprojFile, String revision) {
             if (revision == null)
                 return mmprojFile == null ? HfCache.downloadCommand(repo, modelFile)
                         : HfCache.downloadCommand(repo, modelFile, mmprojFile);
-            var model = new ModelSet.Source(repo, modelFile, revision, sha256);
+            var model = new ModelSet.Source(repo, modelFile, revision);
             return mmprojFile == null ? HfCache.downloadCommand(model)
                     : HfCache.downloadCommand(model, new ModelSet.Source(repo, mmprojFile, revision));
         }
