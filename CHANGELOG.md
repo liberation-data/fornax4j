@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A `json_schema` request to TinyLlama-1.1B-Chat failed with "Unexpected empty grammar stack after accepting
+  piece: |". llama.cpp's grammar prefill dropped the first token of the generation prompt, which there held the
+  prompt's first `<` with a space its SentencePiece tokenizer adds. A llama.cpp patch keeps that character, so the
+  request answers. Other models whose tokenizer adds a space prefix and whose generation prompt starts with plain text
+  may have failed the same way ([#403](https://github.com/liberation-data/fornax4j/issues/403)).
 - `sam2.1-tiny` and `sam2.1-small` are pinned at onnx-community's commits that add a model card stating Apache-2.0
   (`b903491` and `e0218ac`); every model file is the same as at the old commits, so nothing downloads again.
   `grounding-dino-tiny`'s pinned commit already stated it. `ModelCatalog.ONNX_COMMUNITY_LICENSE` now says the
