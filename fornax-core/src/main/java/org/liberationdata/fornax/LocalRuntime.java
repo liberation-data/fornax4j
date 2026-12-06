@@ -1,5 +1,6 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.WarmListener;
 
 import org.liberationdata.fornax.LocalModels.Found;
@@ -22,7 +23,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
-import java.util.function.Function;
 
 /**
  * What the in-process providers ({@link InProcessProvider}) of one {@code Fornax}, or of one Fornax4j Server, share:
@@ -146,7 +146,22 @@ public final class LocalRuntime implements AutoCloseable {
         return t;
     });
     /** For each use, how the provider that runs it leases a model found for it: what {@link #warm} loads with. */
-    private final Map<Capability, Function<Found, ? extends ModelPool.Lease<?>>> leases = new ConcurrentHashMap<>();
+    private final Map<Capability, Leases> leases = new ConcurrentHashMap<>();
+
+    /**
+     * How a provider leases and pins the models it runs, with its own loader, size and slots for each: what
+     * {@link #warm}, {@link #load} and {@link #pin} go through, so a model loads the same way whoever asks.
+     */
+    public interface Leases {
+        /**
+         * The model from the pool, loaded first if it isn't, as {@code admission} allows; {@code loads} is told of a load
+         * this call runs.
+         */
+        ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission, LoadListener loads);
+
+        /** Pins the model ({@link ModelPool#pin}), loading it strictly first if it isn't; {@code loads} as for a lease. */
+        void pin(Found f, LoadListener loads);
+    }
 
     /**
      * Its pool, its threads and its {@link LocalModels}, made now; nothing is loaded or downloaded.
@@ -194,7 +209,7 @@ public final class LocalRuntime implements AutoCloseable {
      * uses when it is made. The first provider made for a use keeps it, as {@code Fornax.open} asks the first that
      * opens a name.
      */
-    public void leases(Capability use, Function<Found, ? extends ModelPool.Lease<?>> lease) {
+    public void leases(Capability use, Leases lease) {
         Objects.requireNonNull(use, "use");
         Objects.requireNonNull(lease, "lease");
         leases.putIfAbsent(use, lease);
@@ -225,7 +240,7 @@ public final class LocalRuntime implements AutoCloseable {
         for (int i = 0; i < names.size(); i++) {
             String name = names.get(i);
             Capability use = models.use(name);
-            lease(name, use);   // before the download: a model nothing here runs isn't fetched only to be refused
+            leases(name, use);   // before the download: a model nothing here runs isn't fetched only to be refused
             Found f = models.find(name, use, true);
             // read from the file found, as the cache alone can't say which file a branch or tag (@main) names
             Path gguf = f.set() == null ? f.files().get("gguf") : null;
@@ -233,18 +248,46 @@ public final class LocalRuntime implements AutoCloseable {
                 Capability now = models.reread(name, gguf);
                 if (now != use) f = models.find(name, use = now, true);
             }
-            var lease = lease(name, use);
+            var lease = leases(name, use);
             String key = f.key();
             listener.loading(f.id(), i, names.size(), () -> pool.entries().stream().filter(e -> e.key().equals(key) && e.loading())
                     .mapToDouble(ModelPool.Entry::loadFraction).findFirst().orElse(Double.NaN));
             long t0 = System.nanoTime();
-            lease.apply(f).close();   // loaded, and left in the pool
+            lease.lease(f, ModelPool.Admission.ON_DEMAND, LoadListener.NONE).close();   // loaded, and left in the pool
             settings.log().accept(String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), (System.nanoTime() - t0) / 1e9));
         }
     }
 
+    /**
+     * Loads the model found unless it is loaded, as an explicit load ({@link ModelPool.Admission#STRICT}: nothing is
+     * unloaded to make room for it), through its use's provider, and leaves it in the pool, logging "loaded ... in ...s"
+     * if it loaded it. A load under way is waited for. The model must be found with its files: this downloads nothing.
+     *
+     * @throws NoRoomException       if it doesn't fit in the budget, or would break the free-memory floor, as things are
+     * @throws IllegalStateException for a model whose use no provider here runs
+     * @throws RuntimeException      as the provider's load throws
+     */
+    public void load(Found f) {
+        leases(f.id(), f.use()).lease(f, ModelPool.Admission.STRICT, loadedLog(f)).close();
+    }
+
+    /**
+     * Pins the model found ({@link ModelPool#pin}), loading it first as {@link #load} does unless it is loaded: it stays
+     * loaded until it is unpinned or unloaded. Pinning a pinned model does nothing.
+     *
+     * @throws NoRoomException       as {@link #load} throws it, or if the pinned models with it would be over the pin cap
+     * @throws IllegalStateException for a model whose use no provider here runs
+     */
+    public void pin(Found f) { leases(f.id(), f.use()).pin(f, loadedLog(f)); }
+
+    /** Logs "loaded ... in ...s" once a load it is told of is done, as {@link #warm} logs each. */
+    private LoadListener loadedLog(Found f) {
+        return LoadListener.of(() -> {}, took -> settings.log().accept(
+                String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), took.toNanos() / 1e9)));
+    }
+
     /** How {@code name}'s models are leased for {@code use}, or {@link #warm}'s refusal if no provider here runs it. */
-    private Function<Found, ? extends ModelPool.Lease<?>> lease(String name, Capability use) {
+    private Leases leases(String name, Capability use) {
         var lease = leases.get(use);
         if (lease == null)
             throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT)
