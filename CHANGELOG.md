@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Qwen3-Coder 30B-A3B Instruct is in the catalogue as `qwen3-coder-30b` (`LlamaModel.Weights.QWEN3_CODER_30B`, #349):
+  a coding model that calls tools, Q4_K_M, about 17 GB on the GPU, for 32 GB machines. It answers without reasoning
+  first. `fornax chat` and `fornax server` take it.
 - Gemma 4 E4B is in the catalogue as `gemma4-e4b` (alias `vision:gemma4-e4b`, `LlamaModel.Weights.GEMMA4_E4B`, #346):
   Q8_0 with a Q8_0 mmproj, about 10 GB of GPU memory (about 12 GB hearing audio). It is the first model in the catalogue that takes images and audio both:
   `Message.user(text, audio)` asks it about a recording (`supportsAudio()` and `supportsVision()` are both true).

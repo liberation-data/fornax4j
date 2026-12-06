@@ -163,6 +163,8 @@ class ImageTest {
         assertEquals(LlamaModel.Weights.OCRIA_1, LlamaModel.Weights.named("ocria-1"));
         assertEquals(LlamaModel.Weights.QWEN3_5_4B, LlamaModel.Weights.named("qwen3.5-4b"));
         assertEquals(LlamaModel.Weights.INKLING_2_MINI, LlamaModel.Weights.named("inkling-2-mini"));
+        assertEquals(LlamaModel.Weights.QWEN3_CODER_30B, LlamaModel.Weights.named("qwen3-coder-30b"));
+        assertFalse(LlamaModel.Weights.QWEN3_CODER_30B.vision());
         assertTrue(LlamaModel.Weights.GEMMA4_26B.vision());
         assertFalse(LlamaModel.Weights.GPT_OSS_120B.vision());
         assertTrue(LlamaModel.Weights.OCRIA_1.vision());
