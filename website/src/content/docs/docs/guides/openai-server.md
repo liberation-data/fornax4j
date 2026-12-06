@@ -62,7 +62,7 @@ and, for an embedding model, `dimensions`, the width of its vectors:
 `state.status` is `loaded`, `loading` or `not_loaded`. A model is `loading` from when any request, or the server's
 start, begins to load it, so an app can show a load that another client started. While a language or embedding model
 loads, `state.progress` says how far it has got, from 0 to 1, as llama.cpp reports it; the other engines don't say, and
-it is left out for them. `loaded` is `true` exactly when `state.status` is `loaded`, kept for the clients that read it.
+it is left out for them, as it is for a model loaded in a worker process (`-Dfornax.isolation=process`). `loaded` is `true` exactly when `state.status` is `loaded`, kept for the clients that read it.
 
 `context_length` is what the model was trained for, not what the server loads it with: that is `--ctx`. A field the
 file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is

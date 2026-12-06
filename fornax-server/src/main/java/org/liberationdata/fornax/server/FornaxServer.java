@@ -188,8 +188,8 @@ public final class FornaxServer implements AutoCloseable {
     public interface Preloading {
         /**
          * {@code model}, the {@code index}th (from 0) of {@code count}, loads now. {@code fraction} says, from any thread
-         * until the next call, how far its load has got, from 0 to 1, or NaN where its engine doesn't say (on a model
-         * that is downloaded first, NaN while it downloads: {@link Builder#pullListener} hears that).
+         * until the next call, how far its load has got, from 0 to 1, or NaN where its engine doesn't say. A model not
+         * here yet is downloaded before this is called: {@link Builder#pullListener} hears that.
          */
         void loading(String model, int index, int count, java.util.function.DoubleSupplier fraction);
     }

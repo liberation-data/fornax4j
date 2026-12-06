@@ -677,6 +677,8 @@ thread_local float * t_load_progress = nullptr;
 // Process-wide setup (once), then the model's weights. The caller creates the context. A model whose vocabulary would
 // end the process (fornax_llama_vocab.h) is refused: before llama.cpp loads it, when its header says so, or after.
 fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
+    float * progress = t_load_progress;
+    t_load_progress = nullptr;   // for this load only: a pointer left behind would outlive its float
     static bool inited = false;
     if (!inited) {
         llama_log_set(log_line, nullptr);
@@ -687,10 +689,10 @@ fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     auto * h = new fornax_llama();
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = n_gpu_layers < 0 ? 999 : n_gpu_layers;
-    if (t_load_progress) {
+    if (progress) {
         // the fraction for whoever asked (a model listing); no loading dots either way
         mp.progress_callback = [](float f, void * p) { *static_cast<volatile float *>(p) = f; return true; };
-        mp.progress_callback_user_data = t_load_progress;
+        mp.progress_callback_user_data = progress;
     } else if (!getenv("FORNAX_VERBOSE")) {
         mp.progress_callback = [](float, void *) { return true; };  // no loading dots
     }

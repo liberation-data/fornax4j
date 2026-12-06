@@ -95,6 +95,22 @@ class ProgressFileTest {
         assertThrows(IllegalStateException.class, () -> p.begin("server"));
     }
 
+    /**
+     * A download planned that doesn't run (the model came meanwhile, or was named twice with -m) is skipped by the load
+     * after it, rather than failing the server's start.
+     */
+    @Test void aPlannedStepThatDoesntRunIsSkipped() throws Exception {
+        Path f = tmp.resolve("p.json");
+        var p = new ProgressFile(f, 0, steps("server", 1.0, "download a", 1.0, "download a", 1.0, "load 0", 1.0), s -> fail(s));
+        var w = new Watch(f);
+        p.within(1);
+        p.begin("download a");
+        p.within(1);
+        p.begin("load 0");   // the second "download a" found it here
+        assertArrayEquals(new double[] {0.5, 1.0}, w.look(), 1e-4);
+        assertThrows(IllegalStateException.class, () -> p.begin("download a"), "not ahead any more");
+    }
+
     @Test void aFileThatCantBeWrittenFailsTheStart() {
         var e = assertThrows(UncheckedIOException.class,
                 () -> new ProgressFile(tmp.resolve("no/such/dir/p.json"), 0, steps("server", 1.0), s -> fail(s)));

@@ -3,6 +3,7 @@ package org.liberationdata.fornax.cli;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,26 +22,21 @@ import java.util.Locale;
  *
  * <p>The steps are the JVM's start (as long as it took), the server made (keys read, port bound), each model
  * downloaded if it isn't here, and each model loaded, each weighted by the seconds it is expected to take ({@link
- * #seconds}). Each step's end is placed in what is left of the bar in proportion to its seconds among the steps still
+ * Step#seconds}). Each step's end is placed in what is left of the bar in proportion to its seconds among the steps still
  * to run, so a step whose estimate changes (a download, once its size is known) moves only what is ahead.
  */
 final class ProgressFile {
     /**
-     * Seconds each step is expected to take, measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan, NVMe) over three
-     * starts each: making the server (reading the keys, binding the port) took 0.15 s, and loading a chat model a fixed
-     * cost plus its file's size over a rate. A download's seconds are its size over a nominal 50 MB/s: there is
+     * Seconds each step is expected to take, measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan, NVMe), three starts
+     * each, the files in the page cache: making the server (from {@code main} to its port bound: reading the keys, and
+     * the classes that loads) took 0.2 s; loading Qwen3 0.6B (0.64 GB) took 0.4 to 0.8 s and Qwen3 4B (2.5 GB) 0.8 to
+     * 1.8 s, which 0.4 s plus 0.3 s a GB fits. A download's seconds are its size over a nominal 50 MB/s: there is
      * nothing to measure there before the pull starts.
      */
-    static final double BUILD_SECONDS = 0.15;
-    static final double LOAD_SECONDS = LoadTimes.FIXED;
-    static final double LOAD_SECONDS_PER_GB = LoadTimes.PER_GB;
+    static final double BUILD_SECONDS = 0.2;
+    static final double LOAD_SECONDS = 0.4;
+    static final double LOAD_SECONDS_PER_GB = 0.3;
     static final double DOWNLOAD_SECONDS_PER_GB = 1 / 0.05;
-
-    /** Measured load times: {@link #LOAD_SECONDS} plus {@link #LOAD_SECONDS_PER_GB} for each GB of the model's files. */
-    private static final class LoadTimes {
-        static final double FIXED = 1.0;
-        static final double PER_GB = 1.0;
-    }
 
     /** A step, and the seconds it is expected to take. */
     static final class Step {
@@ -59,6 +55,8 @@ final class ProgressFile {
     private boolean broken;
     private int current = -1;
     private double start, done, next;
+    /** The report in the file: one the same isn't written again. */
+    private String written;
 
     /**
      * Writes the first report: the JVM's start, which took {@code jvmSeconds}, done, and {@code steps[0]} under way.
@@ -84,12 +82,14 @@ final class ProgressFile {
 
     /**
      * Step {@code name}, the next one, starts: the one before is done. Its end is placed in what is left in proportion
-     * to its seconds among the steps still to run.
+     * to its seconds among the steps still to run. Steps planned before it that didn't run (a download found not needed
+     * after all: the model came meanwhile, or was named twice) are skipped.
      */
     synchronized void begin(String name) {
         int i = current + 1;
-        if (i >= steps.size() || !steps.get(i).name.equals(name))
-            throw new IllegalStateException("step " + name + " isn't next: " + steps.subList(Math.min(i, steps.size()), steps.size()));
+        while (i < steps.size() && !steps.get(i).name.equals(name)) i++;
+        if (i >= steps.size())
+            throw new IllegalStateException("step " + name + " isn't ahead: " + steps.subList(Math.min(current + 1, steps.size()), steps.size()));
         if (current >= 0) done = Math.max(done, next);
         current = i;
         start = done;
@@ -124,13 +124,13 @@ final class ProgressFile {
         done = Math.max(this.done, done);
         next = Math.min(1, Math.max(Math.max(this.next, next), done));
         String json = String.format(Locale.ROOT, "{\"schema\":1,\"done\":%.4f,\"next\":%.4f}", done, next);
+        if (json.equals(written)) { this.done = done; this.next = next; return; }
         try {
             Path dir = file.getParent();
             Path tmp = Files.createTempFile(dir, "." + file.getFileName() + ".", ".tmp");
             try {
                 Files.writeString(tmp, json, StandardCharsets.UTF_8);
-                try { Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-                catch (AtomicMoveNotSupportedException e) { Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING); }
+                replace(tmp);
             } finally { Files.deleteIfExists(tmp); }
         } catch (IOException e) {
             String why = "--progress-file " + file + ": " + e.getMessage();
@@ -141,5 +141,25 @@ final class ProgressFile {
         }
         this.done = done;
         this.next = next;
+        written = json;
+    }
+
+    /**
+     * Renames {@code tmp} over the file. On Windows a reader that has the file open without sharing its deletion (as
+     * most do) makes the rename fail for as long as it reads: tried again a few times, so that isn't taken for a file
+     * that can't be written.
+     */
+    private void replace(Path tmp) throws IOException {
+        for (int tries = 1; ; tries++) {
+            try {
+                try { Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+                catch (AtomicMoveNotSupportedException e) { Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING); }
+                return;
+            } catch (AccessDeniedException e) {
+                if (tries == 10) throw e;
+                try { Thread.sleep(20); }
+                catch (InterruptedException i) { Thread.currentThread().interrupt(); throw e; }
+            }
+        }
     }
 }

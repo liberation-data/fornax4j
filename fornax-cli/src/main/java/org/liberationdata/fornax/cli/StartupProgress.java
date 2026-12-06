@@ -32,8 +32,8 @@ final class StartupProgress {
     private final FornaxHub hub;
     /** The downloads planned, by set: what is here already has none. */
     private final List<ModelSet> downloads;
-    private volatile DoubleSupplier loading;
-    private volatile boolean stopped;
+    private DoubleSupplier loading;
+    private boolean stopped;
     private Thread ticker;
 
     private StartupProgress(ProgressFile file, List<String> specs, FornaxHub hub, List<ModelSet> downloads) {
@@ -103,28 +103,27 @@ final class StartupProgress {
 
     /** {@link org.liberationdata.fornax.server.FornaxServer.Preloading}: the {@code index}th -m model loads now. */
     void loading(String model, int index, int count, DoubleSupplier fraction) {
-        file.begin("load " + index);
-        if (index < specs.size()) file.resize(ProgressFile.loadSeconds(bytes(specs.get(index), hub)));   // downloaded now
-        loading = fraction;
+        // under the ticker's lock: a fraction it read of the model before isn't then taken for this one's
         synchronized (this) {
+            file.begin("load " + index);
+            if (index < specs.size()) file.resize(ProgressFile.loadSeconds(bytes(specs.get(index), hub)));   // downloaded now
+            loading = fraction;
             if (ticker == null && !stopped) ticker = Thread.ofVirtual().name("fornax-progress-file").start(this::tick);
         }
     }
 
-    private void tick() {
+    private synchronized void tick() {
         while (!stopped) {
-            DoubleSupplier f = loading;
-            if (f != null) file.within(f.getAsDouble());
-            try { Thread.sleep(TICK); } catch (InterruptedException e) { return; }
+            if (loading != null) file.within(loading.getAsDouble());
+            try { wait(TICK.toMillis()); } catch (InterruptedException e) { return; }
         }
     }
 
     /** The loads are over, done or failed: no more reading their fraction. */
     void stop() {
         Thread t;
-        synchronized (this) { stopped = true; t = ticker; }
+        synchronized (this) { stopped = true; notifyAll(); t = ticker; }
         if (t != null) {
-            t.interrupt();
             try { t.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
     }

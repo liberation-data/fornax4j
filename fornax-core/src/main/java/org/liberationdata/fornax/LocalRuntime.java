@@ -212,7 +212,7 @@ public final class LocalRuntime implements AutoCloseable {
                 if (now != use) f = models.find(name, use = now, true);
             }
             var lease = lease(name, use);
-            String key = LocalModels.key(use, f.id());
+            String key = f.key();
             listener.loading(f.id(), i, names.size(), () -> pool.entries().stream().filter(e -> e.key().equals(key) && e.loading())
                     .mapToDouble(ModelPool.Entry::loadFraction).findFirst().orElse(Double.NaN));
             long t0 = System.nanoTime();
