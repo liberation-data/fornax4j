@@ -172,6 +172,17 @@ class CatalogTest {
         assertEquals("vision:qwen3-vl-4b", catalog.visionPresets().getFirst().id());   // still the default
     }
 
+    @Test void theSmallOcrModelsAreNotChatModelsNorYetInInspect() throws Exception {
+        for (var w : List.of(LlamaModel.Weights.GLM_OCR, LlamaModel.Weights.LIGHTONOCR_2_1B)) {
+            file(w.repo, "a", w.modelFile, 4);
+            file(w.repo, "a", w.mmprojFile, 1);
+        }
+        var catalog = new Catalog(root);
+        assertTrue(catalog.chatModels().isEmpty());   // by their repos, though these files have no header to read
+        var ids = catalog.visionPresets().stream().map(Catalog.Model::id).toList();
+        assertFalse(ids.contains("vision:glm-ocr") || ids.contains("vision:lightonocr-2-1b"), ids.toString());
+    }
+
     @Test void inspectOffersTheNewVisionModelsByTheCataloguesIdsQwen35WithThinkingOff() throws Exception {
         var catalog = new Catalog(root);
         var ids = catalog.visionPresets().stream().map(Catalog.Model::id).toList();

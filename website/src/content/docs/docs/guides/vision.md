@@ -71,6 +71,8 @@ which `downloadCommand()` also gives you.
 |---|---|---|
 | `QWEN3_VL_4B` | questions about images, documents and charts; grounding (boxes on a 0 to 1000 grid) | Apache-2.0 |
 | `PADDLEOCR_VL` | PaddleOCR-VL 1.6 (0.9B): reading documents. It takes task prompts, not questions (below) | Apache-2.0 |
+| `GLM_OCR` | GLM-OCR (0.9B): reading documents, with task prompts: `Text Recognition:`, `Table Recognition:`, `Formula Recognition:` | MIT |
+| `LIGHTONOCR_2_1B` | LightOnOCR-2 1B: a document page to markdown, tables as HTML | Apache-2.0 |
 | `QWEN3_5_4B`, `QWEN3_5_9B` | Qwen3.5 4B and 9B: images and chat; [ask them with thinking off](#what-the-models-are-good-at) | Apache-2.0 |
 | `GEMMA4_E4B` | Gemma 4 E4B: images, audio and chat, for 16 GB machines (about 10 GB); [it hears audio](/docs/guides/speech-to-text/#gemma-4-e4b-chat-about-a-recording) | Apache-2.0 |
 | `GEMMA4_26B` | Gemma 4 26B-A4B: images and chat, for 32 GB machines (about 22 GB) | Apache-2.0 |
