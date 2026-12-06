@@ -125,9 +125,14 @@ class FornaxServerTest {
 
     /**
      * The detail is logged before the error goes out, so a client that has its error finds it in the log: with the log
-     * held, the reply waits for it.
+     * held, the reply waits for it. A failed model's 503 and a 500 (an ApiError, caught on its own) both.
      */
     @Test void aFailuresDetailIsLoggedBeforeItsReply() throws Exception {
+        assertLoggedBeforeReply(new org.liberationdata.fornax.ModelFailedException("a computation failed in /home/someone/models/m.gguf"), 503);
+        assertLoggedBeforeReply(ApiError.server("qwen3-4b: /home/someone/models/m.gguf: permission denied"), 500);
+    }
+
+    private void assertLoggedBeforeReply(RuntimeException failure, int status) throws Exception {
         var holding = new java.util.concurrent.CountDownLatch(1);
         var held = new java.util.concurrent.CountDownLatch(1);
         var lines = new java.util.concurrent.CopyOnWriteArrayList<String>();
@@ -139,7 +144,7 @@ class FornaxServerTest {
                     catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 }
             }).build().start()) {
-            engines.failure = new org.liberationdata.fornax.ModelFailedException("a computation failed in /home/someone/models/m.gguf");
+            engines.failure = failure;
             var client = java.net.http.HttpClient.newHttpClient();
             var reply = client.sendAsync(java.net.http.HttpRequest.newBuilder(
                             java.net.URI.create("http://127.0.0.1:" + s.port() + "/v1/chat/completions"))
@@ -150,7 +155,7 @@ class FornaxServerTest {
             Thread.sleep(500);
             assertFalse(reply.isDone(), "the reply waited for the log");
             holding.countDown();
-            assertEquals(503, reply.get(30, java.util.concurrent.TimeUnit.SECONDS).statusCode());
+            assertEquals(status, reply.get(30, java.util.concurrent.TimeUnit.SECONDS).statusCode());
         } finally {
             holding.countDown();
         }
