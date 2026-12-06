@@ -320,6 +320,47 @@ public final class LocalModels {
     }
 
     /**
+     * The model a name names, for use, with its files, only if they are on disk already ({@link #downloaded}): what an
+     * explicit load or pin takes, which never downloads. Refused as {@link #find} refuses the name, and else, when it
+     * isn't downloaded, with an {@link UnknownModelException} that says so: for a reference on a branch or tag
+     * ({@code @main}), whose file only the Hub can name, that it is named without the revision or at a commit.
+     *
+     * @throws UnknownModelException    for a name that names nothing here, or a model that isn't downloaded
+     * @throws IllegalArgumentException as {@link #find} throws it
+     * @throws UncheckedIOException     when the disk fails
+     */
+    public Found findDownloaded(String model, Capability use) {
+        Found f = find(model, use, false);   // its refusals first: a name of the wrong kind says so, not "not downloaded"
+        if (!f.files().isEmpty()) return f;   // found with its files before
+        if (!downloaded(model, use)) {
+            String ref = embeddings.getOrDefault(f.id(), f.id());
+            // a branch's file is the one the Hub names now, which the cache can't say: that name never loads from disk
+            var branch = ModelRef.tryParse(ref).filter(ModelRef::onBranch);
+            if (branch.isPresent()) ref = new ModelRef(branch.get().repo(), null, branch.get().tag()).toString();
+            throw new UnknownModelException("no model " + f.id() + " on disk here: " + (branch.isPresent()
+                    ? "on a branch or tag, its file is the one the Hub names now, and loading or pinning a model never"
+                    + " asks the Hub. Name it as " + ref + " (or at a commit) once it is downloaded: fornax pull "
+                    : "it isn't downloaded, and loading or pinning a model never downloads it. Download it first: fornax pull ")
+                    + ref + ". " + wording.whereListed());
+        }
+        return find(model, use, true);   // on disk: its files, without the Hub
+    }
+
+    /**
+     * Whether the model a name names for use is on disk: a path's file, an embedding model known by name's, a catalogue
+     * set's every file, or a reference's file in the cache. Nothing is fetched.
+     */
+    public boolean downloaded(String model, Capability use) {
+        String name = canonical(model, use);
+        if (found(use, name).isPresent()) return true;   // found only with its files, which are here
+        if (ModelReferences.isPath(name)) return onDisk(name).isPresent();
+        if (use == Capability.EMBEDDING && embeddings.containsKey(name)) return embeddingFile(name).isPresent();
+        var set = ModelCatalog.byName(name);
+        if (set.isPresent() && use != Capability.EMBEDDING) return hub.status(set.get()).available();
+        return onDisk(name).isPresent();
+    }
+
+    /**
      * The file of an embedding model known by name, if it is downloaded: at the commit its reference pins, where it
      * pins one ({@code bge-m3}), as another commit's file isn't the one a load would fetch, or under another commit
      * as the blob of the sha256 it was given for that reference; else in any snapshot;
@@ -496,13 +537,48 @@ public final class LocalModels {
      *                              starts with the model's id
      */
     public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots, Function<Found, M> loader) {
-        long size = ModelPool.sizeOf(f.files().values().toArray(Path[]::new)) + extraBytes;
-        Supplier<M> load = () -> {
+        return lease(f, extraBytes, slots, ModelPool.Admission.ON_DEMAND, loader);
+    }
+
+    /**
+     * {@link #lease(Found, long, int, Function)}, loaded as {@code admission} allows: {@link ModelPool.Admission#STRICT}
+     * for an explicit load, which unloads nothing to make room.
+     *
+     * @throws NoRoomException as {@link ModelPool#acquire(String, long, int, ModelPool.Admission, Supplier)} throws it
+     */
+    public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
+                                                              ModelPool.Admission admission, Function<Found, M> loader) {
+        long size = size(f, extraBytes);
+        try { return pool.acquire(f.key(), size, slots, admission, logged(f, loader)); }
+        catch (UncheckedIOException e) { throw named(f, e); }
+    }
+
+    /**
+     * Pins the model ({@link ModelPool#pin}), loading it strictly first unless it is loaded, sized and logged as
+     * {@link #lease(Found, long, int, Function)} sizes and logs it.
+     *
+     * @throws NoRoomException as {@link ModelPool#pin} throws it: it doesn't fit as things stand, or would take the
+     *                         pinned models over the pin cap
+     */
+    public <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Function<Found, M> loader) {
+        long size = size(f, extraBytes);
+        try { pool.pin(f.key(), size, slots, logged(f, loader)); }
+        catch (UncheckedIOException e) { throw named(f, e); }
+    }
+
+    private static long size(Found f, long extraBytes) {
+        return ModelPool.sizeOf(f.files().values().toArray(Path[]::new)) + extraBytes;
+    }
+
+    private <M extends AutoCloseable> Supplier<M> logged(Found f, Function<Found, M> loader) {
+        return () -> {
             log.accept("loading " + f.id() + " for " + what(f.use()));
             return loader.apply(f);
         };
-        try { return pool.acquire(f.key(), size, slots, load); }
-        catch (UncheckedIOException e) { throw new UncheckedIOException(f.id() + ": " + e.getMessage(), e.getCause()); }
+    }
+
+    private static UncheckedIOException named(Found f, UncheckedIOException e) {
+        return new UncheckedIOException(f.id() + ": " + e.getMessage(), e.getCause());
     }
 
     // ---- uses and kinds ----

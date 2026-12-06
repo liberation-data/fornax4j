@@ -615,6 +615,40 @@ class FornaxServerTest {
         assertEquals(413, big);
     }
 
+    /**
+     * The model routes take an id with slashes in it (an org/name:TAG reference), as GET /v1/models/{id} does; a GET of
+     * {id}/load is still a GET of a model by that id; a method a route doesn't take is a 405 that says which it does;
+     * an error says the model and whether it is pinned, beside the error.
+     */
+    @Test void theModelRoutesTakeAnIdWithSlashes() throws Exception {
+        String ref = "someone/some-model-GGUF:Q4_K_M";
+        for (var route : List.of(List.of("POST", "load", "LOAD"), List.of("POST", "unload", "UNLOAD"),
+                List.of("POST", "pin", "PIN"), List.of("DELETE", "pin", "UNPIN"))) {
+            var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models/" + ref + "/" + route.get(1)))
+                    .method(route.get(0), HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode(), route + ": " + r.body());
+            assertEquals(ref, get(json(r), "id"));
+            assertEquals(route.get(2).equals("PIN"), get(json(r), "pinned"));
+            assertEquals(2500L, ((Number) get(json(r), "resident_bytes")).longValue());
+            assertEquals(route.get(2) + " " + ref, engines.managed.getLast());
+        }
+        assertEquals(404, getPath("/v1/models/" + ref + "/load").statusCode(), "a GET is a model by that id");
+        var put = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models/" + ref + "/pin"))
+                .PUT(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(405, put.statusCode());
+        assertEquals("GET, HEAD, POST, DELETE", put.headers().firstValue("Allow").orElseThrow());
+        assertEquals("GET, HEAD, POST", FornaxServer.allowed("/v1/models/qwen3-4b/unload"));
+        assertEquals("GET, HEAD", FornaxServer.allowed("/v1/models/qwen3-4b"));
+        assertEquals("GET, HEAD", FornaxServer.allowed("/v1/models/load"), "a model called load");
+        assertNull(FornaxServer.action("POST", "load"), "no id before it: a model called load");
+        assertNull(FornaxServer.action("DELETE", "qwen3-4b/load"));
+        var missing = post("/v1/models/missing/load", "");
+        assertEquals(404, missing.statusCode());
+        assertEquals("missing", get(json(missing), "id"));
+        assertEquals(false, get(json(missing), "pinned"));
+        assertEquals("model_not_found", get(json(missing), "error", "code"));
+    }
+
     /** Before JDK 25, without TCP_NODELAY each reply's body waited on the client's delayed ACK of its headers: 40 ms a reply. */
     @Test void repliesDontWaitForTheClientsAck() throws Exception {
         assertEquals("true", System.getProperty(FornaxServer.NODELAY));
@@ -1169,11 +1203,22 @@ class FornaxServerTest {
     @Test void theBuilderRefusesSettingsThatCouldNotWork() {
         var b = FornaxServer.builder();
         assertThrows(IllegalArgumentException.class, () -> b.budgetBytes(0));
+        assertThrows(IllegalArgumentException.class, () -> b.pinCapBytes(-1));
         assertThrows(IllegalArgumentException.class, () -> b.contextSize(-1));
         assertThrows(IllegalArgumentException.class, () -> b.maxBodyBytes(0));
         assertThrows(IllegalArgumentException.class, () -> b.maxBufferedBytes(0));
         assertThrows(IllegalArgumentException.class, () -> b.idleTimeout(java.time.Duration.ZERO));
         b.idleTimeout(null).contextSize(0).budgetBytes(1).maxBodyBytes(1);   // never unload; the model's own context
+    }
+
+    /** A pin cap over the budget is refused as the server is built, saying why; one equal to it is fine. */
+    @Test void theBuilderRefusesAPinCapOverTheBudget() {
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> FornaxServer.builder().port(0).budgetBytes(10).pinCapBytes(11).build());
+        assertEquals("pinCapBytes (11) can't be more than budgetBytes (10): pinned models are kept within the budget",
+                e.getMessage());
+        assertEquals(10, FornaxServer.builder().budgetBytes(10).pinCapBytes(10).settings().pinCapBytes());
+        assertEquals(5, FornaxServer.builder().budgetBytes(10).settings().pinCapBytes(), "half the budget, not given");
     }
 
     @Test void verboseJsonNamesTheLanguageAsOpenAiDoes() {

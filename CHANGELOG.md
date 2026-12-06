@@ -5,6 +5,21 @@
 - Studio's backend answers a model the memory budget has no room for with
   `409 {"error", "code": "insufficient_memory"}`, its words still naming the models that hold the memory, so every 409
   from its routes carries a `code` ([#430](https://github.com/liberation-data/fornax4j/issues/430)).
+- Fornax4j Server loads, unloads and pins models on request ([#397](https://github.com/liberation-data/fornax4j/issues/397)):
+  `POST /v1/models/{id}/load`, `POST /v1/models/{id}/unload`, `POST /v1/models/{id}/pin` and
+  `DELETE /v1/models/{id}/pin`, for models already on disk (never downloaded: one that isn't is a 404, as is a reference on a branch or tag, `@main`,
+  whose file only the Hub can name; one no route here runs, such as an image set that edits a picture, is a 400). A load or pin
+  unloads nothing to make room, and one that doesn't fit, or a pin past the pin cap, is a `409` (`insufficient_memory`)
+  naming the models that hold the memory. An unload waits for the model's running requests, and unpins it; an unpin
+  leaves it loaded; a web page `--cors` allows may send the `DELETE` (its preflight allows it). Each answer is the model's listing, and every error has `id` and `pinned` beside `error`.
+  `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pins last until the server stops. Pinned models
+  take at most `--pin-cap-gb` together (`FornaxServer.Builder.pinCapBytes`; by default half of `--budget-gb`, as
+  before); a cap over the budget is refused at start. `LocalRuntime.Settings` has `pinCapBytes` after `budgetBytes`,
+  and its constructor without it still gives half the budget. For this,
+  `LocalRuntime` has `load(Found)` and `pin(Found)`, a constructor that takes the `MemoryReader` its pool's floor is
+  held against (a test's made-up machine), and a provider registers `LocalRuntime.Leases` (a lease by
+  `Admission`, and a pin) where it registered a function; `LocalModels` has `findDownloaded`, `downloaded`, `pin`, and
+  a `lease` that takes an `Admission`; `ModelRef` has `onBranch`.
 - fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
   token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
   answers wrongly). The URL itself is kept as given for the requests.

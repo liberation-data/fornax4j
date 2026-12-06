@@ -488,6 +488,23 @@ class ProviderEnginesTest {
     }
 
     /**
+     * A load or pin of a model on disk the language engine doesn't run is refused as a request for it is, a 400 on
+     * model, before anything loads.
+     */
+    @Test void jitllmRefusesToLoadOrPinABertEmbeddingModel() throws Exception {
+        String bert = gguf("multi.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
+        try (var e = jitllm(false, bert)) {
+            for (var action : List.of(Engines.Action.LOAD, Engines.Action.PIN)) {
+                ApiError refused = assertThrows(ApiError.class, () -> e.manage(bert, action), action.toString());
+                assertEquals(400, refused.status);
+                assertEquals("model", refused.param);
+                assertTrue(refused.getMessage().contains("is a BERT model"), refused.getMessage());
+            }
+            assertTrue(e.runtime().pool().entries().isEmpty(), "nothing loaded");
+        }
+    }
+
+    /**
      * The language engine's refusals, before anything is loaded, are the HTTP errors they were when the server ran the
      * engines itself, word for word: a model jitllm doesn't run a 400 on model, images a model can't take on messages.
      */
@@ -554,7 +571,7 @@ class ProviderEnginesTest {
         return e.models().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow().facts();
     }
 
-    private static byte[] header(int width) {
+    static byte[] header(int width) {
         return GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"},
                 "qwen3.embedding_length", width, "qwen3.context_length", 32768);
     }
@@ -805,8 +822,13 @@ class ProviderEnginesTest {
         volatile RuntimeException refusal;
         /** Thrown by load, or null. */
         volatile RuntimeException loadFailure;
+        /** Held by load until it counts down (at most 10 seconds), with {@link #loadStarted} counted down; or null. */
+        volatile CountDownLatch loadGate;
+        final CountDownLatch loadStarted = new CountDownLatch(1);
         /** Thrown by checkTools, or null. */
         volatile RuntimeException toolsRefusal;
+        /** What loading a model takes besides its files, in the pool's budget: none unless a test says. */
+        volatile java.util.function.ToLongFunction<Found> extra = f -> 0;
         /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
         volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
 
@@ -825,11 +847,19 @@ class ProviderEnginesTest {
 
         @Override protected AutoCloseable load(Found f) {
             if (loadFailure != null) throw loadFailure;
+            CountDownLatch gate = loadGate;
+            if (gate != null) {
+                loadStarted.countDown();
+                try { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
             loaded.add(f.key());
             return new Engine();
         }
 
         @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
+
+        @Override protected long extraBytes(Found f) { return extra.applyAsLong(f); }
 
         <T> T run(Engine e, T result) {
             started.countDown();
@@ -1220,13 +1250,14 @@ class ProviderEnginesTest {
         var hub = hub();
         PullListener pulls = progress -> {};
         java.util.function.Consumer<String> log = s -> {};
-        try (var server = FornaxServer.builder().port(0).hub(hub).budgetBytes(3L << 30).idleTimeout(Duration.ofMinutes(2))
+        try (var server = FornaxServer.builder().port(0).hub(hub).budgetBytes(3L << 30).pinCapBytes(2L << 30).idleTimeout(Duration.ofMinutes(2))
                 .contextSize(4096).parallel(3).model("qwen3-4b").model("kokoro").allowDownloads(true).pullListener(pulls)
                 .log(log).build()) {
             var r = ((ProviderEngines) server.engines()).runtime();
             var s = r.settings();
             assertSame(hub, s.hub());
             assertEquals(3L << 30, s.budgetBytes());
+            assertEquals(2L << 30, s.pinCapBytes());
             assertEquals(Duration.ofMinutes(2), s.idleTimeout());
             assertEquals(4096, s.contextSize());
             assertEquals(3, s.parallel());
@@ -1262,6 +1293,7 @@ class ProviderEnginesTest {
         try (var server = FornaxServer.builder().port(0).log(s -> {}).build()) {
             var s = ((ProviderEngines) server.engines()).runtime().settings();
             assertEquals(24L << 30, s.budgetBytes());
+            assertEquals(12L << 30, s.pinCapBytes(), "half the budget");
             assertEquals(Duration.ofMinutes(15), s.idleTimeout());
             assertEquals(8192, s.contextSize());
             assertEquals(1, s.parallel());

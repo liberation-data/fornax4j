@@ -311,6 +311,13 @@ class CommandsTest {
         assertEquals(2, run("server", "--port", "70000"));
         assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
         assertEquals(2, run("server", "--budget-gb", "0"));
+        assertEquals(2, run("server", "--budget-gb", "8", "--pin-cap-gb", "9"));
+        assertTrue(err.toString().contains("--pin-cap-gb can't be more than --budget-gb (8): pinned models are kept within the budget"),
+                err.toString());
+        assertEquals(2, run("server", "--pin-cap-gb", "25"));
+        assertTrue(err.toString().contains("--pin-cap-gb can't be more than --budget-gb (24)"), err.toString());
+        assertEquals(2, run("server", "--pin-cap-gb", "-1"));
+        assertTrue(err.toString().contains("--pin-cap-gb must be 0 or more"), err.toString());
         assertEquals(2, run("server", "--parallel", "0"));
         assertTrue(err.toString().contains("--parallel must be from 1 to 256"), err.toString());
         assertEquals(2, run("server", "--parallel", "4", "--ctx", "0"));

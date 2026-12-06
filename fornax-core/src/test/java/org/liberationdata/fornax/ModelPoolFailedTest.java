@@ -125,6 +125,23 @@ class ModelPoolFailedTest {
         }
     }
 
+    /**
+     * An explicit load's fast path ({@link LocalRuntime#load}) finds only a model loaded and well: one not pooled, or one
+     * that has failed, isn't "loaded", so the load leases it, and a failed one is loaded anew, as a pin's fast path does.
+     */
+    @Test void touchIfLoadedFindsOnlyAModelLoadedAndWell() throws Exception {
+        try (var pool = new ModelPool(1000, null, stranded)) {
+            assertFalse(pool.touchIfLoaded("a"), "not pooled");
+            Fake a = use(pool, "a", 300);
+            assertTrue(pool.touchIfLoaded("a"));
+            a.failure = "the model failed (rc=17): a computation in this model failed part-way";
+            assertFalse(pool.touchIfLoaded("a"), "failed: never lent again, so not loaded");
+            assertNotSame(a, use(pool, "a", 300), "the lease it falls back to loads it anew");
+            assertTrue(pool.touchIfLoaded("a"));
+            assertEquals(2, loads.get());
+        }
+    }
+
     @Test void aFreeingCloseGivesBackItsAccounting() throws Exception {
         try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
             fail(pool, "a", 600);

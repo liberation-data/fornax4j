@@ -176,7 +176,15 @@ public final class ModelPool implements AutoCloseable {
      * of half the budget.
      */
     public ModelPool(long budgetBytes, Duration idleTimeout) {
-        this(budgetBytes, idleTimeout, defaultFloorBytes(), budgetBytes / 2);
+        this(budgetBytes, idleTimeout, budgetBytes / 2, MemoryReader.thisMachine());
+    }
+
+    /**
+     * {@link #ModelPool(long, Duration)} with this pin cap, on the machine {@code memory} reads (a test's made-up one),
+     * its floor that machine's default: a {@link LocalRuntime}'s pool.
+     */
+    ModelPool(long budgetBytes, Duration idleTimeout, long pinCapBytes, MemoryReader memory) {
+        this(budgetBytes, idleTimeout, defaultFloorBytes(memory), pinCapBytes, memory, Stranded.PROCESS);
     }
 
     /**
@@ -282,6 +290,19 @@ public final class ModelPool implements AutoCloseable {
         boolean[] pinned = new boolean[1];
         lease(key, sizeBytes, concurrency, Admission.STRICT, true, loader, pinned).close();
         return pinned[0];
+    }
+
+    /**
+     * Whether the model under {@code key} is loaded and well, its idle time restarted if it is: an explicit load of a
+     * loaded model ({@link LocalRuntime#load}), which needn't wait for its users, as a lease would, to find it there.
+     */
+    boolean touchIfLoaded(String key) {
+        Slot slot;
+        synchronized (slots) { slot = slots.get(key); }
+        AutoCloseable m = slot == null ? null : slot.model;
+        if (m == null || m instanceof FailableModel f && f.failed()) return false;
+        slot.lastUsed = Instant.now();
+        return true;
     }
 
     /**

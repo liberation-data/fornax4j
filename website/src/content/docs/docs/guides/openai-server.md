@@ -43,21 +43,28 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 |---|---|
 | `POST /v1/chat/completions` | chat with a language or vision model, streamed or not |
 | `GET /v1/models` | the models it was started with, those loaded, and those downloaded |
+| `POST /v1/models/{id}/load` | loads a model on disk ahead of its first request ([below](#load-unload-and-pin)) |
+| `POST /v1/models/{id}/unload` | unloads it once its requests are done, and unpins it |
+| `POST /v1/models/{id}/pin`, `DELETE /v1/models/{id}/pin` | keeps it loaded, or lets it go |
 | `POST /v1/embeddings` | embeddings, as floats or base64 |
 | `POST /v1/images/generations` | images, as base64 PNGs (`b64_json`) |
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 
-Each model in `GET /v1/models` has `kind`, `state`, `loaded` and `capabilities`: what a request can ask of it here
+Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `pinned` and `capabilities`: what a request can ask of it here
 (`chat`, `vision`, `tools`, `thinking`, `embedding`, `image`, `speech`, `transcription`). For a language or embedding
 model whose GGUF is on disk, the file's header also gives, without loading the model, `context_length`, the longest
 context it was trained for, and, for an embedding model, `dimensions`, the width of its vectors:
 
 ```json
 {"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "kind": "embedding",
- "loaded": false, "state": {"status": "not_loaded"}, "dimensions": 1024, "context_length": 32768,
- "capabilities": ["embedding"]}
+ "loaded": false, "state": {"status": "not_loaded"}, "resident_bytes": 0, "pinned": false, "dimensions": 1024,
+ "context_length": 32768, "capabilities": ["embedding"]}
 ```
+
+`resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,
+plus the KV cache of a model with slots), and 0 otherwise, so a host can show what is using the memory. `pinned` says
+whether it is [pinned](#load-unload-and-pin).
 
 `state.status` is `loaded`, `loading` or `not_loaded`. A model is `loading` from when any request, or the server's
 start, begins to load it, so an app can show a load that another client started. While a language or embedding model
@@ -198,6 +205,53 @@ memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowe
 start: loads within the budget aren't held to the floor, so they can leave less than it free. A model answers one
 request at a time; others wait for it, unless it has slots (below).
 
+### Load, unload and pin
+
+A host (a desktop app, Studio in server mode) can load a model before the first request needs it, keep it loaded, and
+free it again:
+
+| Route | What it does |
+|---|---|
+| `POST /v1/models/{id}/load` | loads the model unless it is loaded; again is fine |
+| `POST /v1/models/{id}/unload` | unloads it once the requests running on it have finished, and unpins it |
+| `POST /v1/models/{id}/pin` | loads it unless it is loaded, and keeps it loaded until it is unpinned or unloaded |
+| `DELETE /v1/models/{id}/pin` | unpins it: it stays loaded, and is unloaded as any other model is |
+
+`{id}` is a model as `GET /v1/models` names it, an `org/name:TAG` reference included
+(`POST /v1/models/someone/some-model-GGUF:Q4_K_M/load`). They take no body and need the server's key, as every `/v1`
+route does when one is set. They work only on models already on disk and never download: a name that names nothing
+here, or a model that isn't downloaded, is a 404 (`model_not_found`). A reference on a branch or tag (`@main`) is
+one too, as only the Hub can say which file it names now: name it without the revision, or at a commit.
+A model on disk that no route here runs (an image set that edits a picture, a model the language engine refuses) is a
+400 on `model`, as a request for it is: loading it would only hold memory.
+
+A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
+route answers once it has loaded. Nothing is unloaded to make room for a load or a pin: either fits in the budget and
+keeps the free-memory floor as things are, or it is a `409` (`insufficient_memory`) whose message says what the model
+needs, what is free and which models hold the rest, the pinned ones included. Pinned models may take at most
+`--pin-cap-gb` together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the
+server refuses at start): a pin past that is a `409` too, naming the pinned models. Only a request's load unloads idle models
+to make room, never pinned ones, least recently used first.
+
+An unload never stops a reply under way: it waits for the model's running requests (a stream runs to its end), then
+unloads it. A request that comes meanwhile waits for the unload, then loads the model again. Unloading a pinned model
+unpins it; the server doesn't ask, so a UI that wants to (Studio: "qwen3-4b is pinned. Unload it anyway?") asks first.
+
+Each answer is the model as `GET /v1/models` lists it, so a `200` and every error say `id` and `pinned`; an error has
+them beside OpenAI's `error`:
+
+```json
+{"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",
+  "type": "invalid_request_error", "param": "model", "code": "insufficient_memory"},
+ "id": "flux2-klein", "pinned": false}
+```
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/pin
+```
+
+Pins last until the server stops: a restart starts with none.
+
 ### Many clients at once: `--parallel`
 
 `--parallel N` (`.parallel(N)`) loads each language model with N
@@ -232,6 +286,8 @@ fornax server [-m MODEL]... [options]
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
   --budget-gb N        memory for loaded models, by their files' size (default 24)
+  --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
+                       at most all of it)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)

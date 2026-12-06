@@ -84,7 +84,14 @@ public abstract class InProcessProvider implements LocalProvider {
         this.uses = Collections.unmodifiableSet(u);
         this.runtime = LocalRuntime.in(shared);
         this.models = runtime.models();
-        for (Capability use : uses) runtime.leases(use, this::lease);
+        LocalRuntime.Leases leases = new LocalRuntime.Leases() {
+            @Override public ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission, LoadListener loads) {
+                return InProcessProvider.this.lease(f, admission, loads);
+            }
+
+            @Override public void pin(Found f, LoadListener loads) { InProcessProvider.this.pin(f, loads); }
+        };
+        for (Capability use : uses) runtime.leases(use, leases);
     }
 
     // ---- what the engine module provides ----
@@ -302,26 +309,25 @@ public abstract class InProcessProvider implements LocalProvider {
     final ModelPool pool() { return runtime.pool(); }
 
     /**
-     * The model from the pool, loaded with {@link #load} unless it already is: with its {@link #slots} and its
-     * {@link #extraBytes} counted in its size. What calls and {@link LocalRuntime#warm} lease through.
-     */
-    private ModelPool.Lease<AutoCloseable> lease(Found found) { return lease(found, LoadListener.NONE); }
-
-    /**
-     * {@link #lease(Found)}, telling {@code loads} when {@link #load} runs for it: the pool runs the loader only for a
+     * The model from the pool, loaded on demand ({@link ModelPool.Admission#ON_DEMAND}) unless it already is, with its
+     * {@link #slots} and its {@link #extraBytes} counted in its size: what calls lease through. {@code loads} is told
+     * when {@link #load} runs for it: the pool runs the loader only for a
      * model not loaded, and only for the one call that loads it, so this tells no one of a load that doesn't happen.
      * {@link LoadListener#loaded} is told once the lease is held, outside the pool's loader: a listener that throws
      * then gives back a model that has loaded, rather than leave the pool with a load it can't account for.
      */
     private ModelPool.Lease<AutoCloseable> lease(Found found, LoadListener loads) {
+        return lease(found, ModelPool.Admission.ON_DEMAND, loads);
+    }
+
+    /**
+     * The model from the pool, loaded with {@link #load} as {@code admission} allows unless it already is: with its
+     * {@link #slots} and its {@link #extraBytes} counted in its size. What calls, and the runtime's warm, load and pin
+     * ({@link LocalRuntime.Leases}), lease through, telling {@code loads} as {@link #lease(Found, LoadListener)} does.
+     */
+    private ModelPool.Lease<AutoCloseable> lease(Found found, ModelPool.Admission admission, LoadListener loads) {
         long[] took = {-1};
-        ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found), slots(found), f -> {
-            loads.loading();
-            long t0 = System.nanoTime();
-            AutoCloseable model = load(f);
-            took[0] = System.nanoTime() - t0;
-            return model;
-        });
+        ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found), slots(found), admission, timed(loads, took));
         if (took[0] >= 0) {
             try { loads.loaded(Duration.ofNanos(took[0])); }
             catch (RuntimeException | Error e) {
@@ -330,6 +336,24 @@ public abstract class InProcessProvider implements LocalProvider {
             }
         }
         return lease;
+    }
+
+    /** Pins the model ({@link LocalModels#pin}), loading it as {@link #lease} does unless it is loaded, telling {@code loads}. */
+    private void pin(Found found, LoadListener loads) {
+        long[] took = {-1};
+        models.pin(found, extraBytes(found), slots(found), timed(loads, took));
+        if (took[0] >= 0) loads.loaded(Duration.ofNanos(took[0]));
+    }
+
+    /** {@link #load}, telling {@code loads} as it begins, and putting how long it took in {@code took[0]}. */
+    private Function<Found, AutoCloseable> timed(LoadListener loads, long[] took) {
+        return f -> {
+            loads.loading();
+            long t0 = System.nanoTime();
+            AutoCloseable model = load(f);
+            took[0] = System.nanoTime() - t0;
+            return model;
+        };
     }
 
     /**
