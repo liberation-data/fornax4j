@@ -207,6 +207,11 @@ class PlacementTest {
         var e = assertThrows(IllegalArgumentException.class,
                 () -> of("FORNAX_SERVER", "http://me:pw@gpu_box:8080", "FORNAX_API_KEY", "fxk_secret"));
         assertEquals(Placement.CHECK_URL_PARTS, e.getMessage());
+        // Without the slashes URI has no authority at all (opaque), though a browser reads user info or a query there.
+        for (String opaque : List.of("http:me:pw@gpu-box:8080", "http:gpu-box:8080?k=fxk_secret")) {
+            e = assertThrows(IllegalArgumentException.class, () -> of("FORNAX_SERVER", opaque), opaque);
+            assertEquals(Placement.CHECK_URL_PARTS, e.getMessage(), opaque);
+        }
         assertEquals(0, server.requests.get());
     }
 

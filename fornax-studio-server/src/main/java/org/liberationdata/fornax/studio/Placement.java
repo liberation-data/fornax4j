@@ -179,9 +179,12 @@ final class Placement implements AutoCloseable {
      * server set in Settings, a provided one), as the studio shows a URL without them ({@link #shown}), so a server
      * used or checked with them wouldn't be the one shown, and a password in one would go wherever the URL does. User
      * info is an {@code @} in the authority, as {@link URI} parses none from one whose host it can't parse
-     * ({@code http://me:pw@my_host}), whose password {@link FornaxConfig}'s words would otherwise repeat.
+     * ({@code http://me:pw@my_host}), whose password {@link FornaxConfig}'s words would otherwise repeat. A URL without
+     * the slashes ({@code http:me:pw@my-host}) is opaque to {@link URI}, which then parses no authority or query,
+     * though a browser reads them there, so an {@code @} or {@code ?} anywhere in it counts.
      */
     private static boolean hasUrlParts(URI u) {
+        if (u.isOpaque()) return u.getRawSchemeSpecificPart().matches(".*[@?].*") || u.getRawFragment() != null;
         return u.getRawAuthority() != null && u.getRawAuthority().contains("@") || u.getRawQuery() != null
                 || u.getRawFragment() != null;
     }
