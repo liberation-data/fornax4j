@@ -47,8 +47,9 @@ import java.util.function.UnaryOperator;
  *     (whose password {@link FornaxConfig}'s message would repeat), so that the app sees an exit rather than a studio
  *     that can't do what it was started for.</li>
  * <li>{@code settings}: Studio's own settings chose it, and the app started the backend with it, so the status says
- *     it isn't provided. One that can't be used (a URL that isn't one, or a key for plain http to another computer)
- *     doesn't stop the backend: a server mistyped in Settings mustn't leave Studio unable to start and so to fix it.
+ *     it isn't provided. One that can't be used (a URL that isn't one, one with user info, a query or a fragment, or
+ *     a key for plain http to another computer) doesn't stop the backend: a server mistyped in Settings mustn't leave
+ *     Studio unable to start and so to fix it.
  *     The backend starts {@linkplain #valid() invalid} instead, with a fixed problem in the status, and what would ask
  *     the server fails naming it ({@link #place}).</li>
  * </ul>

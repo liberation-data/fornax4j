@@ -37,8 +37,8 @@ final class StubFornaxServer implements AutoCloseable {
     /** Whether the model list hangs, until the stub is closed: a server that took the connection and answers nothing. */
     volatile boolean hangList;
     /**
-     * Whether the model list's answer begins at once and then trickles, a byte at a time, until the stub is closed or
-     * the client hangs up, which counts {@link #hungUpOn} down.
+     * Whether the model list's answer (with {@link #listStatus}) begins at once and then trickles, a byte at a time,
+     * until the stub is closed or the client hangs up, which counts {@link #hungUpOn} down.
      */
     volatile boolean trickleList;
     final CountDownLatch hungUpOn = new CountDownLatch(1);
@@ -83,7 +83,7 @@ final class StubFornaxServer implements AutoCloseable {
                 return;
             }
             if (path.equals("/v1/models") && trickleList) {
-                ex.sendResponseHeaders(200, 0);
+                ex.sendResponseHeaders(listStatus, 0);
                 try {
                     OutputStream out = ex.getResponseBody();
                     write(out, "{\"data\": [");

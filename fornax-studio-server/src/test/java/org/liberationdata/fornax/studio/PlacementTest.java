@@ -459,6 +459,24 @@ class PlacementTest {
         }
     }
 
+    /**
+     * Only a 2xx's body is read: another answer is said by its status at once, and its body, which may never end, is
+     * left unread.
+     */
+    @Test void theCheckReadsNoBodyButA2xxs() {
+        Duration before = Placement.checkTimeout;
+        Placement.checkTimeout = Duration.ofMillis(300);
+        try {
+            server.trickleList = true;
+            server.listStatus = 500;
+            var r = Placement.check(http, server.url(), null);
+            assertEquals(List.of("failed", "the server answered with HTTP 500"), List.of(r.get("status"), r.get("message")),
+                    "its status, not a wait for a body that never ends");
+        } finally {
+            Placement.checkTimeout = before;
+        }
+    }
+
     /** A check whose caller is interrupted stops waiting at once, says so, and leaves the caller interrupted. */
     @Test void anInterruptedCheckSaysSoAndKeepsTheInterrupt() {
         server.hangList = true;

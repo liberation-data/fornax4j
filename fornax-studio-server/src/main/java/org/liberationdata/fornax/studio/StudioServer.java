@@ -71,9 +71,10 @@ import java.util.regex.Pattern;
  * provided it or Studio's settings chose it) when it serves it, and here otherwise; their status and done events say
  * where ({@code ranOn}: "this computer" or the server's URL). A server that can't be reached or refuses the key is the
  * request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that can't be used
- * (not a URL, or a key for plain http to another computer) leaves the backend running, the status saying why, and
- * those requests a 409 naming the problem, while what runs only here still runs. {@code FORNAX_LOCAL=off} refuses
- * every model that would run here. Images, songs, video and transcription run here.
+ * (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer) leaves the
+ * backend running, the status saying why, and those requests a 409 naming the problem, while what runs only here
+ * still runs. {@code FORNAX_LOCAL=off} refuses every model that would run here. Images, songs, video and transcription
+ * run here.
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
