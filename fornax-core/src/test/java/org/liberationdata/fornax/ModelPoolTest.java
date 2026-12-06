@@ -765,7 +765,8 @@ class ModelPoolTest {
             var request = Thread.ofPlatform().start(() -> pool.acquire("a", 30, () -> {
                 loads.incrementAndGet();
                 loading.countDown();
-                try { finish.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                // bounded: close() waits for a load under way, so a failed assertion mustn't leave it waiting for ever
+                try { finish.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
                 return new Fake("a", new ArrayList<>());
             }).close());
             assertTrue(loading.await(5, TimeUnit.SECONDS));
@@ -818,6 +819,36 @@ class ModelPoolTest {
                         e.getMessage());
                 assertEquals(70, pool.loadedBytes(), "idle was unloaded before the check");
                 assertFalse(held.model().closed);
+            }
+        }
+    }
+
+    /**
+     * A load under way hasn't taken all its memory yet, so the machine's free memory doesn't show it: the floor is held
+     * against what is free less that load's reservation, and once it has loaded, against what is free as read.
+     */
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void theFloorCountsALoadUnderWay() throws Exception {
+        try (var pool = on(new Machine(600L), 100)) {
+            CountDownLatch loading = new CountDownLatch(1), finish = new CountDownLatch(1);
+            var request = Thread.ofPlatform().start(() -> pool.acquire("a", 40, () -> {
+                loading.countDown();
+                // bounded: close() waits for a load under way, so a failed assertion mustn't leave it waiting for ever
+                try { finish.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                return new Fake("a", new ArrayList<>());
+            }).close());
+            assertTrue(loading.await(5, TimeUnit.SECONDS));
+            // 40 reserved + 70 is over the budget, and 600 - 40 - 70 is under the 500 floor
+            // closed if it loads, so a wrong answer fails the test rather than leaving close() waiting on its lease
+            var e = assertThrows(NoRoomException.class,
+                    () -> pool.acquire("b", 70, () -> new Fake("b", new ArrayList<>())).close());
+            assertEquals(List.of(new NoRoomException.Holder("a", 40, false, true)), e.holders(), "named by its reservation");
+            finish.countDown();
+            request.join(5000);
+            // a held, so it isn't evicted to make room: b goes over the budget as 600 - 70 keeps the floor
+            try (var held = pool.acquire("a", 40, () -> { throw new AssertionError("loaded again"); })) {
+                pool.acquire("b", 70, () -> new Fake("b", new ArrayList<>())).close();
+                assertEquals(110, pool.loadedBytes());
             }
         }
     }
