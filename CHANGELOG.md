@@ -31,10 +31,15 @@
   and `LocalRuntime` has `forCall` and `callAdmission`, through which every provider call finds and leases its model.
 - Fornax4j Server's pins outlast a restart ([#397](https://github.com/liberation-data/fornax4j/issues/397)): they are
   saved in its data directory as `pins.json` after every pin and unpin, and every unload of a pinned model (written to
-  a temporary file and renamed into place), and pinned again at start, after the `-m` models load and before it
-  listens, with either `--load`. A saved pin that can't be honoured (a model no longer on disk, a name that names
-  nothing, one over the pin cap or the budget) is logged and dropped from the file, and the server starts without it;
-  an unreadable file is logged, and the server starts with nothing pinned. A save that fails is logged as a warning;
+  a temporary file and renamed into place), and pinned again at start, before the `-m` models load (pins win the
+  budget: an `-m` model that doesn't fit beside them fails the start, naming the pinned models that hold the memory)
+  and before it listens, with either `--load`. Pins are absolute, so the file keeps what was pinned: a saved pin that
+  can't be honoured at start (a model not on disk, as on a disk not mounted, a name that names nothing, one over the
+  pin cap or the budget, a load that fails) is logged and kept, and the server starts without it; it is pinned at the
+  next start that can, and `GET /v1/models` lists it as `pinned` and `not_loaded` while its model is on disk. Only an
+  unpin or an unload lets a saved pin go, and for a saved pin whose model isn't on disk or isn't known, either answers
+  `200` (the model as listed, else `{"id", "pinned": false, "state": {"status": "not_loaded"}}`) instead of a `404`.
+  An unreadable file is logged, and the server starts with nothing pinned. A save that fails is logged as a warning;
   the route still answers 200. `fornax server --data-dir DIR` sets the directory (default `FORNAX_DATA_DIR`, else
   `fornax/server` in `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` or
   `~/.local/share` elsewhere); `FornaxServer.Builder.dataDir` in Java, which saves nothing without one.

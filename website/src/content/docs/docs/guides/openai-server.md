@@ -221,7 +221,8 @@ free it again:
 `{id}` is a model as `GET /v1/models` names it, an `org/name:TAG` reference included
 (`POST /v1/models/someone/some-model-GGUF:Q4_K_M/load`). They take no body and need the server's key, as every `/v1`
 route does when one is set. They work only on models already on disk and never download: a name that names nothing
-here, or a model that isn't downloaded, is a 404 (`model_not_found`). A reference on a branch or tag (`@main`) is
+here, or a model that isn't downloaded, is a 404 (`model_not_found`), except for an unpin or unload of a saved pin
+(below). A reference on a branch or tag (`@main`) is
 one too, as only the Hub can say which file it names now: name it without the revision, or at a commit.
 A model on disk that no route here runs (an image set that edits a picture, a model the language engine refuses) is a
 400 on `model`, as a request for it is: loading it would only hold memory.
@@ -253,14 +254,23 @@ curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qw
 
 Pins outlast a restart. The server saves the pinned models in its data directory, as `pins.json`
 (`{"pinned": ["qwen3-4b"]}`, each by its id), after every pin and unpin, and every unload of a pinned model. At
-start, after the `-m` models load and before it listens, it pins each saved model again, as `POST /pin` would, with
-either `--load`. A saved pin that can't be honoured then (the model is no longer on disk, its name names nothing here
-now, or it no longer fits the pin cap or the budget) is logged with the reason and dropped from the file, and the
-server starts without it, so the file always says what is pinned. A `pins.json` that can't be read is logged too, and
-the server starts with nothing pinned; the next pin or unpin replaces the file. Each save writes a temporary file
-beside it and renames it into place, so a crash never leaves half a file. A save that fails (a read-only or full
-disk) is logged as a warning, and the route still answers `200`: the pin holds until the server stops, and the next
-pin or unpin saves the whole set again.
+start, before the `-m` models load and before it listens, it pins each saved model again, as `POST /pin` would, with
+either `--load`. The pins come first, so they win the budget: an `-m` model that doesn't fit beside them fails the
+start, as it would with no room, and its message names the pinned models holding the memory.
+
+Pins are absolute, so the file says what you pinned, not only what is pinned now. A saved pin that can't be honoured
+at start (the model isn't on disk, say on a disk not mounted yet or while it is downloaded again; its name names
+nothing here; it doesn't fit the pin cap or the budget; or its load fails) is logged with the reason and kept, and the
+server starts without it. The next start that can pins it again. Meanwhile `GET /v1/models` lists it, if its model is
+on disk, with `"pinned": true` and state `not_loaded`. Only an unpin or an unload lets a saved pin go. For a saved
+pin whose model isn't on disk, or isn't known, either one answers `200` instead of the `404` it gives any other such
+name: the model's listing if there is one, else just its id, `"pinned": false` and state `not_loaded`. A
+`pins.json` that can't be read is logged, and the server starts with nothing pinned; the next pin or unpin replaces
+the file.
+
+Each save writes a temporary file beside it and renames it into place, so a crash never leaves half a file. A save
+that fails (a read-only or full disk) is logged as a warning, and the route still answers `200`: the pin holds until
+the server stops, and the next pin or unpin saves the whole set again.
 
 The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else `fornax/server` in the platform's
 place for an application's data: `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, and
