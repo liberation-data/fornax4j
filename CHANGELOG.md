@@ -33,10 +33,27 @@
   and `lightonocr-2-1b` (LightOnOCR-2 1B, Apache-2.0, `LlamaModel.Weights.LIGHTONOCR_2_1B`), which writes a page as
   markdown with its tables as HTML. `fornax see` gives GLM-OCR "Text Recognition:" and LightOnOCR the page alone when
   no question is given.
+- With a Fornax4j Server, Studio's backend runs nothing on this computer, whatever `FORNAX_LOCAL` says
+  ([#417](https://github.com/liberation-data/fornax4j/issues/417)). Chat, the tool-calling demo and Inspect with a
+  model the server doesn't serve (or doesn't serve with the traits asked for) answer
+  `409 {"error": "<model> is not served by <server>; nothing ran on this computer instead", "code": "model_not_served"}`
+  rather than running it here; Inspect's reading model must be served there, and the model that fills its JSON schema
+  is the first vision model the server serves, whether or not it is downloaded here (a server that serves none is the
+  same 409, naming it). Every such 409 from the placement now carries a `code`: `server_unusable` for a server set in Settings that
+  can't be used, `model_not_served`, and `server_provided` for `POST /api/placement/check` with a provided server.
+  Without a server, `FORNAX_LOCAL=off` is still a 400. What has no remote path yet is refused too: images, songs,
+  video, transcription, loading, unloading and pinning models, downloading them, and setting the Hugging Face token
+  each answer
+  `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
+  before the request is read. That holds for a server provided by the app (a hosted Studio's too) and for one set in
+  Settings, usable or not. `GET /api/placement` gains `features`, the one table both the routes and the page go by:
+  `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, each `server`,
+  `local` or `unsupported`. **Behaviour change:** a model the server didn't serve, and these, ran on this computer
+  with a server set before.
 - Studio's `POST /api/placement/check` does less: it only checks the server being saved in Settings, asking it for
   `<url>/v1/models` and nothing else; the answer must begin within 5 seconds, and the whole check take 10. It isn't
   available when the server is provided (`FORNAX_STUDIO_PLACEMENT=provided`, or `FORNAX_SERVER` alone), as Settings
-  can't change it then: the route answers 409 and asks no server. A URL with user info, a query or a fragment is a
+  can't change it then: the route answers 409 (`"code": "server_provided"`) and asks no server. A URL with user info, a query or a fragment is a
   400, and the check asks the URL as written, as the backend will. Redirects aren't followed: a 3xx is reported as the
   server's answer, so the key goes only to the server named. The reply still holds only the fixed messages, never the
   server's body. A server URL with user info, a query or a fragment is now refused wherever it is set, as the check
@@ -161,20 +178,21 @@
   with `FORNAX_SERVER` alone: an app such as Worlds, or a headless run) is shown as not Studio's to change, and a
   server that can't be used stops the backend at start. One chosen in Studio's Settings that can't be used (not a URL,
   or a key for plain http to another computer) leaves the backend running, `GET /api/placement` saying `valid: false`
-  and the problem in fixed words, and chat, tools and Inspect a 409 naming it, never a run here; what runs only here
-  still runs. Any other marker stops the backend. Chat, the tool-calling demo and Inspect go through fornax-api's
+  and the problem in fixed words, and chat, tools and Inspect a 409 naming it (`"code": "server_unusable"`), never a
+  run here.
+  Any other marker stops the backend. Chat, the tool-calling demo and Inspect go through fornax-api's
   `Chat`: a model the server serves (by the catalogue's name, or the Hugging Face reference the server was started
-  with) runs there, and any other on this computer, each reply saying where (`ranOn`). The server's load streams the
-  same loading and loaded status as a load here, and the reply is timed from it, as one here is. Never a fallback: a
-  server that can't be reached, refuses the key (not tried again), fails, doesn't list its models within 30 seconds or
+  with) runs there, each reply saying where (`ranOn`), and any other is refused, never run on this computer (#417,
+  above). The server's load streams the same loading and loaded status as a load here, and the reply is timed from
+  it, as one here is. A server that can't be reached, refuses the key (not tried again), fails, doesn't list its models within 30 seconds or
   answers with something that isn't a list of them is the request's error, naming it (a 502 before the stream), and
   nothing runs here instead (fornax-api's `Fornax.models()` now fails on such a list too, rather than taking it for
-  none). `FORNAX_LOCAL=off` refuses every model that would run here. New routes: `GET /api/placement` (where models
+  none). Without a server, `FORNAX_LOCAL=off` refuses every model. New routes: `GET /api/placement` (where models
   run, whether the app that started the backend provided the server, whether it can be used, never the key) and
   `POST /api/placement/check` (asks a server for `/v1/models` and says whether it answered, refused the key, or how
   many models it serves, warning of plain http to another computer, in fixed words: never the key or the server's
-  own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription still run on
-  this computer.
+  own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription aren't supported
+  with a server yet ([#417](https://github.com/liberation-data/fornax4j/issues/417)).
 
 - Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
   `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
