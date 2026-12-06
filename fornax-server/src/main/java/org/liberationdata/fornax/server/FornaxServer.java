@@ -306,6 +306,7 @@ public final class FornaxServer implements AutoCloseable {
         String method = ex.getRequestMethod(), path = ex.getRequestURI().getPath();
         int[] status = {0};
         String key = null;
+        Base64Json.Cut cut = null;
         try {
             var h = ex.getRequestHeaders();
             boolean preflight = method.equals("OPTIONS") && h.containsKey("Origin") && h.containsKey("Access-Control-Request-Method");
@@ -339,6 +340,11 @@ public final class FornaxServer implements AutoCloseable {
             }
             r.handle(ex);
             status[0] = ex.getResponseCode();
+        } catch (Base64Json.Cut e) {
+            // a 200 cut off mid-body: no error can follow it, so the connection is closed unended (below)
+            cut = e;
+            status[0] = e.getCause() instanceof IOException ? 499 : 500;
+            if (status[0] == 500) log.accept("error mid-reply in " + method + " " + path + ": " + e.getCause());
         } catch (ApiError e) {
             // a 500's body has its paths cut (ApiError.body): the log keeps them for whoever runs the server. Logged
             // before the reply goes out, so that a client that has its error finds the detail in the log already.
@@ -351,10 +357,11 @@ public final class FornaxServer implements AutoCloseable {
             status[0] = error(ex, ApiError.server(e));
         } finally {
             release(ex);
-            ex.close();
+            if (cut == null) ex.close();   // its close would end a cut reply's chunks as if it were whole
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
                     + (key != null ? " key=" + key : ""));
         }
+        if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
     }
 
     /**
@@ -857,16 +864,22 @@ public final class FornaxServer implements AutoCloseable {
             throw ApiError.badRequest("response_format must be wav (no other format is encoded yet)", "response_format");
         enter(separating);
         try {
-            Audio audio = form.audio();
-            if (audio.left().length == 0) throw ApiError.badRequest("file has no samples to separate", "file");
-            if (audio.seconds() > MAX_STEMS_SECONDS)
-                throw ApiError.badRequest(String.format(Locale.ROOT, "file is %.1f minutes long; /v1/audio/stems separates at "
-                        + "most %d minutes of audio: split it first", audio.seconds() / 60, MAX_STEMS_SECONDS / 60), "file");
-            Stems stems = engines.separate(model, audio);
+            Stems stems = separated(model, form);
+            form = null;   // the song's bytes and samples aren't held while its stems are sent, only the stems
             Map<String, Object> named = new LinkedHashMap<>();   // in the model's order
             stems.asMap().forEach((name, stem) -> named.put(name, new Base64Json.Binary(stem::wav)));
             base64Json(ex, Json.obj("model", model, "sample_rate", stems.sampleRate(), "channels", 2, "stems", named));
         } finally { separating.release(); }
+    }
+
+    /** The form's song, decoded and checked, split into stems: its samples are let go once this returns. */
+    private Stems separated(String model, AudioForm form) {
+        Audio audio = form.audio();
+        if (audio.left().length == 0) throw ApiError.badRequest("file has no samples to separate", "file");
+        if (audio.seconds() > MAX_STEMS_SECONDS)
+            throw ApiError.badRequest(String.format(Locale.ROOT, "file is %.1f minutes long; /v1/audio/stems separates at "
+                    + "most %d minutes of audio: split it first", audio.seconds() / 60, MAX_STEMS_SECONDS / 60), "file");
+        return engines.separate(model, audio);
     }
 
     /**
@@ -949,14 +962,12 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * A 200 whose JSON has base64 values in it ({@link Base64Json}), written as it is encoded: its length isn't known
-     * until then, so it goes out chunked. Nothing can fail it once it has begun but the client going away.
+     * A 200 whose JSON has base64 values in it, written as it is encoded and chunked ({@link Base64Json#send}); one cut
+     * off once it has begun is a {@link Base64Json.Cut}, which {@link #handle} answers by closing the connection.
      */
     private void base64Json(HttpExchange ex, Object body) throws IOException {
         release(ex);
-        ex.getResponseHeaders().set("Content-Type", "application/json");
-        ex.sendResponseHeaders(200, 0);
-        try (OutputStream out = new java.io.BufferedOutputStream(ex.getResponseBody(), 64 << 10)) { Base64Json.write(out, body); }
+        Base64Json.send(ex, body);
     }
 
     private void send(HttpExchange ex, int status, String type, byte[] body) throws IOException {

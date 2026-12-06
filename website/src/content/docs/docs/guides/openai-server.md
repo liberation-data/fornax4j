@@ -276,7 +276,10 @@ for name, wav in r["stems"].items():
 A reply is large: base64 is 4/3 of the bytes, and each stem is as large as the song as a WAV, so four stems of a
 4-minute 44.1 kHz stereo song (about 42 MB as a WAV) come to about 226 MB. The server writes the stems out as it
 encodes them, one at a time, and splits one song at a time (others wait with their bytes, which the
-[buffering limit](#limits) counts); a client should read the reply as a stream if it can, rather than whole. The
+[buffering limit](#limits) counts); a client should read the reply as a stream if it can, rather than whole. As
+it is sent before it is all made, a reply that fails partway (the server out of memory for a stem) can't become an
+error status: the server closes the connection before the reply's end instead, so a client sees a broken reply, never
+JSON cut short that looks whole. The
 separation itself runs as [Stem separation](/docs/guides/stem-separation/) describes: one deterministic pass, with
 HTDemucs' own overlap (`DemucsModel.Options` isn't taken by the route).
 

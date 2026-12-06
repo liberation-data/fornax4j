@@ -1,5 +1,8 @@
 package org.liberationdata.fornax.server;
 
+import com.sun.net.httpserver.HttpExchange;
+
+import java.io.BufferedOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -23,6 +26,34 @@ final class Base64Json {
     record Binary(Supplier<byte[]> bytes) {
         /** Bytes already made (a PNG the engine gave). */
         static Binary of(byte[] bytes) { return new Binary(() -> bytes); }
+    }
+
+    /**
+     * A 200 with {@code body} as its JSON ({@link #write}), sent as it is encoded: its length isn't known until then, so
+     * it goes out chunked. A failure once the headers are out (the client gone, a stem's WAV the memory can't hold) is
+     * a {@link Cut}, and the reply is left unended: the caller must then close the connection, not the exchange, whose
+     * close would end the chunks as if the JSON were whole. So a client sees a broken reply, as it would a 500, never a
+     * 200 with a truncated body that ends cleanly.
+     */
+    static void send(HttpExchange ex, Object body) throws IOException {
+        ex.getResponseHeaders().set("Content-Type", "application/json");
+        ex.sendResponseHeaders(200, 0);
+        OutputStream out = new BufferedOutputStream(ex.getResponseBody(), 64 << 10);
+        try {
+            write(out, body);
+            out.flush();
+        } catch (IOException | RuntimeException | Error e) { throw new Cut(e); }
+        out.close();   // the last chunk: the reply is whole
+    }
+
+    /**
+     * A reply {@link #send} cut off after its headers went out. Thrown out of the server's handler, the exchange not
+     * closed, so the JDK's server closes the connection without the last chunk (its handling of a handler's exception).
+     */
+    static final class Cut extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        Cut(Throwable cause) { super(cause.toString(), cause); }
     }
 
     /**
