@@ -231,6 +231,20 @@ class PlacementRoutesTest {
         assertFalse(studio.isLoaded(OTHER));
     }
 
+    /** With no server, models here off refuse every model, a 400 rather than a feature not supported. */
+    @Test void withNoServerAndLocalOffEveryModelIsRefused() throws Exception {
+        serve(new Placement(null, null, false, false));
+        var r = call("POST", "/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("other-Q8_0 would run on this computer, and models here are off (FORNAX_LOCAL=off) with no server set",
+                Json.object(r.body()).get("error"));
+        assertEquals(400, call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}").statusCode());
+        String image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}").body();
+        assertTrue(event(image, "error").get("message").toString().contains("FORNAX_LOCAL=off"), image);
+        assertFalse(studio.isLoaded(OTHER));
+        assertEquals(0, remote.requests.get(), "no server was asked");
+    }
+
     /** A model the server serves needn't be downloaded here: Qwen3-VL isn't, and it runs there. */
     @Test void inspectRunsAVisionModelTheServerServesWithTheImage() throws Exception {
         remote.served = Map.of("qwen3-vl-4b", List.of("chat", "vision"));
