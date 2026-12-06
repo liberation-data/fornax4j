@@ -68,6 +68,20 @@ class LanguageModels {
         // --8<-- [end:effort]
     }
 
+    void translate() {
+        // --8<-- [start:translate]
+        try (var mt = new LlamaModel(LlamaModel.Weights.HY_MT3_1_8B)) {
+            String ask = """
+                    Translate the following text into French. Note that you should only output the translated result \
+                    without any additional explanation:
+
+                    %s""".formatted("The kiln has to cool for a full day before you open it.");
+            var r = mt.chat(List.of(Message.user(ask)), Options.DEFAULT.withTemperature(0));
+            System.out.println(r.text());
+        }
+        // --8<-- [end:translate]
+    }
+
     void stream(LlamaModel llm) {
         // --8<-- [start:stream]
         llm.chat(List.of(Message.user("Write a haiku about a fornax.")), Options.DEFAULT, System.out::print);

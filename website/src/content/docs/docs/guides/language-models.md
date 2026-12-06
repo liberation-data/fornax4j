@@ -110,7 +110,9 @@ others need more. All are Apache-2.0. Measured on the Radeon 8060S with Vulkan:
 |---|---|---|---|
 | `gpt-oss-20b` | OpenAI's gpt-oss-20b, a mixture of experts (about 3.6B active), text only; calls tools, and reasons before it answers | about 12 GB | about 60 tokens a second |
 | `gemma4-26b` | Gemma 4 26B-A4B, a mixture of experts (about 4B active), with images | about 22 GB | about 38 tokens a second |
+| `qwen3.8-27b` | Qwen3.8 27B, dense, with images; reasons before it answers, briefly | about 20 GB | about 9 tokens a second |
 | `inkling-2-mini` | Thinking Machines' Inkling-2-Mini 26B, with images, a 1M-token context; reasons before it answers | about 32 GB | about 22 tokens a second |
+| `qwen3-coder-30b` | Qwen3-Coder 30B-A3B Instruct, a mixture of experts (about 3B active), text only; for code and tool calls, answers without reasoning | about 17 GB | about 69 tokens a second |
 | `gpt-oss-120b` | OpenAI's gpt-oss-120b, a mixture of experts (about 5B active), text only; reasons before it answers | about 65 GB | about 40 tokens a second |
 
 gpt-oss's reasoning (its "analysis") comes back in `Result.reasoning()`, apart from the answer, like any other
@@ -123,6 +125,29 @@ try (var llm = new LlamaModel(LlamaModel.Weights.GPT_OSS_120B)) {
     System.out.println(r.text());   // 391, after a line of reasoning rather than a paragraph
 }
 ```
+
+### Translation
+
+Tencent's Hy-MT3 models translate between 102 languages: `hy-mt3-1.8b` (about 1.3 GB, for any laptop) and
+`hy-mt3-7b` (about 5 GB). They are chat models with no system prompt, trained on their model card's prompts, so ask in
+that form and name the target language in full:
+
+<!-- snippet: LanguageModels#translate -->
+```java
+try (var mt = new LlamaModel(LlamaModel.Weights.HY_MT3_1_8B)) {
+    String ask = """
+            Translate the following text into French. Note that you should only output the translated result \
+            without any additional explanation:
+
+            %s""".formatted("The kiln has to cool for a full day before you open it.");
+    var r = mt.chat(List.of(Message.user(ask)), Options.DEFAULT.withTemperature(0));
+    System.out.println(r.text());
+}
+```
+
+The card also gives forms for a glossary of terms, a style, and text with delimiters or structured data to keep. Both
+are Apache-2.0. Measured on the Radeon 8060S with Vulkan, the 1.8B writes about 110 tokens a second in about 2 GB, and
+the 7B about 37 in about 6 GB.
 
 ## Streaming
 

@@ -1,9 +1,12 @@
 package org.liberationdata.fornax.internal;
 
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -47,6 +50,24 @@ public interface JsonChat {
      * @throws IllegalArgumentException                        for the request's messages (images the model can't take)
      */
     void check(Found model, boolean images);
+
+    /**
+     * Refuses a chat with tools on a model that can't call them, before anything is loaded: a chat template without a
+     * tool-call format would have the engine drop the tools without a word. A model whose GGUF isn't downloaded yet
+     * passes here, and is checked once it is, before the chat runs. Nothing by default: an engine that runs no tools
+     * refuses them itself (jitllm).
+     *
+     * @param model the model found for chat ({@code LocalModels.find}), its files fetched or not
+     * @throws IllegalArgumentException naming the model, for one whose template has no tool-call format, or can't be read
+     */
+    default void checkTools(Found model) {}
+
+    /**
+     * What the chat template in this GGUF can do beyond chat, {@code TOOLS} and {@code THINKING}, read from its header
+     * without loading the model: the traits {@code GET /v1/models} lists, as the in-process providers list them. None by
+     * default: an engine that runs no tools says so (jitllm).
+     */
+    default Set<Capability> templateTraits(Path gguf) { return Set.of(); }
 
     /**
      * The engine's reply to an OpenAI-style chat request: {@code {"message": {"role", "content", "reasoning_content",

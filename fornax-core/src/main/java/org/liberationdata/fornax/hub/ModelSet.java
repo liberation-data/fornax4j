@@ -17,8 +17,8 @@ import java.util.Optional;
  * @param title   a name for people, such as {@code "FLUX.2 [klein] base 4B"}
  * @param engine  the native engine that runs it, such as {@code "stable-diffusion.cpp"}
  * @param parts   its files, in the order the engine is given them
- * @param license the weights' license, where it limits what may be done with them or what they make, or where the repo
- *                they come from states none of its own (a conversion); null otherwise
+ * @param license the weights' license, where it limits what may be done with them or what they make, or for the ONNX
+ *                vision models ({@link ModelCatalog#ONNX_COMMUNITY_LICENSE}); null otherwise
  * @param gated   whether a repo it comes from asks you to accept its terms first, so pulling it needs a token
  * @param aliases other names it is known by (Fornax Studio's ids, such as {@code "image:flux2-klein"})
  */
@@ -47,7 +47,12 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         /** An object detector: it finds the things a text names in an image, each as a box with a score. Not a language model. */
         DETECTION,
         /** A segmentation model: it outlines the thing a box (or point) marks in an image, as a mask. Not a language model. */
-        SEGMENTATION;
+        SEGMENTATION,
+        /**
+         * A voice activity detector: it finds where a recording has speech, so a transcription model hears only that.
+         * A companion to a speech-to-text model, not a model asked for on its own.
+         */
+        VAD;
 
         /** This kind in words: "chat model", "vision-language model", "object detector", "segmentation model". */
         public String noun() {
@@ -61,6 +66,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
                 case VIDEO -> "video model";
                 case DETECTION -> "object detector";
                 case SEGMENTATION -> "segmentation model";
+                case VAD -> "voice activity detector";
             };
         }
 

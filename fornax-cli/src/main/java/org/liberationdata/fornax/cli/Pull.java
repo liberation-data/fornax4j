@@ -124,6 +124,7 @@ final class Pull {
             case SONG -> "Try it: fornax song " + m.id() + " \"acoustic folk, warm male vocal\"";
             case VIDEO -> "Load it from Java with fornax-sd (" + m.engine() + "); the fornax command doesn't make video yet.";
             case DETECTION, SEGMENTATION -> "Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.";
+            case VAD -> "Try it: fornax transcribe --vad speech.wav";
         };
     }
 

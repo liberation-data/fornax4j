@@ -24,6 +24,7 @@ import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 
+import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -64,14 +65,29 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         }
     }
 
+    /** What each chat model's template can do, which its traits and its tool refusal both read. */
+    private final ChatTemplates templates;
+
     LlamaProvider(Shared shared) { this(shared, LlamaModel::kvCacheBytes); }
 
     /** With the KV cache's size worked out by {@code kvCacheBytes} (GGUF, context tokens): the engine's, but in tests. */
     LlamaProvider(Shared shared, ToLongBiFunction<String, Integer> kvCacheBytes) {
+        this(shared, kvCacheBytes, ChatTemplates.SHARED);
+    }
+
+    /** With the templates read by {@code templates}: the engine's, but in tests. */
+    LlamaProvider(Shared shared, ToLongBiFunction<String, Integer> kvCacheBytes, ChatTemplates templates) {
         super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING));
         var s = runtime().settings();
         this.chatSlots = new ChatSlots(s.contextSize(), s.parallel(), kvCacheBytes);
+        this.templates = templates;
     }
+
+    /**
+     * {@code TOOLS} for a template with a tool-call format, {@code THINKING} for one that can be told to think, read from
+     * the GGUF's header ({@link ChatTemplates}); the server's listing and {@code Fornax.models()} both read it here.
+     */
+    @Override public Set<Capability> templateTraits(Path gguf) { return templates.traits(gguf); }
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
@@ -108,6 +124,20 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     @Override public void check(Found f, boolean images) {
         if (images && !vision(f))
             throw new IllegalArgumentException(f.id() + " takes no images; use a vision model (" + LocalModels.ids(Kind.VISION) + ")");
+    }
+
+    /** A model whose template has no tool-call format, or can't be read, once its GGUF is on disk: {@link #checkTools(String)}. */
+    @Override public void checkTools(Found f) { checkTools(f.id()); }
+
+    /**
+     * Refuses tools for a chat model whose template has no tool-call format, or can't be read ({@link ChatTemplates}),
+     * rather than have llama.cpp drop them. A model not downloaded yet passes: its caller checks again once it is,
+     * before the chat runs (the server after finding it, a handle inside its call).
+     *
+     * @throws IllegalArgumentException naming the model
+     */
+    void checkTools(String model) {
+        runtime().models().gguf(model, Capability.CHAT).ifPresent(gguf -> templates.checkTools(model, gguf));
     }
 
     /**
@@ -283,14 +313,21 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
          * pool's, attached to a {@link Stopper} that cancelling the future stops, which on a model with slots ends just
          * this request, as a server's client that hangs up ends it. The model's load is told to {@code onDelta} as the
          * pool runs it; cancelling while it loads tells nothing more, not even that it has loaded.
+         *
+         * <p>Tools on a model that can't call them ({@link #checkTools(String)}) are refused here, with the server's
+         * message, before anything loads; for a model this call downloads, the future fails with it once it is here
+         * (and loaded: the pool loads a model before its call runs).
          */
         @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
             Requests.chat(request, this::need);
-            String engineRequest = request(request);
+            String engineRequest = request(request);   // the tools' schemas first, as a server checks them first
+            boolean tools = !request.tools().isEmpty();
+            if (tools) checkTools(id());
             var into = new ChatAssembly(onDelta);
             LoadListener loads = LoadListener.of(into::loading, into::loaded);
             CompletableFuture<Reply> reply = callAsync(id(), Capability.CHAT, loads,
                     (LlamaModel m, CompletableFuture<Reply> out) -> {
+                        if (tools) checkTools(id());   // downloaded by this call: its template is here to read now
                         Stopper stop = new Stopper();
                         out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
                         return streamed(into, onContent -> chatJsonOn(m, engineRequest, onContent, stop));

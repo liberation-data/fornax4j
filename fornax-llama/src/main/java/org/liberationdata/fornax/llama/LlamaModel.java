@@ -346,10 +346,22 @@ public final class LlamaModel implements FailableModel {
         /** Qwen3.5 9B (Q4_K_M): as {@link #QWEN3_5_4B}, larger; thinking off for direct answers. Apache-2.0. */
         QWEN3_5_9B("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", "mmproj-F16.gguf"),
         /**
+         * Google Gemma 4 E4B (instruction tuned, Q8_0, about 8 GB, with a Q8_0 mmproj): chat, images and audio, for
+         * 16 GB machines. Its mmproj has a vision and an audio encoder, so a user message may carry {@link Audio} as well as an
+         * {@link Image}: ask about a recording, or have it transcribed. Apache-2.0.
+         */
+        GEMMA4_E4B("ggml-org/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q8_0.gguf", "mmproj-gemma-4-E4B-it-Q8_0.gguf", true, true),
+        /**
          * Google Gemma 4 26B-A4B (UD-Q4_K_M, about 17 GB): a mixture of experts with about 4B parameters active per
          * token, chat and images, for 32 GB machines. Apache-2.0.
          */
         GEMMA4_26B("unsloth/gemma-4-26B-A4B-it-GGUF", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "mmproj-F16.gguf"),
+        /**
+         * Qwen3.8 27B (Q4_K_M, about 19 GB, with a Q8_0 mmproj): a dense model for chat and images, which reasons
+         * before answering unless {@link Options#withThinking withThinking(false)} asks it not to; for 32 GB machines.
+         * Apache-2.0.
+         */
+        QWEN3_8_27B("ggml-org/Qwen3.8-27B-GGUF", "Qwen3.8-27B-Q4_K_M.gguf", "mmproj-Qwen3.8-27B-Q8_0.gguf"),
         /**
          * Thinking Machines Inkling-2-Mini (26B, Q8_0, about 28 GB): chat and images, a 1M-token context; it reasons
          * before answering whatever {@link Options#withThinking} says. Apache-2.0.
@@ -361,6 +373,21 @@ public final class LlamaModel implements FailableModel {
          * does. Apache-2.0.
          */
         GPT_OSS_20B("ggml-org/gpt-oss-20b-GGUF", "gpt-oss-20b-MXFP4.gguf", null),
+        /**
+         * Qwen3-Coder 30B-A3B Instruct (Q4_K_M, 18 GB): text only, for code and tool calling (a coding agent's loop);
+         * a mixture of experts with about 3.3B parameters active per token, for 32 GB machines. It answers without
+         * reasoning first. Apache-2.0.
+         */
+        QWEN3_CODER_30B("ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", null),
+        /**
+         * Tencent Hy-MT3 1.8B (Q4_K_M, 1.3 GB): translation between 102 languages, as a chat model with no system
+         * prompt. Ask in its card's form, the language by its full name: {@code "Translate the following text into
+         * French. Note that you should only output the translated result without any additional explanation:\n\n"}
+         * then the text. Apache-2.0.
+         */
+        HY_MT3_1_8B("tencent/Hy-MT3-1.8B-GGUF", "Hy-MT3-1.8B-Q4_K_M.gguf", null),
+        /** Tencent Hy-MT3 7B (Q4_K_M, 5.1 GB): {@link #HY_MT3_1_8B}'s larger sibling, a little more idiomatic. Apache-2.0. */
+        HY_MT3_7B("tencent/Hy-MT3-7B-GGUF", "Hy-MT3-7B-Q4_K_M.gguf", null),
         /**
          * OpenAI gpt-oss-120b (MXFP4, 63 GB): text only; a mixture of experts with about 5B parameters active per token,
          * for 128 GB machines (it needs about 65 GB of GPU memory). It reasons before answering, for as long as

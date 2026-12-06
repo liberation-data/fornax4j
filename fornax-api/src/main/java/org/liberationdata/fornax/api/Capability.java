@@ -19,9 +19,15 @@ public enum Capability {
     VISION(null, "fornax-llama"),
     /** Also reads audio in a chat. */
     AUDIO_INPUT(null, "fornax-llama"),
-    /** Calls tools in a chat. */
+    /**
+     * Calls tools in a chat: its chat template has a tool-call format, read from the GGUF once it is downloaded, so a
+     * model not downloaded yet hasn't it, whether it can or not. Tools to a model without it are refused, not dropped.
+     */
     TOOLS(null, "fornax-llama"),
-    /** Reasons before answering, and can be told not to. */
+    /**
+     * Reasons before answering, and can be told not to: its chat template takes thinking on or off, read from the GGUF
+     * once it is downloaded, less where Fornax4j's catalogue knows its model never thinks.
+     */
     THINKING(null, "fornax-llama"),
     /** Turns text into vectors: {@link Embedder}. */
     EMBEDDING(Embedder.class, "fornax-llama"),

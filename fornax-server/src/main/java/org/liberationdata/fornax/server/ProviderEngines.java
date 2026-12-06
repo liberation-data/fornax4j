@@ -21,10 +21,8 @@ import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
-import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.hub.ModelCatalog;
-import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.internal.JsonChat;
@@ -39,15 +37,12 @@ import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.WhisperProvider;
 import org.liberationdata.fornax.whisper.internal.Transcripts;
 
-import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -103,7 +98,6 @@ final class ProviderEngines implements Engines {
     private final LocalProvider imageProvider, speechProvider;
     private final Transcripts transcripts;
     private final JsonChat chats, embedder;
-    private final FornaxHub hub;
     private final ModelPool pool;
     private final List<String> configured;
     /** Each listed model's facts, by use, GGUF, size and modification time: a file is read again only once it changes. */
@@ -135,7 +129,6 @@ final class ProviderEngines implements Engines {
     ProviderEngines(LocalRuntime.Settings settings, FornaxServer.LanguageEngine languageEngine,
                     List<LocalProvider.Factory> factories) {
         this.jitllm = languageEngine == FornaxServer.LanguageEngine.JITLLM;
-        this.hub = settings.hub();
         this.configured = settings.models();
         this.runtime = new LocalRuntime(settings);
         this.pool = runtime.pool();
@@ -189,7 +182,7 @@ final class ProviderEngines implements Engines {
     void warm(WarmListener listener) {
         for (String name : configured) {
             Capability use = models.use(name);
-            if (use == Capability.CHAT) checkChat(name, false);
+            if (use == Capability.CHAT) checkChat(name, false, false);
             else if (use == Capability.EMBEDDING) checkEmbedding(find(name, use, false));
         }
         try { runtime.warm(listener); }
@@ -201,22 +194,30 @@ final class ProviderEngines implements Engines {
 
     // ---- chat ----
 
-    @Override public void checkChat(String model, boolean images) { check(find(model, Capability.CHAT, false), images); }
+    @Override public void checkChat(String model, boolean images, boolean tools) {
+        check(find(model, Capability.CHAT, false), images, tools);
+    }
 
-    /** The language engine's refusal: a model it doesn't run a 400 on {@code model}, images it can't take on {@code messages}. */
-    private void check(Found f, boolean images) {
+    /**
+     * The language engine's refusal: a model it doesn't run a 400 on {@code model}, images it can't take on
+     * {@code messages}, and tools for a model that can't call them ({@link JsonChat#checkTools}) on {@code tools}.
+     */
+    private void check(Found f, boolean images, boolean tools) {
         try { chats.check(f, images); }
         catch (RuntimeException e) { throw provided(e, "messages"); }
+        if (!tools) return;
+        try { chats.checkTools(f); }
+        catch (RuntimeException e) { throw provided(e, "tools"); }
     }
 
     /**
      * The language engine's provider's {@link JsonChat}: on a model with slots, the request has one, and a stop ends
      * only it. The engine's failures come back with their code, which {@link #engineError} reads.
      */
-    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop,
-            LoadListener loads) {
+    @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
+            Stopper stop, LoadListener loads) {
         Found f = find(model, Capability.CHAT, true);
-        check(f, images);
+        check(f, images, tools);   // again, now that its GGUF is here: a model downloaded just now has its template to read
         try { return chats.chatJson(f.id(), requestJson, onContent, stop, loads); }
         catch (RuntimeException e) {
             RuntimeException told = provided(e, null);
@@ -368,12 +369,13 @@ final class ProviderEngines implements Engines {
 
     /**
      * What a request can ask of the model here: its traits ({@link LocalModels#traits}), as fornax-api's in-process
-     * providers give them (none for an image set that edits, which images() refuses), but nothing of a vision model
-     * when jitllm, which check() refuses it for, runs the language models.
+     * providers give them (none for an image set that edits, which images() refuses), with what a chat model's template
+     * can do once its GGUF is on disk ({@link JsonChat#templateTraits}: {@code tools}, {@code thinking}), but nothing of a
+     * vision model when jitllm, which check() refuses it for, runs the language models.
      */
     private List<String> capabilities(String id, Capability use) {
         ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
-        Set<Capability> traits = LocalModels.traits(use, set);
+        Set<Capability> traits = models.traits(id, use, set, chats::templateTraits);
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
         return traits.stream().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
     }
@@ -381,28 +383,8 @@ final class ProviderEngines implements Engines {
     /** A language or embedding model's facts, from its GGUF if it is here (nothing is fetched). Each file is read once. */
     private ModelFacts facts(String id, Capability use) {
         if (use != Capability.CHAT && use != Capability.EMBEDDING) return ModelFacts.NONE;
-        return gguf(id, use).map(p -> facts.computeIfAbsent(use + ":" + p + ":" + stamp(p), k -> ModelFacts.of(p, use == Capability.EMBEDDING)))
-                .orElse(ModelFacts.NONE);
-    }
-
-    /** Changes when the file does, so a file replaced while the server runs is read again. */
-    private static String stamp(Path p) {
-        try { return java.nio.file.Files.size(p) + ":" + java.nio.file.Files.getLastModifiedTime(p).toMillis(); }
-        catch (IOException e) { return ""; }
-    }
-
-    /** The model's GGUF, if it is on disk: a path, a model found for a request, or a cached catalogue or Hub file. */
-    private Optional<Path> gguf(String id, Capability use) {
-        if (ModelReferences.isPath(id)) return models.onDisk(id);
-        Found f = models.found(use, id).orElse(null);
-        if (f != null && f.files().containsKey("gguf")) return Optional.of(f.file("gguf"));
-        if (use == Capability.EMBEDDING) {
-            var e = models.embeddingFile(id);
-            if (e.isPresent()) return e;
-        }
-        var set = ModelCatalog.byName(id);
-        if (set.isPresent()) return set.get().parts().stream().filter(p -> p.role().equals("gguf")).findFirst().flatMap(hub::find);
-        return models.onDisk(id);
+        return models.gguf(id, use).map(p -> facts.computeIfAbsent(use + ":" + p + ":" + LocalModels.stamp(p),
+                k -> ModelFacts.of(p, use == Capability.EMBEDDING))).orElse(ModelFacts.NONE);
     }
 
     /** The first model the server was started with for that use, else Fornax's usual one (none for chat or images). */

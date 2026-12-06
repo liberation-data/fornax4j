@@ -46,11 +46,28 @@ class LlamaProviderTest {
     void closeShared() { shared.close(); }
 
     LlamaProvider provider() {
-        // the runtime a Fornax's first provider makes, but over a hub of the test's own
-        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
-        shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+        runtime();
         return new LlamaProvider(shared);
     }
+
+    /** The runtime a Fornax's first provider makes, but over a hub of the test's own. */
+    void runtime() {
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+    }
+
+    /** Over templates read by a stand-in: a file named qwen3* calls tools and thinks, broken* can't be read, any other neither. */
+    LlamaProvider provider(ChatTemplates templates) {
+        runtime();
+        return new LlamaProvider(shared, LlamaModel::kvCacheBytes, templates);
+    }
+
+    static final ChatTemplates STAND_IN = new ChatTemplates(gguf -> {
+        String name = gguf.getFileName().toString();
+        if (name.startsWith("broken")) return new ChatTemplates.Read(ChatTemplates.UNREADABLE, "it doesn't parse", true);
+        return new ChatTemplates.Read(name.startsWith("qwen3") ? ChatTemplates.TOOLS_NATIVE | ChatTemplates.THINKING
+                : ChatTemplates.NO_TOOL_FORMAT, null, true);
+    });
 
     String gguf(String name, Object... header) throws Exception {
         return Files.write(dir.resolve(name), GgufHeaderTest.gguf(header)).toString();
@@ -64,7 +81,10 @@ class LlamaProviderTest {
     @Test
     void fornaxChatsAndEmbedsHereAndSaysWhatToAddForTheRest() {
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
-            assertEquals(Set.of(Capability.CHAT), fornax.chat("qwen3-4b").capabilities());
+            // and what its template can do (TOOLS, THINKING) where this machine has it downloaded
+            var qwen = fornax.chat("qwen3-4b").capabilities();
+            assertTrue(qwen.contains(Capability.CHAT) && Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING).containsAll(qwen),
+                    qwen.toString());
             assertEquals(Set.of(Capability.EMBEDDING), fornax.embedder("qwen3-embedding-0.6b").capabilities());
             assertEquals(Set.of(Capability.EMBEDDING), fornax.embedder("bge-m3").capabilities());
             var unknown = assertThrows(IllegalArgumentException.class, () -> fornax.open("no-such-model"));
@@ -356,6 +376,44 @@ class LlamaProviderTest {
             assertEquals(1, p.slots(f));
             assertEquals(0, p.extraBytes(f));
             assertEquals(List.of(), asked);
+        }
+    }
+
+    /** A chat model's traits say what its template can do; an embedding model's don't, whatever its file holds. */
+    @Test void aChatModelsTraitsSayWhatItsTemplateCanDo() throws Exception {
+        try (var p = provider(STAND_IN)) {
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+                    p.open(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3")).capabilities());
+            assertEquals(Set.of(Capability.CHAT), p.open(gguf("tinyllama.gguf", "general.architecture", "llama")).capabilities());
+            assertEquals(Set.of(Capability.CHAT), p.open(gguf("broken.gguf", "general.architecture", "llama")).capabilities());
+            assertEquals(Set.of(Capability.EMBEDDING),
+                    p.open(gguf("qwen3-embed.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 1L)).capabilities());
+            assertEquals(Set.of(Capability.TOOLS, Capability.THINKING), p.templateTraits(dir.resolve("qwen3-0.6b.gguf")));
+        }
+    }
+
+    /**
+     * Tools on a model whose template can't call them are refused before anything loads, with the server's message,
+     * rather than dropped: a template without a tool-call format, or one that can't be read. Without tools it isn't.
+     */
+    @Test void toolsAreRefusedForAModelThatCantCallThem() throws Exception {
+        try (var p = provider(STAND_IN)) {
+            var tool = List.of(new Tool("weather", "The weather in a city", "{\"type\":\"object\"}"));
+            var ask = ChatRequest.of(List.of(Message.user("Weather in Brisbane?"))).withTools(tool);
+            String plain = gguf("tinyllama.gguf", "general.architecture", "llama");
+            Chat chat = p.open(plain).as(Chat.class);
+            var x = assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ask, d -> {}));
+            assertEquals(plain + " can't call tools: its chat template has no tool-call format, so llama.cpp would drop the "
+                    + "tools. A model that can lists \"tools\" among its capabilities", x.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> chat.chat(ask, d -> {}));
+            String broken = gguf("broken.gguf", "general.architecture", "llama");
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> p.open(broken).as(Chat.class).chatAsync(ask, d -> {}))
+                    .getMessage().startsWith(broken + " can't call tools: its chat template can't be read (it doesn't parse)"));
+            p.checkTools(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"));   // one that can
+            p.checkTools("qwen3-4b");   // not downloaded: checked once it is
+            var models = LocalRuntime.in(shared).models();
+            assertEquals(x.getMessage(), assertThrows(IllegalArgumentException.class,
+                    () -> p.checkTools(models.find(plain, Capability.CHAT, false))).getMessage(), "the server's check says the same");
         }
     }
 

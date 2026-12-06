@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -146,6 +147,86 @@ class InProcessProviderTest {
                     new ModelInfo("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
                     new ModelInfo("tiny-embedding", Set.of(Capability.EMBEDDING))), p.models());
             assertTrue(p.loaded.isEmpty());
+        }
+    }
+
+    /** A template that calls tools and thinks, by the GGUF's name: Qwen3's; any other has neither. */
+    static Set<Capability> qwen3Template(Path gguf) {
+        return gguf.getFileName().toString().startsWith("Qwen3-")
+                ? Set.of(Capability.TOOLS, Capability.THINKING) : Set.of();
+    }
+
+    /**
+     * A chat model lists what its template can do once its GGUF is here, as a server lists it, and is opened with the
+     * same traits; nothing is loaded to read it. A model that isn't for chat gets none of it, whatever its file holds.
+     */
+    @Test
+    void aChatModelListsWhatItsTemplateCanDo() throws Exception {
+        downloaded("qwen3-0.6b");
+        downloaded("qwen3-vl-4b");
+        cached("org/tiny-embedding-GGUF", "c".repeat(40), "tiny.gguf");
+        try (var p = new Echo(shared, hub())) {
+            p.template = InProcessProviderTest::qwen3Template;
+            var qwen = new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING));
+            assertEquals(List.of(qwen, new ModelInfo("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
+                    new ModelInfo("tiny-embedding", Set.of(Capability.EMBEDDING))), p.models());
+            assertEquals(qwen.capabilities(), p.open("qwen3-0.6b").capabilities(), "opened as listed");
+            p.template = gguf -> Set.of(Capability.TOOLS);   // every file's template calls tools
+            assertEquals(Set.of(Capability.EMBEDDING), p.open("tiny-embedding").capabilities(), "only a chat model's");
+            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS), p.open("qwen3-vl-4b").capabilities());
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), p.open(chatGguf("plain.gguf").toString()).capabilities(),
+                    "a path's file too");
+            assertTrue(p.loaded.isEmpty(), "read from the files, not the loaded models");
+        }
+    }
+
+    /** A model loaded by its path is listed with its template's traits too, as a downloaded catalogue model is. */
+    @Test
+    void aLoadedModelListsWhatItsTemplateCanDo() throws Exception {
+        String path = chatGguf("Qwen3-local.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            p.template = InProcessProviderTest::qwen3Template;
+            p.open(path).as(Chat.class).chat(List.of(Message.user("hi")));
+            assertEquals(List.of(new ModelInfo(path, Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING))),
+                    p.models());
+        }
+    }
+
+    /**
+     * Qwen3 4B Instruct 2507's template takes thinking, as llama.cpp reads it, but the catalogue knows the model doesn't
+     * think: listed and opened without it, its tools kept. The same file by its path isn't the catalogue's set, so it
+     * keeps llama.cpp's answer.
+     */
+    @Test
+    void theCataloguesQwen3Instruct2507IsListedWithoutThinking() throws Exception {
+        downloaded("qwen3-4b");
+        try (var p = new Echo(shared, hub())) {
+            p.template = InProcessProviderTest::qwen3Template;
+            Set<Capability> tools = Set.of(Capability.CHAT, Capability.TOOLS);
+            assertEquals(List.of(new ModelInfo("qwen3-4b", tools)), p.models());
+            assertEquals(tools, p.open("qwen3-4b").capabilities(), "opened as listed");
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+                    p.open(chatGguf("Qwen3-4B-Instruct-2507-Q4_K_M.gguf").toString()).capabilities(), "by its path");
+        }
+    }
+
+    /**
+     * A chat model opened before it is downloaded has no template to read yet: its traits are read again on each call
+     * until its GGUF is here (its first chat downloads it), so it says TOOLS from then on, and not read after that.
+     */
+    @Test
+    void aModelOpenedBeforeItsDownloadReadsItsTemplateOnceItIsHere() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            p.template = InProcessProviderTest::qwen3Template;
+            Model m = p.open("qwen3-0.6b");
+            assertEquals(Set.of(Capability.CHAT), m.capabilities(), "not downloaded: only what its kind gives");
+            assertTrue(p.templatesRead.isEmpty(), "no file to read");
+            downloaded("qwen3-0.6b");
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), m.capabilities(), "here now");
+            int read = p.templatesRead.size();
+            p.template = gguf -> Set.of();
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), m.capabilities(), "kept once read");
+            assertEquals(read, p.templatesRead.size(), "and not read again");
         }
     }
 
@@ -646,6 +727,10 @@ class InProcessProviderTest {
         /** What {@link #slots} and {@link #extraBytes} give: the hooks' defaults unless a test sets them. */
         volatile int slots = 1;
         volatile long extraBytes;
+        /** What {@link #templateTraits} reads from a GGUF, standing in for a language engine's: none unless a test says. */
+        volatile Function<Path, Set<Capability>> template = gguf -> Set.of();
+        /** The GGUFs it was asked to read a template from. */
+        final List<Path> templatesRead = new CopyOnWriteArrayList<>();
 
         /** Over the runtime in {@code shared}: the one there, else one {@link #withRuntime} makes over {@code hub}. */
         Echo(Shared shared, FornaxHub hub) {
@@ -668,6 +753,11 @@ class InProcessProviderTest {
         }
 
         @Override protected int slots(Found found) { return slots; }
+
+        @Override public Set<Capability> templateTraits(Path gguf) {
+            templatesRead.add(gguf);
+            return template.apply(gguf);
+        }
 
         @Override protected long extraBytes(Found found) { return extraBytes; }
 
