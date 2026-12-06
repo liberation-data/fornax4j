@@ -42,7 +42,7 @@ public final class DemucsProvider extends InProcessProvider implements Separatio
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
-    /** On the GPU, as every engine the server runs is; with all the CPU's cores where a build has no GPU. */
+    /** On the GPU, as every engine the server runs is; with a thread per physical core where it runs on the CPU. */
     @Override protected AutoCloseable load(Found f) { return new DemucsModel(f.file("gguf").toString(), true, 0); }
 
     @Override protected void stop(AutoCloseable model) { ((DemucsModel) model).cancel(); }
