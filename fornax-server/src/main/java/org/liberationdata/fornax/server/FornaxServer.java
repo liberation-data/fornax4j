@@ -714,8 +714,8 @@ public final class FornaxServer implements AutoCloseable {
         String model = ChatRequest.model(body, engines.defaultModel(Capability.IMAGE));
         List<Object> data = new ArrayList<>();
         for (Image img : engines.images(model, job))   // the provider's PNGs, as the server encoded them (ImageGeneration.png)
-            data.add(Json.obj("b64_json", Base64.getEncoder().encodeToString(img.png())));
-        json(ex, 200, Json.obj("created", System.currentTimeMillis() / 1000, "data", data, "output_format", "png",
+            data.add(Json.obj("b64_json", Base64Json.Binary.of(img.png())));
+        base64Json(ex, Json.obj("created", System.currentTimeMillis() / 1000, "data", data, "output_format", "png",
                 "size", job.width() + "x" + job.height()));
     }
 
@@ -762,9 +762,6 @@ public final class FornaxServer implements AutoCloseable {
 
     // ---- /v1/audio ----
 
-    /** The sample rates a WAV to transcribe may have: telephone audio's to studio audio's, as fornax-api's clients check. */
-    static final int MIN_SAMPLE_RATE = Requests.MIN_SAMPLE_RATE, MAX_SAMPLE_RATE = Requests.MAX_SAMPLE_RATE;
-
     /** The most characters {@code /v1/audio/speech} speaks in one request, as OpenAI's ({@link Requests#MAX_SPEECH_INPUT}). */
     static final int MAX_SPEECH_INPUT = Requests.MAX_SPEECH_INPUT;
 
@@ -788,36 +785,22 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     private void transcriptions(HttpExchange ex) throws IOException {
-        var parts = Multipart.parse(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex));
-        var file = parts.get("file");
-        if (file == null) throw ApiError.badRequest("file is required (a WAV)", "file");
-        String model = parts.containsKey("model") && !parts.get("model").text().isBlank() ? parts.get("model").text().strip()
-                : engines.defaultModel(Capability.TRANSCRIPTION);
-        if (model == null) throw ApiError.badRequest("model is required", "model");
-        String format = parts.containsKey("response_format") ? parts.get("response_format").text().strip() : "json";
+        var form = AudioForm.parse(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex),
+                engines.defaultModel(Capability.TRANSCRIPTION));
+        String model = form.model();
+        String format = form.field("response_format", "json");
         if (!Set.of("json", "text", "verbose_json", "srt", "vtt").contains(format))
             throw ApiError.badRequest("response_format must be json, text, verbose_json, srt or vtt", "response_format");
-        String language = parts.containsKey("language") && !parts.get("language").text().isBlank() ? parts.get("language").text().strip() : null;
-        String prompt = parts.containsKey("prompt") && !parts.get("prompt").text().isBlank() ? parts.get("prompt").text() : null;
+        String language = form.given("language") == null ? null : form.given("language").strip();
+        String prompt = form.given("prompt");
         // Decoded, a WAV is floats for two channels: an 8-bit mono file is 8 times its size, more again resampled and
         // mixed down, which {@link #buffering} doesn't count. So one is decoded at a time, and held only while it is
         // transcribed (as each whisper model takes one request at a time anyway); others wait with just their bytes.
-        try { transcribing.acquire(); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new ApiError(503, "server_error", "the server is stopping", null, "server_busy");
-        }
+        enter(transcribing);
         Audio audio;
         Transcript t;
         try {
-            try { audio = Audio.readWav(file.bytes()); }
-            catch (IOException | RuntimeException e) {
-                throw ApiError.badRequest("file must be a WAV (" + e.getMessage() + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav", "file");
-            }
-            // it is resampled to whisper's 16 kHz, so a header's rate sizes the work: 1 Hz would be 16000 times the samples
-            if (audio.sampleRate() < MIN_SAMPLE_RATE || audio.sampleRate() > MAX_SAMPLE_RATE)
-                throw ApiError.badRequest("file's sample rate must be from " + MIN_SAMPLE_RATE + " to " + MAX_SAMPLE_RATE + " Hz, not "
-                        + audio.sampleRate(), "file");
+            audio = form.audio();
             Texts.noNul(language, "language");
             Texts.noNul(prompt, "prompt");
             try { t = engines.transcribe(model, audio, language, prompt); }
@@ -839,6 +822,18 @@ public final class FornaxServer implements AutoCloseable {
                         "segments", segments, "words", words));
             }
             default -> json(ex, 200, Json.obj("text", text));
+        }
+    }
+
+    /**
+     * Waits for {@code gate}, which an audio route holds while it decodes and runs one request's audio; a server stopping
+     * meanwhile is a 503.
+     */
+    private static void enter(java.util.concurrent.Semaphore gate) {
+        try { gate.acquire(); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ApiError(503, "server_error", "the server is stopping", null, "server_busy");
         }
     }
 
@@ -907,6 +902,17 @@ public final class FornaxServer implements AutoCloseable {
 
     private void json(HttpExchange ex, int status, Object body) throws IOException {
         send(ex, status, "application/json", Json.write(body).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * A 200 whose JSON has base64 values in it ({@link Base64Json}), written as it is encoded: its length isn't known
+     * until then, so it goes out chunked. Nothing can fail it once it has begun but the client going away.
+     */
+    private void base64Json(HttpExchange ex, Object body) throws IOException {
+        release(ex);
+        ex.getResponseHeaders().set("Content-Type", "application/json");
+        ex.sendResponseHeaders(200, 0);
+        try (OutputStream out = new java.io.BufferedOutputStream(ex.getResponseBody(), 64 << 10)) { Base64Json.write(out, body); }
     }
 
     private void send(HttpExchange ex, int status, String type, byte[] body) throws IOException {
