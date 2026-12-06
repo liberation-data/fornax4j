@@ -7,6 +7,7 @@ import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.Isolation;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelThread;
+import org.liberationdata.fornax.internal.LoadProgress;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.Scored;
 import org.liberationdata.fornax.StreamOverflowException;
@@ -85,6 +86,8 @@ public final class LlamaModel implements FailableModel {
     private static final class N {
         static final NativeLibrary LIB = NativeLibrary.load("fornax_llama");
         static final MethodHandle LAST_ERROR = LIB.function("fornax_llama_last_error", FunctionDescriptor.of(ADDRESS));
+        static final MethodHandle SET_LOAD_PROGRESS = LIB.function("fornax_llama_set_load_progress",
+                FunctionDescriptor.ofVoid(ADDRESS));
         static final MethodHandle CREATE = LIB.function("fornax_llama_create",
                 FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
         static final MethodHandle COMPLETE = LIB.function("fornax_llama_complete", FunctionDescriptor.of(JAVA_INT,
@@ -669,6 +672,9 @@ public final class LlamaModel implements FailableModel {
             return;
         }
         remote = null;
+        // a pool's load reports how far it has got (LoadProgress), from the engine's own load callback
+        reportLoad(LoadProgress.current().map(LoadProgress::fraction).orElse(MemorySegment.NULL));
+        try {
         if (slots > 1) {
             try (Arena a = Arena.ofConfined()) {
                 handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize, slots);
@@ -714,6 +720,12 @@ public final class LlamaModel implements FailableModel {
         // A pooled call may be one batch that takes seconds on CPU, so cancel() reaches into it (#308); chat stops
         // between tokens through its upcalls.
         thread = mode == Mode.CHAT ? new ModelThread(name, destroy) : new ModelThread(name, destroy, this::cancelPooled, null);
+        } finally { reportLoad(MemorySegment.NULL); }
+    }
+
+    /** Where this thread's next create reports the fraction loaded (fornax_llama_set_load_progress); NULL for nowhere. */
+    private static void reportLoad(MemorySegment fraction) {
+        try { N.SET_LOAD_PROGRESS.invokeExact(fraction); } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     /**

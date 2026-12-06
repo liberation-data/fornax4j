@@ -2,6 +2,7 @@ package org.liberationdata.fornax.cli;
 
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
@@ -53,19 +54,30 @@ final class Models {
      */
     static Fetched fetch(String spec, Kind kind, String command, boolean oneFile, FornaxHub hub, PrintStream err,
                          boolean terminal) throws IOException {
-        return fetch(spec, java.util.EnumSet.of(kind), command, oneFile, hub, err, terminal);
+        return fetch(spec, java.util.EnumSet.of(kind), command, oneFile, hub, err, terminal, PullListener.NONE);
+    }
+
+    /** {@link #fetch(String, Kind, String, boolean, FornaxHub, PrintStream, boolean)}, a download told to {@code also} too. */
+    static Fetched fetch(String spec, Kind kind, String command, boolean oneFile, FornaxHub hub, PrintStream err,
+                         boolean terminal, PullListener also) throws IOException {
+        return fetch(spec, java.util.EnumSet.of(kind), command, oneFile, hub, err, terminal, also);
     }
 
     /** {@link #fetch(String, Kind, String, boolean, FornaxHub, PrintStream, boolean)} for a command that runs several kinds. */
     static Fetched fetch(String spec, java.util.Set<Kind> kinds, String command, boolean oneFile, FornaxHub hub, PrintStream err,
                          boolean terminal) throws IOException {
+        return fetch(spec, kinds, command, oneFile, hub, err, terminal, PullListener.NONE);
+    }
+
+    private static Fetched fetch(String spec, java.util.Set<Kind> kinds, String command, boolean oneFile, FornaxHub hub,
+                                 PrintStream err, boolean terminal, PullListener also) throws IOException {
         String role = kinds.equals(java.util.EnumSet.of(Kind.TRANSCRIPTION)) ? "model" : "gguf";
         if (oneFile && isFile(spec)) return new Fetched(spec, null, Map.of(role, Path.of(spec)));
         checkKind(spec, kinds, command, oneFile);
         var alias = ModelCatalog.byName(spec);
         if (alias.isPresent()) {
             ModelSet m = alias.get();
-            return new Fetched(spec, m, pulled(m, m.id() + ": " + m.title() + " (" + m.engine() + ")", hub, err, terminal));
+            return new Fetched(spec, m, pulled(m, m.id() + ": " + m.title() + " (" + m.engine() + ")", hub, err, terminal, also));
         }
         var ref = ModelRef.tryParse(spec);
         if (ref.isPresent() && oneFile) {
@@ -81,7 +93,7 @@ final class Models {
             }
             if (m.part(role).isEmpty()) throw new Main.Failure(spec + " names " + Fmt.name(m.parts().get(0).primary().file()) + ", not "
                     + (role.equals("model") ? "a whisper.cpp model" : "a GGUF model"));   // checked before the download
-            return new Fetched(spec, null, pulled(m, spec, hub, err, terminal));
+            return new Fetched(spec, null, pulled(m, spec, hub, err, terminal, also));
         }
         if (ref.isPresent()) throw new Main.Failure(spec + ": " + command + " loads a model set from the catalogue (its files "
                 + "come from several repos), not a reference; " + command + " takes " + kinds(kinds));
@@ -118,12 +130,14 @@ final class Models {
     }
 
     /** The set's files, pulled first (after {@code header}, with fornax pull's progress line) if any is missing. */
-    private static Map<String, Path> pulled(ModelSet m, String header, FornaxHub hub, PrintStream err, boolean terminal) throws IOException {
+    private static Map<String, Path> pulled(ModelSet m, String header, FornaxHub hub, PrintStream err, boolean terminal,
+                                            PullListener also) throws IOException {
         ModelStatus status = hub.status(m);
         if (status.available()) return status.paths();
         err.println("[fornax] downloading " + Fmt.name(header));
         Pull.notes(m, err);
-        return hub.pull(m, new PullLine(err, terminal));
+        PullLine line = new PullLine(err, terminal);
+        return hub.pull(m, also == PullListener.NONE ? line : p -> { line.progress(p); also.progress(p); });
     }
 
     /** "an image model: flux2-klein, qwen-image, qwen-image-edit". */

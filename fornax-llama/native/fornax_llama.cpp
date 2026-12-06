@@ -671,6 +671,9 @@ void log_line(ggml_log_level level, const char * text, void *) {
     if (level >= GGML_LOG_LEVEL_ERROR || fornax_log::verbose()) fornax_log::print(text);
 }
 
+// Where this thread's next load reports how far it has got (fornax_llama_set_load_progress), or null.
+thread_local float * t_load_progress = nullptr;
+
 // Process-wide setup (once), then the model's weights. The caller creates the context. A model whose vocabulary would
 // end the process (fornax_llama_vocab.h) is refused: before llama.cpp loads it, when its header says so, or after.
 fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
@@ -684,7 +687,13 @@ fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     auto * h = new fornax_llama();
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = n_gpu_layers < 0 ? 999 : n_gpu_layers;
-    if (!getenv("FORNAX_VERBOSE")) mp.progress_callback = [](float, void *) { return true; };  // no loading dots
+    if (t_load_progress) {
+        // the fraction for whoever asked (a model listing); no loading dots either way
+        mp.progress_callback = [](float f, void * p) { *static_cast<volatile float *>(p) = f; return true; };
+        mp.progress_callback_user_data = t_load_progress;
+    } else if (!getenv("FORNAX_VERBOSE")) {
+        mp.progress_callback = [](float, void *) { return true; };  // no loading dots
+    }
     h->model = llama_model_load_from_file(model_path, mp);
     if (!h->model) { g_err = std::string("unable to load model: ") + model_path; delete h; return nullptr; }
     h->vocab = llama_model_get_vocab(h->model);
@@ -852,6 +861,10 @@ int start_slot(fornax_llama * h, int seq, fornax_llama_slot && s) {
 extern "C" {
 
 const char * fornax_llama_last_error(void) { return g_err.c_str(); }
+
+// This thread's next fornax_llama_create* writes the fraction of the weights loaded, 0 to 1, to *fraction as it loads
+// (an aligned float, stored whole: another thread may read it). Null stops it. The float must outlive the create call.
+void fornax_llama_set_load_progress(float * fraction) { t_load_progress = fraction; }
 
 fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx) {
     if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }

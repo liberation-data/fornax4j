@@ -21,7 +21,24 @@ import java.util.function.Consumer;
 interface Engines extends AutoCloseable {
 
     /** One served model, for {@code GET /v1/models}. Its capabilities are what this server does with it. */
-    record Listed(String id, String kind, boolean loaded, ModelFacts facts, List<String> capabilities) {}
+    record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities) {
+        /** {@code "loaded"} in the listing: kept for the clients that read it, as {@code state} loaded. */
+        boolean loaded() { return state.status() == Status.LOADED; }
+    }
+
+    /** Whether a model is loaded now, being loaded (by any client's request, or at startup), or neither. */
+    enum Status { LOADED, LOADING, NOT_LOADED }
+
+    /**
+     * A model's {@link Status}, and how far its load has got (0 to 1) where the engine reports it, else NaN; NaN unless
+     * loading.
+     */
+    record State(Status status, double progress) {
+        static final State LOADED = new State(Status.LOADED, Double.NaN);
+        static final State NOT_LOADED = new State(Status.NOT_LOADED, Double.NaN);
+
+        static State loading(double progress) { return new State(Status.LOADING, progress); }
+    }
 
     /**
      * An image request, checked. steps and cfg are null where the request leaves them to the model

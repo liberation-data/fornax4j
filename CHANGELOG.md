@@ -10,6 +10,17 @@
 - stable-diffusion.cpp is pinned at 6f3aac6 (#315). `DiffusionModel.onProgress` now hears the sampling steps only, one
   call per step: loading the weights no longer comes through it as hundreds of "steps" with their own count.
 
+- `fornax server --progress-file F` writes how far its start has got to `F`, for an app that starts it and shows a bar
+  until the URL is printed ([#395](https://github.com/liberation-data/fornax4j/issues/395)):
+  `{"schema":1,"done":D,"next":N}`, replaced whole (written beside it, then renamed) after each step, with
+  `0 <= D <= N <= 1` and neither going down. The steps (the JVM's start, the server made, each `-m` model downloaded
+  if need be and loaded) are weighted by measured seconds; a download follows its bytes, and a llama.cpp load its own
+  report. The last report, `D = N = 1`, is written just before the URL; a start that fails leaves its last one. The
+  format is Embabel Worlds' startup bar's. `FornaxServer.Builder.preloading` tells a listener which `-m` model loads,
+  and how far it has got. Each model in `GET /v1/models` now has `state`: `{"status": "loaded" | "loading" |
+  "not_loaded"}`, with `progress` from 0 to 1 while a language or embedding model loads, so an app can show a load any
+  client started; `loaded` is kept, `true` exactly when the status is `loaded`.
+
 - `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
   process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed
   ([#383](https://github.com/liberation-data/fornax4j/issues/383)). What is written to stdin is ignored. At the end of

@@ -507,6 +507,7 @@ class FornaxServerTest {
         assertEquals("model", get(j, "data", 0, "object"));
         assertEquals("fornax", get(j, "data", 0, "owned_by"));
         assertEquals(true, get(j, "data", 0, "loaded"));
+        assertEquals("loaded", get(j, "data", 0, "state", "status"));
         assertEquals("image", get(j, "data", 1, "kind"));
         assertEquals("chat", get(j, "data", 0, "capabilities", 0));
         assertEquals(32768, ((Number) get(j, "data", 0, "context_length")).intValue());
@@ -514,6 +515,28 @@ class FornaxServerTest {
         assertEquals("flux2-klein", get(json(getPath("/v1/models/flux2-klein")), "id"));
         assertEquals(404, getPath("/v1/models/nope").statusCode());
         assertEquals("ok", get(json(getPath("/health")), "status"));
+    }
+
+    /** A model's state through a load, as any client's request or the startup makes it: not loaded, loading, loaded. */
+    @Test void aModelsStateThroughALoad() throws Exception {
+        assertEquals(Map.of("status", "not_loaded"), get(json(getPath("/v1/models/flux2-klein")), "state"));
+        assertEquals(false, get(json(getPath("/v1/models/flux2-klein")), "loaded"));
+        engines.kleinState = Engines.State.loading(Double.NaN);   // an engine that doesn't say how far
+        assertEquals(Map.of("status", "loading"), get(json(getPath("/v1/models/flux2-klein")), "state"));
+        engines.kleinState = Engines.State.loading(0.4167);
+        Object loading = json(getPath("/v1/models"));
+        assertEquals("loading", get(loading, "data", 1, "state", "status"));
+        assertEquals(0.417, ((Number) get(loading, "data", 1, "state", "progress")).doubleValue(), 1e-9);
+        assertEquals(false, get(loading, "data", 1, "loaded"));
+        engines.kleinState = Engines.State.LOADED;
+        assertEquals(Map.of("status", "loaded"), get(json(getPath("/v1/models/flux2-klein")), "state"));
+        assertEquals(true, get(json(getPath("/v1/models/flux2-klein")), "loaded"));
+    }
+
+    @Test void aLoadsProgressIsKeptFrom0To1() {
+        assertEquals(Map.of("status", "loading", "progress", 1.0), FornaxServer.stateJson(Engines.State.loading(1.2)));
+        assertEquals(Map.of("status", "loading", "progress", 0.0), FornaxServer.stateJson(Engines.State.loading(-0.1)));
+        assertEquals(Map.of("status", "not_loaded"), FornaxServer.stateJson(new Engines.State(Engines.Status.NOT_LOADED, 0.5)));
     }
 
     @Test void embeddings() throws Exception {
