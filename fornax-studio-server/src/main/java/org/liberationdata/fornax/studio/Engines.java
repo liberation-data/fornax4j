@@ -172,8 +172,8 @@ final class Engines {
     private static final ThreadLocal<StepSink> STEPS = new ThreadLocal<>();
 
     /**
-     * stable-diffusion.cpp's progress callback is process-wide, so two models generating at once (an image and a video)
-     * would share one sink. It is called on the thread generating, as a blocking Fornax call runs on its caller's: each
+     * fornax-sd's progress sink ({@link DiffusionModel#onProgress}) is process-wide, so two models generating at once (an
+     * image and a video) would share one sink. It is called on the thread generating, as a blocking Fornax call runs on its caller's: each
      * run's steps go to the sink that thread set with {@link #stepping}.
      */
     static final Sd.ProgressSink PROGRESS = (s, n, t) -> {

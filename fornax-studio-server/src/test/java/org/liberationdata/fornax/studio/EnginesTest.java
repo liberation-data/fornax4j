@@ -9,7 +9,7 @@ import java.util.concurrent.CyclicBarrier;
 import static org.junit.jupiter.api.Assertions.*;
 
 class EnginesTest {
-    /** stable-diffusion.cpp has one progress callback for the process: two runs at once each see only their own steps. */
+    /** fornax-sd has one progress sink for the process: two runs at once each see only their own steps. */
     @Test void eachRunGetsItsOwnSteps() throws Exception {
         var barrier = new CyclicBarrier(2);
         List<String> a = new CopyOnWriteArrayList<>(), b = new CopyOnWriteArrayList<>();

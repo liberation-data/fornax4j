@@ -8,7 +8,7 @@
  #include <limits>
  #include <map>
  #include <set>
-@@ -687,6 +688,10 @@
+@@ -687,6 +688,10 @@ class vk_memory_logger;
  
  struct vk_device_struct {
      std::recursive_mutex mutex;
@@ -17,8 +17,8 @@
 +    // lost VkDevice can't be used again. Set only by fornax_vk_mark_lost, which marks the library too.
 +    std::atomic<bool> fornax_lost {false};
      std::mutex queue_submit_mutex;
+     static constexpr size_t default_buffer_cache_limit = size_t(1024) * 1024 * 1024;
      bool buffer_cache_enabled = false;
-     size_t buffer_cache_bytes = 0;
 --- a/ggml/src/ggml-vulkan/ggml-vulkan-common.h
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
 @@ -83,6 +83,11 @@

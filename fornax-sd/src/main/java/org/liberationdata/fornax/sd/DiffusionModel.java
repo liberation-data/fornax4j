@@ -316,6 +316,7 @@ public final class DiffusionModel implements AutoCloseable {
                 try {
                     Sd.check((int) Sd.ctx_set_file_access_callback.invokeExact(made, files.stub(arena), MemorySegment.NULL),
                             "sd_ctx_set_file_access_callback");
+                    Sd.watchProgress(made);
                 } catch (Throwable t) {   // never a model that may open anything
                     Sd.ctx_free.invokeExact(made);
                     throw t;
@@ -366,6 +367,10 @@ public final class DiffusionModel implements AutoCloseable {
 
     /** Sd log and progress callbacks (process-wide). */
     public static void onLog(Sd.LogSink s) { Sd.setLogSink(s); }
+    /**
+     * Sets the process-wide sink for sampling steps: one call per completed step, with the step's seconds. Loading the
+     * weights isn't reported. A run with several sampling passes (a batch, a refine) counts each pass from 1 again.
+     */
     public static void onProgress(Sd.ProgressSink s) { Sd.setProgressSink(s); }
 
     public String modelVersion() {

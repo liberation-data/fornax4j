@@ -139,9 +139,8 @@ A callback may call `cancel()`, but not the same model's other blocking methods,
 method called there is queued behind the running call, so don't wait for its future inside the callback: that waits
 for itself.
 
-`DiffusionModel.onProgress` and `onLog` are process-wide, so they see every `DiffusionModel`'s runs. stable-diffusion.cpp
-also reports loading the weights through the progress sink, on the first run after a model loads, with a different
-`steps` count from the sampling steps.
+`DiffusionModel.onProgress` and `onLog` are process-wide, so they see every `DiffusionModel`'s runs. The progress sink
+hears sampling steps only, one call per step.
 
 ## When a callback throws
 

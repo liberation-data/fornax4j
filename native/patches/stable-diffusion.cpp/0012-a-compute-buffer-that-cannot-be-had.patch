@@ -1,9 +1,10 @@
 When there isn't memory for a compute buffer, the next graph of that shape is reserved again, and the scheduler forgets a
 graph it couldn't allocate.
 
+diff --git a/ggml/src/ggml-alloc.c b/ggml/src/ggml-alloc.c
 --- a/ggml/src/ggml-alloc.c
 +++ b/ggml/src/ggml-alloc.c
-@@ -877,7 +877,7 @@
+@@ -877,7 +877,7 @@ static bool ggml_gallocr_reserve_n_impl(
      // set the node_allocs from the hash table
      if (galloc->n_nodes < graph->n_nodes) {
          free(galloc->node_allocs);
@@ -12,7 +13,7 @@ graph it couldn't allocate.
          GGML_ASSERT(galloc->node_allocs != NULL);
      }
      galloc->n_nodes = graph->n_nodes;
-@@ -912,7 +912,7 @@
+@@ -912,7 +912,7 @@ static bool ggml_gallocr_reserve_n_impl(
      }
      if (galloc->n_leafs < graph->n_leafs) {
          free(galloc->leaf_allocs);
@@ -21,7 +22,7 @@ graph it couldn't allocate.
          GGML_ASSERT(galloc->leaf_allocs != NULL);
      }
      galloc->n_leafs = graph->n_leafs;
-@@ -969,6 +969,17 @@
+@@ -969,6 +969,17 @@ static bool ggml_gallocr_reserve_n_impl(
                  galloc->buffers[i] = ggml_vbuffer_alloc(galloc->bufts[i], galloc->buf_tallocs[i], GGML_BACKEND_BUFFER_USAGE_COMPUTE);
                  if (galloc->buffers[i] == NULL) {
                      GGML_LOG_ERROR("%s: failed to allocate %s buffer of size %zu\n", __func__, ggml_backend_buft_name(galloc->bufts[i]), new_size);
@@ -39,9 +40,10 @@ graph it couldn't allocate.
                      return false;
                  }
              }
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -2470,6 +2470,7 @@
+@@ -2490,6 +2490,7 @@ bool ggml_backend_sched_reserve(ggml_backend_sched_t sched, struct ggml_cgraph *
      ggml_backend_sched_split_graph(sched, measure_graph);
  
      if (!ggml_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids)) {
@@ -49,8 +51,8 @@ graph it couldn't allocate.
          return false;
      }
  
-@@ -2489,6 +2490,8 @@
-     ggml_backend_sched_split_graph(sched, graph);
+@@ -2509,6 +2510,8 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
+     ggml_backend_sched_split_graph_impl(sched, graph, true);
  
      if (!ggml_backend_sched_alloc_splits(sched)) {
 +        // Fornax: what it noted of this graph is by the tensors' addresses, which the next graph's may have

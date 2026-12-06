@@ -41,7 +41,7 @@ class InProcessImageMakerIT extends ImageMakerContract {
         var started = new CountDownLatch(1);
         var last = new AtomicInteger();
         DiffusionModel.onProgress((step, of, t) -> {
-            if (of != steps) return;   // the same sink reports loading the weights, and the other runs
+            if (of != steps) return;   // the same sink reports the other runs
             last.set(step);
             started.countDown();
         });

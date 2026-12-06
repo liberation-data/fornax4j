@@ -2,7 +2,7 @@ stable-diffusion.cpp: refuse lora_apply_mode=immediately where the backend can't
 
 "immediately" merges a LoRA into the weights whatever their type, and the write-back is a CPY from F32. Vulkan has none
 to fp8, so ggml's scheduler aborted the process ("pre-allocated tensor ... that cannot run the operation"): FLUX.2
-[klein] fp8 with any LoRA. 0002-lora-at-runtime-for-fp8-weights made "auto" choose at_runtime there; a caller who asks
+[klein] fp8 with any LoRA. Upstream's #2431 (formerly Fornax's patch 0002) makes "auto" choose at_runtime there; a caller who asks
 for "immediately" is now refused, as for weights split by row.
 
 diff --git a/src/dgl/models/model_runtime.cpp b/src/dgl/models/model_runtime.cpp
