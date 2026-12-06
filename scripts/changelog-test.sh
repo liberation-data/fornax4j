@@ -56,6 +56,11 @@ printf '\n- Added three.\n\n' > "$d/changelog.d/3.added.md"
 out=$(cl section); [ "${out%%$'\n'*}" = '- Added three.' ] || fail "a padded fragment's blank line was kept: $out"
 frag 3.added.md '- Added three, over' '  two lines.'
 
+# a fragment with no newline at its end isn't run into the next one's first line
+printf -- '- Added three.' > "$d/changelog.d/3.added.md"
+out=$(cl section); [[ $out == *$'- Added three.\n- Added a hundred.'* ]] || fail "a fragment without a last newline: $out"
+frag 3.added.md '- Added three, over' '  two lines.'
+
 # only security fixes: no blank line above the heading
 mkdir "$d/only"; ( export CHANGELOG_ROOT=$d/only; mkdir "$d/only/changelog.d"; printf -- '- S.\n' > "$d/only/changelog.d/1.security.md"
   out=$("$here/changelog.sh" section); [ "${out%%$'\n'*}" = '### Security' ] ) || fail "security alone"
@@ -65,6 +70,7 @@ frag 12.feature.md '- A kind there isn'"'"'t.'; expect 1 "12.feature.md: not <nu
 frag 13.added.md 'No bullet.'; expect 1 "13.added.md: starts with a bullet" -- section
 frag 13.added.md '- A bullet,' 'then a line out of it.'; expect 1 "13.added.md: line 2 is neither" -- section
 frag 13.added.md '## A heading'; expect 1 "starts with a bullet" -- section; rm "$d/changelog.d/13.added.md"
+printf -- '- CRLF.\r\n' > "$d/changelog.d/13.added.md"; expect 1 "13.added.md: has CRLF line ends" -- section; rm "$d/changelog.d/13.added.md"
 frag notanumber.added.md '- x'; expect 1 "notanumber.added.md: not <number>.<kind>.md" -- section; rm "$d/changelog.d/notanumber.added.md"
 
 # --- a pull request's check (against main)
@@ -76,6 +82,8 @@ frag 30.fixed.md '- Fixed thirty.'; git -C "$d" add -A; git -C "$d" commit -qm f
 expect 0 "changelog: ok (1 fragment(s))" -- check main
 frag 31.fixed.md 'not a bullet'; git -C "$d" add -A; git -C "$d" commit -qm bad
 expect 1 "31.fixed.md: starts with a bullet" -- check main
+# a base that isn't there (not fetched) fails, rather than finding nothing changed
+expect 1 "no merge base of nosuchref and HEAD" -- check nosuchref
 git -C "$d" checkout -q main
 # a change that ships nothing needs no fragment: tests, docs
 git -C "$d" checkout -q -b docs; echo t > "$d/fornax-x/src/test/T.java"; echo w > "$d/website/w.md"
@@ -101,4 +109,22 @@ expect 0 "changelog: ok" -- check main          # the release commit passes the 
 expect 1 "already has 0.2.0" -- release 0.2.0
 expect 1 "no fragments in changelog.d" -- release 0.3.0
 expect 1 "not a version" -- release v0.3
+
+# a release with a fragment edited but not committed takes the edit and deletes it; the section goes below a heading that
+# isn't a release (## Unreleased); a changelog with no release yet gets one after a blank line
+git -C "$d" checkout -q main; git -C "$d" checkout -q -b edge
+printf '# Changelog\n\n## Unreleased\n\n## 0.1.0 (2026-01-01)\n\n- The first one.\n' > "$d/CHANGELOG.md"
+git -C "$d" commit -qam unreleased; frag 20.fixed.md '- Fixed twenty, edited.'
+expect 0 "the fragments are deleted" -- release 0.2.0 2026-02-02
+[ "$(grep '^## ' "$d/CHANGELOG.md" | head -2)" = "## Unreleased
+## 0.2.0 (2026-02-02)" ] || fail "the release isn't below ## Unreleased: $(cat "$d/CHANGELOG.md")"
+grep -qx -- '- Fixed twenty, edited.' "$d/CHANGELOG.md" || fail "the uncommitted edit wasn't released"
+[ "$(ls "$d/changelog.d")" = README.md ] || fail "fragments left after a release over an edit: $(ls "$d/changelog.d")"
+printf '# Changelog\n' > "$d/CHANGELOG.md"; frag 1.fixed.md '- One.'
+expect 0 "the fragments are deleted" -- release 0.3.0 2026-03-03
+[ "$(cat "$d/CHANGELOG.md")" = "# Changelog
+
+## 0.3.0 (2026-03-03)
+
+- One." ] || fail "a first release: $(cat "$d/CHANGELOG.md")"
 echo "changelog.sh: all checks passed"

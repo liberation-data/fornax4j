@@ -30,6 +30,7 @@ malformed() {
   local f=$1 b first
   b=$(basename "$f")
   [[ $b =~ $name_re ]] || { echo "$b: not <number>.<kind>.md, with kind one of ${kinds[*]}"; return; }
+  ! grep -q $'\r' "$f" || { echo "$b: has CRLF line ends; save it with LF ones"; return; }
   first=$(grep -m1 -v '^[[:space:]]*$' "$f" || true)
   [[ $first == "- "* ]] || { echo "$b: starts with a bullet (\"- \"), as CHANGELOG.md's entries do"; return; }
   if grep -n -v -E '^(- |  |$)' "$f" | head -1 | grep -q .; then
@@ -46,12 +47,12 @@ section() {
   done
   for kind in added changed fixed removed; do while IFS= read -r f; do [ -n "$f" ] && out+=("$f"); done < <(of_kind "$kind"); done
   while IFS= read -r f; do [ -n "$f" ] && sec+=("$f"); done < <(of_kind security)
-  for f in "${out[@]}"; do sed -e '/^[[:space:]]*$/d' "$f"; done
+  for f in ${out[@]+"${out[@]}"}; do awk NF "$f"; done
   if [ ${#sec[@]} -gt 0 ]; then
     [ ${#out[@]} -eq 0 ] || echo
     echo "### Security"
     echo
-    for f in "${sec[@]}"; do sed -e '/^[[:space:]]*$/d' "$f"; done
+    for f in "${sec[@]}"; do awk NF "$f"; done
   fi
 }
 
@@ -64,15 +65,15 @@ release() {
   tmp=$(mktemp)
   # through the environment: awk -v would take a backslash in an entry as an escape
   HEAD="## $version ($date)" BODY="$body" awk '
-    !done && /^## / { print ENVIRON["HEAD"]; print ""; print ENVIRON["BODY"]; print ""; done = 1 }
-    { print }
-    END { if (!done) { print ENVIRON["HEAD"]; print ""; print ENVIRON["BODY"] } }' "$file" > "$tmp"
+    !done && /^## [0-9]/ { print ENVIRON["HEAD"]; print ""; print ENVIRON["BODY"]; print ""; done = 1 }
+    { print; last = $0 }
+    END { if (!done) { if (last != "") print ""; print ENVIRON["HEAD"]; print ""; print ENVIRON["BODY"] } }' "$file" > "$tmp"
   mv "$tmp" "$file"
   local f
   for f in "$dir"/*.md; do
     [ -e "$f" ] || continue
     [ "$(basename "$f")" = README.md ] && continue
-    if git -C "$root" ls-files --error-unmatch "$f" >/dev/null 2>&1; then git -C "$root" rm -q "$f"; else rm "$f"; fi
+    if git -C "$root" ls-files --error-unmatch "$f" >/dev/null 2>&1; then git -C "$root" rm -q -f "$f"; else rm "$f"; fi
   done
   echo "CHANGELOG.md has $version ($date); the fragments are deleted"
 }
@@ -84,6 +85,7 @@ shipped() { [[ $1 =~ ^[^/]+/src/main/ || $1 =~ ^native/ || $1 =~ ^plugins/ ]]; }
 check() {
   local base=${1:?usage: changelog.sh check BASE} p fragments=0 ships=0 problems=()
   local rel=${dir#"$root"/}
+  git -C "$root" merge-base "$base" HEAD >/dev/null || die "no merge base of $base and HEAD: is $base fetched (fetch-depth: 0)?"
   while IFS=$'\t' read -r status p; do
     if [[ $p == "$rel"/* && $p != "$rel/README.md" ]]; then
       [ "$status" = D ] && continue
