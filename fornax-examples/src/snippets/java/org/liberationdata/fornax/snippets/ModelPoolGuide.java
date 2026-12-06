@@ -55,7 +55,7 @@ class ModelPoolGuide {
         System.out.println((pool.loadedBytes() >> 20) + " MB loaded");
 
         pool.unload("flux2-klein");   // waits until it is free, then unloads it; false if it wasn't loaded
-        pool.unloadAll();             // unloads every model that isn't in use
+        pool.unloadAll();             // unloads every model that isn't in use, pinned ones too
         // --8<-- [end:entries]
     }
 }

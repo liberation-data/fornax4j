@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
 import org.liberationdata.fornax.NativeLibrary;
+import org.liberationdata.fornax.NoRoomException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.Reply;
@@ -1164,6 +1165,8 @@ public final class StudioServer {
         } catch (Placement.ServerFailure e) {   // the Fornax4j Server failed, not this one: its message names it
             tryJson(ex, 502, e);
         } catch (Placement.InvalidServer e) {   // the server set in Settings can't be used: never asked, nothing run
+            tryJson(ex, 409, e);
+        } catch (NoRoomException e) {   // the pool's memory is held: its message says by what
             tryJson(ex, 409, e);
         } catch (RuntimeException | IOException | Error e) {
             System.err.println("[fornax-studio] " + ex.getRequestMethod() + " " + ex.getRequestURI() + ": " + e);

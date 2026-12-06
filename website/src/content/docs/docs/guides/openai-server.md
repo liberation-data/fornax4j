@@ -189,8 +189,11 @@ An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.
 
 A model is loaded on first use and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus the KV cache of a model with slots), the least recently used are
-unloaded to make room, and a model unused for `--idle-minutes` is unloaded. A model answers one request at a time;
-others wait for it, unless it has slots (below).
+unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If the models in use still leave too little
+of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory, at
+least 16 GiB); otherwise the request gets a `409` with code `insufficient_memory`, whose message says what the model
+needs, what is free and which models hold the rest. A model answers one request at a time; others wait for it, unless
+it has slots (below).
 
 ### Many clients at once: `--parallel`
 

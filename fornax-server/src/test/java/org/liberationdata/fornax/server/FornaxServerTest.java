@@ -161,6 +161,30 @@ class FornaxServerTest {
         }
     }
 
+    /**
+     * The pool refusing a load for want of memory is a 409 that says why, naming models by id, never by pool key or
+     * directory; OpenAI's SDKs, which would send a 409 again by themselves, are told not to.
+     */
+    @Test void aModelThatDoesntFitIsA409SayingWhy() throws Exception {
+        org.liberationdata.fornax.NoRoomException refused;
+        try (var pool = new org.liberationdata.fornax.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
+            // strict: nothing unloaded, and the budget decides before the machine's memory is read
+            refused = assertThrows(org.liberationdata.fornax.NoRoomException.class, () -> pool.acquire(
+                    "CHAT:/home/someone/models/big.gguf", 50, 1, org.liberationdata.fornax.ModelPool.Admission.STRICT, () -> () -> {}));
+        }
+        engines.failure = refused;
+        var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.startsWith("big.gguf needs "), message);
+        assertTrue(message.contains(": qwen3-4b (loaded, "), message);
+        assertFalse(r.body().contains("/home/someone") || r.body().contains("CHAT:"), r.body());
+        assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+    }
+
     /** A failure mid-stream is told the same short message, in an error event; the detail goes to the server's log. */
     @Test void aFailedModelMidStreamIsToldTheSameMessage() throws Exception {
         engines.failure = new org.liberationdata.fornax.ModelFailedException("a computation failed in /home/someone/models/m.gguf");

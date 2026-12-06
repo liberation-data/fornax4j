@@ -16,6 +16,9 @@ final class MadeUp {
         @Override public OptionalLong installed() { return machine == null ? OptionalLong.empty() : OptionalLong.of(machine.total()); }
     }
 
+    /** A machine with plenty of memory free, for a pool that goes over its budget without its floor in question. */
+    static MemoryReader roomy() { return new MemoryReader(new Ram(new Memory.Room(1L << 50, 1L << 50), Memory.Trust.FIRM), GpuReader.UNKNOWN); }
+
     /** A machine whose GPU has the system's memory, with this room, read as firm. */
     static MemoryReader unified(Memory.Room room) { return new MemoryReader(new Ram(room, Memory.Trust.FIRM), GpuReader.UNIFIED); }
 }

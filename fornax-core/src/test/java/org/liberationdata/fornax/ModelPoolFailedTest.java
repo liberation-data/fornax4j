@@ -333,7 +333,8 @@ class ModelPoolFailedTest {
             use(pool, "c", 40);   // b, which is idle and healthy, makes room
             assertEquals(40, pool.loadedBytes());
         }
-        try (var pool = new ModelPool(100, null, new Stranded())) { use(pool, "big", 500); }   // as ever, with nothing kept
+        // as ever, with nothing kept, where the floor holds
+        try (var pool = new ModelPool(100, null, 0, 50, MadeUp.roomy(), new Stranded())) { use(pool, "big", 500); }
     }
 
     @Test void manySmallKeysCantAddUp() throws Exception {
