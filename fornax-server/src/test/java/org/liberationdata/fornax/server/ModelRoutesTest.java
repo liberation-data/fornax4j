@@ -495,7 +495,9 @@ class ModelRoutesTest {
     @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
         Path embedding = Files.write(dir.resolve("embed.gguf"),
                 org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
-        start(LocalRuntime.Loading.EXPLICIT, List.of(embedding.toString()), false);   // started with it; not warmed here
+        start(LocalRuntime.Loading.EXPLICIT, List.of(embedding.toString()), false);   // started with it, so served
+        assertEquals(200, post("/v1/models/" + embedding + "/unload").statusCode(), "loaded at start: unloaded here");
+        fake.loaded.clear();
         var requests = List.of(
                 List.of("/v1/chat/completions", "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
                 List.of("/v1/embeddings", "{\"model\": " + org.liberationdata.fornax.Json.quote(embedding.toString()) + ", \"input\": \"Hi\"}"),
@@ -797,6 +799,35 @@ class ModelRoutesTest {
         assertEquals(true, get(listed(CHAT), "pinned"));
         assertEquals("loaded", get(listed(CHAT), "state", "status"));
         assertEquals(List.of(CHAT), saved());
+    }
+
+    /** The saved pins are pinned again before the models the server starts with ({@code -m}) load. */
+    @Test void theSavedPinsAreRestoredBeforeTheModelsItStartsWith() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(IMAGE), false);
+        assertEquals(List.of("CHAT:" + CHAT, "IMAGE:" + IMAGE), fake.loaded, "the pin first");
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        assertEquals("loaded", get(listed(IMAGE), "state", "status"));
+    }
+
+    /**
+     * Pins win the budget: a model the server starts with ({@code -m}) that doesn't fit beside the saved pins fails the
+     * start, as such a model does, its message naming the pinned model that holds the memory; and the pin stays saved.
+     * The other way round the model would load and the pin would not: alone, it fits in the budget.
+     */
+    @Test void aModelItStartsWithThatDoesntFitBesideThePinsFailsTheStart() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        free(9L << 29);   // 4.5 GiB, over the 4 GiB floor by less than the image model takes
+        made = f -> f.extra = found -> found.id().equals(IMAGE) ? 800 * MB : 300 * MB;
+        var e = assertThrows(IllegalStateException.class, () -> start(LocalRuntime.Loading.ON_REQUEST, List.of(IMAGE), false));
+        assertTrue(e.getMessage().contains("IMAGE:" + IMAGE + " needs 0.8 GB"), e.getMessage());
+        assertTrue(e.getMessage().contains("CHAT:" + CHAT + " (pinned, 0.3 GB) holds it"), e.getMessage());
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "the pin loaded, the model it starts with not");
+        assertEquals(List.of(CHAT), saved());
+
+        restart(LocalRuntime.Loading.ON_REQUEST);   // without it, for the next test's close
+        assertEquals(true, get(listed(CHAT), "pinned"));
     }
 
     /**

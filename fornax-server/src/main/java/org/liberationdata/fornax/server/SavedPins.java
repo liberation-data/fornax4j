@@ -35,7 +35,8 @@ import java.util.function.Consumer;
  * one) is logged as a warning, and the route still answers 200: the pin or unpin it asked for took effect and holds
  * until the server stops; the next save writes the whole set again, so one that works later catches up.
  *
- * <p>At start ({@link #restore}), after the models the server starts with load and before it listens, each saved model is pinned again through {@link Engines#manage}, as {@code POST
+ * <p>At start ({@link #restore}), before the models the server starts with load (so that the pins win the memory
+ * budget) and before it listens, each saved model is pinned again through {@link Engines#manage}, as {@code POST
  * /v1/models/{id}/pin} pins it, in either way of loading. One that can't be (not on disk now, as on a disk not mounted or
  * during a download again; a name that names nothing here; over the pin cap or the memory budget; a load that throws) is
  * logged with the reason and kept: it is pinned at the next start that can, and until then {@code GET /v1/models} lists

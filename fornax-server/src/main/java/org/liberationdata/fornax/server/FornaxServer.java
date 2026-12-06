@@ -66,7 +66,7 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}:
  *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
  *       unpinned ({@link Engines.Action}); the pins saved in the {@link Builder#dataDir}, if any, and restored at
- *       start</li>
+ *       start, before the models it starts with</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
@@ -160,14 +160,10 @@ public final class FornaxServer implements AutoCloseable {
                     + b.maxBodyBytes + "), or a body that large could never be taken");
         this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
         this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
-        if (b.engines != null) {
-            this.engines = b.engines;
-            this.warm = () -> {};
-        } else {
-            var provided = new ProviderEngines(b.settings(), b.languageEngine);
-            this.engines = provided;
-            this.warm = () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading);
-        }
+        this.engines = b.engines != null ? b.engines : new ProviderEngines(b.settings(), b.languageEngine);
+        // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
+        this.warm = engines instanceof ProviderEngines provided
+                ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
         this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
         this.executor = Executors.newCachedThreadPool(r -> {
@@ -209,16 +205,17 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * Downloads and loads the models given to {@link Builder#model}, pins again the models saved as pinned in the
-     * {@link Builder#dataDir} (one that can't be is logged and kept, never stopping the start), then answers
-     * requests. Returns this.
+     * Pins again the models saved as pinned in the {@link Builder#dataDir} (one that can't be is logged and kept, never
+     * stopping the start), then downloads and loads the models given to {@link Builder#model}, then answers requests.
+     * The pins first: they are absolute, so they win the memory budget, and a model given to start with that doesn't fit
+     * beside them fails the start, its message naming the pinned models that hold the memory. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      */
     public FornaxServer start() {
         try {
-            warm.run();
             if (pins != null) pins.restore(engines);
+            warm.run();
         }
         catch (ApiError e) { close(); throw new IllegalStateException(e.getMessage(), e); }
         catch (RuntimeException | Error e) { close(); throw e; }
@@ -1008,7 +1005,7 @@ public final class FornaxServer implements AutoCloseable {
         /**
          * Where the server keeps what outlasts it: the models pinned ({@code POST /v1/models/{id}/pin}), saved in
          * {@code pins.json} there after every pin and unpin, and every unload of a pinned model, and pinned again at
-         * {@link #start}, after the {@link #model} models load, in either {@link #loading}. A
+         * {@link #start}, before the {@link #model} models load (pins win the budget), in either {@link #loading}. A
          * saved pin that can't be honoured then (the model not on disk, or over the pin cap or the budget) is logged and
          * kept, and the server starts without it: pinned at the next start that can, or let go by an unpin or unload,
          * which answers 200 for it even when the model isn't on disk. An unreadable file is logged, and the server starts
@@ -1159,7 +1156,10 @@ public final class FornaxServer implements AutoCloseable {
                     ProviderEngines.wording(loading), pulls, log);
         }
 
-        /** A test's engines instead of Fornax's. */
+        /**
+         * A test's engines instead of Fornax's. A {@link ProviderEngines} loads the models its settings start with at
+         * {@link FornaxServer#start}, as the server's own do.
+         */
         Builder engines(Engines engines) { this.engines = engines; return this; }
 
         /**
