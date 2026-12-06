@@ -215,5 +215,5 @@ machine, so the images never leave it.
 ## Licenses
 
 Grounding DINO (IDEA-Research) and SAM 2.1 (Meta) are Apache-2.0. The files Fornax4j pins are onnx-community's ONNX
-conversions, which carry the original models' license. `VisionWeights.license()` gives it, as the
+conversions, which state the same license on their model cards. `VisionWeights.license()` gives it, as the
 [catalogue](/docs/guides/models/) records it.
