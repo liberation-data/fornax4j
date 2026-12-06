@@ -80,6 +80,37 @@ class HeaderReaderTest {
         assertNotEquals(first, r.pid());
     }
 
+    /**
+     * The worker waits out a backoff before it restarts after a crash; that wait isn't the next file's to pay, against
+     * its time limit: a good file read after a crash is read, not ended as too long and kept unreadable.
+     */
+    @Test
+    void aCrashsRestartWaitIsNotCountedAgainstTheNextRead() {
+        reader = new HeaderReader(Stub.class.getName(), Duration.ofMinutes(1), Duration.ofSeconds(2),
+                Worker.Options.DEFAULT.withBackoff(Duration.ofSeconds(5), Duration.ofSeconds(5)));
+        assertEquals(ChatTemplates.UNREADABLE, reader.chatTraits(Path.of("crash")).bits());
+        assertEquals(new ChatTemplates.Read(ChatTemplates.TOOLS_NATIVE | ChatTemplates.THINKING, null, true),
+                reader.chatTraits(Path.of("qwen3.gguf")));
+    }
+
+    /** A helper that can't start says nothing of the file, and leaves nothing half-started: the next read starts one. */
+    @Test
+    void aHelperThatCantStartIsStartedAgainOnTheNextRead() throws Exception {
+        Path refuse = java.nio.file.Files.createTempFile("fornax-header-stub", ".refuse");
+        try {
+            reader = new HeaderReader(Stub.class.getName(), Duration.ofMinutes(1), Duration.ofSeconds(30),
+                    FAST.withJvmArgs("-Dfornax.test.stubRefuses=" + refuse));
+            ChatTemplates.Read refused = reader.chatTraits(Path.of("qwen3.gguf"));
+            assertEquals(ChatTemplates.UNREADABLE, refused.bits());
+            assertFalse(refused.kept(), "not about the file");
+            assertFalse(reader.running());
+            java.nio.file.Files.delete(refuse);
+            assertEquals(ChatTemplates.TOOLS_NATIVE | ChatTemplates.THINKING, reader.chatTraits(Path.of("qwen3.gguf")).bits());
+        } finally {
+            java.nio.file.Files.deleteIfExists(refuse);
+        }
+    }
+
     @Test
     void anIdleHelperEnds() throws InterruptedException {
         var r = reader(Duration.ofMillis(300), Duration.ofSeconds(30));
@@ -110,7 +141,11 @@ class HeaderReaderTest {
 
     /** HeaderService's methods, answered by the file's name: no engine. */
     public static final class Stub implements WorkerService {
-        public Stub(byte[] config) {}
+        /** Refuses to start while the file {@code fornax.test.stubRefuses} names is there. */
+        public Stub(byte[] config) {
+            String refuse = System.getProperty("fornax.test.stubRefuses");
+            if (refuse != null && java.nio.file.Files.exists(Path.of(refuse))) throw new IllegalStateException("refused to start");
+        }
 
         @Override public byte[] call(String method, byte[] args, Call call, Consumer<byte[]> events) {
             Wire.In in = new Wire.In(args);

@@ -147,7 +147,7 @@ final class ChatTemplates {
 
     /**
      * Whether a model has been loaded in this process, which starts llama.cpp's backends (a GPU's among them): reading
-     * templates never does. It loads the engine library, as reading one does.
+     * templates never does. It loads the engine library in this JVM, as reading one here does ({@link #classify(Path)}).
      */
     static boolean backendStarted() {
         try { return (int) N.BACKEND_STARTED.invokeExact() != 0; }

@@ -96,9 +96,11 @@ final class HeaderReader implements AutoCloseable {
             synchronized (lock) {
                 if (closed) throw new IllegalStateException("the header reader is closed");
                 if (idleEnd != null) { idleEnd.cancel(false); idleEnd = null; }
-                if (worker == null) {
-                    worker = new Worker("fornax-headers", options);
-                    instance = worker.open(service, new byte[0]);
+                if (worker == null) {   // kept only once it has started: one that couldn't is tried again on the next read
+                    Worker fresh = new Worker("fornax-headers", options);
+                    try { instance = fresh.open(service, new byte[0]); }
+                    catch (RuntimeException | Error e) { fresh.close(); throw e; }
+                    worker = fresh;
                 }
                 w = worker;
                 inst = instance;
@@ -109,6 +111,7 @@ final class HeaderReader implements AutoCloseable {
                 return inst.invoke(method, args);
             } catch (WorkerCrashedException e) {
                 if (late.get()) throw tooLong();
+                end(w);   // the next read starts a new one, without the worker's backoff, which would count against its time limit
                 throw new Failed("the helper process reading its header crashed (" + e.getMessage() + ")");
             } catch (RuntimeException e) {
                 if (late.get()) throw tooLong();
@@ -141,11 +144,13 @@ final class HeaderReader implements AutoCloseable {
 
     private void endIfIdle() {
         Worker w;
-        synchronized (lock) {
+        synchronized (lock) {   // let go of it here: a read that takes its turn after starts a new one, not this one
             if (worker == null || turn.isLocked() || turn.hasQueuedThreads()) return;
             w = worker;
+            worker = null;
+            instance = null;
         }
-        end(w);
+        w.close();
     }
 
     /** Whether a helper process is up: for tests. */
