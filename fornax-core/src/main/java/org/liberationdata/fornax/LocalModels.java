@@ -322,7 +322,8 @@ public final class LocalModels {
     /**
      * The model a name names, for use, with its files, only if they are on disk already ({@link #downloaded}): what an
      * explicit load or pin takes, which never downloads. Refused as {@link #find} refuses the name, and else, when it
-     * isn't downloaded, with an {@link UnknownModelException} that says so.
+     * isn't downloaded, with an {@link UnknownModelException} that says so: for a reference on a branch or tag
+     * ({@code @main}), whose file only the Hub can name, that it is named without the revision or at a commit.
      *
      * @throws UnknownModelException    for a name that names nothing here, or a model that isn't downloaded
      * @throws IllegalArgumentException as {@link #find} throws it
@@ -331,10 +332,17 @@ public final class LocalModels {
     public Found findDownloaded(String model, Capability use) {
         Found f = find(model, use, false);   // its refusals first: a name of the wrong kind says so, not "not downloaded"
         if (!f.files().isEmpty()) return f;   // found with its files before
-        if (!downloaded(model, use))
-            throw new UnknownModelException("no model " + f.id() + " on disk here: it isn't downloaded, and loading or"
-                    + " pinning a model never downloads it. Download it first: fornax pull "
-                    + embeddings.getOrDefault(f.id(), f.id()) + ". " + wording.whereListed());
+        if (!downloaded(model, use)) {
+            String ref = embeddings.getOrDefault(f.id(), f.id());
+            // a branch's file is the one the Hub names now, which the cache can't say: that name never loads from disk
+            var branch = ModelRef.tryParse(ref).filter(ModelRef::onBranch);
+            if (branch.isPresent()) ref = new ModelRef(branch.get().repo(), null, branch.get().tag()).toString();
+            throw new UnknownModelException("no model " + f.id() + " on disk here: " + (branch.isPresent()
+                    ? "on a branch or tag, its file is the one the Hub names now, and loading or pinning a model never"
+                    + " asks the Hub. Name it as " + ref + " (or at a commit) once it is downloaded: fornax pull "
+                    : "it isn't downloaded, and loading or pinning a model never downloads it. Download it first: fornax pull ")
+                    + ref + ". " + wording.whereListed());
+        }
         return find(model, use, true);   // on disk: its files, without the Hub
     }
 

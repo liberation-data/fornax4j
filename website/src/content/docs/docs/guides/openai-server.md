@@ -220,7 +220,8 @@ free it again:
 `{id}` is a model as `GET /v1/models` names it, an `org/name:TAG` reference included
 (`POST /v1/models/someone/some-model-GGUF:Q4_K_M/load`). They take no body and need the server's key, as every `/v1`
 route does when one is set. They work only on models already on disk and never download: a name that names nothing
-here, or a model that isn't downloaded, is a 404 (`model_not_found`).
+here, or a model that isn't downloaded, is a 404 (`model_not_found`). A reference on a branch or tag (`@main`) is
+one too, as only the Hub can say which file it names now: name it without the revision, or at a commit.
 
 A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
 route answers once it has loaded. Nothing is unloaded to make room for a load or a pin: either fits in the budget and

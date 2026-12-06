@@ -329,6 +329,46 @@ class LocalModelsTest {
         assertEquals(ref + " isn't a GGUF model (it names [model])", badRequest(() -> m.find(ref, Capability.CHAT, true)));
     }
 
+    /**
+     * What a load or pin takes never asks the Hub, online with downloads allowed: a reference in the cache, with no
+     * revision or at a commit, is found there. One not downloaded is refused with the pull that fetches it; one on a
+     * branch, whose file the cache can't name, with the name that loads it once pulled, as pulling it again wouldn't.
+     */
+    @Test void findDownloadedNeverAsksTheHub() throws Exception {
+        var asked = new AtomicInteger();
+        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        fake.createContext("/", x -> { asked.incrementAndGet(); x.sendResponseHeaders(500, -1); x.close(); });
+        fake.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + fake.getAddress().getPort()))
+                .retryDelay(java.time.Duration.ofMillis(1)).build();
+        try {
+            String commit = "c".repeat(40);
+            Path repo = dir.resolve("hf/models--someone--some-model-GGUF");
+            Files.createDirectories(repo.resolve("snapshots/" + commit));
+            Files.createDirectories(repo.resolve("refs"));
+            Files.writeString(repo.resolve("refs/main"), commit);
+            Path file = Files.write(repo.resolve("snapshots/" + commit + "/some-model-Q4_K_M.gguf"),
+                    GgufHeaderTest.gguf("general.architecture", "qwen3"));
+            var m = models(hub, new ModelPool(1L << 30, null), true);
+            assertEquals(file, m.findDownloaded(REF, Capability.CHAT).file("gguf"));
+            String atCommit = "someone/some-model-GGUF@" + commit + ":Q4_K_M";
+            assertEquals(file, m.findDownloaded(atCommit, Capability.CHAT).file("gguf"));
+
+            String other = "someone/other-GGUF:Q4_K_M";
+            var missing = assertThrows(UnknownModelException.class, () -> m.findDownloaded(other, Capability.CHAT));
+            assertTrue(missing.getMessage().contains("fornax pull " + other + "."), missing.getMessage());
+            String onMain = "someone/some-model-GGUF@main:Q4_K_M";
+            var branch = assertThrows(UnknownModelException.class, () -> m.findDownloaded(onMain, Capability.CHAT));
+            assertTrue(branch.getMessage().startsWith("no model " + onMain + " on disk here: "), branch.getMessage());
+            assertFalse(branch.getMessage().contains("fornax pull " + onMain), "pulling it again wouldn't help: " + branch.getMessage());
+            assertTrue(branch.getMessage().contains(REF), branch.getMessage());
+            assertEquals(0, asked.get(), "the Hub was asked");
+        } finally {
+            fake.stop(0);
+        }
+    }
+
     /** A catalogue model already downloaded is found with its files, and nothing is downloaded for it. */
     @Test void aDownloadedCatalogueModelIsFoundWithItsFiles() throws Exception {
         var set = ModelCatalog.require("qwen3-0.6b");

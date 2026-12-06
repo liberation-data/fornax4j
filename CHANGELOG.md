@@ -7,7 +7,8 @@
   from its routes carries a `code` ([#430](https://github.com/liberation-data/fornax4j/issues/430)).
 - Fornax4j Server loads, unloads and pins models on request ([#397](https://github.com/liberation-data/fornax4j/issues/397)):
   `POST /v1/models/{id}/load`, `POST /v1/models/{id}/unload`, `POST /v1/models/{id}/pin` and
-  `DELETE /v1/models/{id}/pin`, for models already on disk (never downloaded: one that isn't is a 404). A load or pin
+  `DELETE /v1/models/{id}/pin`, for models already on disk (never downloaded: one that isn't is a 404, as is a reference on a branch or tag, `@main`,
+  whose file only the Hub can name). A load or pin
   unloads nothing to make room, and one that doesn't fit, or a pin past the pin cap, is a `409` (`insufficient_memory`)
   naming the models that hold the memory. An unload waits for the model's running requests, and unpins it; an unpin
   leaves it loaded. Each answer is the model's listing, and every error has `id` and `pinned` beside `error`.
@@ -18,7 +19,7 @@
   `LocalRuntime` has `load(Found)` and `pin(Found)`, a constructor that takes the `MemoryReader` its pool's floor is
   held against (a test's made-up machine), and a provider registers `LocalRuntime.Leases` (a lease by
   `Admission`, and a pin) where it registered a function; `LocalModels` has `findDownloaded`, `downloaded`, `pin`, and
-  a `lease` that takes an `Admission`.
+  a `lease` that takes an `Admission`; `ModelRef` has `onBranch`.
 - fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
   token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
   answers wrongly). The URL itself is kept as given for the requests.
