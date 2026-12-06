@@ -65,7 +65,8 @@ import java.util.function.Consumer;
  *   <li>{@code GET /v1/models}: the models it was started with, those loaded, and those downloaded</li>
  *   <li>{@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}:
  *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
- *       unpinned ({@link Engines.Action})</li>
+ *       unpinned ({@link Engines.Action}); the pins saved in the {@link Builder#dataDir}, if any, and restored at
+ *       start</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
@@ -137,6 +138,8 @@ public final class FornaxServer implements AutoCloseable {
     /** The KB of {@link #buffering} each request in hand holds, given back when it is answered. */
     private final Map<HttpExchange, Integer> held = new java.util.concurrent.ConcurrentHashMap<>();
     private final Runnable warm;
+    /** The pins saved in the data directory ({@link Builder#dataDir}), restored at start; null for none. */
+    private final SavedPins pins;
     /** Held while a transcription's audio is decoded and transcribed: one at a time (see {@link #transcriptions}). */
     private final java.util.concurrent.Semaphore transcribing = new java.util.concurrent.Semaphore(1);
     /** The chat generations running, which {@link #close} stops. */
@@ -148,6 +151,7 @@ public final class FornaxServer implements AutoCloseable {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
         this.loading = b.loading;
+        this.pins = b.dataDir == null ? null : new SavedPins(b.dataDir, log);
         // a bad keys file: before the port is taken
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys(b.apiKey, b.keysFile, log, b.nanos));
         this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
@@ -205,12 +209,17 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * Downloads and loads the models given to {@link Builder#model}, then answers requests. Returns this.
+     * Downloads and loads the models given to {@link Builder#model}, pins again the models saved as pinned in the
+     * {@link Builder#dataDir} (one that can't be is logged and dropped, never stopping the start), then answers
+     * requests. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      */
     public FornaxServer start() {
-        try { warm.run(); }
+        try {
+            warm.run();
+            if (pins != null) pins.restore(engines);
+        }
         catch (ApiError e) { close(); throw new IllegalStateException(e.getMessage(), e); }
         catch (RuntimeException | Error e) { close(); throw e; }
         synchronized (stopped) {
@@ -524,7 +533,8 @@ public final class FornaxServer implements AutoCloseable {
      * Loads, unloads, pins or unpins a model on disk, and answers with the model as {@code GET /v1/models} lists it.
      * Every answer says the model's {@code id} and whether it is {@code pinned}: an error's beside the error
      * ({@link ApiError#about}), so that a client can tell whatever happened. Nothing is downloaded; a load or pin that
-     * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}).
+     * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}). A pin, an unpin, or an unload of a
+     * pinned model is saved in the data directory, if there is one ({@link SavedPins}).
      */
     private void manage(HttpExchange ex, String id, Engines.Action action) throws IOException {
         Engines.Listed m;
@@ -536,6 +546,7 @@ public final class FornaxServer implements AutoCloseable {
                 log.accept("error in " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath() + ": " + e);
             throw told.about(id, engines.pinned(id));
         }
+        if (pins != null) pins.changed(engines, m.id(), action);
         json(ex, 200, modelJson(m));
     }
 
@@ -911,6 +922,7 @@ public final class FornaxServer implements AutoCloseable {
         private int port = DEFAULT_PORT;
         private String apiKey;
         private java.nio.file.Path keysFile;
+        private java.nio.file.Path dataDir;
         private final Set<String> cors = new LinkedHashSet<>();
         private long budgetBytes = ModelPool.DEFAULT_BUDGET_BYTES;
         /** Negative for the default: half the budget. */
@@ -962,6 +974,17 @@ public final class FornaxServer implements AutoCloseable {
          * is warned of in the log.
          */
         public Builder keysFile(java.nio.file.Path file) { this.keysFile = file; return this; }
+
+        /**
+         * Where the server keeps what outlasts it: the models pinned ({@code POST /v1/models/{id}/pin}), saved in
+         * {@code pins.json} there after every pin and unpin, and every unload of a pinned model, and pinned again at
+         * {@link #start}, after the {@link #model} models load, in either {@link #loading}. A saved pin that can't be
+         * honoured then (the model gone from disk, or over the pin cap or the budget) is logged and dropped, and the
+         * server starts without it; so is an unreadable file. A save that fails is logged, and the route still answers
+         * 200: its pin holds until the server stops. Made when first saved to. Null (the default) saves nothing:
+         * pins last until the server stops. {@code fornax server} gives it one ({@code --data-dir}).
+         */
+        public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
 
         /** The clock the keys file's looks are timed by ({@link KeysFile}): for tests, which move it rather than sleep. */
         Builder nanos(java.util.function.LongSupplier nanos) { this.nanos = Objects.requireNonNull(nanos, "nanos"); return this; }

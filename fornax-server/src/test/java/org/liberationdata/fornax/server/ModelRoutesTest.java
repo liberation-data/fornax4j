@@ -36,7 +36,8 @@ import static org.liberationdata.fornax.Json.get;
  * server's own engines and pool with a provider that loads nothing ({@link ProviderEnginesTest.Fake}). Four catalogue
  * models are "downloaded" (files of a header), each counted as 300 MB in the 1 GB budget, whose pin cap is half of it:
  * three fit, and one pinned beside another doesn't. The machine is a made-up one ({@link #machine}), a 16 GiB one with
- * 6 GiB free, whose floor is 4 GiB: what the routes do doesn't hang on the memory free where the test runs.
+ * 6 GiB free, whose floor is 4 GiB: what the routes do doesn't hang on the memory free where the test runs. Its pins are
+ * saved in a data directory in the test's own ({@link #data}), and a restart is a new server on the same one.
  */
 class ModelRoutesTest {
     static final String KEY = "the-key";
@@ -49,6 +50,8 @@ class ModelRoutesTest {
     private FornaxServer server;
     private final List<String> logged = new CopyOnWriteArrayList<>();
     private final HttpClient http = HttpClient.newHttpClient();
+    /** The server's data directory, where its pins are saved; null for none. */
+    private Path data;
 
     /** Writes the made-up machine's /proc/meminfo: 16 GiB, of which {@code availableBytes} is free. */
     private void free(long availableBytes) throws Exception {
@@ -58,6 +61,7 @@ class ModelRoutesTest {
     }
 
     @BeforeEach void start() throws Exception {
+        data = dir.resolve("data");
         free(6L << 30);
         for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION))
             for (var p : ModelCatalog.require(id).parts()) {
@@ -84,7 +88,8 @@ class ModelRoutesTest {
         engines = new ProviderEngines(settings, FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory),
                 MemoryReader.linux(dir.resolve("machine")));
         fake.extra = f -> 300 * MB;
-        server = FornaxServer.builder().port(0).engines(engines).loading(loading).apiKey(KEY).log(logged::add).build().start();
+        server = FornaxServer.builder().port(0).engines(engines).loading(loading).apiKey(KEY).dataDir(data).log(logged::add)
+                .build().start();
     }
 
     /** {@link #start(LocalRuntime.Loading, List, boolean)} with models loaded only when told to, and no models of its own. */
@@ -618,5 +623,171 @@ class ModelRoutesTest {
             assertTrue(message.contains("isn't downloaded") && message.contains("fornax pull"), message);
         }
         assertEquals(List.of(), fake.loaded);
+    }
+
+    // ---- pins saved ----
+
+    /** The ids the saved pins file holds. */
+    private List<String> saved() throws Exception { return SavedPins.read(data.resolve(SavedPins.FILE)); }
+
+    /** The model as /v1/models lists it. */
+    private Object listed(String model) throws Exception {
+        var r = send("GET", "/v1/models/" + model);
+        assertEquals(200, r.statusCode(), r.body());
+        return json(r);
+    }
+
+    /** A new server on the same data directory: the old one stopped, its models unloaded. */
+    private void restart(LocalRuntime.Loading loading) throws Exception {
+        logged.clear();
+        start(loading, List.of(), false);
+    }
+
+    /**
+     * A pin is saved, by the model's canonical id, and a new server on the same data directory pins the model again
+     * at start, before it listens: loaded, through its provider, and pinned.
+     */
+    @Test void pinsSurviveARestart() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(List.of(CHAT), saved());
+
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "loaded at start");
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        assertEquals("loaded", get(listed(CHAT), "state", "status"));
+        assertTrue(logged.contains("pinned " + CHAT + " again, as saved in " + data.resolve(SavedPins.FILE)), logged.toString());
+        assertEquals(List.of(CHAT), saved());
+    }
+
+    /** An unpin, and an unload of a pinned model, are saved: after a restart the model is neither pinned nor loaded. */
+    @Test void unpinAndUnloadingAPinnedModelAreRememberedAcrossARestart() throws Exception {
+        for (var undo : List.of(List.of("DELETE", "pin"), List.of("POST", "unload"))) {
+            assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+            assertEquals(List.of(CHAT), saved());
+            var r = send(undo.get(0), "/v1/models/" + CHAT + "/" + undo.get(1));
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals(List.of(), saved(), undo.toString());
+
+            restart(LocalRuntime.Loading.ON_REQUEST);
+            assertEquals(false, get(listed(CHAT), "pinned"), undo.toString());
+            assertEquals("not_loaded", get(listed(CHAT), "state", "status"), undo.toString());
+            assertEquals(List.of(), fake.loaded, undo.toString());
+        }
+    }
+
+    /**
+     * A saved pin that can't be honoured at start is logged with its reason and dropped from the file, and the server
+     * starts with the rest: a model gone from disk, a name that names nothing here, one that no longer fits the pin
+     * cap. A load or unload of a model that isn't pinned leaves the file alone.
+     */
+    @Test void aSavedPinThatCantBeHonouredIsLoggedAndSkipped() throws Exception {
+        for (var p : ModelCatalog.require(TRANSCRIPTION).parts())
+            Files.delete(dir.resolve("models").resolve(p.primary().file()));
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE),
+                "{\"pinned\": [\"" + TRANSCRIPTION + "\", \"" + CHAT + "\", \"no-such-model\", \"" + IMAGE + "\"]}");
+
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(200, send("GET", "/health").statusCode(), "started");
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        assertEquals(false, get(listed(IMAGE), "pinned"));
+        String said = String.join("\n", logged);
+        assertTrue(said.contains("not pinning " + TRANSCRIPTION + " again, as saved in " + data.resolve(SavedPins.FILE) + ": "), said);
+        assertTrue(said.contains("not pinning no-such-model again"), said);
+        assertTrue(said.contains("not pinning " + IMAGE + " again") && said.contains("pin cap"), said);
+        assertEquals(3, logged.stream().filter(l -> l.endsWith("(dropped from the saved pins)")).count(), said);
+        assertEquals(List.of(CHAT), saved(), "dropped");
+
+        var before = Files.getLastModifiedTime(data.resolve(SavedPins.FILE));
+        Files.setLastModifiedTime(data.resolve(SavedPins.FILE), java.nio.file.attribute.FileTime.fromMillis(0));
+        assertEquals(200, post("/v1/models/" + SPEECH + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + SPEECH + "/unload").statusCode());
+        assertEquals(0, Files.getLastModifiedTime(data.resolve(SavedPins.FILE)).toMillis(), "not saved for " + before);
+    }
+
+    /**
+     * A pins file that isn't one, or can't be read (a directory where it should be), is logged, and the server starts
+     * with nothing pinned; a bad file is left as it is until the next pin replaces it.
+     */
+    @Test void aCorruptOrUnreadableFileIsLoggedAndTheServerStarts() throws Exception {
+        Files.createDirectories(data);
+        for (String content : List.of("not json", "{\"pinned\": \"" + CHAT + "\"}", "{\"pinned\": [1]}", "[]")) {
+            Files.writeString(data.resolve(SavedPins.FILE), content);
+            restart(LocalRuntime.Loading.ON_REQUEST);
+            assertEquals(200, send("GET", "/health").statusCode(), content);
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("can't read the saved pins in " + data.resolve(SavedPins.FILE))),
+                    content + ": " + logged);
+            assertEquals(List.of(), fake.loaded, content);
+            assertEquals(content, Files.readString(data.resolve(SavedPins.FILE)), "left alone");
+        }
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(List.of(CHAT), saved(), "replaced by the next save");
+
+        Files.delete(data.resolve(SavedPins.FILE));
+        Files.createDirectory(data.resolve(SavedPins.FILE));
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(200, send("GET", "/health").statusCode());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("can't read the saved pins")), logged.toString());
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * The file is replaced whole, by a rename of a temporary file beside it (a new file each save, not the old one
+     * written over), and no temporary file is left.
+     */
+    @Test void theFileIsWrittenAtomically() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        Path file = data.resolve(SavedPins.FILE);
+        Object first = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class).fileKey();
+        assertEquals(200, send("DELETE", "/v1/models/" + CHAT + "/pin").statusCode());
+        Object second = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class).fileKey();
+        if (first != null) assertNotEquals(first, second, "a new file, renamed into place");
+        assertEquals("{\"pinned\":[]}\n", Files.readString(file));
+        try (var listed = Files.list(data)) {
+            assertEquals(List.of(SavedPins.FILE), listed.map(p -> p.getFileName().toString()).toList(), "no temporary file left");
+        }
+    }
+
+    /**
+     * A save that fails is logged as a warning, and the pin holds, its route a 200; once the directory can be written,
+     * the next pin saves the whole set.
+     */
+    @Test void aSaveThatFailsIsLoggedAndThePinHolds() throws Exception {
+        Files.writeString(data, "a file where the data directory should be");
+        var r = post("/v1/models/" + CHAT + "/pin");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(true, get(json(r), "pinned"));
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("warning: couldn't save the pins in " + data.resolve(SavedPins.FILE))),
+                logged.toString());
+
+        Files.delete(data);
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(List.of(CHAT), saved());
+    }
+
+    /** Without a data directory, nothing is saved, and pins last until the server stops. */
+    @Test void withoutADataDirNothingIsSaved() throws Exception {
+        data = null;
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(200, send("DELETE", "/v1/models/" + CHAT + "/pin").statusCode());
+        try (var all = Files.walk(dir)) {
+            assertEquals(List.of(), all.filter(p -> p.getFileName().toString().contains(SavedPins.FILE)).toList());
+        }
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(false, get(listed(CHAT), "pinned"), "gone with the server");
+    }
+
+    /** With models loaded only when told to, the saved pins are pinned at start all the same, and serve requests. */
+    @Test void explicitRestoresPins() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        restart(LocalRuntime.Loading.EXPLICIT);
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        var r = chat(CHAT, false);
+        assertEquals(200, r.statusCode(), r.body());
     }
 }
