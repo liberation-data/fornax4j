@@ -71,13 +71,22 @@ abstract class ModelsContract {
                 Files.createDirectories(f.getParent());
                 Files.write(f, ProviderEnginesTest.header(1024));
             }
+        Path odd = odd();
+        Files.createDirectories(odd.getParent());
+        Files.write(odd, ProviderEnginesTest.header(1024));
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
-        var settings = new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 0, 1, List.of(), false,
+        var settings = new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 0, 1, List.of(odd.toString()), false,
                 LocalRuntime.Loading.ON_REQUEST, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
                 PullListener.NONE, s -> {});
         fornax = open(settings, MemoryReader.linux(dir.resolve("machine")));
     }
+
+    /**
+     * A chat model by a path with a space, {@code #}, {@code ?}, {@code %}, {@code +} and a non-ASCII letter in it, which
+     * the side is started with (a path is served only then).
+     */
+    Path odd() { return dir.resolve("odd dir #1 ?50% +é").resolve("m é.gguf"); }
 
     @AfterEach void stop() {
         try { if (fornax != null) fornax.close(); }
@@ -168,6 +177,32 @@ abstract class ModelsContract {
         var e = assertThrows(ModelRefusedException.class, () -> fornax.pin(EDIT));
         assertTrue(e.getMessage().contains(EDIT), e.getMessage());
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A model its provider won't load (an architecture the engine doesn't run: an {@link IllegalArgumentException}) is
+     * refused, with the provider's words, as the lookup's refusal is; nothing is left loaded or pinned for it.
+     */
+    @Test void aModelItsProviderWontLoadIsRefused() {
+        fornax.models();   // the provider made, in-process on first use
+        String said = CHAT + ": unsupported architecture qwen3vl";
+        fake.loadFailure = new IllegalArgumentException(said);
+        assertEquals(said, assertThrows(ModelRefusedException.class, () -> fornax.load(CHAT)).getMessage());
+        assertEquals(said, assertThrows(ModelRefusedException.class, () -> fornax.pin(CHAT)).getMessage());
+        assertEquals(new ModelInfo(CHAT, listed().get(CHAT).capabilities()), listed().get(CHAT));
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** A model by an odd path ({@link #odd}) comes through as it is: on a server, its id encoded whole and decoded. */
+    @Test void aModelByAnOddPathComesThroughAsItIs() {
+        String id = odd().toString();
+        ModelInfo pinned = fornax.pin(id);
+        assertEquals(id, pinned.id());
+        assertTrue(pinned.pinned());
+        assertEquals(pinned, listed().get(id));
+        assertFalse(fornax.unpin(id).pinned());
+        assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
+        assertEquals(List.of("CHAT:" + id), fake.loaded);
     }
 
     /**
