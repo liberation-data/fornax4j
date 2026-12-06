@@ -222,6 +222,8 @@ free it again:
 route does when one is set. They work only on models already on disk and never download: a name that names nothing
 here, or a model that isn't downloaded, is a 404 (`model_not_found`). A reference on a branch or tag (`@main`) is
 one too, as only the Hub can say which file it names now: name it without the revision, or at a commit.
+A model on disk that no route here runs (an image set that edits a picture, a model the language engine refuses) is a
+400 on `model`, as a request for it is: loading it would only hold memory.
 
 A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
 route answers once it has loaded. Nothing is unloaded to make room for a load or a pin: either fits in the budget and

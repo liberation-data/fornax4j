@@ -199,6 +199,30 @@ class ModelRoutesTest {
     }
 
     /**
+     * A load of a model loaded already answers at once, as a pin of it does: it doesn't wait for the request running on
+     * it, whose reply may take minutes.
+     */
+    @Test void aLoadOfALoadedModelDoesntWaitForItsRunningRequest() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        fake.block = true;
+        CompletableFuture<HttpResponse<String>> stream = http.sendAsync(request("/v1/chat/completions")
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(
+                        "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        try {
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS), "the stream is running");
+            var load = http.sendAsync(request("/v1/models/" + CHAT + "/load").POST(HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            var r = load.get(10, TimeUnit.SECONDS);
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals("loaded", get(json(r), "state", "status"));
+            assertFalse(stream.isDone(), "answered while the reply runs");
+        } finally { fake.block = false; }
+        assertEquals(200, stream.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded again");
+    }
+
+    /**
      * A pinned model is never unloaded to make room for a request's load; the idle unpinned ones are, least recently
      * used first.
      */
@@ -312,6 +336,29 @@ class ModelRoutesTest {
             assertFalse(e.runtime().models().downloaded("qwen3-4b", org.liberationdata.fornax.api.Capability.CHAT));
             assertTrue(e.runtime().pool().entries().isEmpty(), "nothing loaded");
         }
+    }
+
+    /**
+     * An image set that edits a picture, which no route here takes (/v1/images/generations refuses it, and it is listed
+     * with no capabilities), is a 400 on {@code model} to load or pin, as the request's own refusal says: it would only
+     * hold memory. Nothing is loaded.
+     */
+    @Test void aModelNoRouteHereRunsIsA400ToLoadOrPin() throws Exception {
+        String edit = "qwen-image-edit";
+        for (var p : ModelCatalog.require(edit).parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, ProviderEnginesTest.header(1024));
+        }
+        for (String action : List.of("load", "pin")) {
+            var r = post("/v1/models/" + edit + "/" + action);
+            assertEquals(400, r.statusCode(), action + ": " + r.body());
+            assertEquals("model", get(json(r), "error", "param"));
+            assertTrue(((String) get(json(r), "error", "message")).contains("edits an image"), r.body());
+            assertEquals(edit, get(json(r), "id"));
+            assertEquals(false, get(json(r), "pinned"));
+        }
+        assertEquals(List.of(), fake.loaded);
     }
 
     /** /v1/models gives each model's resident bytes (0 unless loading or loaded) and whether it is pinned. */

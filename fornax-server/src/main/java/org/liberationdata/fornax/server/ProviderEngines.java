@@ -278,14 +278,19 @@ final class ProviderEngines implements Engines {
      * names a file is refused by the maker before the set loads, a 400 on {@code prompt}.
      */
     @Override public List<Image> images(String model, ImageJob job) {
-        Found f = find(model, Capability.IMAGE, true);
-        if (ModelCatalog.needsRefImage(f.set()))
-            throw ApiError.badRequest(f.set().id() + " edits an image, which /v1/images/generations doesn't take; use "
-                    + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream().filter(m -> !ModelCatalog.needsRefImage(m))
-                            .map(ModelSet::id).toList()), "model");
+        Found f = checkImage(find(model, Capability.IMAGE, true));
         var request = new ImageRequest(job.prompt(), job.width(), job.height(), job.n(), job.steps(), job.cfg(), job.seed());
         try { return opened(imageProvider, f.id(), ImageMaker.class).generate(request); }
         catch (RuntimeException e) { throw provided(e, "prompt"); }
+    }
+
+    /** The image model, unless it is a set that edits an image, which no route here takes: a 400 on {@code model}. */
+    private static Found checkImage(Found f) {
+        if (f.set() != null && ModelCatalog.needsRefImage(f.set()))
+            throw ApiError.badRequest(f.set().id() + " edits an image, which /v1/images/generations doesn't take; use "
+                    + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream().filter(m -> !ModelCatalog.needsRefImage(m))
+                            .map(ModelSet::id).toList()), "model");
+        return f;
     }
 
     // ---- speech ----
@@ -434,12 +439,16 @@ final class ProviderEngines implements Engines {
         return e != null && (e.loaded() || e.loading() || e.pinned()) ? f : downloaded(model, use);
     }
 
-    /** The model, if the language engine runs it: a chat or embedding model it refuses is a 400 on {@code model}. */
+    /**
+     * The model, if a route here runs it: a chat or embedding model the language engine refuses, or an image set that
+     * edits an image ({@link #checkImage}), is a 400 on {@code model}.
+     */
     private Found runnable(Found f) {
         if (f.use() == Capability.CHAT) {
             try { chats.check(f, false); }
             catch (RuntimeException e) { throw provided(e, "model"); }
         } else if (f.use() == Capability.EMBEDDING) checkEmbedding(f);
+        else if (f.use() == Capability.IMAGE) checkImage(f);
         return f;
     }
 

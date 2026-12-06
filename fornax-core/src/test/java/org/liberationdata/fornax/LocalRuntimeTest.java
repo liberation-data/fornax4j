@@ -399,8 +399,8 @@ class LocalRuntimeTest {
     }
 
     /**
-     * An explicit load leases strictly through its use's provider, and a pin pins through it; each logs "loaded" only
-     * when it loaded the model. A model not downloaded is found only by find(), never by findDownloaded, which says so.
+     * An explicit load leases strictly through its use's provider, unless the model is loaded, and a pin pins through it;
+     * each logs "loaded" only when it loaded the model. A model not downloaded is found only by find(), never by findDownloaded, which says so.
      */
     @Test
     void loadIsStrictAndPinPinsThroughTheUsesLeases() throws Exception {
@@ -426,7 +426,7 @@ class LocalRuntimeTest {
             });
             r.load(r.models().findDownloaded(a, Capability.CHAT));
             r.load(r.models().findDownloaded(a, Capability.CHAT));
-            assertEquals(List.of(ModelPool.Admission.STRICT, ModelPool.Admission.STRICT), admissions);
+            assertEquals(List.of(ModelPool.Admission.STRICT), admissions, "a loaded model isn't leased again, nor waited for");
             assertEquals(1, logged.stream().filter(s -> s.startsWith("loaded " + a + " in ")).count(), "loaded once: " + logged);
             r.pin(r.models().findDownloaded(b, Capability.CHAT));
             assertTrue(logged.stream().anyMatch(s -> s.startsWith("loaded " + b + " in ")), logged.toString());

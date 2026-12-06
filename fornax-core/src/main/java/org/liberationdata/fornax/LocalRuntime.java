@@ -286,14 +286,17 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * Loads the model found unless it is loaded, as an explicit load ({@link ModelPool.Admission#STRICT}: nothing is
      * unloaded to make room for it), through its use's provider, and leaves it in the pool, logging "loaded ... in ...s"
-     * if it loaded it. A load under way is waited for. The model must be found with its files: this downloads nothing.
+     * if it loaded it. A load under way is waited for; a model loaded already isn't leased, so the requests running on
+     * it aren't waited for. The model must be found with its files: this downloads nothing.
      *
      * @throws NoRoomException       if it doesn't fit in the budget, or would break the free-memory floor, as things are
      * @throws IllegalStateException for a model whose use no provider here runs
      * @throws RuntimeException      as the provider's load throws
      */
     public void load(Found f) {
-        leases(f.id(), f.use()).lease(f, ModelPool.Admission.STRICT, loadedLog(f)).close();
+        var leases = leases(f.id(), f.use());
+        if (pool.touchIfLoaded(f.key())) return;
+        leases.lease(f, ModelPool.Admission.STRICT, loadedLog(f)).close();
     }
 
     /**
