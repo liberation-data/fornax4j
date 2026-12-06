@@ -190,9 +190,7 @@ public abstract class InProcessProvider implements LocalProvider {
      * Loads, unloads, pins or unpins the model through its runtime ({@link LocalRuntime#manage}), as a Fornax4j Server's
      * model routes do, if it is one of the uses this provider runs; else null, as {@link #open} gives. Its failures are
      * fornax-api's, as a server's are: a model not on disk an {@link UnknownModelException}, one refused a
-     * {@link ModelRefusedException}, one that doesn't fit fornax-api's
-     * {@link org.liberationdata.fornax.api.NoRoomException} naming the models by id ({@link NoRoomException#told}), and
-     * a model that failed as a call's is ({@link #told}).
+     * {@link ModelRefusedException}, one that doesn't fit and a model that failed as a call's are ({@link #told}).
      *
      * @throws IllegalStateException if this provider is closed, or closes meanwhile
      */
@@ -205,7 +203,6 @@ public abstract class InProcessProvider implements LocalProvider {
         try { f = runtime.manage(id, action, found -> {}); }
         catch (RuntimeException e) {
             if (closed || runtime.closed()) throw closed(e);
-            if (e instanceof NoRoomException n) throw n.told();
             throw told(e);
         }
         // its traits as models() lists a model in the pool ({@link LocalModels#here}): by its catalogue set, if any
@@ -323,9 +320,11 @@ public abstract class InProcessProvider implements LocalProvider {
     /**
      * A failed model as fornax-api's callers are told it, in-process as by a server: the short fixed message of
      * {@link org.liberationdata.fornax.api.ModelFailedException#of}, with the engine's (which may name a path or a
-     * worker's pid) as its cause. Any other failure as it is.
+     * worker's pid) as its cause; a refusal for want of memory with the models named by id ({@link NoRoomException#told}),
+     * fornax-core's and fornax-api's type still. Any other failure as it is.
      */
     static RuntimeException told(RuntimeException e) {
+        if (e instanceof NoRoomException n) return n.told();
         return e instanceof ModelFailedException ? org.liberationdata.fornax.api.ModelFailedException.of(e) : e;
     }
 

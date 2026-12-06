@@ -84,19 +84,19 @@ final class ApiError extends RuntimeException {
      * own way: {@code needed_bytes}, {@code available_bytes} and the {@code holders}, each with its {@code id},
      * {@code resident_bytes}, {@code pinned} and {@code in_use} (fornax-api's {@code NoRoomException} reads them).
      */
-    static ApiError insufficientMemory(NoRoomException e) {
-        var told = e.told();
+    static ApiError insufficientMemory(NoRoomException refused) {
+        var e = refused.told();
         List<String> ids = new ArrayList<>();
-        ids.add(told.model());
-        for (var h : told.holders()) ids.add(h.id());
+        ids.add(e.model());
+        for (var h : e.holders()) ids.add(h.id());
         ids.sort(Comparator.comparingInt(String::length).reversed());   // an id inside a longer one is replaced after it
-        String message = told.getMessage();
+        String message = e.getMessage();
         for (String id : ids) message = message.replace(id, withoutPaths(id));
         List<Object> holders = new ArrayList<>();
-        for (var h : told.holders())
+        for (var h : e.holders())
             holders.add(Json.obj("id", withoutPaths(h.id()), "resident_bytes", h.bytes(), "pinned", h.pinned(),
                     "in_use", h.inUse()));
-        Map<String, Object> extra = Json.obj("needed_bytes", told.needed(), "available_bytes", told.available(),
+        Map<String, Object> extra = Json.obj("needed_bytes", e.needed(), "available_bytes", e.available(),
                 "holders", holders);
         return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra);
     }

@@ -150,6 +150,31 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A call whose load doesn't fit (over a 1 GiB budget, on a made-up machine whose floor it would break) fails with
+     * fornax-api's NoRoomException, by id, as from a server and as a load or pin in-process; and it is still fornax-core's,
+     * so a catch of that (Studio's backend) still takes it.
+     */
+    @Test
+    void aCallThatDoesntFitIsFornaxApisNoRoom() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        var d = settings(hub(), false, path);
+        shared.put(LocalRuntime.class, new LocalRuntime(new LocalRuntime.Settings(d.hub(), 1L << 30, 1L << 29,
+                d.idleTimeout(), d.contextSize(), d.parallel(), d.models(), d.allowDownloads(),
+                LocalRuntime.Loading.ON_REQUEST, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()),
+                MadeUp.small()));
+        try (var p = new Echo(shared, hub())) {
+            p.extraBytes = 3L << 30;   // 6 GiB free less 3 is under the small machine's 4 GiB floor
+            Chat chat = p.open(path).as(Chat.class);
+            var e = assertThrows(org.liberationdata.fornax.api.NoRoomException.class, () -> chat.chat(List.of(Message.user("hi"))));
+            assertInstanceOf(NoRoomException.class, e, "fornax-core's too");
+            assertEquals(path, e.model(), "by id, not by pool key");
+            assertFalse(e.getMessage().contains("CHAT:"), e.getMessage());
+            assertTrue(e.needed() > 3L << 30, "" + e.needed());
+            assertEquals(List.of(), p.loaded, "nothing loaded for it");
+        }
+    }
+
     /** A catalogue model's files in the test's Hugging Face cache, at the commits it pins: as a download leaves them. */
     void downloaded(String id) throws Exception {
         for (var part : ModelCatalog.byName(id).orElseThrow().parts()) {
