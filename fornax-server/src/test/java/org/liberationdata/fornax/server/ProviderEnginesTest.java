@@ -105,7 +105,8 @@ class ProviderEnginesTest {
         try (var e = engines(false, chat, bge, reranker, silent)) {
             assertEquals("embedding", listedKind(e, bge));
             assertEquals(bge, e.defaultModel(Capability.EMBEDDING));
-            assertEquals("chat", listedKind(e, reranker), "a reranker isn't an embedding model, whatever its name");
+            assertEquals("rerank", listedKind(e, reranker), "a reranker is neither an embedding model, whatever its name, nor chat");
+            assertEquals(List.of("rerank"), e.models().stream().filter(m -> m.id().equals(reranker)).findFirst().orElseThrow().capabilities());
             assertEquals("chat", listedKind(e, chat));
             assertEquals("embedding", listedKind(e, silent), "no pooling type: the name decides, as before");
         }
@@ -1310,7 +1311,7 @@ class ProviderEnginesTest {
             assertSame(ProviderEngines.WORDING, s.wording());
             assertSame(pulls, s.pulls());
             assertSame(log, s.log());
-            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH,
+            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE, Capability.SPEECH,
                     Capability.TRANSCRIPTION), r.leasable());
         }
     }

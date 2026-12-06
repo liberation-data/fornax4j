@@ -125,9 +125,10 @@ int fornax_llama_embed(fornax_llama * h, const char ** texts, int n, int normali
 
 // Scores n documents against a query into out_scores (n floats, in the documents' order), as llama-server's /rerank:
 // the GGUF's "rerank" prompt template with {query} and {document} filled in. For Qwen3-Reranker a score is the
-// probability (0 to 1) that the document answers the query.
+// probability (0 to 1) that the document answers the query. out_tokens, if not NULL, gets each pair's token count (n
+// ints: the query, the document and the template's own tokens, as the model reads them), as a usage report counts them.
 int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs, int n, float * out_scores,
-                      fornax_llama_token_cb cb, void * user);
+                      int * out_tokens, fornax_llama_token_cb cb, void * user);
 
 // ---- continuous batching: several requests decoded together, as llama-server's parallel slots are ----
 //

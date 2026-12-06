@@ -1104,7 +1104,7 @@ int fornax_llama_embed(fornax_llama * h, const char ** texts, int n, int normali
 }
 
 int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs, int n, float * out_scores,
-                      fornax_llama_token_cb cb, void * user) {
+                      int * out_tokens, fornax_llama_token_cb cb, void * user) {
     if (h->pooling != LLAMA_POOLING_TYPE_RANK) return fail("this model was not loaded as a reranker", 14);
     return on_handle(h, "rerank", [&]() -> int {
         // The pair's prompt as llama-server's /rerank builds it (format_prompt_rerank): the GGUF's "rerank" template
@@ -1135,6 +1135,7 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
                 inputs.push_back(std::move(t));
             }
         }
+        if (out_tokens) for (int i = 0; i < n; i++) out_tokens[i] = (int) inputs[i].size();
         // llama-server's score: the first class output (for Qwen3-Reranker, the softmax probability of "yes")
         return run_pooled(h, inputs, [&](int i, const float * v) { out_scores[i] = v[0]; }, cb, user);
     });

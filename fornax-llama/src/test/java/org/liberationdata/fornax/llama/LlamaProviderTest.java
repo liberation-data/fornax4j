@@ -99,7 +99,7 @@ class LlamaProviderTest {
     @Test
     void aModelsTraitsAreWhatItIsFor() throws Exception {
         try (var p = provider()) {
-            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING), p.capabilities());
+            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK), p.capabilities());
             assertEquals(Set.of(Capability.CHAT, Capability.VISION), p.open("qwen3-vl-4b").capabilities());
             // no template: ChatML, which has no tool-call format, so the generic format calls tools; just CHAT where the
             // engine library isn't here to read it
@@ -110,6 +110,10 @@ class LlamaProviderTest {
                     p.open(gguf("bge-m3.gguf", "general.architecture", "bert", "bert.pooling_type", 2L)).capabilities());
             assertEquals(Set.of(Capability.EMBEDDING), p.open("unsloth/Qwen3-Embedding-0.6B-GGUF:Q8_0").capabilities(),
                     "a reference not downloaded: its name says embeddings");
+            // a reranker is for reranking alone: never a chat model, which it was listed as before
+            var reranker = p.open(gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L));
+            assertEquals(Set.of(Capability.RERANK), reranker.capabilities());
+            assertThrows(UnsupportedCapabilityException.class, () -> reranker.as(Chat.class));
             assertNull(p.open("whisper-base.en"));
             assertNull(p.open("kokoro"));
         }
@@ -265,7 +269,7 @@ class LlamaProviderTest {
     @Test
     void anEmbeddingsFailureIsABadRequestWithTheServersMessage() {
         var tooLong = new IllegalStateException("llama embed failed (rc=2): input is too long for the context");
-        var e = LlamaProvider.embedError(tooLong);
+        var e = LlamaProvider.pooledError(tooLong);
         assertInstanceOf(IllegalArgumentException.class, e);
         assertEquals("input is too long for the context", e.getMessage());
         assertSame(tooLong, e.getCause());
@@ -274,7 +278,7 @@ class LlamaProviderTest {
     @Test
     void aModelThatFailedIsNotABadRequest() {
         var failed = new org.liberationdata.fornax.ModelFailedException("llama embed failed (rc=-3): the GPU stopped answering");
-        assertSame(failed, LlamaProvider.embedError(failed));
+        assertSame(failed, LlamaProvider.pooledError(failed));
         assertSame(failed, LlamaProvider.chatError(failed));
     }
 
@@ -510,6 +514,23 @@ class LlamaProviderTest {
         }
     }
 
+    /**
+     * The server's rerank finds the model for reranking, and refuses a chat model (or a reranker for chat) by its header
+     * before anything loads.
+     */
+    @Test void theServersRerankFindsARerankerAndRefusesAnyOtherModel() throws Exception {
+        try (var p = provider()) {
+            String reranker = gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L);
+            try { p.rerank(reranker, "a kiln", List.of("a furnace")); }
+            catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
+            assertTrue(LocalRuntime.in(shared).models().found(Capability.RERANK, reranker).isPresent(), "found for reranking");
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            assertThrows(org.liberationdata.fornax.ModelRefusedException.class, () -> p.rerank(chat, "a kiln", List.of("a furnace")));
+            assertThrows(org.liberationdata.fornax.ModelRefusedException.class,
+                    () -> p.chatJson(reranker, "{}", null, new Stopper(), LoadListener.NONE));
+        }
+    }
+
     /** A name that names nothing, and any call once it is closed, fail before anything is loaded. */
     @Test void theServersCallsFailAsTheProvidersDoBeforeLoading() {
         var p = provider();
@@ -522,11 +543,11 @@ class LlamaProviderTest {
                 assertThrows(IllegalStateException.class, () -> p.embed("qwen3-embedding-0.6b", List.of("a"))).getMessage());
     }
 
-    /** It registers chat and embeddings with its runtime, for warm(): vision is a trait of chat, not a use. */
+    /** It registers chat, embeddings and reranking with its runtime, for warm(): vision is a trait of chat, not a use. */
     @Test
     void registersItsUsesForWarming() {
         try (var p = provider(2048, 1, new java.util.ArrayList<>())) {
-            assertEquals(Set.of(Capability.CHAT, Capability.EMBEDDING), LocalRuntime.in(shared).leasable(), p.toString());
+            assertEquals(Set.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK), LocalRuntime.in(shared).leasable(), p.toString());
         }
     }
 }

@@ -98,6 +98,27 @@ class RerankIT {
         assertEquals(LLAMA_EMBEDDING[0], ranked.get(0).score(), 0.01);
     }
 
+    /**
+     * The tokens a reranking read: each pair counted whole, the template's own tokens with the query and the document,
+     * so a batch's count is its pairs' counts added up, a longer document takes more, and an empty one still has some.
+     */
+    @Test
+    void aRerankingCountsTheTokensOfEachPair() {
+        var all = model.reranking(QUERY, DOCS);
+        assertEquals(model.rerank(QUERY, DOCS), all.scores());
+        int sum = 0;
+        for (String d : DOCS) {
+            int one = model.reranking(QUERY, List.of(d)).tokens();
+            assertTrue(one > d.length() / 8, d + ": " + one);
+            sum += one;
+        }
+        assertEquals(sum, all.tokens());
+        int empty = model.reranking(QUERY, List.of("")).tokens();
+        assertTrue(empty > 0, "the query and template: " + empty);
+        assertTrue(model.reranking(QUERY, List.of(DOCS.get(0) + " " + DOCS.get(2))).tokens() > model.reranking(QUERY, List.of(DOCS.get(0))).tokens());
+        assertEquals(0, model.reranking(QUERY, List.of()).tokens());
+    }
+
     @Test
     void emptyQueryOrDocumentStillScores() {
         assertEquals(1, model.rerank(QUERY, List.of("")).size());

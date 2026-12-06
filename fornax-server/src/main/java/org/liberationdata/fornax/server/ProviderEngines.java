@@ -53,8 +53,9 @@ import java.util.stream.Stream;
 /**
  * The server's engines, on the in-process providers a Java caller gets through fornax-api ({@code Fornax.open()}), so
  * each capability has one implementation: chat and embeddings run on fornax-llama's provider (or fornax-jitllm's, when
- * jitllm is the language engine), images, speech and transcription on fornax-sd's, fornax-tts's and fornax-whisper's,
- * all made here over one {@link LocalRuntime} with the server's settings. Nothing is loaded here: the providers load
+ * jitllm is the language engine), reranking on fornax-llama's (jitllm doesn't rerank), images, speech and transcription
+ * on fornax-sd's, fornax-tts's and fornax-whisper's, all made here over one {@link LocalRuntime} with the server's
+ * settings. Nothing is loaded here: the providers load
  * their own models. What stays is the server's: each request's model looked up first (a name that names nothing is a
  * 404 before anything is downloaded), what the providers throw as HTTP errors, and the listing.
  *
@@ -69,7 +70,7 @@ import java.util.stream.Stream;
  * <p>A name is a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, {@code kokoro}, {@code whisper-base.en}), an
  * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, or a path to one. Embeddings take
  * the embedding models known by name ({@link LocalRuntime#EMBEDDINGS}: {@link #EMBEDDING}, {@code bge-m3}), or a
- * reference or path to an embedding GGUF.
+ * reference or path to an embedding GGUF; reranking, a reference or path to a reranker GGUF, which is for nothing else.
  */
 final class ProviderEngines implements Engines {
     /** The embedding model a request that names none gets. */
@@ -101,6 +102,8 @@ final class ProviderEngines implements Engines {
     private final LocalProvider imageProvider, speechProvider;
     private final Transcripts transcripts;
     private final JsonChat chats, embedder;
+    /** The provider that reranks, through {@link JsonChat#rerank}; null where none does (jitllm). */
+    private final JsonChat reranker;
     private final ModelPool pool;
     private final List<String> configured;
     /** Each listed model's facts, by use, GGUF, size and modification time: a file is read again only once it changes. */
@@ -172,6 +175,8 @@ final class ProviderEngines implements Engines {
             this.providers = List.copyOf(made);
             this.chats = jsonChat(Capability.CHAT);
             this.embedder = jsonChat(Capability.EMBEDDING);
+            this.reranker = providers.stream().anyMatch(p -> p.capabilities().contains(Capability.RERANK))
+                    ? jsonChat(Capability.RERANK) : null;
             this.imageProvider = provider(Capability.IMAGE);
             this.speechProvider = provider(Capability.SPEECH);
             if (!(provider(Capability.TRANSCRIPTION) instanceof Transcripts t))
@@ -215,6 +220,7 @@ final class ProviderEngines implements Engines {
             Capability use = models.use(name);
             if (use == Capability.CHAT) checkChat(name, false, false);
             else if (use == Capability.EMBEDDING) checkEmbedding(find(name, use, false));
+            else if (use == Capability.RERANK) checkReranker(find(name, use, false));
         }
         try { runtime.warm(listener); }
         catch (IllegalArgumentException | UncheckedIOException e) { throw apiError(e); }
@@ -292,6 +298,16 @@ final class ProviderEngines implements Engines {
                 runtime.settings().log().accept("embeddings refused: " + engine.getMessage());
             throw provided(e, "input");
         }
+    }
+
+    // ---- reranking ----
+
+    /** A reranker where no provider reranks (the language engine is jitllm): a 400 on {@code model}. */
+    private Found checkReranker(Found f) {
+        if (reranker == null)
+            throw ApiError.badRequest(f.id() + " is a reranker, and this server's language engine doesn't rerank; "
+                    + "reranking runs on llama.cpp", "model");
+        return f;
     }
 
     // ---- images ----
@@ -469,14 +485,15 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * The model, if a route here runs it: a chat or embedding model the language engine refuses, or an image set that
-     * edits an image ({@link #checkImage}), is a 400 on {@code model}.
+     * The model, if a route here runs it: a chat or embedding model the language engine refuses, a reranker where none
+     * reranks, or an image set that edits an image ({@link #checkImage}), is a 400 on {@code model}.
      */
     private Found runnable(Found f) {
         if (f.use() == Capability.CHAT) {
             try { chats.check(f, false); }
             catch (RuntimeException e) { throw provided(e, "model"); }
         } else if (f.use() == Capability.EMBEDDING) checkEmbedding(f);
+        else if (f.use() == Capability.RERANK) checkReranker(f);
         else if (f.use() == Capability.IMAGE) checkImage(f);
         return f;
     }
@@ -485,23 +502,31 @@ final class ProviderEngines implements Engines {
      * What a request can ask of the model here: its traits ({@link LocalModels#traits}), as fornax-api's in-process
      * providers give them (none for an image set that edits, which images() refuses), with what a chat model's template
      * can do once its GGUF is on disk ({@link JsonChat#templateTraits}: {@code tools}, {@code thinking}), but nothing of a
-     * vision model when jitllm, which check() refuses it for, runs the language models.
+     * vision model when jitllm, which check() refuses it for, runs the language models, nor of a reranker where nothing
+     * reranks.
      */
     private List<String> capabilities(String id, Capability use) {
         ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
         Set<Capability> traits = models.traits(id, use, set, chats::templateTraits);
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
+        if (traits.contains(Capability.RERANK) && reranker == null) return List.of();   // as checkReranker() refuses
         return traits.stream().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
     }
 
-    /** A language or embedding model's facts, from its GGUF if it is here (nothing is fetched). Each file is read once. */
+    /**
+     * A language, embedding or reranking model's facts, from its GGUF if it is here (nothing is fetched). Each file is
+     * read once. A reranker's dimensions aren't given: it scores, and makes no vectors.
+     */
     private ModelFacts facts(String id, Capability use) {
-        if (use != Capability.CHAT && use != Capability.EMBEDDING) return ModelFacts.NONE;
+        if (use != Capability.CHAT && use != Capability.EMBEDDING && use != Capability.RERANK) return ModelFacts.NONE;
         return models.gguf(id, use).map(p -> facts.computeIfAbsent(use + ":" + p + ":" + LocalModels.stamp(p),
                 k -> ModelFacts.of(p, use == Capability.EMBEDDING))).orElse(ModelFacts.NONE);
     }
 
-    /** The first model the server was started with for that use, else Fornax's usual one (none for chat or images). */
+    /**
+     * The first model the server was started with for that use, else Fornax's usual one (none for chat, images or
+     * reranking: no reranker is downloaded by default).
+     */
     @Override public String defaultModel(Capability use) {
         return configured.stream().filter(n -> models.use(n) == use).findFirst().orElse(switch (use) {
             case EMBEDDING -> EMBEDDING;
@@ -513,6 +538,7 @@ final class ProviderEngines implements Engines {
 
     private static String kind(String name, Capability use) {
         if (use == Capability.EMBEDDING) return "embedding";
+        if (use == Capability.RERANK) return "rerank";
         var set = ModelCatalog.byName(name);
         return set.map(s -> s.kind().name().toLowerCase(Locale.ROOT)).orElse(use.name().toLowerCase(Locale.ROOT));
     }

@@ -68,8 +68,12 @@ class LlamaServiceTest {
         assertEquals(0, none.tokens());
 
         var scores = List.of(new Scored(2, 0.99f), new Scored(0, 0.5f), new Scored(1, 0f));
-        assertEquals(scores, LlamaService.decodeScores(LlamaService.scores(scores)));
-        assertEquals(List.of(), LlamaService.decodeScores(LlamaService.scores(List.of())));
+        var ranked = LlamaService.decodeReranking(LlamaService.reranking(new LlamaModel.Reranking(scores, 42)));
+        assertEquals(scores, ranked.scores());
+        assertEquals(42, ranked.tokens(), "a worker's count reaches the parent, as an embedding's does");
+        var empty = LlamaService.decodeReranking(LlamaService.reranking(new LlamaModel.Reranking(List.of(), 0)));
+        assertEquals(List.of(), empty.scores());
+        assertEquals(0, empty.tokens());
     }
 
     static void assertImages(List<Image> expected, List<Image> actual) {

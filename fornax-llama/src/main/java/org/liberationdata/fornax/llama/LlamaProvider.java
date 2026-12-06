@@ -42,7 +42,8 @@ import java.util.function.ToLongBiFunction;
  * fornax-api's chat and embeddings in-process, through llama.cpp: with fornax-llama on the classpath,
  * {@code Fornax.open()} runs a chat or vision model (a catalogue alias, an {@code org/name:TAG} reference or a GGUF's
  * path) as a {@link Chat}, and an embedding model ({@code qwen3-embedding-0.6b}, {@code bge-m3}, or an embedding GGUF
- * by reference or path) as an {@link Embedder}. Models load as Fornax4j Server loads them, with its runtime's context
+ * by reference or path) as an {@link Embedder}. A reranker GGUF is opened and listed with the {@code RERANK} trait
+ * alone (fornax-api has no interface for it yet), and Fornax4j Server reranks with it through {@link JsonChat#rerank}. Models load as Fornax4j Server loads them, with its runtime's context
  * (the server's default, 8192 tokens, for {@code Fornax.open()}) and, for a chat model, its slots, so a call answers
  * and fails alike in-process and on a server ({@link InProcessProvider} has the rest: names, downloads, the pool,
  * closing).
@@ -88,7 +89,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /** With the templates read by {@code templates}: the engine's, but in tests. */
     LlamaProvider(Shared shared, ToLongBiFunction<String, Integer> kvCacheBytes, ChatTemplates templates) {
-        super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING));
+        super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK));
         var s = runtime().settings();
         this.chatSlots = new ChatSlots(s.contextSize(), s.parallel(), kvCacheBytes);
         this.templates = templates;
@@ -105,8 +106,8 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /**
      * A chat model with its mmproj when it is a vision model, or with its slots when it has several, or an embedding
-     * model, all with the runtime's context (each slot's; an embedding model's grows to it only as a text needs it),
-     * as the server loads them.
+     * model or a reranker, all with the runtime's context (each slot's; an embedding model's or a reranker's grows to it
+     * only as a text needs it), as the server loads them.
      */
     @Override protected AutoCloseable load(Found f) {
         String gguf = f.file("gguf").toString();
@@ -116,6 +117,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         return switch (f.use()) {
             case CHAT -> new LlamaModel(gguf, vision(f) ? f.file("mmproj").toString() : null, -1, context);
             case EMBEDDING -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.EMBED);
+            case RERANK -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.RERANK);
             default -> throw new IllegalStateException(f.id() + ": llama.cpp loads no model for " + f.use() + " here");
         };
     }
@@ -223,8 +225,21 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         return call(model, Capability.EMBEDDING, (LlamaModel m) -> {
             LlamaModel.Embeddings e;
             try { e = m.embeddings(texts, LlamaModel.EmbedOptions.DEFAULT); }
-            catch (IllegalStateException x) { throw embedError(x); }
+            catch (IllegalStateException x) { throw pooledError(x); }
             return new Embeddings(e.vectors(), e.tokens());
+        });
+    }
+
+    /**
+     * {@link LlamaModel#reranking}: the scores and the tokens the engine read for the pairs. It fails as an embedding
+     * does ({@link #pooledError}).
+     */
+    @Override public Ranking rerank(String model, String query, List<String> documents) {
+        return call(model, Capability.RERANK, (LlamaModel m) -> {
+            LlamaModel.Reranking r;
+            try { r = m.reranking(query, documents); }
+            catch (IllegalStateException x) { throw pooledError(x); }
+            return new Ranking(r.scores(), r.tokens());
         });
     }
 
@@ -330,12 +345,12 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     }
 
     /**
-     * An embedding's failure as an {@link IllegalArgumentException} (a text longer than the context is the request's
-     * fault, as on a server), with the message a server's 400 gives: the engine's without its code. A model that failed
-     * ({@link ModelFailedException}: the GPU, not the request) stays as it is, for {@code InProcessProvider} to tell
-     * as fornax-api's, as the server tells it with a 503.
+     * An embedding's or a reranking's failure as an {@link IllegalArgumentException} (a text longer than the context is
+     * the request's fault, as on a server), with the message a server's 400 gives: the engine's without its code. A
+     * model that failed ({@link ModelFailedException}: the GPU, not the request) stays as it is, for
+     * {@code InProcessProvider} to tell as fornax-api's, as the server tells it with a 503.
      */
-    static RuntimeException embedError(IllegalStateException e) {
+    static RuntimeException pooledError(IllegalStateException e) {
         if (e instanceof ModelFailedException failed) return failed;
         return new IllegalArgumentException(EngineFailure.withoutCode(e), e);
     }

@@ -67,9 +67,110 @@ class LocalModelsTest {
         String silent = gguf("old-embed.gguf", "general.architecture", "nomic-bert").toString();
         var m = models(false, chat, bge, reranker, silent);
         assertEquals(Capability.EMBEDDING, m.use(bge), "no \"embed\" in its name");
-        assertEquals(Capability.CHAT, m.use(reranker), "a reranker isn't an embedding model, whatever its name");
+        assertEquals(Capability.RERANK, m.use(reranker), "a reranker is for reranking: not embeddings, whatever its name, nor chat");
         assertEquals(Capability.CHAT, m.use(chat));
         assertEquals(Capability.EMBEDDING, m.use(silent), "no pooling type: the name decides, as before");
+    }
+
+    /**
+     * A GGUF whose header's pooling type is rank (4) is a reranker, whatever its name says: not chat, as a reranker's
+     * header has no chat use, nor embeddings. A header with another pooling type isn't one, though its name says so.
+     */
+    @Test void aPoolingType4HeaderIsARerankerWhateverItsName() throws Exception {
+        String scorer = gguf("Scorer-Q8_0.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
+        String bert = gguf("bge-reranker-v2-m3.gguf", "general.architecture", "bert", "bert.pooling_type", 4).toString();
+        String notOne = gguf("not-a-reranker.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 3L).toString();
+        var m = models(false, scorer, bert, notOne);
+        assertEquals(Capability.RERANK, m.use(scorer), "no \"rerank\" in its name");
+        assertEquals(Capability.RERANK, m.use(bert), "an int32 pooling type, as some tools write it");
+        assertEquals(Capability.EMBEDDING, m.use(notOne), "its header says embeddings, whatever its name");
+        assertEquals(Capability.RERANK, LocalModels.use("someone/Qwen3-Reranker-0.6B-GGUF:Q8_0", Optional.empty()),
+                "with no header to read, its name says so");
+    }
+
+    /**
+     * A reranker is refused for chat and embeddings, and a chat or embedding model for reranking, as a model of another
+     * kind is: by its header once it is on disk (a catalogue alias by its kind, an embedding model known by name by that
+     * name), before anything is fetched or loaded. A reranker is found for reranking, keyed for it in the pool.
+     */
+    @Test void aRerankerIsOnlyForReranking() throws Exception {
+        String reranker = gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
+        String chat = gguf("chat.gguf", "general.architecture", "qwen3").toString();
+        String embedding = gguf("e5.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
+        var m = models(true, reranker, chat, embedding);
+        for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING))
+            assertEquals(reranker + " is a reranker, which " + (use == Capability.CHAT ? "chat" : "embeddings")
+                    + " can't use: it scores documents against a query (reranking)", badRequest(() -> m.find(reranker, use, false)));
+        assertEquals(chat + " isn't a reranker (it is for chat); reranking takes a reranker GGUF by org/name:TAG or path",
+                badRequest(() -> m.find(chat, Capability.RERANK, false)));
+        assertTrue(badRequest(() -> m.find(embedding, Capability.RERANK, false)).contains("(it is for embeddings)"));
+        assertEquals("qwen3-4b is " + ModelCatalog.require("qwen3-4b").kind().aNoun()
+                + "; reranking takes a reranker GGUF by org/name:TAG or path", badRequest(() -> m.find("qwen3-4b", Capability.RERANK, false)));
+        assertTrue(badRequest(() -> m.find("tiny-embed", Capability.RERANK, false)).startsWith("tiny-embed isn't a reranker (it is for embeddings)"));
+        var f = m.find(reranker, Capability.RERANK, true);
+        assertEquals("RERANK:" + reranker, f.key());
+        assertEquals(Map.of("gguf", Path.of(reranker)), f.files());
+        assertEquals(Set.of(Capability.RERANK), LocalModels.traits(Capability.RERANK, null));
+    }
+
+    /**
+     * A reference downloaded for chat whose header says it is a reranker is refused once it is here, before it loads:
+     * until then only its name, which doesn't say so, was there to go by. The Hub is the test's own, on loopback, which
+     * answers for the file itself, as huggingface.co does for a small one.
+     */
+    @Test void aReferenceDownloadedForChatThatIsARerankerIsRefused() throws Exception {
+        String ref = "someone/scorer-GGUF:scorer-Q8_0.gguf", commit = "c".repeat(40);
+        byte[] gguf = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L);
+        var blob = new java.io.ByteArrayOutputStream();
+        blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        blob.write(gguf);
+        String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
+        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            try (x) {
+                byte[] body = x.getRequestURI().getPath().startsWith("/api/models/")
+                        ? ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"scorer-Q8_0.gguf\",\"size\":"
+                                + gguf.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                        : gguf;
+                x.getResponseHeaders().set("X-Repo-Commit", commit);
+                x.getResponseHeaders().set("ETag", "\"" + etag + "\"");
+                if (x.getRequestMethod().equals("HEAD")) {
+                    x.getResponseHeaders().set("Content-Length", String.valueOf(body.length));
+                    x.sendResponseHeaders(200, -1);
+                } else {
+                    x.sendResponseHeaders(200, body.length);
+                    x.getResponseBody().write(body);
+                }
+            }
+        });
+        api.start();
+        try {
+            var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
+                    .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
+            var m = models(hub, new ModelPool(1L << 30, null), true);
+            assertEquals(Capability.CHAT, m.use(ref), "not downloaded: its name says chat");
+            assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, true)).startsWith(ref + " is a reranker"));
+            assertTrue(m.found(Capability.CHAT, ref).isEmpty(), "not remembered as found");
+            assertEquals(Capability.RERANK, m.use(ref), "its header, read once it is here");
+            assertEquals("RERANK:" + ref, m.find(ref, Capability.RERANK, true).key());
+        } finally {
+            api.stop(0);
+        }
+    }
+
+    /** A reference in the cache whose header says it is a reranker is refused for chat before anything is fetched. */
+    @Test void aCachedRerankerIsRefusedForChat() throws Exception {
+        String ref = "someone/Scorer-GGUF:Q8_0";
+        String commit = "c".repeat(40);
+        Path repo = dir.resolve("hf/models--someone--Scorer-GGUF");
+        Files.createDirectories(repo.resolve("snapshots/" + commit));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), commit);
+        Files.write(repo.resolve("snapshots/" + commit + "/Scorer-Q8_0.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
+        var m = models(false, ref);
+        assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, false)).startsWith(ref + " is a reranker"));
+        assertEquals("RERANK:" + ref, m.find(ref, Capability.RERANK, true).key());
     }
 
     /** An embedding model known by name is for embeddings, though its name doesn't say so and its file isn't here. */
@@ -100,6 +201,7 @@ class LocalModelsTest {
         assertEquals(Capability.SPEECH, LocalModels.use("kokoro", Optional.empty()));
         assertEquals(Capability.TRANSCRIPTION, LocalModels.use("whisper-base.en", Optional.empty()));
         assertEquals(Capability.EMBEDDING, LocalModels.use("someone/My-Embed-GGUF:Q8_0", Optional.empty()));
+        assertEquals(Capability.RERANK, LocalModels.use("someone/My-Reranker-GGUF:Q8_0", Optional.empty()));
         assertEquals(Capability.TRANSCRIPTION, LocalModels.use("/models/ggml-whisper-small.bin", Optional.empty()));
         assertEquals(Capability.CHAT, LocalModels.use("/models/whisper-small.gguf", Optional.empty()), "a whisper GGUF is llama.cpp's");
         assertEquals(Capability.CHAT, LocalModels.use(REF, Optional.empty()));

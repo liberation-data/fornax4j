@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Fix: a reranker (a GGUF whose header's pooling type is rank, such as Qwen3-Reranker) was listed and run as a chat
+  model ([#441](https://github.com/liberation-data/fornax4j/issues/441)). It is now its own use, `Capability.RERANK`:
+  `GET /v1/models` and `Fornax.models()` list it with `rerank` (its `kind` `rerank`) and no longer with `chat`, so a
+  client looking for chat models never picks it (the catalogue has no rerankers, and Studio's own list of chat models
+  already left them out); fornax-llama's provider loads it in
+  `Mode.RERANK`; the chat and embeddings routes, and `Fornax.open(...).as(Chat.class)`, refuse it (a 400 on `model`), as
+  `/v1/rerank` refuses a chat or embedding model. A GGUF with no pooling type in its header is a reranker when its name
+  says "rerank". `LocalModels.USES` has `RERANK`; `GgufHeader` has `reranker(Path)`; `internal.JsonChat` has
+  `rerank`.
+
 ## 0.3.6 (2026-12-07)
 
 A new module, fornax-api, in preview: ask for a capability (chat, embeddings, transcription, images, speech) by model
