@@ -501,6 +501,27 @@ class ModelPoolTest {
         }
     }
 
+    /** A pin that doesn't fit is refused as an explicit load is, naming the holders: nothing unloaded, nothing pinned. */
+    @Test
+    void aPinThatDoesntFitUnloadsNothingAndIsRefusedNamingTheHolders() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(1000L);
+        try (var pool = on(machine, 100)) {
+            pool.acquire("idle", 60, () -> new Fake("idle", log)).close();
+            var e = assertThrows(NoRoomException.class, () -> pool.pin("b", 50, () -> new Fake("b", log)));
+            assertEquals(List.of(new NoRoomException.Holder("idle", 60, false, false)), e.holders());
+            assertTrue(e.getMessage().contains("Nothing is unloaded"), e.getMessage());
+            machine.free = 520L;   // 40 fits in the budget, but would leave 480 of the machine free
+            var floor = assertThrows(NoRoomException.class, () -> pool.pin("c", 40, () -> new Fake("c", log)));
+            assertTrue(floor.getMessage().contains("It fits in the budget, but loading it would leave"), floor.getMessage());
+            assertEquals(List.of("load idle"), log, "idle stays, and neither is loaded");
+            assertTrue(pool.entries().stream().noneMatch(ModelPool.Entry::pinned), pool.entries().toString());
+            pool.unload("idle");
+            machine.free = 1000L;
+            assertTrue(pool.pin("b", 50, () -> new Fake("b", log)), "pinned once there is room");
+        }
+    }
+
     @Test
     void pinnedModelsStayUnderThePinCap() {
         List<String> log = new ArrayList<>();
@@ -780,6 +801,22 @@ class ModelPoolTest {
                 assertEquals(List.of("load idle", "load a", "close idle"), log);
                 assertEquals(30, e.available());
                 assertEquals(List.of(new NoRoomException.Holder("a", 70, false, true)), e.holders());
+                assertFalse(held.model().closed);
+            }
+        }
+    }
+
+    /** Free memory that can't be read once idle models are unloaded keeps the load within the budget, as before them. */
+    @Test
+    void aLoadOverTheBudgetIsRefusedWhereFreeMemoryCantBeReadOnceIdleModelsAreUnloaded() {
+        var machine = new Machine(1000L);
+        try (var pool = on(machine, 100)) {
+            pool.acquire("idle", 20, () -> () -> machine.free = null).close();   // unloading it, the reading goes
+            try (var held = pool.acquire("a", 70, () -> new Fake("a", new ArrayList<>()))) {
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", new ArrayList<>())));
+                assertTrue(e.getMessage().endsWith("The machine's free memory can't be read, so the pool doesn't go over its budget"),
+                        e.getMessage());
+                assertEquals(70, pool.loadedBytes(), "idle was unloaded before the check");
                 assertFalse(held.model().closed);
             }
         }
