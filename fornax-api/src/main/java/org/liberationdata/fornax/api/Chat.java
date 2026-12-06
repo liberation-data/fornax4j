@@ -53,7 +53,8 @@ public interface Chat extends Model {
      * @throws IllegalArgumentException before anything is sent or loaded, for no messages, a temperature outside 0 to
      *         2, a top-p or min-p outside 0 to 1, fewer than 1 max token, a response schema that isn't a JSON object, an
      *         image that isn't a PNG, or images of more than 67 megapixels in all; and, in-process as from a server, for a tool's parameters or a
-     *         response schema the engine's grammar can't take, or a conversation longer than the model's context
+     *         response schema the engine's grammar can't take, or a conversation longer than the model's context; and for
+     *         tools to a model whose chat template has no tool-call format (or can't be read), which would drop them
      * @throws UnsupportedCapabilityException before anything is sent or loaded, for images to a model without
      *         {@link Capability#VISION}
      * @throws ModelFailedException as {@link #chat(List)} does

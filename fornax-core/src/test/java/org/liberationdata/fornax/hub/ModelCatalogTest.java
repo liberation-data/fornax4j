@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.hub;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.ModelSet.Part;
 import org.liberationdata.fornax.hub.ModelSet.Source;
@@ -106,6 +107,20 @@ class ModelCatalogTest {
         assertFalse(ModelCatalog.thinksTooLong("qwen3.8-27b"));   // with thinking on, it reasons briefly, then answers
         assertFalse(ModelCatalog.thinksTooLong(null));
         assertFalse(ModelCatalog.thinksTooLong("nope"));
+    }
+
+    /**
+     * Qwen3 4B Instruct 2507's template takes thinking, but the model doesn't think; the catalogue's other chat models
+     * that llama.cpp says think do. A set that isn't the catalogue's, even under its id, isn't known.
+     */
+    @Test void onlyTheCataloguesQwen3Instruct2507IsKnownNotToThink() {
+        assertEquals(Set.of(Capability.THINKING), ModelCatalog.withoutTraits(ModelCatalog.require("qwen3-4b")));
+        for (String id : List.of("qwen3-0.6b", "gpt-oss-120b", "qwen3-vl-4b", "ocria-1", "qwen3.5-4b", "gemma4-26b",
+                "inkling-2-mini"))
+            assertEquals(Set.of(), ModelCatalog.withoutTraits(ModelCatalog.require(id)), id);
+        ModelSet qwen = ModelCatalog.require("qwen3-4b");
+        var lookalike = ModelSet.of(qwen.id(), Kind.CHAT, qwen.title(), qwen.engine(), Part.of("gguf", "someone/else", "q.gguf"));
+        assertEquals(Set.of(), ModelCatalog.withoutTraits(lookalike), "not the catalogue's set");
     }
 
     @Test void licensesThatLimitUseAreSaid() {

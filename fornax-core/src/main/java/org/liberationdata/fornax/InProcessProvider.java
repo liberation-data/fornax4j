@@ -8,20 +8,24 @@ import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.internal.LoadListener;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * The part of an engine module's in-process provider ({@link LocalProvider}, for fornax-api's {@code Fornax}) that
@@ -106,6 +110,14 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     protected long extraBytes(Found found) { return 0; }
 
+    /**
+     * What the chat template in a chat model's GGUF can do beyond chat ({@code TOOLS}, {@code THINKING}), read without
+     * loading the model, for the traits {@link #open} and {@link #models} give: the language engine's to say, as
+     * {@code JsonChat.templateTraits}, which this overrides alike, so a model lists the same traits in-process as on a
+     * server. None by default.
+     */
+    public Set<Capability> templateTraits(Path gguf) { return Set.of(); }
+
     /** The runtime its providers share: its settings say how models are loaded (a language model's context, slots). */
     protected final LocalRuntime runtime() { return runtime; }
 
@@ -116,7 +128,8 @@ public abstract class InProcessProvider implements LocalProvider {
     /**
      * The model by this name if it is one of the uses this provider runs, else null: a name that names nothing here
      * (a path with no file there too), or something another engine runs. Nothing is loaded or downloaded: only a
-     * catalogue alias, a reference's form and a path's file (its header, for what it is) are looked at.
+     * catalogue alias, a reference's form and a path's file (its header, for what it is) are looked at, and a chat
+     * model's chat template, once its GGUF is on disk ({@link #templateTraits}).
      *
      * @throws IllegalArgumentException for a model of its kind that it can't run (Qwen3-ASR for transcription)
      * @throws UnknownModelException    for a model of its kind its runtime doesn't serve (one not downloaded, when the
@@ -133,7 +146,13 @@ public abstract class InProcessProvider implements LocalProvider {
             if (namesNothing(id)) return null;   // for the next provider, and else Fornax's own "no model here"
             throw e;   // one of its own it won't serve: the refusal says how to serve it, which "no model here" wouldn't
         }
-        return model(id, LocalModels.traits(use, f.set()));
+        ModelSet set = f.set();
+        Optional<Set<Capability>> template = models.template(id, use, this::templateTraits);
+        Model m = model(id, LocalModels.traits(use, set, template.orElse(Set.of())));
+        // its GGUF not downloaded yet: its template's traits are read on each call until the first chat downloads it
+        if (template.isEmpty() && m instanceof Handle h)
+            h.pending = () -> models.template(id, use, this::templateTraits).map(t -> LocalModels.traits(use, set, t));
+        return m;
     }
 
     /**
@@ -147,11 +166,12 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * The models it would run without a download: those loaded now or loading, the catalogue's downloaded models for
-     * its uses, and its embedding models known by name that are downloaded, as Fornax4j Server lists its own.
+     * its uses, and its embedding models known by name that are downloaded, as Fornax4j Server lists its own, with the
+     * same traits, a chat model's template's among them ({@link #templateTraits}).
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
-        return models.here(uses).stream().map(h -> new ModelInfo(h.id(), h.traits())).toList();
+        return models.here(uses, this::templateTraits).stream().map(h -> new ModelInfo(h.id(), h.traits())).toList();
     }
 
     /**
@@ -318,27 +338,48 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     protected abstract static class Handle implements Model {
         private final String id;
-        private final Set<Capability> traits;
+        private volatile Set<Capability> traits;
+        /**
+         * Its traits again, once its GGUF is on disk, for a chat model opened before it was downloaded: its template's
+         * ({@link #templateTraits}) can't be read until then, and the first chat downloads it. Null once they are known.
+         */
+        private volatile Supplier<Optional<Set<Capability>>> pending;
 
         protected Handle(String id, Set<Capability> traits) {
             this.id = Objects.requireNonNull(id, "id");
-            EnumSet<Capability> t = EnumSet.noneOf(Capability.class);   // copyOf refuses an empty set, which a model may have
+            this.traits = copy(traits);
+        }
+
+        /** copyOf refuses an empty set, which a model may have. */
+        private static Set<Capability> copy(Set<Capability> traits) {
+            EnumSet<Capability> t = EnumSet.noneOf(Capability.class);
             t.addAll(traits);
-            this.traits = Collections.unmodifiableSet(t);
+            return Collections.unmodifiableSet(t);
         }
 
         @Override public final String id() { return id; }
 
-        @Override public final Set<Capability> capabilities() { return traits; }
+        /** Its traits; for a chat model not downloaded when it was opened, read again until it is ({@link #pending}). */
+        @Override public final Set<Capability> capabilities() {
+            Supplier<Optional<Set<Capability>>> again = pending;
+            if (again != null) again.get().ifPresent(t -> {
+                traits = copy(t);
+                pending = null;
+            });
+            return traits;
+        }
 
         /**
          * Refuses a call its traits don't allow, as {@link Model#as} refuses the interface: for a handle cast rather
          * than given by {@code as}, as it implements every interface its engine has.
          */
         protected final void need(Capability c) {
-            if (!traits.contains(c)) throw new UnsupportedCapabilityException(id, c, traits);
+            Set<Capability> t = capabilities();
+            if (!t.contains(c)) throw new UnsupportedCapabilityException(id, c, t);
         }
 
-        @Override public String toString() { return getClass().getSimpleName() + "[" + id + ", " + traits + "]"; }
+        @Override public String toString() {
+            return getClass().getSimpleName() + "[" + id + ", " + capabilities() + "]";
+        }
     }
 }

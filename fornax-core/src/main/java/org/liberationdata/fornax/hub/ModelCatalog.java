@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.hub;
 
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.ModelSet.Part;
 import org.liberationdata.fornax.hub.ModelSet.Source;
@@ -8,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -166,7 +168,21 @@ public final class ModelCatalog {
         return byName(id == null ? "" : id).map(m -> THINKS_TOO_LONG.contains(m.id())).orElse(false);
     }
 
-    private static final java.util.Set<String> THINKS_TOO_LONG = java.util.Set.of("ocria-1", "qwen3.5-4b", "qwen3.5-9b");
+    private static final Set<String> THINKS_TOO_LONG = Set.of("ocria-1", "qwen3.5-4b", "qwen3.5-9b");
+
+    /**
+     * The traits llama.cpp reads from a catalogue chat model's template ({@code TOOLS}, {@code THINKING}) that the model
+     * hasn't got, which {@code LocalModels.traits} takes away. llama.cpp says what the template accepts, not what the
+     * model was trained to do: Qwen3 4B Instruct 2507's template handles {@code <think>} blocks, as Qwen3's do, so
+     * llama.cpp says it can be told to think, but the model never does, and a router choosing a model that thinks
+     * mustn't choose it. Only the catalogue's own sets, as it knows their weights; a GGUF from anywhere else, even a set
+     * with the same id, keeps llama.cpp's answer.
+     */
+    public static Set<Capability> withoutTraits(ModelSet m) {
+        return ALL.contains(m) ? WITHOUT_TRAITS.getOrDefault(m.id(), Set.of()) : Set.of();
+    }
+
+    private static final Map<String, Set<Capability>> WITHOUT_TRAITS = Map.of("qwen3-4b", Set.of(Capability.THINKING));
 
     private static List<ModelSet> build() {
         List<ModelSet> l = new ArrayList<>();
