@@ -24,8 +24,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Gemma 2 2B calls tools through the generic format, in-process as a server runs it: its chat template has no tool-call
- * format (llama.cpp's autoparser finds none), so without it the tools would be dropped. It calls the tool a question
+ * Gemma 2 2B calls tools through the generic format, in-process as a server runs it, and through
+ * {@link LlamaModel#chatJson} on its own (isolated too): its chat template has no tool-call format (llama.cpp's
+ * autoparser finds none), so without it the tools would be dropped. It calls the tool a question
  * needs, with the arguments it asks for; answers a question no tool fits; and answers from a tool's result on the next
  * turn, which the template, insisting that user and assistant take turns, could not hold as a tool message (and on
  * one without tools, it still renders, as it does with the user's own message straight after the result). At
