@@ -180,6 +180,18 @@ class InProcessProviderTest {
         }
     }
 
+    /** A model loaded by its path is listed with its template's traits too, as a downloaded catalogue model is. */
+    @Test
+    void aLoadedModelListsWhatItsTemplateCanDo() throws Exception {
+        String path = chatGguf("Qwen3-local.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            p.template = InProcessProviderTest::qwen3Template;
+            p.open(path).as(Chat.class).chat(List.of(Message.user("hi")));
+            assertEquals(List.of(new ModelInfo(path, Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING))),
+                    p.models());
+        }
+    }
+
     /**
      * Qwen3 4B Instruct 2507's template takes thinking, as llama.cpp reads it, but the catalogue knows the model doesn't
      * think: listed and opened without it, its tools kept. The same file by its path isn't the catalogue's set, so it
