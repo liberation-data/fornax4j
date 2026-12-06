@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A llama.cpp chat model whose template has no tool-call format calls tools through Fornax4j's generic format, in
+  `Fornax.open()`, Fornax4j Server and `LlamaModel.chatJson`, rather than being refused or dropped
+  ([#389](https://github.com/liberation-data/fornax4j/issues/389)): Gemma 2, Llama 2, TinyLlama and a GGUF with no
+  template (ChatML), for example. llama.cpp's own reading of the template says which (its autoparser finds no tool
+  format), as for `tools`. The tools become a JSON schema the reply is held to, a call to one of them or an answer,
+  with a system note listing them; a call comes back as `tool_calls`, finish reason `tool_calls`, and earlier calls and
+  results go back as text (in a request that calls no tools too), so a template that wants user and assistant to take
+  turns still renders. Such a model lists `tools` and a new trait, `generic_tools` (`Capability.GENERIC_TOOLS`), in
+  `GET /v1/models` and `capabilities()`. It does less than a template's own format: one call a turn, the answer
+  delivered in one piece at the end rather than streamed, and tools with a response schema are refused (a 400 on
+  `tools`, an `IllegalArgumentException` in-process). A reply cut off by `max_tokens` before its call or answer is
+  complete is a failure that says so (finish reason `length`; a 400, an `IllegalArgumentException` in-process), not
+  the JSON written so far. A model whose template can't be read is still refused tools. `LlamaModel.chatJson` takes
+  the same path, so it no longer drops tools on such a template either (a reply cut off there is an
+  `IllegalStateException`, as its other engine failures are, and one stopped by `cancel()` a `CancellationException`).
 - Studio's backend answers a model the memory budget has no room for with
   `409 {"error", "code": "insufficient_memory"}`, its words still naming the models that hold the memory, so every 409
   from its routes carries a `code` ([#430](https://github.com/liberation-data/fornax4j/issues/430)).
@@ -397,6 +412,9 @@
   `thinking`) and the server's KV cache sizing. A template is untrusted input, and a parser crash or hang now takes
   down the helper; that file is then unreadable until it changes. The helper opens the engine library without the GPU
   check, so listing models no longer reaches the GPU driver from the application's JVM.
+- The CLI's distribution zip (`fornax-cli-<version>-<platform>.zip`) has the repository's `LICENSE` and `NOTICE` at its
+  top, beside `bin/` and `lib/`, so whoever bundles it has them to pass on, as Apache-2.0 asks
+  ([#325](https://github.com/liberation-data/fornax4j/issues/325)).
 
 ## 0.3.5 (2026-12-05)
 

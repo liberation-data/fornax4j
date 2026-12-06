@@ -74,14 +74,15 @@ it is left out for them, as it is for a model loaded in a worker process (`-Dfor
 `context_length` is what the model was trained for, not what the server loads it with: that is `--ctx`. A field the
 file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is
 `dimensions` for a model with dense layers after its pooling, which may change its width. A chat model lists `tools`
-when its chat template has a tool-call format, and `thinking` when the template accepts thinking on or off
-(`enable_thinking`), as llama.cpp reads the template from the GGUF's header, without loading the model. That is what
+when its chat template has a tool-call format (or has none: see `generic_tools` below), and `thinking` when the
+template accepts thinking on or off (`enable_thinking`), as llama.cpp reads the template from the GGUF's header, without loading the model. That is what
 the template takes, not always what the model does, so where Fornax4j's catalogue knows better it says so: `qwen3-4b`
 (Qwen3 4B Instruct 2507) has a template that takes `enable_thinking` but never thinks, so it doesn't list `thinking`.
 Any other GGUF lists what llama.cpp says. They are listed once the GGUF is downloaded: until then a model isn't known to call tools, so their absence doesn't mean it can't. With
-`--engine jitllm`, which runs no tools, they aren't listed. A request with `tools` for a model whose template has no
-tool-call format is a 400 on `tools`, rather than an answer with the tools dropped; so is one whose template can't be
-read. A `tool_choice` of `"none"` isn't refused. Reading the templates loads the llama engine library, so on a GPU
+`--engine jitllm`, which runs no tools, they aren't listed. A model whose template has no tool-call format lists
+`tools` and `generic_tools`: Fornax4j calls its tools through a generic format of its own (see
+[Chat completions](#chat-completions)). A request with `tools` for a model whose template can't be read is a 400 on
+`tools`, rather than an answer with the tools dropped. A `tool_choice` of `"none"` isn't refused. Reading the templates loads the llama engine library, so on a GPU
 build the first listing runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
 With `-Dfornax.isolation=process` the templates are read in a short-lived helper process instead, which skips that
 check, so the server's own JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
@@ -97,12 +98,22 @@ with OpenAI's code, `context_length_exceeded`.
 ### Chat completions
 
 Chat runs [`LlamaModel.chatJson`](/docs/guides/language-models/) underneath: the model's own chat template and
-tool-call format, with llama-server's templates and parsers. A request takes:
+tool-call format, with llama-server's templates and parsers (or Fornax4j's generic format for tools, where the template
+has none). A request takes:
 
 - `messages`, with `system`, `user`, `assistant` and `tool` roles, as OpenAI sends them
 - `tools` and `tool_choice` (`auto`, `none`, `required`, or a function by name); the reply's `tool_calls` and
   `finish_reason: "tool_calls"` come back as OpenAI's, and the tool results go back as `tool` messages. Tools are
-  for a model that lists `tools` in `GET /v1/models`: one whose chat template has no tool-call format is a 400
+  for a model that lists `tools` in `GET /v1/models`: one whose chat template can't be read is a 400. A model that
+  lists `generic_tools` too has no tool-call format in its template, so the tools go through Fornax4j's generic
+  format: the reply is held to a JSON schema of a call to one of the tools or (unless `tool_choice` is `required` or
+  a function) an answer, and a system note lists the tools. Earlier calls and their results go back as text, so a
+  template where user and assistant must take turns (Gemma's) still takes them; so they do in a request that calls no
+  tools (`tool_choice: "none"`, or no `tools`). It does less than a template's own
+  format: one tool call a turn; with `stream: true` the answer comes in one piece at the end, as it is JSON until the
+  reply is complete; a request with both `tools` and `response_format` is a 400 on `tools`; and a reply cut off by
+  `max_tokens` before its call or answer is complete is a 400 that says so (finish reason `length`), rather than the
+  JSON written so far passed off as an answer
 - `response_format`: `json_schema` (the reply is constrained to the schema) or `json_object`. An object in a schema,
   here or in a tool's parameters, can have at most 256 optional properties (a 400 says so), as llama.cpp's grammar can't take more
 - `temperature`, `top_p`, `seed`, `max_tokens` (or `max_completion_tokens`), and `top_k` and `min_p` beyond OpenAI's

@@ -9,8 +9,8 @@ import java.util.stream.Collectors;
  * Fornax4j Server, rather than for a model's kind, so a vision-language model is among the chat models and a
  * reranker never is.
  *
- * <p>Each trait that you call through an interface names it ({@link #api()}); {@code TOOLS} and {@code THINKING} change
- * how you chat with a model rather than add a way to call it, so they have none.
+ * <p>Each trait that you call through an interface names it ({@link #api()}); {@code TOOLS}, {@code GENERIC_TOOLS} and
+ * {@code THINKING} change how you chat with a model rather than add a way to call it, so they have none.
  */
 public enum Capability {
     /** Reads text and answers in text: {@link Chat}. */
@@ -20,10 +20,18 @@ public enum Capability {
     /** Also reads audio in a chat. */
     AUDIO_INPUT(null, "fornax-llama"),
     /**
-     * Calls tools in a chat: its chat template has a tool-call format, read from the GGUF once it is downloaded, so a
-     * model not downloaded yet hasn't it, whether it can or not. Tools to a model without it are refused, not dropped.
+     * Calls tools in a chat: its chat template has a tool-call format, or has none and Fornax4j calls them through its
+     * generic format ({@link #GENERIC_TOOLS}, listed too). Read from the GGUF once it is downloaded, so a model not
+     * downloaded yet hasn't it, whether it can or not. Tools to a model without it are refused, not dropped.
      */
     TOOLS(null, "fornax-llama"),
+    /**
+     * Calls tools through Fornax4j's generic format, listed with {@link #TOOLS}: its chat template has no tool-call
+     * format of its own, so the tools become a JSON schema the reply is held to, a call or an answer. Less than a
+     * template's own format: one tool call a turn, the answer given whole at the end rather than streamed, and no
+     * response schema in a request with tools.
+     */
+    GENERIC_TOOLS(null, "fornax-llama"),
     /**
      * Reasons before answering, and can be told not to: its chat template takes thinking on or off, read from the GGUF
      * once it is downloaded, less where Fornax4j's catalogue knows its model never thinks.

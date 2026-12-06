@@ -27,7 +27,7 @@ import java.util.Set;
  * @param stops        the stop sequences, possibly none
  * @param images       whether a message has an image (the model must take them)
  * @param tools        whether the model may call tools: some given, and a tool_choice other than "none" (the model must
- *                     have a tool-call format, or the engine would drop them)
+ *                     list {@code tools}, or they are refused rather than dropped)
  */
 record ChatRequest(String model, String engineJson, boolean stream, boolean includeUsage, List<String> stops, boolean images,
                    boolean tools) {
