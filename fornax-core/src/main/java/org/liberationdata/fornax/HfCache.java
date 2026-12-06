@@ -74,7 +74,8 @@ public final class HfCache {
 
     /**
      * A file by its {@link Source}, in the cache at {@link #root()}, found as {@link Source#in} finds it: at a commit,
-     * that commit's file or another commit's link to the blob of its sha256; at a branch, the snapshot the branch names.
+     * that commit's file or another commit's link to the blob of its sha256; at a branch, the snapshot the branch's ref
+     * names, then main's, then any.
      * For a file whose Source is known, such as one pinned outside the catalogue.
      */
     public static Optional<Path> find(Source source) { return find(root(), source); }

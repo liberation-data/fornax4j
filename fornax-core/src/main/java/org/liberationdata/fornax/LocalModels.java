@@ -73,7 +73,7 @@ public final class LocalModels {
      *
      * @param serves     what serves the models, as a message's subject: "this server", "this application"
      * @param howToServe what to do to serve the model named, a sentence: "Start it with -m qwen3-4b, ...", given its
-     *                   name and what downloads it (for an embedding model known by name its reference, else the name)
+     *                   name and what downloads it (for an embedding model known by name, its reference; else the name)
      * @param whereListed where the models here are listed, a sentence: "GET /v1/models lists what is here"
      */
     public record Wording(String serves, BiFunction<String, String, String> howToServe, String whereListed) {
@@ -85,8 +85,8 @@ public final class LocalModels {
         }
 
         /**
-         * For a model loaded in this process, which loads what is downloaded: fornax pull downloads one by its alias;
-         * an embedding model known by name by its reference, as pull doesn't take those names.
+         * For a model loaded in this process, which loads what is downloaded: fornax pull downloads one by its alias or
+         * reference, and an embedding model known by name by its reference, as pull doesn't take those names.
          */
         public static final Wording IN_PROCESS = new Wording("this application",
                 (name, download) -> "Download it first: fornax pull " + download,

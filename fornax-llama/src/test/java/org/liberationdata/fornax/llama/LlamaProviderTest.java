@@ -293,6 +293,20 @@ class LlamaProviderTest {
         assertTrue(e.getMessage().endsWith("fetch it with: " + w.downloadCommand()), e.getMessage());
     }
 
+    /** Weights' download command in each shape: pinned or not, with an mmproj or without, both files at the pin. */
+    @Test
+    void theDownloadCommandFetchesEveryFileAtThePin() {
+        String commit = "a".repeat(40), sha = "b".repeat(64);
+        assertEquals("hf download org/X-GGUF x.gguf --revision " + commit,
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, commit, sha));
+        assertEquals("hf download org/X-GGUF x.gguf mmproj.gguf --revision " + commit,
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", commit, sha));
+        assertEquals("hf download org/X-GGUF x.gguf",
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, null, null));
+        assertEquals("hf download org/X-GGUF x.gguf mmproj.gguf",
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", null, null));
+    }
+
     /** A runtime with this context and parallel, over the test's hub, put where a server puts its own. */
     LlamaProvider provider(int contextSize, int parallel, java.util.List<String> kvAsked) {
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
