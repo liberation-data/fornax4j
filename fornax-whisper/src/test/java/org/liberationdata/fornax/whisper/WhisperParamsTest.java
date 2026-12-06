@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.whisper;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.whisper.WhisperModel.Options;
 import org.liberationdata.fornax.whisper.WhisperModel.Vad;
 import org.liberationdata.fornax.whisper.WhisperModel.VadWeights;
@@ -132,6 +134,18 @@ class WhisperParamsTest {
         assertEquals(VadWeights.SILERO_V5_1_2, VadWeights.named("silero_v5_1_2"));
         assertEquals("ggml-org/whisper-vad", VadWeights.SILERO_V6_2_0.repo);
         assertEquals("ggml-silero-v6.2.0.bin", VadWeights.SILERO_V6_2_0.file);
+    }
+
+    /** The catalogue's silero-vad is v6.2.0's file, pinned, so fornax pull silero-vad fetches what VadWeights loads. */
+    @Test
+    void theCataloguesVadIsSileroV620() {
+        var set = ModelCatalog.require("silero-vad");
+        assertEquals(ModelSet.Kind.VAD, set.kind());
+        var source = set.part("model").orElseThrow().primary();
+        assertEquals(List.of(VadWeights.REPO, VadWeights.SILERO_V6_2_0.file), List.of(source.repo(), source.file()));
+        assertTrue(source.pinned());
+        assertFalse(ModelCatalog.hasServerEndpoint(ModelSet.Kind.VAD));
+        assertEquals("a voice activity detector", ModelSet.Kind.VAD.aNoun());
     }
 
     @Test

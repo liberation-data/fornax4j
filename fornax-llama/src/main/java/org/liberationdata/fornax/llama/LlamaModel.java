@@ -357,6 +357,12 @@ public final class LlamaModel implements FailableModel {
          */
         GEMMA4_26B("unsloth/gemma-4-26B-A4B-it-GGUF", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "mmproj-F16.gguf"),
         /**
+         * Qwen3.8 27B (Q4_K_M, about 19 GB, with a Q8_0 mmproj): a dense model for chat and images, which reasons
+         * before answering unless {@link Options#withThinking withThinking(false)} asks it not to; for 32 GB machines.
+         * Apache-2.0.
+         */
+        QWEN3_8_27B("ggml-org/Qwen3.8-27B-GGUF", "Qwen3.8-27B-Q4_K_M.gguf", "mmproj-Qwen3.8-27B-Q8_0.gguf"),
+        /**
          * Thinking Machines Inkling-2-Mini (26B, Q8_0, about 28 GB): chat and images, a 1M-token context; it reasons
          * before answering whatever {@link Options#withThinking} says. Apache-2.0.
          */

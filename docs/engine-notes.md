@@ -288,6 +288,12 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   takes off.
 - **Upcalls must not throw.** An exception that escapes an FFM upcall can't unwind through C++ frames: the JVM prints
   "Unrecoverable uncaught exception encountered" and exits. Every Fornax upcall catches it and stops the engine instead.
+- **The grammar prefill must spell the generation prompt: a Fornax patch.** llama.cpp feeds the template's generation
+  prompt to a `json_schema` or tool-call grammar, which begins with it, as tokens whose pieces the grammar matches as
+  text. A SentencePiece tokenizer with a space prefix folds that space into the first run of text (TinyLlama's
+  `<|assistant|>` tokenizes as `▁<`, `|`, ...), and llama.cpp dropped that whole token, so every grammar-constrained
+  request failed. `native/patches/llama.cpp/0028` tokenizes such a prompt again after a newline, which takes the prefix,
+  and uses the tokens after it (#403).
 
 ## llama.cpp vision (fornax-llama with an mmproj)
 

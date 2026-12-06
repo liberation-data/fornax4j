@@ -165,7 +165,8 @@ public final class WhisperModel implements FailableModel {
 
     /**
      * Silero VAD weights for whisper.cpp, from {@code ggml-org/whisper-vad} on Hugging Face (under 1 MB each, MIT).
-     * Fetch one with the {@code hf download} command that {@link #path()} prints when it's missing.
+     * Fetch one with the {@code hf download} command that {@link #path()} prints when it's missing; v6.2.0 is also the
+     * catalogue's {@code silero-vad}, pinned to a commit, so {@code fornax pull silero-vad} fetches it.
      */
     public enum VadWeights {
         /** Silero VAD v6.2.0: the version whisper.cpp's README uses. */
