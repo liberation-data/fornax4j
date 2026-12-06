@@ -247,7 +247,10 @@ process](/docs/guides/openai-server/#run-it-as-a-child-process---exit-on-stdin-e
 writes how far its start has got to `F`, for that app's bar ([show its
 startup](/docs/guides/openai-server/#show-its-startup---progress-file)). With `--load explicit`, a request loads
 nothing: one for a model not loaded is a 409, and only `POST /v1/models/{id}/load` or `/pin` load one ([loading only
-when told to](/docs/guides/openai-server/#loading-only-when-told-to---load-explicit)). See
+when told to](/docs/guides/openai-server/#loading-only-when-told-to---load-explicit)). The models pinned are
+saved in `--data-dir` (by default `FORNAX_DATA_DIR`, else `fornax/server` in the platform's data folder, such as
+`~/.local/share`) and pinned again when it next starts ([load, unload and
+pin](/docs/guides/openai-server/#load-unload-and-pin)). See
 [OpenAI-compatible server](/docs/guides/openai-server/) and its [API keys](/docs/guides/openai-server/#api-keys).
 
 ## The launcher

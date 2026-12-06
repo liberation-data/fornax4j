@@ -12,7 +12,7 @@
   unloads nothing to make room, and one that doesn't fit, or a pin past the pin cap, is a `409` (`insufficient_memory`)
   naming the models that hold the memory. An unload waits for the model's running requests, and unpins it; an unpin
   leaves it loaded; a web page `--cors` allows may send the `DELETE` (its preflight allows it). Each answer is the model's listing, and every error has `id` and `pinned` beside `error`.
-  `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pins last until the server stops. Pinned models
+  `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pinned models
   take at most `--pin-cap-gb` together (`FornaxServer.Builder.pinCapBytes`; by default half of `--budget-gb`, as
   before); a cap over the budget is refused at start. `LocalRuntime.Settings` has `pinCapBytes` after `budgetBytes`,
   and its constructor without it still gives half the budget. For this,
@@ -29,6 +29,15 @@
   before. `GET /health` says which: `{"status": "ok", "load": "on-request"}`. For this, `LocalRuntime.Settings` has
   `loading` (`LocalRuntime.Loading`) after `allowDownloads` (its constructor without the pin cap loads on request),
   and `LocalRuntime` has `forCall` and `callAdmission`, through which every provider call finds and leases its model.
+- Fornax4j Server's pins outlast a restart ([#397](https://github.com/liberation-data/fornax4j/issues/397)): they are
+  saved in its data directory as `pins.json` after every pin and unpin, and every unload of a pinned model (written to
+  a temporary file and renamed into place), and pinned again at start, after the `-m` models load and before it
+  listens, with either `--load`. A saved pin that can't be honoured (a model no longer on disk, a name that names
+  nothing, one over the pin cap or the budget) is logged and dropped from the file, and the server starts without it;
+  an unreadable file is logged, and the server starts with nothing pinned. A save that fails is logged as a warning;
+  the route still answers 200. `fornax server --data-dir DIR` sets the directory (default `FORNAX_DATA_DIR`, else
+  `fornax/server` in `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` or
+  `~/.local/share` elsewhere); `FornaxServer.Builder.dataDir` in Java, which saves nothing without one.
 - fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
   token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
   answers wrongly). The URL itself is kept as given for the requests.

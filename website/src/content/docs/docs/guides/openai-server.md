@@ -251,7 +251,21 @@ them beside OpenAI's `error`:
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/pin
 ```
 
-Pins last until the server stops: a restart starts with none.
+Pins outlast a restart. The server saves the pinned models in its data directory, as `pins.json`
+(`{"pinned": ["qwen3-4b"]}`, each by its id), after every pin and unpin, and every unload of a pinned model. At
+start, after the `-m` models load and before it listens, it pins each saved model again, as `POST /pin` would, with
+either `--load`. A saved pin that can't be honoured then (the model is no longer on disk, its name names nothing here
+now, or it no longer fits the pin cap or the budget) is logged with the reason and dropped from the file, and the
+server starts without it, so the file always says what is pinned. A `pins.json` that can't be read is logged too, and
+the server starts with nothing pinned; the next pin or unpin replaces the file. Each save writes a temporary file
+beside it and renames it into place, so a crash never leaves half a file. A save that fails (a read-only or full
+disk) is logged as a warning, and the route still answers `200`: the pin holds until the server stops, and the next
+pin or unpin saves the whole set again.
+
+The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else `fornax/server` in the platform's
+place for an application's data: `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, and
+`$XDG_DATA_HOME` (`~/.local/share`) on Linux. In Java, `.dataDir(path)` sets it; without one (the builder's default)
+nothing is saved, and pins last until the server stops.
 
 ### Loading only when told to: `--load explicit`
 
@@ -317,6 +331,9 @@ fornax server [-m MODEL]... [options]
   --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
                        it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                        client quietly loads a large one (the -m models still load at start)
+  --data-dir DIR       where the pinned models are saved, to be pinned again at the next start (default
+                       FORNAX_DATA_DIR, if set, else $XDG_DATA_HOME/fornax/server or
+                       ~/.local/share/fornax/server)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)
