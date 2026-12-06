@@ -11,10 +11,10 @@ import java.util.function.Supplier;
 /**
  * A JSON reply with binary values in it as base64 strings ({@code /v1/images/generations}' {@code b64_json} PNGs,
  * {@code /v1/audio/stems}' WAVs), written out as it goes rather than built whole first. Four stems of a 4-minute song
- * are about 170 MB as base64; built as one document, a reply would be held several times over (each value's bytes, its
- * base64 string, the document's string and its bytes). Here each value's bytes are made only as it is written
- * ({@link Binary}) and encoded straight to the client, so a reply holds one value's bytes at a time. The two routes
- * share it, so that their base64 is written one way.
+ * are about 170 MB of WAV, 226 MB as base64; built as one document, a reply would be held several times over (each
+ * value's bytes, its base64 string, the document's string and its bytes). Here each value's bytes are made only as it is
+ * written ({@link Binary}) and encoded straight to the client, so a reply holds one value's bytes at a time. The two
+ * routes share it, so that their base64 is written one way.
  */
 final class Base64Json {
     private Base64Json() {}
