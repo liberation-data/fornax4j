@@ -533,6 +533,41 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A load under way, which any client's request may have started, is listed as loading with what its engine wrote of
+     * its progress: a model it was started with, and one it lists only because it is in the pool.
+     */
+    @Test void aModelBeingLoadedIsListedLoadingWithItsProgress() throws Exception {
+        AutoCloseable engine = () -> {};
+        try (var e = engines(hub(), List.of("qwen3-0.6b"), 0, 1, PullListener.NONE, s -> {}, true)) {
+            var pool = e.runtime().pool();
+            var reported = new java.util.concurrent.CountDownLatch(2);
+            var finish = new java.util.concurrent.CountDownLatch(1);
+            List<Thread> loads = new java.util.ArrayList<>();
+            for (var key : List.of("CHAT:qwen3-0.6b", "EMBEDDING:" + REF))
+                loads.add(Thread.ofPlatform().start(() -> pool.acquire(key, 1, () -> {
+                    org.liberationdata.fornax.internal.LoadProgress.current().orElseThrow().fraction()
+                            .set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 0, 0.25f);
+                    reported.countDown();
+                    try { finish.await(); } catch (InterruptedException x) { throw new RuntimeException(x); }
+                    return engine;
+                }).close()));
+            try {
+                assertTrue(reported.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                var listed = e.models();
+                assertEquals(List.of("qwen3-0.6b", REF), listed.stream().map(Engines.Listed::id).limit(2).toList());
+                for (var m : listed.subList(0, 2)) {
+                    assertEquals(Engines.Status.LOADING, m.state().status(), m::toString);
+                    assertEquals(0.25, m.state().progress(), 1e-6, m::toString);
+                    assertFalse(m.loaded());
+                }
+            } finally { finish.countDown(); }
+            for (Thread t : loads) t.join(10_000);
+            assertEquals(List.of(Engines.State.LOADED, Engines.State.LOADED),
+                    e.models().stream().map(Engines.Listed::state).limit(2).toList());
+        }
+    }
+
     @Test void aModelOnDiskIsListedWithItsHeadersFactsUnloaded() throws Exception {
         Path models = Files.createDirectories(dir.resolve("models"));
         var chat = ModelCatalog.byName("qwen3-0.6b").orElseThrow();

@@ -48,15 +48,21 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 
-Each model in `GET /v1/models` has `kind`, `loaded` and `capabilities`: what a request can ask of it here (`chat`,
+Each model in `GET /v1/models` has `kind`, `state`, `loaded` and `capabilities`: what a request can ask of it here (`chat`,
 `vision`, `embedding`, `image`, `speech`, `transcription`). For a language or embedding model whose GGUF is on disk,
 the file's header also gives, without loading the model, `context_length`, the longest context it was trained for,
 and, for an embedding model, `dimensions`, the width of its vectors:
 
 ```json
 {"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "kind": "embedding",
- "loaded": false, "dimensions": 1024, "context_length": 32768, "capabilities": ["embedding"]}
+ "loaded": false, "state": {"status": "not_loaded"}, "dimensions": 1024, "context_length": 32768,
+ "capabilities": ["embedding"]}
 ```
+
+`state.status` is `loaded`, `loading` or `not_loaded`. A model is `loading` from when any request, or the server's
+start, begins to load it, so an app can show a load that another client started. While a language or embedding model
+loads, `state.progress` says how far it has got, from 0 to 1, as llama.cpp reports it; the other engines don't say, and
+it is left out for them, as it is for a model loaded in a worker process (`-Dfornax.isolation=process`). `loaded` is `true` exactly when `state.status` is `loaded`, kept for the clients that read it.
 
 `context_length` is what the model was trained for, not what the server loads it with: that is `--ctx`. A field the
 file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is
@@ -218,6 +224,9 @@ fornax server [-m MODEL]... [options]
   --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                        stdin, which closes when that program ends, however it ends. A terminal,
                        /dev/null or a file as stdin is refused (Linux and macOS)
+  --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
+                       that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
+                       just before the URL is printed
 ```
 
 `fornax server keys add|revoke|list` manages the keys file (see [API keys](#api-keys)).
@@ -241,8 +250,32 @@ when its stdin can't do this: a terminal (which doesn't end when the app does), 
 file (which ends once read); leave the flag out to run it by hand. On Windows stdin isn't checked: the end of whatever
 stdin is stops the server.
 
+### Show its startup: `--progress-file`
+
+An app that starts the server has nothing to show until the URL is printed, which, with `-m` models to download and
+load, can take minutes. With `--progress-file F`, the server writes how far its start has got to `F` after each step,
+for the app to draw a bar from:
+
+```json
+{"schema": 1, "done": 0.42, "next": 0.97}
+```
+
+`done` is the fraction of the start finished, and `next` is where the step under way ends: a bar can fill to `done`
+and creep towards `next` while it waits. `0 <= done <= next <= 1`, and neither goes down. Each report replaces the file
+whole (it is written beside it, then renamed over it), so a reader never sees half of one, and the file holds nothing
+else: no keys, no paths, nothing of the models.
+
+The steps are the JVM's start, the server made (its keys read, its port bound), each `-m` catalogue model downloaded if
+it isn't here, and each `-m` model loaded. Each is weighted by the seconds it is expected to take, measured: a load by
+its files' size, a download by its size at a nominal 50 MB/s once the Hub says how big it is. While a download runs,
+`done` follows its bytes, and while a language or embedding model loads, llama.cpp's own report of its load. The last
+report, written just before the URL is printed, is `done = next = 1`. A start that fails leaves its last report there,
+and the process exits with its message, as without the flag. The format is Embabel Worlds' own for its startup bar.
+
+After the start, `GET /v1/models` says which models are loading, and how far ([above](#endpoints)).
+
 `FornaxServer.builder()` has the same settings (`keysFile(Path)` for `--keys`), plus the hub to download with, a download progress listener, a
-log line consumer, the largest request body (`maxBodyBytes`) and the most request body held at once
+listener told which `-m` model loads next and how far it has got (`preloading`), a log line consumer, the largest request body (`maxBodyBytes`) and the most request body held at once
 (`maxBufferedBytes`).
 
 ## Limits

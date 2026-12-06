@@ -103,11 +103,12 @@ question they used all 2,048 tokens on reasoning, where with thinking off they a
 
 ### Larger models
 
-For machines with more memory, the catalogue has models a 16 GB machine can't hold. All are Apache-2.0. Measured on
-the Radeon 8060S with Vulkan:
+For machines with more memory, the catalogue has larger models: gpt-oss-20b fits a 16 to 24 GB machine, and the
+others need more. All are Apache-2.0. Measured on the Radeon 8060S with Vulkan:
 
 | Alias | What it is | GPU memory | Speed |
 |---|---|---|---|
+| `gpt-oss-20b` | OpenAI's gpt-oss-20b, a mixture of experts (about 3.6B active), text only; calls tools, and reasons before it answers | about 12 GB | about 60 tokens a second |
 | `gemma4-26b` | Gemma 4 26B-A4B, a mixture of experts (about 4B active), with images | about 22 GB | about 38 tokens a second |
 | `inkling-2-mini` | Thinking Machines' Inkling-2-Mini 26B, with images, a 1M-token context; reasons before it answers | about 32 GB | about 22 tokens a second |
 | `gpt-oss-120b` | OpenAI's gpt-oss-120b, a mixture of experts (about 5B active), text only; reasons before it answers | about 65 GB | about 40 tokens a second |

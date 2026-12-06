@@ -151,9 +151,12 @@ class StubEngines implements Engines {
         return new Transcript(" Hello there.", "en", List.of(new Transcript.Segment(0.0, 0.8, " Hello there.", List.of(hello, there))));
     }
 
+    /** flux2-klein's state in the listing: a test sets it to show a load. */
+    volatile State kleinState = State.NOT_LOADED;
+
     @Override public List<Listed> models() {
-        return List.of(new Listed("qwen3-4b", "chat", true, new ModelFacts(null, 32768), List.of("chat")),
-                new Listed("flux2-klein", "image", false, ModelFacts.NONE, List.of("image")));
+        return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768), List.of("chat")),
+                new Listed("flux2-klein", "image", kleinState, ModelFacts.NONE, List.of("image")));
     }
 
     @Override public String defaultModel(Capability use) {

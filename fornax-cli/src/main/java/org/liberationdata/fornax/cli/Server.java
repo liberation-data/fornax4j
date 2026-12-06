@@ -22,7 +22,7 @@ import java.util.Set;
  * ({@link org.liberationdata.fornax.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "ctx", "idle-minutes", "parallel", "engine");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "ctx", "idle-minutes", "parallel", "engine", "progress-file");
     static final Set<String> FLAGS = Set.of("allow-downloads", "exit-on-stdin-eof");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
@@ -64,6 +64,9 @@ final class Server {
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                                    stdin, which closes when that program ends, however it ends. A terminal,
                                    /dev/null or a file as stdin is refused (Linux and macOS)
+              --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
+                                   that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
+                                   just before the URL is printed
 
             curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
             .formatted(FornaxServer.EMBEDDING_MODEL, FornaxServer.DEFAULT_PORT, FornaxServer.DEFAULT_PORT);
@@ -127,14 +130,20 @@ final class Server {
         catch (java.net.UnknownHostException e) { throw new Main.Failure("--host " + host + ": no such address"); }
         String open = openWarning(host, loopback, key, keys);
         if (open != null) err.println(open);
+        String progressPath = a.option("progress-file", null);
+        if (progressPath != null && progressPath.isBlank()) throw new UsageException("--progress-file needs a file");
         boolean exitOnEof = a.has("exit-on-stdin-eof");
         String stdinRefused = exitOnEof ? StdinCheck.refusal() : null;
         if (stdinRefused != null) throw new Main.Failure(stdinRefused);
 
         // every mistake above, a bad keys file and a port in use, are said before any model is downloaded
+        StartupProgress progress = progressPath == null ? null
+                : StartupProgress.of(Path.of(progressPath), a.all("model"), hub, s -> err.println("[fornax] " + s));
+        if (progress != null) b.preloading(progress::loading);
         FornaxServer server;
         try { server = b.build(); }
         catch (BindException e) { throw new Main.Failure("can't listen on " + host + ":" + port + " (" + e.getMessage() + "); try another --port"); }
+        if (progress != null) progress.built();   // keys read, port bound
         // Watched from here, so a parent that goes while the models download and load is noticed too. Exiting stops
         // the server as Ctrl-C or SIGTERM does: by the shutdown hook below once it is serving, and before that by
         // the process ending. The JVM's exit status is the 0 given here.
@@ -146,14 +155,17 @@ final class Server {
             for (String spec : a.all("model")) {
                 var set = ModelCatalog.byName(spec);   // downloaded first, with its notes; anything else as the server loads it
                 if (set.isPresent())
-                    Models.fetch(spec, set.get().kind(), "server", set.get().kind() != Kind.IMAGE, hub, err, terminal);
+                    Models.fetch(spec, set.get().kind(), "server", set.get().kind() != Kind.IMAGE, hub, err, terminal,
+                            progress == null ? org.liberationdata.fornax.hub.PullListener.NONE : progress.download(set.get()));
             }
         } catch (IOException | RuntimeException e) { server.close(); throw e; }
-        server.start();
+        try { server.start(); }
+        finally { if (progress != null) progress.stop(); }
         // "Shutdown in progress" when stdin ended just as it started: the exit under way ends the server, and this
         // isn't an error to print
         try { Runtime.getRuntime().addShutdownHook(new Thread(server::close, "fornax-server-shutdown")); }
         catch (IllegalStateException ignored) { }
+        if (progress != null) progress.finish();
         err.println("[fornax] serving an OpenAI-compatible API at " + server.url() + (key != null && !key.isBlank() || keys != null ? " (API key required)" : "")
                 + "; Ctrl-C stops");
         out.println(server.url());

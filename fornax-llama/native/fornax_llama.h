@@ -12,6 +12,9 @@ typedef struct fornax_llama fornax_llama;
 typedef int (*fornax_llama_token_cb)(const char * piece, void * user);
 
 const char * fornax_llama_last_error(void);
+// This thread's next fornax_llama_create* writes the fraction of the weights loaded, 0 to 1, to *fraction while it
+// loads; another thread may read it. Null stops it. The float must outlive the create call.
+void fornax_llama_set_load_progress(float * fraction);
 
 // The int calls return 0, or an error code with fornax_llama_last_error saying why. Most codes are described with the
 // calls that return them; one applies to every call that computes:

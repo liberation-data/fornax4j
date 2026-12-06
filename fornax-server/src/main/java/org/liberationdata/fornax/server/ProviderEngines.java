@@ -29,6 +29,7 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
+import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.LlamaModel;
@@ -183,9 +184,12 @@ final class ProviderEngines implements Engines {
      * downloaded. What the lookup refuses fails as the HTTP error a request would get ({@link #apiError}), which
      * {@link FornaxServer#start} reports by its message.
      */
-    void warm() {
+    void warm() { warm(WarmListener.NONE); }
+
+    /** {@link #warm()}, telling {@code listener} which model loads next ({@link FornaxServer.Preloading}). */
+    void warm(WarmListener listener) {
         for (String name : configured) if (models.use(name) == Capability.CHAT) checkChat(name, false);
-        try { runtime.warm(); }
+        try { runtime.warm(listener); }
         catch (IllegalArgumentException | UncheckedIOException e) { throw apiError(e); }
     }
 
@@ -329,24 +333,28 @@ final class ProviderEngines implements Engines {
     // ---- models ----
 
     /**
-     * The models it was started with, then what is here ({@link LocalModels#here}): those loaded, the catalogue's
-     * downloaded models and {@link #EMBEDDING} if it is downloaded, as fornax-api's in-process providers list theirs.
+     * The models it was started with, then what is here ({@link LocalModels#here}): those loaded or loading, the
+     * catalogue's downloaded models and {@link #EMBEDDING} if it is downloaded, as fornax-api's in-process providers
+     * list theirs.
      */
     @Override public List<Listed> models() {
         Map<String, Listed> out = new LinkedHashMap<>();
-        Set<String> loaded = new java.util.HashSet<>();
-        for (var e : pool.entries()) if (e.loaded()) loaded.add(e.key());
+        Map<String, State> states = new java.util.HashMap<>();   // by pool key: what isn't there is not loaded
+        for (var e : pool.entries())
+            if (e.loaded()) states.put(e.key(), State.LOADED);
+            else if (e.loading()) states.put(e.key(), State.loading(e.loadFraction()));
         for (String name : configured) {
             Capability use = models.use(name);
             String id = models.canonical(name, use);
-            out.putIfAbsent(id, listed(id, use, loaded.contains(LocalModels.key(use, id))));
+            out.putIfAbsent(id, listed(id, use, states.getOrDefault(LocalModels.key(use, id), State.NOT_LOADED)));
         }
-        for (LocalModels.Here h : models.here(LocalModels.USES)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), h.loaded()));
+        for (LocalModels.Here h : models.here(LocalModels.USES))
+            out.putIfAbsent(h.id(), listed(h.id(), h.use(), states.getOrDefault(LocalModels.key(h.use(), h.id()), State.NOT_LOADED)));
         return List.copyOf(out.values());
     }
 
-    private Listed listed(String id, Capability use, boolean loaded) {
-        return new Listed(id, kind(id, use), loaded, facts(id, use), capabilities(id, use));
+    private Listed listed(String id, Capability use, State state) {
+        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use));
     }
 
     /**

@@ -96,6 +96,9 @@ class ModelCatalogTest {
             assertNull(m.license(), v);   // Apache-2.0: nothing to flag
         }
         assertEquals(Kind.CHAT, ModelCatalog.require("gpt-oss-120b").kind());
+        assertEquals(Kind.CHAT, ModelCatalog.require("gpt-oss-20b").kind());
+        assertNull(ModelCatalog.require("gpt-oss-20b").license());   // Apache-2.0: nothing to flag
+        assertFalse(ModelCatalog.thinksTooLong("gpt-oss-20b"));     // its effort, not thinking, says how long
         assertTrue(ModelCatalog.thinksTooLong("qwen3.5-4b"));
         assertTrue(ModelCatalog.thinksTooLong("vision:qwen3.5-9b"));
         assertTrue(ModelCatalog.thinksTooLong("ocria-1"));

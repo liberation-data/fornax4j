@@ -1,5 +1,7 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.internal.WarmListener;
+
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -193,8 +195,13 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws RuntimeException      as {@link LocalModels#find} and the provider's lease throw, for a model that won't
      *                               download or load
      */
-    public void warm() {
-        for (String name : settings.models()) {
+    public void warm() { warm(WarmListener.NONE); }
+
+    /** {@link #warm()}, telling {@code listener} which model loads next, and how far its load has got. */
+    public void warm(WarmListener listener) {
+        List<String> names = settings.models();
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i);
             Capability use = models.use(name);
             lease(name, use);   // before the download: a model nothing here runs isn't fetched only to be refused
             Found f = models.find(name, use, true);
@@ -205,6 +212,9 @@ public final class LocalRuntime implements AutoCloseable {
                 if (now != use) f = models.find(name, use = now, true);
             }
             var lease = lease(name, use);
+            String key = f.key();
+            listener.loading(f.id(), i, names.size(), () -> pool.entries().stream().filter(e -> e.key().equals(key) && e.loading())
+                    .mapToDouble(ModelPool.Entry::loadFraction).findFirst().orElse(Double.NaN));
             long t0 = System.nanoTime();
             lease.apply(f).close();   // loaded, and left in the pool
             settings.log().accept(String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), (System.nanoTime() - t0) / 1e9));
