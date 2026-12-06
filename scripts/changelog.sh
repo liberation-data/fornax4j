@@ -78,9 +78,9 @@ release() {
   echo "CHANGELOG.md has $version ($date); the fragments are deleted"
 }
 
-# Whether a path is code that ships: an engine or library module's main sources, the native shims and patches, or the
-# skills plugin (published by merging).
-shipped() { [[ $1 =~ ^[^/]+/src/main/ || $1 =~ ^native/ || $1 =~ ^plugins/ ]]; }
+# Whether a path is code that ships: an engine or library module's main sources, its native shim or the CLI's launchers
+# (src/dist), the shared native shims and patches, or the skills plugin (published by merging).
+shipped() { [[ $1 =~ ^[^/]+/(src/main|src/dist|native)/ || $1 =~ ^native/ || $1 =~ ^plugins/ ]]; }
 
 check() {
   local base=${1:?usage: changelog.sh check BASE} p fragments=0 ships=0 problems=()

@@ -85,8 +85,8 @@ expect 1 "31.fixed.md: starts with a bullet" -- check main
 # a base that isn't there (not fetched) fails, rather than finding nothing changed
 expect 1 "no merge base of nosuchref and HEAD" -- check nosuchref
 git -C "$d" checkout -q main
-# native/ and plugins/ ship too
-for p in native/patches/x.patch plugins/fornax4j/scripts/fornax; do
+# native/, an engine's native shim, the CLI's launchers and plugins/ ship too
+for p in native/patches/x.patch fornax-x/native/fornax_x.cpp fornax-x/src/dist/bin/fornax plugins/fornax4j/scripts/fornax; do
   git -C "$d" checkout -q main; git -C "$d" checkout -q -B ships; mkdir -p "$d/${p%/*}"; echo x > "$d/$p"
   git -C "$d" add -A; git -C "$d" commit -qm ships; expect 1 "changes shipped code but adds no" -- check main
 done

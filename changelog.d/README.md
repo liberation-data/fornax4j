@@ -16,5 +16,5 @@ The release (step 1 of `RELEASING.md`) runs `scripts/changelog.sh release <versi
 then changed then fixed then removed, each by number, then `### Security`, and deletes the fragments.
 `scripts/changelog.sh section` shows that section now.
 
-CI fails a pull request that changes shipped code (a module's `src/main`, `native/`, `plugins/`) without a fragment.
-Label it `no-changelog` when nobody using Fornax4j would notice the change.
+CI fails a pull request that changes shipped code (a module's `src/main`, `src/dist` or `native/`, the top-level
+`native/`, `plugins/`) without a fragment. Label it `no-changelog` when nobody using Fornax4j would notice the change.
