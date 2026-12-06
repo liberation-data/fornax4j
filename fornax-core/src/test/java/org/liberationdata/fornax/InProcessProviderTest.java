@@ -152,7 +152,7 @@ class InProcessProviderTest {
 
     /** A template that calls tools and thinks, by the GGUF's name: Qwen3's; any other has neither. */
     static Set<Capability> qwen3Template(Path gguf) {
-        return gguf.getFileName().toString().startsWith("Qwen3-4B")
+        return gguf.getFileName().toString().startsWith("Qwen3-")
                 ? Set.of(Capability.TOOLS, Capability.THINKING) : Set.of();
     }
 
@@ -162,21 +162,39 @@ class InProcessProviderTest {
      */
     @Test
     void aChatModelListsWhatItsTemplateCanDo() throws Exception {
-        downloaded("qwen3-4b");
+        downloaded("qwen3-0.6b");
         downloaded("qwen3-vl-4b");
         cached("org/tiny-embedding-GGUF", "c".repeat(40), "tiny.gguf");
         try (var p = new Echo(shared, hub())) {
             p.template = InProcessProviderTest::qwen3Template;
-            var qwen = new ModelInfo("qwen3-4b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING));
+            var qwen = new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING));
             assertEquals(List.of(qwen, new ModelInfo("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
                     new ModelInfo("tiny-embedding", Set.of(Capability.EMBEDDING))), p.models());
-            assertEquals(qwen.capabilities(), p.open("qwen3-4b").capabilities(), "opened as listed");
+            assertEquals(qwen.capabilities(), p.open("qwen3-0.6b").capabilities(), "opened as listed");
             p.template = gguf -> Set.of(Capability.TOOLS);   // every file's template calls tools
             assertEquals(Set.of(Capability.EMBEDDING), p.open("tiny-embedding").capabilities(), "only a chat model's");
             assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS), p.open("qwen3-vl-4b").capabilities());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), p.open(chatGguf("plain.gguf").toString()).capabilities(),
                     "a path's file too");
             assertTrue(p.loaded.isEmpty(), "read from the files, not the loaded models");
+        }
+    }
+
+    /**
+     * Qwen3 4B Instruct 2507's template takes thinking, as llama.cpp reads it, but the catalogue knows the model doesn't
+     * think: listed and opened without it, its tools kept. The same file by its path isn't the catalogue's set, so it
+     * keeps llama.cpp's answer.
+     */
+    @Test
+    void theCataloguesQwen3Instruct2507IsListedWithoutThinking() throws Exception {
+        downloaded("qwen3-4b");
+        try (var p = new Echo(shared, hub())) {
+            p.template = InProcessProviderTest::qwen3Template;
+            Set<Capability> tools = Set.of(Capability.CHAT, Capability.TOOLS);
+            assertEquals(List.of(new ModelInfo("qwen3-4b", tools)), p.models());
+            assertEquals(tools, p.open("qwen3-4b").capabilities(), "opened as listed");
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+                    p.open(chatGguf("Qwen3-4B-Instruct-2507-Q4_K_M.gguf").toString()).capabilities(), "by its path");
         }
     }
 
@@ -188,10 +206,10 @@ class InProcessProviderTest {
     void aModelOpenedBeforeItsDownloadReadsItsTemplateOnceItIsHere() throws Exception {
         try (var p = new Echo(shared, hub())) {
             p.template = InProcessProviderTest::qwen3Template;
-            Model m = p.open("qwen3-4b");
+            Model m = p.open("qwen3-0.6b");
             assertEquals(Set.of(Capability.CHAT), m.capabilities(), "not downloaded: only what its kind gives");
             assertTrue(p.templatesRead.isEmpty(), "no file to read");
-            downloaded("qwen3-4b");
+            downloaded("qwen3-0.6b");
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), m.capabilities(), "here now");
             int read = p.templatesRead.size();
             p.template = gguf -> Set.of();

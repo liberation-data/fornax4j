@@ -375,13 +375,18 @@ public final class LocalModels {
      * {@link #traits(Capability, ModelSet)}, with what a chat model's template can do ({@code TOOLS}, {@code THINKING}),
      * which only the language engine can read from its GGUF ({@code JsonChat.templateTraits}). Added only for chat, and
      * only to a model something can be asked of: an embedding model's GGUF may have a template too, and a set of a kind
-     * chat doesn't take has no traits at all.
+     * chat doesn't take has no traits at all. The template's are llama.cpp's reading of it, what it accepts, but less
+     * what the catalogue knows a set's model hasn't got ({@link ModelCatalog#withoutTraits}: a template that takes
+     * thinking on a model that doesn't think). Both the server's {@code /v1/models} and the in-process providers come
+     * here, so neither lists a trait the other doesn't.
      */
     public static Set<Capability> traits(Capability use, ModelSet set, Set<Capability> template) {
         Set<Capability> traits = traits(use, set);
         if (use != Capability.CHAT || template.isEmpty() || traits.isEmpty()) return traits;
+        EnumSet<Capability> fromTemplate = EnumSet.copyOf(template);
+        if (set != null) fromTemplate.removeAll(ModelCatalog.withoutTraits(set));
         EnumSet<Capability> t = EnumSet.copyOf(traits);
-        t.addAll(template);
+        t.addAll(fromTemplate);
         return Collections.unmodifiableSet(t);
     }
 

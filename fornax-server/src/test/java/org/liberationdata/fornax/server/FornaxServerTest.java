@@ -496,7 +496,8 @@ class FornaxServerTest {
 
     /**
      * A client of a server lists each model with the traits it has in-process, over the same provider: a chat model's
-     * template's (tools, thinking) among them, so an application picks a model for tools the same way either side.
+     * template's (tools, thinking) among them, less what the catalogue knows its model hasn't got, so an application
+     * picks a model for tools or thinking the same way either side.
      */
     @Test void aServersModelsHaveTheTraitsTheyHaveInProcess(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
         for (String id : List.of("qwen3-0.6b", "qwen3-4b", "qwen3-vl-4b")) for (var p : ModelCatalog.require(id).parts()) {
@@ -513,12 +514,14 @@ class FornaxServerTest {
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
         try (var remote = FornaxServer.builder().port(0).engines(providers).log(s -> {}).build().start();
              var client = Fornax.open(FornaxConfig.builder().server(URI.create("http://127.0.0.1:" + remote.port()), null).build())) {
+            // Qwen3's template, both: llama.cpp says each thinks, but the catalogue knows Qwen3 4B Instruct 2507 doesn't
             fake[0].template = ProviderEnginesTest::qwen3Template;
             List<ModelInfo> inProcess = fake[0].models();
             assertTrue(inProcess.contains(new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING))),
                     inProcess.toString());
-            assertTrue(inProcess.contains(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT))), inProcess.toString());
+            assertTrue(inProcess.contains(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT, Capability.TOOLS))), inProcess.toString());
             assertEquals(inProcess, client.models());
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), client.open("qwen3-4b").capabilities());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), client.open("qwen3-0.6b").capabilities());
         }
     }

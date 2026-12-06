@@ -624,7 +624,7 @@ class ProviderEnginesTest {
 
     /** Qwen3's template, by its GGUF's name: it calls tools and thinks. Any other model's does neither. */
     static Set<Capability> qwen3Template(Path gguf) {
-        return gguf.getFileName().toString().startsWith("Qwen3-0.6B")
+        return gguf.getFileName().toString().startsWith("Qwen3-")
                 ? Set.of(Capability.TOOLS, Capability.THINKING) : Set.of();
     }
 
@@ -645,6 +645,23 @@ class ProviderEnginesTest {
         try (var e = jitllm(false)) {
             assertEquals(List.of("chat"), e.models().stream().filter(m -> m.id().equals("qwen3-0.6b")).findFirst().orElseThrow()
                     .capabilities(), "jitllm's own provider: no tools");
+        }
+    }
+
+    /**
+     * Qwen3 4B Instruct 2507's template takes thinking, as llama.cpp reads it, but the catalogue knows the model doesn't
+     * think: /v1/models lists it without, its tools kept, as the in-process providers do. The same file by its path,
+     * which the server was started with, isn't the catalogue's set, so it keeps llama.cpp's answer.
+     */
+    @Test void theCataloguesQwen3Instruct2507IsListedWithoutThinking() throws Exception {
+        downloaded("qwen3-4b");
+        Path path = gguf("Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "general.architecture", "qwen3");
+        try (var e = faked(List.of(path.toString()), s -> {})) {
+            fake.template = gguf -> Set.of(Capability.TOOLS, Capability.THINKING);   // every chat template, as Qwen3's
+            var byId = e.models().stream().collect(java.util.stream.Collectors.toMap(Engines.Listed::id, Engines.Listed::capabilities));
+            assertEquals(List.of("chat", "tools"), byId.get("qwen3-4b"));
+            assertEquals(List.of("chat", "tools", "thinking"), byId.get("qwen3-0.6b"), "a model that thinks");
+            assertEquals(List.of("chat", "tools", "thinking"), byId.get(path.toString()), "by its path: llama.cpp's answer");
         }
     }
 

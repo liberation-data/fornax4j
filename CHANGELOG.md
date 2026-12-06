@@ -41,6 +41,9 @@
   template, for example), or whose template can't be read, is refused (a 400 on `tools` from the server, an
   `IllegalArgumentException` in-process) instead of being answered with the tools silently dropped. A request whose
   `tool_choice` is `"none"` isn't refused.
+  `thinking` is what llama.cpp says the template accepts (thinking on or off), except where Fornax4j's catalogue knows
+  better: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that takes it but doesn't think, so it doesn't list
+  `thinking`; a GGUF that isn't the catalogue's keeps llama.cpp's answer.
 
 - `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
   process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed

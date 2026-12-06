@@ -310,6 +310,27 @@ class LocalModelsTest {
         assertEquals(Set.of(), LocalModels.traits(Capability.CHAT, ModelCatalog.require("ace-step"), tools));
     }
 
+    /**
+     * llama.cpp's reading of a template is taken, less what the catalogue knows its set's model hasn't got: Qwen3 4B
+     * Instruct 2507's template takes thinking, but it doesn't think. Its other traits stay, and a GGUF that isn't the
+     * catalogue's (a path, or a set of the same id from elsewhere) keeps all llama.cpp says.
+     */
+    @Test void theCatalogueTakesAwayATemplateTraitItsModelHasntGot() {
+        Set<Capability> tools = Set.of(Capability.TOOLS, Capability.THINKING);
+        ModelSet qwen = ModelCatalog.require("qwen3-4b");
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), LocalModels.traits(Capability.CHAT, qwen, tools));
+        assertEquals(Set.of(Capability.CHAT), LocalModels.traits(Capability.CHAT, qwen, Set.of(Capability.THINKING)),
+                "thinking alone: none left");
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+                LocalModels.traits(Capability.CHAT, ModelCatalog.require("qwen3-0.6b"), tools), "a model that thinks");
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), LocalModels.traits(Capability.CHAT, null, tools),
+                "not a catalogue set: llama.cpp's answer");
+        var lookalike = ModelSet.of(qwen.id(), ModelSet.Kind.CHAT, qwen.title(), qwen.engine(),
+                ModelSet.Part.of("gguf", "someone/else", "q.gguf"));
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+                LocalModels.traits(Capability.CHAT, lookalike, tools), "nor a set of its id from elsewhere");
+    }
+
     /** A model's GGUF where it is on disk, by each kind of name, without a fetch; its template read only from there. */
     @Test void aModelsGgufIsFoundOnDiskWithoutAFetch() throws Exception {
         var m = models(true);

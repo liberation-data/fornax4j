@@ -132,6 +132,10 @@ downloaded: its chat template has a tool-call format. Tools for a model whose te
 so on a GPU build `Fornax.models()` runs the library's GPU device check, though it starts no GPU backend: only a model's
 load does.
 
+`THINKING` among them says its chat template accepts thinking on or off (`withThinking`), as llama.cpp reads the
+template, except where Fornax4j's catalogue knows better: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that takes
+it, but the model never thinks, so it isn't listed. Any other GGUF has what llama.cpp says.
+
 ## A reply that follows a JSON schema
 
 <!-- snippet: FornaxApi#schema -->
