@@ -65,7 +65,7 @@ import java.util.regex.Pattern;
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off"} ({@link Placement#status})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features"} ({@link Placement#status}, {@link Features})
  * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 when provided
  * </pre>
  *
