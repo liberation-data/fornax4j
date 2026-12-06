@@ -277,4 +277,32 @@ class ModelsTest {
         assertTrue(s.contains("Detection (from Java):\n  grounding-dino-tiny"), s);
         assertTrue(s.contains("Segmentation (from Java):\n  sam2.1-tiny"), s);
     }
+
+    /** A voice activity detector runs inside a transcription: listed under the flag that uses it, not as one run from Java. */
+    @Test
+    void listShowsTheVadUnderTranscribeVad() throws Exception {
+        var hub = hub();
+        put(hub.cacheRoot(), "ggml-org/whisper-vad", "ggml-silero-v6.2.0.bin");
+        var out = new ByteArrayOutputStream();
+        assertEquals(0, Listing.run(hub, new PrintStream(out, true, StandardCharsets.UTF_8)));
+        String s = out.toString(StandardCharsets.UTF_8);
+        assertTrue(s.contains("Voice activity detection (fornax transcribe --vad):\n  silero-vad"), s);
+    }
+
+    /** transcribe --vad pulls silero-vad when it isn't downloaded (offline here, so the pull stops), before Whisper loads. */
+    @Test
+    void transcribeVadPullsSileroVadFirst() throws Exception {
+        var hub = hub();
+        Path wav = root.resolve("a.wav");
+        org.liberationdata.fornax.Audio.ofMono(new float[16000], 16000).writeWav(wav.toFile());
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        var offline = assertThrows(HubException.class, () -> Transcribe.run(
+                Args.parse(java.util.List.of(wav.toString(), "--vad"), Transcribe.OPTIONS, Transcribe.FLAGS), hub,
+                new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8)));
+        assertEquals(HubException.Reason.OFFLINE, offline.reason());
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains("[fornax] downloading silero-vad"), err.toString());
+        assertFalse(err.toString(StandardCharsets.UTF_8).contains("[fornax] loading"), err.toString());
+        assertEquals("", out.toString(StandardCharsets.UTF_8));
+    }
 }

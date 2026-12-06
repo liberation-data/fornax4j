@@ -20,7 +20,8 @@ class ModelKindTest {
                 Kind.SONG, "a song model",
                 Kind.VIDEO, "a video model",
                 Kind.DETECTION, "an object detector",
-                Kind.SEGMENTATION, "a segmentation model");
+                Kind.SEGMENTATION, "a segmentation model",
+                Kind.VAD, "a voice activity detector");
         assertEquals(Kind.values().length, expected.size(), "a kind without words here");
         expected.forEach((kind, words) -> {
             assertEquals(words, kind.aNoun(), kind.name());

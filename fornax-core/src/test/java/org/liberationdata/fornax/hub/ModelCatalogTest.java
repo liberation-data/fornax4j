@@ -89,7 +89,7 @@ class ModelCatalogTest {
     }
 
     @Test void theLargerChatAndVisionModelsAreThereAndQwen35DefaultsToNoThinking() {
-        for (String v : List.of("qwen3.5-4b", "qwen3.5-9b", "gemma4-26b", "inkling-2-mini")) {
+        for (String v : List.of("qwen3.5-4b", "qwen3.5-9b", "gemma4-e4b", "gemma4-26b", "qwen3.8-27b", "inkling-2-mini")) {
             ModelSet m = ModelCatalog.require("vision:" + v);
             assertEquals(Kind.VISION, m.kind());
             assertEquals(List.of("gguf", "mmproj"), roles(v));
@@ -106,6 +106,7 @@ class ModelCatalogTest {
         assertTrue(ModelCatalog.thinksTooLong("ocria-1"));
         assertFalse(ModelCatalog.thinksTooLong("gemma4-26b"));
         assertFalse(ModelCatalog.thinksTooLong("qwen3-coder-30b"));   // no reasoning to turn off
+        assertFalse(ModelCatalog.thinksTooLong("qwen3.8-27b"));   // with thinking on, it reasons briefly, then answers
         assertFalse(ModelCatalog.thinksTooLong(null));
         assertFalse(ModelCatalog.thinksTooLong("nope"));
     }
@@ -160,8 +161,8 @@ class ModelCatalogTest {
     }
 
     /** The kinds the server has no endpoint for: these run from Java, so the server neither lists nor loads them. */
-    @Test void songsVideoDetectionAndSegmentationHaveNoServerEndpoint() {
-        assertEquals(Set.of(Kind.SONG, Kind.VIDEO, Kind.DETECTION, Kind.SEGMENTATION),
+    @Test void songsVideoDetectionSegmentationAndVadHaveNoServerEndpoint() {
+        assertEquals(Set.of(Kind.SONG, Kind.VIDEO, Kind.DETECTION, Kind.SEGMENTATION, Kind.VAD),
                 Set.copyOf(java.util.Arrays.stream(Kind.values()).filter(k -> !ModelCatalog.hasServerEndpoint(k)).toList()));
     }
 }

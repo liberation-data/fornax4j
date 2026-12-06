@@ -75,7 +75,7 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 | `LlamaModel.EmbedOptions` | `prefix`, `normalize`; `DEFAULT`, `query(task)` (Qwen3-Embedding's instruction format), `gemmaQuery(task)` and `gemmaDocument()` (EmbeddingGemma's prefixes), `withPrefix`, `withNormalize` |
 | `LlamaModel.Message` | `role`, `content`, `images` and `audio`; `system(...)`, `user(...)`, `user(text, images...)`, `user(text, audio...)`, `assistant(...)` |
 | `LlamaModel.Image` | packed RGB: `of(BufferedImage)`, `read(Path)`, `decode(bytes)` |
-| `LlamaModel.Weights` | the models Fornax4j knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_5_4B`, `QWEN3_5_9B`, `GEMMA4_26B`, `INKLING_2_MINI`, `GPT_OSS_20B`, `QWEN3_CODER_30B`, `GPT_OSS_120B`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
+| `LlamaModel.Weights` | the models Fornax4j knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_5_4B`, `QWEN3_5_9B`, `GEMMA4_E4B`, `GEMMA4_26B`, `QWEN3_8_27B`, `INKLING_2_MINI`, `GPT_OSS_20B`, `QWEN3_CODER_30B`, `GPT_OSS_120B`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `Json` | just enough JSON to read `chatJson` replies: `parse`, `get(doc, path...)`, `quote` |
 | `LlamaModel.Options` | `maxTokens`, `temperature`, `topP`, `minP`, `seed`, `thinking`, `reasoningEffort`; `DEFAULT`, `withSeed`, `withMaxTokens`, `withTemperature`, `withThinking`, `withReasoningEffort` |
 | `LlamaModel.Result` | `text` (the answer alone), `promptTokens`, `generatedTokens`, `reasoning` (the model's reasoning, apart from the answer; empty when none) |
@@ -159,7 +159,7 @@ Package `org.liberationdata.fornax.whisper`. See [Speech to text](/docs/guides/s
 | `WhisperModel.Options` | `language`, `translate`, `initialPrompt`, `threads`, `beamSize`, `temperature`, `conditionOnPreviousText`, `suppressNonSpeech`, `temperatureIncrement`, `entropyThreshold`, `logProbThreshold`, `noSpeechThreshold`, `vad`; `DEFAULT` and a `with...` for each |
 | `WhisperModel.Vad` | voice activity detection: `Vad.of(path)` or `Vad.of(VadWeights)`, then `withThreshold`, `withMinSpeechMs`, `withMinSilenceMs`, `withMaxSpeechSeconds`, `withSpeechPadMs`, `withOverlapSeconds` |
 | `WhisperProvider` | `Fornax.open()`'s transcription in-process: found through `ServiceLoader` when fornax-whisper is on the classpath; use it through `Fornax`. Fornax4j Server makes it itself and gets whole transcripts from it through `internal.Transcripts`, which is internal plumbing, not API |
-| `WhisperModel.VadWeights` | Silero VAD models by name: `SILERO_V6_2_0`, `SILERO_V5_1_2`; `named(...)`, `path()`, `downloaded()` |
+| `WhisperModel.VadWeights` | Silero VAD models by name: `SILERO_V6_2_0` (the catalogue's `silero-vad`), `SILERO_V5_1_2`; `named(...)`, `path()`, `downloaded()` |
 | `WhisperModel.Listener` | `progress(percent)` and `segment(segment)` as the transcription runs |
 | `Transcript` | `text`, `language`, `segments`; `words()`, `wordsTsv()`, `srt()`, `vtt()` |
 | `Transcript.Segment`, `Transcript.Word` | `start`, `end` (seconds), `text`; a segment's `words`, a word's `probability` |
