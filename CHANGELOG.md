@@ -27,7 +27,7 @@
   unloads nothing to make room, and one that doesn't fit, or a pin past the pin cap, is a `409` (`insufficient_memory`)
   naming the models that hold the memory. An unload waits for the model's running requests, and unpins it; an unpin
   leaves it loaded; a web page `--cors` allows may send the `DELETE` (its preflight allows it). Each answer is the model's listing, and every error has `id` and `pinned` beside `error`.
-  `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pins last until the server stops. Pinned models
+  `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pinned models
   take at most `--pin-cap-gb` together (`FornaxServer.Builder.pinCapBytes`; by default half of `--budget-gb`, as
   before); a cap over the budget is refused at start. `LocalRuntime.Settings` has `pinCapBytes` after `budgetBytes`,
   and its constructor without it still gives half the budget. For this,
@@ -44,6 +44,25 @@
   before. `GET /health` says which: `{"status": "ok", "load": "on-request"}`. For this, `LocalRuntime.Settings` has
   `loading` (`LocalRuntime.Loading`) after `allowDownloads` (its constructor without the pin cap loads on request),
   and `LocalRuntime` has `forCall` and `callAdmission`, through which every provider call finds and leases its model.
+- Fornax4j Server's pins outlast a restart ([#397](https://github.com/liberation-data/fornax4j/issues/397)): they are
+  saved in its data directory as `pins.json` after every pin and unpin, and every unload of a pinned model (written to
+  a temporary file and renamed into place), and pinned again at start, before the `-m` models load (pins win the
+  budget: an `-m` model that doesn't fit beside them fails the start, naming the pinned models that hold the memory)
+  and before it listens, with either `--load`. Pins are absolute, so the file keeps what was pinned: a saved pin that
+  can't be honoured at start (a model not on disk, as on a disk not mounted, a name that names nothing, one over the
+  pin cap or the budget, a load that fails) is logged and kept, and the server starts without it; it is pinned at the
+  next start that can, and `GET /v1/models` lists it as `pinned` and `not_loaded` while its model is on disk, as every
+  model route's answer says `pinned`. A load of it (`POST /load`, a request's load with `--load on-request`, an `-m`
+  model) is a pin, with the pin cap and the budget, so the pin is honoured as soon as it can be; if the pin fails, the
+  load fails (a `409`, or the start for an `-m` model) and the pin stays saved. Only an
+  unpin or an unload lets a saved pin go, and for a saved pin whose model isn't on disk or isn't known, either answers
+  `200` (the model as listed, else `{"id", "pinned": false, "state": {"status": "not_loaded"}}`) instead of a `404`.
+  An unreadable file is logged, and the server starts with nothing pinned. A save that fails is logged as a warning;
+  the route still answers 200. `fornax server --data-dir DIR` sets the directory (default `FORNAX_DATA_DIR`, else
+  `fornax/server` in `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` or
+  `~/.local/share` elsewhere); `FornaxServer.Builder.dataDir` in Java, which saves nothing without one. For this,
+  `LocalRuntime` has `savedPins` and `pinsOnCall`, through which every provider call pins such a model before it
+  leases it, downloaded first if need be.
 - fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
   token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
   answers wrongly). The URL itself is kept as given for the requests.

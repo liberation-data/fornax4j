@@ -232,7 +232,8 @@ free it again:
 `{id}` is a model as `GET /v1/models` names it, an `org/name:TAG` reference included
 (`POST /v1/models/someone/some-model-GGUF:Q4_K_M/load`). They take no body and need the server's key, as every `/v1`
 route does when one is set. They work only on models already on disk and never download: a name that names nothing
-here, or a model that isn't downloaded, is a 404 (`model_not_found`). A reference on a branch or tag (`@main`) is
+here, or a model that isn't downloaded, is a 404 (`model_not_found`), except for an unpin or unload of a saved pin
+(below). A reference on a branch or tag (`@main`) is
 one too, as only the Hub can say which file it names now: name it without the revision, or at a commit.
 A model on disk that no route here runs (an image set that edits a picture, a model the language engine refuses) is a
 400 on `model`, as a request for it is: loading it would only hold memory.
@@ -262,7 +263,35 @@ them beside OpenAI's `error`:
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/pin
 ```
 
-Pins last until the server stops: a restart starts with none.
+Pins outlast a restart. The server saves the pinned models in its data directory, as `pins.json`
+(`{"pinned": ["qwen3-4b"]}`, each by its id), after every pin and unpin, and every unload of a pinned model. At
+start, before the `-m` models load and before it listens, it pins each saved model again, as `POST /pin` would, with
+either `--load`. The pins come first, so they win the budget: an `-m` model that doesn't fit beside them fails the
+start, as it would with no room, and its message names the pinned models holding the memory.
+
+Pins are absolute, so the file says what you pinned, not only what is pinned now. A saved pin that can't be honoured
+at start (the model isn't on disk, say on a disk not mounted yet or while it is downloaded again; its name names
+nothing here; it doesn't fit the pin cap or the budget; or its load fails) is logged with the reason and kept, and the
+server starts without it. The next start that can pins it again. Meanwhile `GET /v1/models` lists it, if its model is
+on disk, with `"pinned": true` and state `not_loaded`, and so does every model route's answer, errors included, and
+a request's `model_not_loaded` 409 with `--load explicit`. A load
+of it is a pin, so the pin is honoured as soon as it can be: `POST /load`, a request's load with `--load on-request`
+(one it downloads first, with `--allow-downloads`, too), or an `-m` model at start pins it, through the same checks as `POST /pin` (the pin cap and the budget, nothing
+unloaded to make room). If that pin fails, the load fails with it (a 409 that says why, or a start that fails for an
+`-m` model), and the pin stays saved: unpin it to load the model unpinned. Only an unpin or an unload lets a saved pin go. For a saved
+pin whose model isn't on disk, or isn't known, either one answers `200` instead of the `404` it gives any other such
+name: the model's listing if there is one, else just its id, `"pinned": false` and state `not_loaded`. A
+`pins.json` that can't be read is logged, and the server starts with nothing pinned; the next pin or unpin replaces
+the file.
+
+Each save writes a temporary file beside it and renames it into place, so a crash never leaves half a file. A save
+that fails (a read-only or full disk) is logged as a warning, and the route still answers `200`: the pin holds until
+the server stops, and the next pin or unpin saves the whole set again.
+
+The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else `fornax/server` in the platform's
+place for an application's data: `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, and
+`$XDG_DATA_HOME` (`~/.local/share`) on Linux. In Java, `.dataDir(path)` sets it; without one (the builder's default)
+nothing is saved, and pins last until the server stops.
 
 ### Loading only when told to: `--load explicit`
 
@@ -328,6 +357,9 @@ fornax server [-m MODEL]... [options]
   --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
                        it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                        client quietly loads a large one (the -m models still load at start)
+  --data-dir DIR       where the pinned models are saved, to be pinned again at the next start (default
+                       FORNAX_DATA_DIR, if set, else $XDG_DATA_HOME/fornax/server or
+                       ~/.local/share/fornax/server)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)

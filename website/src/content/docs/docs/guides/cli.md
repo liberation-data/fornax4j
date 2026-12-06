@@ -50,7 +50,8 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   looks to be missing, and installs neither. Run it again to update;
   `FORNAX_VERSION=0.3.5` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`). To uninstall, delete those two:
-  `~/.local/share/fornax` and `~/.local/bin/fornax`.
+  `~/.local/share/fornax` and `~/.local/bin/fornax` (on macOS, also `~/Library/Application Support/fornax`, where
+  `fornax server` saves its pins).
 - **With Fornax Studio** (coming in the next Fornax Studio release): choose **Install fornax command** from Studio's menu.
   Studio writes a `fornax` launcher into a folder on your `PATH` (`~/.local/bin` on Linux; `/usr/local/bin`, or
   `~/.local/bin`, on macOS). That `fornax` runs on Studio's own Java and engines, so it needs nothing else installed.
@@ -247,7 +248,10 @@ process](/docs/guides/openai-server/#run-it-as-a-child-process---exit-on-stdin-e
 writes how far its start has got to `F`, for that app's bar ([show its
 startup](/docs/guides/openai-server/#show-its-startup---progress-file)). With `--load explicit`, a request loads
 nothing: one for a model not loaded is a 409, and only `POST /v1/models/{id}/load` or `/pin` load one ([loading only
-when told to](/docs/guides/openai-server/#loading-only-when-told-to---load-explicit)). See
+when told to](/docs/guides/openai-server/#loading-only-when-told-to---load-explicit)). The models pinned are
+saved in `--data-dir` (by default `FORNAX_DATA_DIR`, else `fornax/server` in the platform's data folder, such as
+`~/.local/share`) and pinned again when it next starts ([load, unload and
+pin](/docs/guides/openai-server/#load-unload-and-pin)). See
 [OpenAI-compatible server](/docs/guides/openai-server/) and its [API keys](/docs/guides/openai-server/#api-keys).
 
 ## The launcher

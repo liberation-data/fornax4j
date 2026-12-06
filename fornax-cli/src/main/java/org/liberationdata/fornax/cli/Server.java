@@ -24,7 +24,7 @@ import java.util.Set;
  * ({@link org.liberationdata.fornax.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "ctx", "idle-minutes", "parallel", "engine", "progress-file");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file");
     static final Set<String> FLAGS = Set.of("allow-downloads", "exit-on-stdin-eof");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
@@ -59,6 +59,8 @@ final class Server {
               --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
                                    it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                                    client quietly loads a large one (the -m models still load at start)
+              --data-dir DIR       where the pinned models are saved, to be pinned again at the next start (default
+                                   FORNAX_DATA_DIR, if set, else %s)
               --idle-minutes N     unload a model unused this long (default 15; 0 = never)
               --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                                    jitllm's embedding models: at most 2048)
@@ -79,7 +81,7 @@ final class Server {
 
             curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
             .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()), FornaxServer.DEFAULT_PORT,
-                    FornaxServer.DEFAULT_PORT);
+                    defaultDataDirWords(), FornaxServer.DEFAULT_PORT);
 
     /**
      * The JDK HTTP server's limits on slow clients, which it reads once per JVM, when its classes load, so they are set
@@ -93,6 +95,48 @@ final class Server {
 
     static void httpLimits() {
         HTTP_LIMITS.forEach((k, v) -> { if (System.getProperty(k) == null) System.setProperty(k, v); });
+    }
+
+    /** The environment variable that sets {@code --data-dir}'s default. */
+    static final String DATA_DIR_ENV = "FORNAX_DATA_DIR";
+
+    /**
+     * {@code --data-dir}: {@value #DATA_DIR_ENV} if set, else the platform's place for an application's own data
+     * ({@link #defaultDataDir}).
+     */
+    static Path dataDir(Args a, java.util.function.UnaryOperator<String> env) {
+        String dir = a.option("data-dir", blankAsNone(env.apply(DATA_DIR_ENV)));
+        if (dir != null && dir.isBlank()) throw new UsageException("--data-dir needs a directory");
+        return dir != null ? Path.of(dir)
+                : defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home"));
+    }
+
+    /**
+     * Where {@code fornax server} keeps what outlasts it (its pins) unless told: the platform's place for an
+     * application's data, a {@code fornax/server} folder in {@code ~/Library/Application Support} on macOS, in
+     * {@code %LOCALAPPDATA%} on Windows (beside the natives' {@code fornax\cache}; pins name models on this machine's
+     * disk, so they don't roam), and in {@code $XDG_DATA_HOME} ({@code ~/.local/share}) elsewhere, inside the
+     * {@code fornax} folder install.sh installs into, so deleting that folder to uninstall takes it too.
+     */
+    static Path defaultDataDir(String osName, java.util.function.UnaryOperator<String> env, String home) {
+        String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
+        if (os.startsWith("mac")) return Path.of(home, "Library", "Application Support", "fornax", "server");
+        if (os.startsWith("windows")) {
+            String local = env.apply("LOCALAPPDATA");
+            return local != null && !local.isBlank() ? Path.of(local, "fornax", "server")
+                    : Path.of(home, "AppData", "Local", "fornax", "server");
+        }
+        String xdg = env.apply("XDG_DATA_HOME");
+        return xdg != null && !xdg.isBlank() && Path.of(xdg).isAbsolute() ? Path.of(xdg, "fornax", "server")
+                : Path.of(home, ".local", "share", "fornax", "server");
+    }
+
+    /** The default data directory, as the usage says it for this platform. */
+    private static String defaultDataDirWords() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return os.startsWith("mac") ? "~/Library/Application Support/fornax/server"
+                : os.startsWith("windows") ? "%LOCALAPPDATA%\\fornax\\server" : "$XDG_DATA_HOME/fornax/server or\n"
+                + "                                   ~/.local/share/fornax/server";
     }
 
     /** {@code --load}: {@code on-request} (the default) or {@code explicit}. */
@@ -120,6 +164,7 @@ final class Server {
         if (pinCap > budget)
             throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + a.option("budget-gb", "24") + "): pinned models are kept within the budget");
         var loading = loading(a);
+        Path dataDir = dataDir(a, System::getenv);
         int idle = a.intOption("idle-minutes", 15);
         if (idle < 0) throw new UsageException("--idle-minutes must be 0 or more");
         int ctx = a.intOption("ctx", 8192);
@@ -133,7 +178,7 @@ final class Server {
         boolean terminal = Main.terminal();
 
         var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub).budgetBytes((long) (budget * (1L << 30)))
-                .pinCapBytes((long) (pinCap * (1L << 30))).loading(loading)
+                .pinCapBytes((long) (pinCap * (1L << 30))).loading(loading).dataDir(dataDir)
                 .keysFile(keys == null ? null : Path.of(keys))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)

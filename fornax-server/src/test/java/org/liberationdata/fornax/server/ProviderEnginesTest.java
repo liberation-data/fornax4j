@@ -846,6 +846,12 @@ class ProviderEnginesTest {
         volatile RuntimeException refusal;
         /** Thrown by load (once past {@link #loadGate}), or null. */
         volatile RuntimeException loadFailure;
+        /** Thrown by load, as a native library's {@link UnsatisfiedLinkError} is, or null. */
+        volatile Error loadError;
+        /** Thrown by an engine's close, or null. */
+        volatile RuntimeException closeFailure;
+        /** Thrown by an engine's close, as a native library's {@link Error} is, or null. */
+        volatile Error closeError;
         /** Held by load until it counts down (at most 10 seconds), with {@link #loadStarted} counted down; or null. */
         volatile CountDownLatch loadGate;
         volatile CountDownLatch loadStarted = new CountDownLatch(1);
@@ -865,9 +871,12 @@ class ProviderEnginesTest {
 
         Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
 
-        static final class Engine implements AutoCloseable {
+        final class Engine implements AutoCloseable {
             volatile boolean stopped;
-            @Override public void close() {}
+            @Override public void close() {
+                if (closeFailure != null) throw closeFailure;
+                if (closeError != null) throw closeError;
+            }
         }
 
         @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
@@ -880,6 +889,7 @@ class ProviderEnginesTest {
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
             if (loadFailure != null) throw loadFailure;   // after the gate: a load that fails once others wait on it
+            if (loadError != null) throw loadError;
             loaded.add(f.key());
             return new Engine();
         }

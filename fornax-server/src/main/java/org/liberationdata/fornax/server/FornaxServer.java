@@ -65,7 +65,8 @@ import java.util.function.Consumer;
  *   <li>{@code GET /v1/models}: the models it was started with, those loaded, and those downloaded</li>
  *   <li>{@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}:
  *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
- *       unpinned ({@link Engines.Action})</li>
+ *       unpinned ({@link Engines.Action}); the pins saved in the {@link Builder#dataDir}, if any, and restored at
+ *       start, before the models it starts with</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
@@ -137,6 +138,8 @@ public final class FornaxServer implements AutoCloseable {
     /** The KB of {@link #buffering} each request in hand holds, given back when it is answered. */
     private final Map<HttpExchange, Integer> held = new java.util.concurrent.ConcurrentHashMap<>();
     private final Runnable warm;
+    /** The pins saved in the data directory ({@link Builder#dataDir}), restored at start; null for none. */
+    private final SavedPins pins;
     /** Held while a transcription's audio is decoded and transcribed: one at a time (see {@link #transcriptions}). */
     private final java.util.concurrent.Semaphore transcribing = new java.util.concurrent.Semaphore(1);
     /** The chat generations running, which {@link #close} stops. */
@@ -148,6 +151,7 @@ public final class FornaxServer implements AutoCloseable {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
         this.loading = b.loading;
+        this.pins = b.dataDir == null ? null : new SavedPins(b.dataDir, log);
         // a bad keys file: before the port is taken
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys(b.apiKey, b.keysFile, log, b.nanos));
         this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
@@ -156,14 +160,12 @@ public final class FornaxServer implements AutoCloseable {
                     + b.maxBodyBytes + "), or a body that large could never be taken");
         this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
         this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
-        if (b.engines != null) {
-            this.engines = b.engines;
-            this.warm = () -> {};
-        } else {
-            var provided = new ProviderEngines(b.settings(), b.languageEngine);
-            this.engines = provided;
-            this.warm = () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading);
-        }
+        this.engines = b.engines != null ? b.engines : new ProviderEngines(b.settings(), b.languageEngine);
+        // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
+        this.warm = engines instanceof ProviderEngines provided
+                ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
+        // a request's load of a model saved as pinned is a pin, wherever the request comes in (InProcessProvider.call)
+        if (pins != null && engines instanceof ProviderEngines provided) provided.runtime().savedPins(pins::saved);
         this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
         this.executor = Executors.newCachedThreadPool(r -> {
@@ -205,12 +207,21 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * Downloads and loads the models given to {@link Builder#model}, then answers requests. Returns this.
+     * Pins again the models saved as pinned in the {@link Builder#dataDir} (one that can't be is logged and kept, never
+     * stopping the start), then downloads and loads the models given to {@link Builder#model}, then answers requests.
+     * The pins first: they are absolute, so they win the memory budget, and a model given to start with that doesn't fit
+     * beside them fails the start, its message naming the pinned models that hold the memory; as does one saved as
+     * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
+     * Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      */
     public FornaxServer start() {
-        try { warm.run(); }
+        try {
+            if (pins != null) pins.restore(engines);
+            warm.run();
+            if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
+        }
         catch (ApiError e) { close(); throw new IllegalStateException(e.getMessage(), e); }
         catch (RuntimeException | Error e) { close(); throw e; }
         synchronized (stopped) {
@@ -242,6 +253,7 @@ public final class FornaxServer implements AutoCloseable {
      * transcriptions; speech, which the engine decodes in one go, is waited for), and unloads every model.
      */
     @Override public void close() {
+        if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
         synchronized (stopped) { if (!started) { started = true; http.start(); } }
@@ -495,13 +507,29 @@ public final class FornaxServer implements AutoCloseable {
 
     private void models(HttpExchange ex) throws IOException {
         List<Object> data = new ArrayList<>();
-        for (var m : engines.models()) data.add(modelJson(m));
+        for (var m : engines.models()) data.add(listed(m));
         json(ex, 200, Json.obj("object", "list", "data", data));
     }
 
     private void model(HttpExchange ex, String id) throws IOException {
-        for (var m : engines.models()) if (m.id().equals(id)) { json(ex, 200, modelJson(m)); return; }
+        for (var m : engines.models()) if (m.id().equals(id)) { json(ex, 200, listed(m)); return; }
         throw ApiError.noSuchModel("no model " + id + " here (GET /v1/models lists them)");
+    }
+
+    /**
+     * The model as {@code GET /v1/models} lists it: as the engines say, but pinned where it is saved as pinned
+     * ({@link SavedPins}), as a pin kept from a start that couldn't honour it is: the user's pin, which its next load
+     * honours ({@link #pinned(String)} says the same for a model route's answer).
+     */
+    private Map<String, Object> listed(Engines.Listed m) {
+        Map<String, Object> out = modelJson(m);
+        if (!m.pinned() && pins != null && pins.saved(m.id())) out.put("pinned", true);
+        return out;
+    }
+
+    /** Whether the model is pinned, as {@link #listed} says it: pinned in the pool, or saved as pinned. */
+    private boolean pinned(String name) {
+        return engines.pinned(name) || pins != null && pins.saved(engines.canonical(name));
     }
 
     /**
@@ -524,19 +552,33 @@ public final class FornaxServer implements AutoCloseable {
      * Loads, unloads, pins or unpins a model on disk, and answers with the model as {@code GET /v1/models} lists it.
      * Every answer says the model's {@code id} and whether it is {@code pinned}: an error's beside the error
      * ({@link ApiError#about}), so that a client can tell whatever happened. Nothing is downloaded; a load or pin that
-     * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}).
+     * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}). A pin, an unpin, or an unload of a
+     * pinned model is saved in the data directory, if there is one ({@link SavedPins}). An unpin or an unload of a model
+     * saved as pinned that isn't on disk now, or isn't known here, lets its saved pin go, and is a 200 with the model as
+     * listed, or, as it isn't listed, its id, unpinned and not loaded: not the 404 it is for any other such name. A load of
+     * a model saved as pinned but not pinned now (a pin kept from a start that couldn't honour it) is a pin, and fails as
+     * one does: pins are absolute. {@code pinned} is as {@code GET /v1/models} lists it, the saved pins included.
      */
-    private void manage(HttpExchange ex, String id, Engines.Action action) throws IOException {
+    private void manage(HttpExchange ex, String id, Engines.Action asked) throws IOException {
+        // a load of a model saved as pinned is a pin: pins are absolute, honoured as soon as the model can be
+        Engines.Action action = asked == Engines.Action.LOAD && pins != null && pins.pinsOnLoad(engines, id)
+                ? Engines.Action.PIN : asked;
         Engines.Listed m;
         try { m = engines.manage(id, action); }
-        catch (RuntimeException e) {
+        catch (RuntimeException | Error e) {   // an Error (an engine's native close) too: the unpin it left is saved
             ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
             // as handle() logs what isn't an ApiError (a failed model's detail, which its 503 doesn't say); a 500 it logs
             if (!(e instanceof ApiError) && told.status != 500)
                 log.accept("error in " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath() + ": " + e);
-            throw told.about(id, engines.pinned(id));
+            // an unload unpins even when the close then fails; and a saved pin is let go even for a model not here
+            if (pins != null && pins.failed(engines, id, action) && told.status == 404) {
+                json(ex, 200, unpinned(id));
+                return;
+            }
+            throw told.about(id, pinned(id));
         }
-        json(ex, 200, modelJson(m));
+        if (pins != null) pins.changed(engines, m.id(), action);
+        json(ex, 200, listed(m));
     }
 
     /** How {@code /health} and {@code fornax server --load} name a loading: {@code on-request} or {@code explicit}. */
@@ -551,6 +593,17 @@ public final class FornaxServer implements AutoCloseable {
         if (s.status() == Engines.Status.LOADING && !Double.isNaN(s.progress()))
             out.put("progress", Math.round(Math.clamp(s.progress(), 0.0, 1.0) * 1000) / 1000.0);
         return out;
+    }
+
+    /**
+     * A model whose saved pin an unpin or unload let go, though it isn't on disk or known here: as listed if it is,
+     * else its id, unpinned and not loaded.
+     */
+    private Map<String, Object> unpinned(String name) {
+        String id = engines.canonical(name);
+        for (var m : engines.models()) if (m.id().equals(id)) return modelJson(m);
+        return Json.obj("id", id, "object", "model", "loaded", false, "state", stateJson(Engines.State.NOT_LOADED),
+                "resident_bytes", 0, "pinned", false);
     }
 
     private static Map<String, Object> modelJson(Engines.Listed m) {
@@ -855,6 +908,9 @@ public final class FornaxServer implements AutoCloseable {
      * after the reply ({@code Connection: close}), and a client still sending may see the reset.
      */
     private int error(HttpExchange ex, ApiError e) {
+        // a request's 409 for a model not loaded that is saved as pinned: pinned, as the listing says it (#pinned)
+        if (e.model != null && Boolean.FALSE.equals(e.pinned) && pins != null && pins.saved(e.model))
+            e = e.about(e.model, true);
         try {
             if (ex.getResponseCode() == -1) {
                 if (!drained(ex)) ex.getResponseHeaders().set("Connection", "close");
@@ -911,6 +967,7 @@ public final class FornaxServer implements AutoCloseable {
         private int port = DEFAULT_PORT;
         private String apiKey;
         private java.nio.file.Path keysFile;
+        private java.nio.file.Path dataDir;
         private final Set<String> cors = new LinkedHashSet<>();
         private long budgetBytes = ModelPool.DEFAULT_BUDGET_BYTES;
         /** Negative for the default: half the budget. */
@@ -962,6 +1019,20 @@ public final class FornaxServer implements AutoCloseable {
          * is warned of in the log.
          */
         public Builder keysFile(java.nio.file.Path file) { this.keysFile = file; return this; }
+
+        /**
+         * Where the server keeps what outlasts it: the models pinned ({@code POST /v1/models/{id}/pin}), saved in
+         * {@code pins.json} there after every pin and unpin, and every unload of a pinned model, and pinned again at
+         * {@link #start}, before the {@link #model} models load (pins win the budget), in either {@link #loading}. A
+         * saved pin that can't be honoured then (the model not on disk, or over the pin cap or the budget) is logged and
+         * kept, and the server starts without it: pinned by the next load of its model (a load of it is a pin, and fails
+         * as one does), or at the next start that can, or let go by an unpin or unload,
+         * which answers 200 for it even when the model isn't on disk. An unreadable file is logged, and the server starts
+         * with nothing pinned. A save that fails is logged, and the route still answers 200: its pin holds until the
+         * server stops. Made when first saved to. Null (the default) saves nothing: pins last until the server stops.
+         * {@code fornax server} gives it one ({@code --data-dir}).
+         */
+        public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
 
         /** The clock the keys file's looks are timed by ({@link KeysFile}): for tests, which move it rather than sleep. */
         Builder nanos(java.util.function.LongSupplier nanos) { this.nanos = Objects.requireNonNull(nanos, "nanos"); return this; }
@@ -1104,7 +1175,10 @@ public final class FornaxServer implements AutoCloseable {
                     ProviderEngines.wording(loading), pulls, log);
         }
 
-        /** A test's engines instead of Fornax's. */
+        /**
+         * A test's engines instead of Fornax's. A {@link ProviderEngines} loads the models its settings start with at
+         * {@link FornaxServer#start}, as the server's own do.
+         */
         Builder engines(Engines engines) { this.engines = engines; return this; }
 
         /**

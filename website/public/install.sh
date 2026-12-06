@@ -19,7 +19,8 @@
 #
 # It needs no root, writes only into those two folders and edits no shell startup file: when ~/.local/bin isn't on
 # PATH, it prints the line to add. Run it again to update fornax. To uninstall, delete ~/.local/share/fornax (or the
-# FORNAX_HOME below) and ~/.local/bin/fornax.
+# FORNAX_HOME below) and ~/.local/bin/fornax; on macOS, also ~/Library/Application Support/fornax, where `fornax server`
+# saves its pins.
 #
 #   FORNAX_VERSION   the release to install, such as 0.3.5 (default: the latest)
 #   FORNAX_HOME      the folder the versions go in (default: $XDG_DATA_HOME/fornax, else ~/.local/share/fornax)

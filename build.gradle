@@ -512,6 +512,8 @@ project(':fornax-cli') {
         systemProperty 'fornax.cli.install', layout.buildDirectory.dir('install/fornax-cli').get().asFile.absolutePath
         systemProperty 'fornax.cli.distZip', tasks.named('distZip', Zip).get().archiveFile.get().asFile.absolutePath
         systemProperty 'fornax.cli.version', project.version.toString()
+        // a server a test starts saves its pins here, never in the user's data directory
+        environment 'FORNAX_DATA_DIR', layout.buildDirectory.dir('tmp/test-data').get().asFile.absolutePath
         systemProperty 'fornax.repo', rootProject.projectDir.absolutePath   // its LICENSE and NOTICE (DistributionTest)
         inputs.files(rootProject.file('LICENSE'), rootProject.file('NOTICE'))
         systemProperty 'fornax.install.script', rootProject.file('website/public/install.sh').absolutePath
