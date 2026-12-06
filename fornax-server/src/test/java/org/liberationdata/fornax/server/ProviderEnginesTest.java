@@ -554,7 +554,7 @@ class ProviderEnginesTest {
         return e.models().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow().facts();
     }
 
-    private static byte[] header(int width) {
+    static byte[] header(int width) {
         return GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"},
                 "qwen3.embedding_length", width, "qwen3.context_length", 32768);
     }
@@ -807,6 +807,8 @@ class ProviderEnginesTest {
         volatile RuntimeException loadFailure;
         /** Thrown by checkTools, or null. */
         volatile RuntimeException toolsRefusal;
+        /** What loading a model takes besides its files, in the pool's budget: none unless a test says. */
+        volatile java.util.function.ToLongFunction<Found> extra = f -> 0;
         /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
         volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
 
@@ -830,6 +832,8 @@ class ProviderEnginesTest {
         }
 
         @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
+
+        @Override protected long extraBytes(Found f) { return extra.applyAsLong(f); }
 
         <T> T run(Engine e, T result) {
             started.countDown();

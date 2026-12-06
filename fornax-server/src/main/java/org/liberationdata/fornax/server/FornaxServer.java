@@ -63,6 +63,9 @@ import java.util.function.Consumer;
  *       schema), {@code temperature}, {@code top_p}, {@code seed}, {@code max_tokens}, {@code stop}, images as
  *       {@code image_url} data: URIs for a vision model, and {@code stream: true} as server-sent events</li>
  *   <li>{@code GET /v1/models}: the models it was started with, those loaded, and those downloaded</li>
+ *   <li>{@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}:
+ *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
+ *       unpinned ({@link Engines.Action})</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
@@ -256,7 +259,12 @@ public final class FornaxServer implements AutoCloseable {
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
         if (path.equals("/health")) return get ? ex -> json(ex, 200, Json.obj("status", "ok")) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
-        if (path.startsWith("/v1/models/")) return get ? ex -> model(ex, path.substring("/v1/models/".length())) : null;
+        if (path.startsWith("/v1/models/")) {
+            String rest = path.substring("/v1/models/".length());
+            Engines.Action action = action(method, rest);
+            if (action != null) return ex -> manage(ex, rest.substring(0, rest.lastIndexOf('/')), action);
+            return get ? ex -> model(ex, rest) : null;
+        }
         return switch (path) {
             case "/v1/chat/completions" -> post ? this::chat : null;
             case "/v1/embeddings" -> post ? this::embeddings : null;
@@ -299,7 +307,7 @@ public final class FornaxServer implements AutoCloseable {
             }
             Route r = route(method, path);
             if (r == null) {
-                ex.getResponseHeaders().set("Allow", path.equals("/health") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST");
+                ex.getResponseHeaders().set("Allow", allowed(path));
                 status[0] = error(ex, new ApiError(405, "invalid_request_error", method + " isn't allowed on " + path, null, "method_not_allowed"));
                 return;
             }
@@ -321,6 +329,18 @@ public final class FornaxServer implements AutoCloseable {
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
                     + (key != null ? " key=" + key : ""));
         }
+    }
+
+    /**
+     * The methods a path takes, for a 405's {@code Allow}: a model's {@code /load} and {@code /unload} take POST, its
+     * {@code /pin} POST and DELETE, beside the GET every path under {@code /v1/models} takes.
+     */
+    static String allowed(String path) {
+        if (path.startsWith("/v1/models/") && path.lastIndexOf('/') > "/v1/models/".length() - 1) {
+            if (path.endsWith("/load") || path.endsWith("/unload")) return "GET, HEAD, POST";
+            if (path.endsWith("/pin")) return "GET, HEAD, POST, DELETE";
+        }
+        return path.equals("/health") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST";
     }
 
     /** The caller's IP address, without its port. */
@@ -480,6 +500,41 @@ public final class FornaxServer implements AutoCloseable {
         throw ApiError.noSuchModel("no model " + id + " here (GET /v1/models lists them)");
     }
 
+    /**
+     * What a model route asks of the model after {@code /v1/models/}: {@code POST {id}/load}, {@code {id}/unload} or
+     * {@code {id}/pin}, or {@code DELETE {id}/pin}; null for anything else (a GET of a model, whose id may have slashes).
+     */
+    static Engines.Action action(String method, String rest) {
+        int slash = rest.lastIndexOf('/');
+        if (slash <= 0) return null;   // no id before it
+        return switch (method + " " + rest.substring(slash + 1)) {
+            case "POST load" -> Engines.Action.LOAD;
+            case "POST unload" -> Engines.Action.UNLOAD;
+            case "POST pin" -> Engines.Action.PIN;
+            case "DELETE pin" -> Engines.Action.UNPIN;
+            default -> null;
+        };
+    }
+
+    /**
+     * Loads, unloads, pins or unpins a model on disk, and answers with the model as {@code GET /v1/models} lists it.
+     * Every answer says the model's {@code id} and whether it is {@code pinned}: an error's beside the error
+     * ({@link ApiError#about}), so that a client can tell whatever happened. Nothing is downloaded; a load or pin that
+     * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}).
+     */
+    private void manage(HttpExchange ex, String id, Engines.Action action) throws IOException {
+        Engines.Listed m;
+        try { m = engines.manage(id, action); }
+        catch (RuntimeException e) {
+            ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
+            // as handle() logs what isn't an ApiError (a failed model's detail, which its 503 doesn't say); a 500 it logs
+            if (!(e instanceof ApiError) && told.status != 500)
+                log.accept("error in " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath() + ": " + e);
+            throw told.about(id, engines.pinned(id));
+        }
+        json(ex, 200, modelJson(m));
+    }
+
     /** {"status": "loaded" | "loading" | "not_loaded"}, with "progress" while loading where the engine says how far. */
     static Map<String, Object> stateJson(Engines.State s) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -491,7 +546,8 @@ public final class FornaxServer implements AutoCloseable {
 
     private static Map<String, Object> modelJson(Engines.Listed m) {
         Map<String, Object> out = new LinkedHashMap<>(Json.obj("id", m.id(), "object", "model", "created", 0,
-                "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded(), "state", stateJson(m.state())));
+                "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded(), "state", stateJson(m.state()),
+                "resident_bytes", m.residentBytes(), "pinned", m.pinned()));
         // Left out, not null, where the model's file doesn't say
         if (m.facts().dimensions() != null) out.put("dimensions", m.facts().dimensions());
         if (m.facts().contextLength() != null) out.put("context_length", m.facts().contextLength());

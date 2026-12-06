@@ -349,22 +349,83 @@ final class ProviderEngines implements Engines {
      */
     @Override public List<Listed> models() {
         Map<String, Listed> out = new LinkedHashMap<>();
-        Map<String, State> states = new java.util.HashMap<>();   // by pool key: what isn't there is not loaded
-        for (var e : pool.entries())
-            if (e.loaded()) states.put(e.key(), State.LOADED);
-            else if (e.loading()) states.put(e.key(), State.loading(e.loadFraction()));
+        Map<String, ModelPool.Entry> pooled = pooled();
         for (String name : configured) {
             Capability use = models.use(name);
             String id = models.canonical(name, use);
-            out.putIfAbsent(id, listed(id, use, states.getOrDefault(LocalModels.key(use, id), State.NOT_LOADED)));
+            out.putIfAbsent(id, listed(id, use, pooled));
         }
-        for (LocalModels.Here h : models.here(LocalModels.USES))
-            out.putIfAbsent(h.id(), listed(h.id(), h.use(), states.getOrDefault(LocalModels.key(h.use(), h.id()), State.NOT_LOADED)));
+        for (LocalModels.Here h : models.here(LocalModels.USES)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
         return List.copyOf(out.values());
     }
 
-    private Listed listed(String id, Capability use, State state) {
-        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use));
+    /** The pool's models by key: one that isn't there is not loaded. */
+    private Map<String, ModelPool.Entry> pooled() {
+        Map<String, ModelPool.Entry> out = new java.util.HashMap<>();
+        for (var e : pool.entries()) out.put(e.key(), e);
+        return out;
+    }
+
+    /** The model as listed: its state, its resident bytes and its pin from the pool's entry for it. */
+    private Listed listed(String id, Capability use, Map<String, ModelPool.Entry> pooled) {
+        ModelPool.Entry e = pooled.get(LocalModels.key(use, id));
+        State state = e == null ? State.NOT_LOADED : e.loaded() ? State.LOADED
+                : e.loading() ? State.loading(e.loadFraction()) : State.NOT_LOADED;
+        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use),
+                e != null && e.loaded() ? e.sizeBytes() : 0, e != null && e.pinned());
+    }
+
+    // ---- load, unload, pin ----
+
+    /**
+     * Through the runtime the requests load with ({@link LocalRuntime#load}, {@link LocalRuntime#pin}), so a model loads
+     * as a request's load does (its provider's loader, size and slots, its "loading" state and log lines), but strictly:
+     * nothing is unloaded to make room. A load or pin takes only a model already downloaded
+     * ({@link LocalModels#findDownloaded}), checked first as {@link #warm} checks it; an unload or unpin, one in memory
+     * as well. An unload waits for the model's requests to finish ({@link ModelPool#unload}).
+     */
+    @Override public Listed manage(String model, Action action) {
+        Capability use = models.use(model);
+        Found f = switch (action) {
+            case LOAD, PIN -> runnable(downloaded(model, use));
+            case UNLOAD, UNPIN -> inMemoryOrDownloaded(model, use);
+        };
+        switch (action) {
+            case LOAD -> runtime.load(f);
+            case PIN -> runtime.pin(f);
+            case UNLOAD -> pool.unload(f.key());
+            case UNPIN -> pool.unpin(f.key());
+        }
+        return listed(f.id(), use, pooled());
+    }
+
+    @Override public boolean pinned(String model) {
+        try {
+            Capability use = models.use(model);
+            ModelPool.Entry e = pooled().get(LocalModels.key(use, models.canonical(model, use)));
+            return e != null && e.pinned();
+        } catch (RuntimeException e) { return false; }   // a name that names nothing isn't pinned
+    }
+
+    private Found downloaded(String model, Capability use) {
+        try { return models.findDownloaded(model, use); }
+        catch (RuntimeException e) { throw apiError(e); }
+    }
+
+    /** The model, if it is loaded, loading or pinned; else as {@link #downloaded}: a 404 for one that isn't on disk. */
+    private Found inMemoryOrDownloaded(String model, Capability use) {
+        Found f = find(model, use, false);
+        ModelPool.Entry e = pooled().get(f.key());
+        return e != null && (e.loaded() || e.loading() || e.pinned()) ? f : downloaded(model, use);
+    }
+
+    /** The model, if the language engine runs it: a chat or embedding model it refuses is a 400 on {@code model}. */
+    private Found runnable(Found f) {
+        if (f.use() == Capability.CHAT) {
+            try { chats.check(f, false); }
+            catch (RuntimeException e) { throw provided(e, "model"); }
+        } else if (f.use() == Capability.EMBEDDING) checkEmbedding(f);
+        return f;
     }
 
     /**

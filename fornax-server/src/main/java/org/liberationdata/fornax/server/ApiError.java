@@ -17,16 +17,36 @@ final class ApiError extends RuntimeException {
 
     final int status;
     final String type, param, code;
+    /** For a model route's error ({@link #about}), the model's id and whether it is pinned; else null. */
+    final String model;
+    final Boolean pinned;
 
     /** The longest message an error carries: one that quotes what was sent (a model's name, a bad number) is cut short. */
     static final int MAX_MESSAGE = 1000;
 
     ApiError(int status, String type, String message, String param, String code) {
+        this(status, type, message, param, code, null, null);
+    }
+
+    private ApiError(int status, String type, String message, String param, String code, String model, Boolean pinned) {
         super(shorten(message));
         this.status = status;
         this.type = type;
         this.param = param;
         this.code = code;
+        this.model = model;
+        this.pinned = pinned;
+    }
+
+    /**
+     * This error, about a model a model route was asked to load, unload, pin or unpin: its body says the model's
+     * {@code id} and whether it is {@code pinned}, beside the error, as the route's 200 does, so that a client can tell
+     * whether the model is pinned whatever the answer.
+     */
+    ApiError about(String id, boolean pinned) {
+        ApiError e = new ApiError(status, type, getMessage(), param, code, id, pinned);
+        e.setStackTrace(getStackTrace());
+        return e;
     }
 
     private static String shorten(String m) {
@@ -101,6 +121,11 @@ final class ApiError extends RuntimeException {
     /** What the caller is sent: a 500's or a 503's message has its local paths cut ({@link #withoutPaths}). */
     Map<String, Object> body() {
         String message = status >= 500 && getMessage() != null ? withoutPaths(getMessage()) : getMessage();
-        return Json.obj("error", Json.obj("message", message, "type", type, "param", param, "code", code));
+        Map<String, Object> body = Json.obj("error", Json.obj("message", message, "type", type, "param", param, "code", code));
+        if (model != null) {   // beside the error, as the route's 200 has them
+            body.put("id", model);
+            body.put("pinned", pinned);
+        }
+        return body;
     }
 }
