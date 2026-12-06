@@ -294,7 +294,8 @@ public final class LocalRuntime implements AutoCloseable {
             Found f;
             try { f = models.find(name, use, true); }
             catch (IllegalArgumentException e) {
-                // a reranker its name didn't say was one, refused for chat once fetched: its header, read then, says what it is for
+                // a reranker its name didn't say was one, refused for chat once fetched, or a model its name called a
+                // reranker, refused for reranking: its header, read then, says what it is for
                 Capability now = models.use(name);
                 if (now == use) throw e;
                 f = models.find(name, use = now, true);

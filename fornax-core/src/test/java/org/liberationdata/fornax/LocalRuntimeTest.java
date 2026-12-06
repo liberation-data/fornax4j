@@ -410,6 +410,46 @@ class LocalRuntimeTest {
     }
 
     /**
+     * The other way round: a reference whose name says "rerank" but whose header, once fetched, has no rank pooling. The
+     * lookup refuses it for reranking then, and warm leases it for chat, as that header says, rather than failing the start.
+     */
+    @Test
+    void warmLeasesAReferenceNamedForRerankingThatIsntOneForChat() throws Exception {
+        String ref = "someone/Scorer-Reranker-GGUF@main:Q8_0";
+        String commit = "c".repeat(40);
+        Path snapshot = dir.resolve("hf/models--someone--Scorer-Reranker-GGUF/snapshots/" + commit);
+        Files.createDirectories(snapshot);
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3");
+        Files.write(snapshot.resolve("Scorer-Reranker-Q8_0.gguf"), header);
+        var api = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            byte[] body = ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"Scorer-Reranker-Q8_0.gguf\",\"size\":"
+                    + header.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            x.sendResponseHeaders(200, body.length);
+            try (x) { x.getResponseBody().write(body); }
+        });
+        api.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
+        var d = settings(List.of(ref));
+        try (var r = new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), null, d.contextSize(), 1, d.models(),
+                false, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()))) {
+            assertEquals(Capability.RERANK, r.models().use(ref), "before: its name says reranking");
+            List<Found> leased = new CopyOnWriteArrayList<>();
+            r.leases(Capability.RERANK, leasing(f -> { throw new AssertionError("leased for its name, not its header"); }));
+            r.leases(Capability.CHAT, leasing(f -> {
+                leased.add(f);
+                return r.models().lease(f, 0, 1, x -> () -> {});
+            }));
+            r.warm();
+            assertEquals(1, leased.size());
+            assertEquals(Capability.CHAT, leased.getFirst().use());
+            assertEquals(Capability.CHAT, r.models().use(ref), "after: its header, which has no rank pooling");
+        } finally { api.stop(0); }
+    }
+
+    /**
      * A lookup's refusal whose model is for the use it was looked up for (a transcription model the server doesn't
      * serve) fails the start as it was thrown: warm looks again only for a model it now knows is for another use, as a
      * reranker its name didn't say was one is.

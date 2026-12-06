@@ -207,6 +207,26 @@ class LocalModelsTest {
         assertEquals("RERANK:" + ref, m.find(ref, Capability.RERANK, true).key());
     }
 
+    /**
+     * A reference in the cache whose name says "rerank" but whose header has no rank pooling is for chat: refused for
+     * reranking before anything is fetched, and found for chat.
+     */
+    @Test void aCachedReferenceNamedForRerankingThatIsntOneIsForChat() throws Exception {
+        String ref = "someone/Scorer-Reranker-GGUF:Q8_0";
+        String commit = "c".repeat(40);
+        Path repo = dir.resolve("hf/models--someone--Scorer-Reranker-GGUF");
+        Files.createDirectories(repo.resolve("snapshots/" + commit));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), commit);
+        Files.write(repo.resolve("snapshots/" + commit + "/Scorer-Reranker-Q8_0.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        var m = models(false, ref);
+        assertEquals(Capability.CHAT, m.use(ref), "its header, not its name");
+        assertEquals(ref + " isn't a reranker (it is for chat); reranking takes a reranker GGUF by org/name:TAG or path",
+                badRequest(() -> m.find(ref, Capability.RERANK, false)));
+        assertEquals("CHAT:" + ref, m.find(ref, Capability.CHAT, true).key());
+    }
+
     /** An embedding model known by name is for embeddings, though its name doesn't say so and its file isn't here. */
     @Test void anEmbeddingKnownByNameIsForEmbeddings() {
         var m = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false,
