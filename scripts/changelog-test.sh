@@ -85,6 +85,12 @@ expect 1 "31.fixed.md: starts with a bullet" -- check main
 # a base that isn't there (not fetched) fails, rather than finding nothing changed
 expect 1 "no merge base of nosuchref and HEAD" -- check nosuchref
 git -C "$d" checkout -q main
+# native/ and plugins/ ship too
+for p in native/patches/x.patch plugins/fornax4j/scripts/fornax; do
+  git -C "$d" checkout -q main; git -C "$d" checkout -q -B ships; mkdir -p "$d/${p%/*}"; echo x > "$d/$p"
+  git -C "$d" add -A; git -C "$d" commit -qm ships; expect 1 "changes shipped code but adds no" -- check main
+done
+git -C "$d" checkout -q main
 # a change that ships nothing needs no fragment: tests, docs
 git -C "$d" checkout -q -b docs; echo t > "$d/fornax-x/src/test/T.java"; echo w > "$d/website/w.md"
 git -C "$d" add -A; git -C "$d" commit -qm docs; expect 0 "changelog: ok (0 fragment(s))" -- check main
@@ -109,6 +115,11 @@ expect 0 "changelog: ok" -- check main          # the release commit passes the 
 expect 1 "already has 0.2.0" -- release 0.2.0
 expect 1 "no fragments in changelog.d" -- release 0.3.0
 expect 1 "not a version" -- release v0.3
+# a fragment that isn't well formed stops the release before CHANGELOG.md is written or a fragment deleted
+frag 40.fixed.md 'not a bullet'; before=$(cat "$d/CHANGELOG.md")
+expect 1 "40.fixed.md: starts with a bullet" -- release 0.3.0
+[ "$(cat "$d/CHANGELOG.md")" = "$before" ] && [ -e "$d/changelog.d/40.fixed.md" ] || fail "a refused release changed things"
+rm "$d/changelog.d/40.fixed.md"
 
 # a release with a fragment edited but not committed takes the edit and deletes it; the section goes below a heading that
 # isn't a release (## Unreleased); a changelog with no release yet gets one after a blank line
