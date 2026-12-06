@@ -462,6 +462,20 @@ class LlamaProviderTest {
         }
     }
 
+    /**
+     * A generic reply cut off before its call or answer is complete fails in-process with an IllegalArgumentException
+     * that says so, as a server's 400 does, rather than giving the JSON written so far as the answer.
+     */
+    @Test void aGenericReplyCutOffIsTheRequestsFault() {
+        String cut = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\": \\\"Par\"},\"finish_reason\":\"length\"}";
+        List<ChatDelta> deltas = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var x = assertThrows(IllegalArgumentException.class,
+                () -> LlamaProvider.streamed(new ChatAssembly(deltas::add), onContent -> GenericTools.reply(cut, onContent)));
+        assertEquals("the reply was cut off at max_tokens (finish_reason \"length\") before its tool call or answer was "
+                + "complete: raise max_tokens", x.getMessage());
+        assertTrue(deltas.stream().noneMatch(d -> d.kind() == ChatDelta.Kind.TEXT), deltas.toString());
+    }
+
     /** Images only to a vision model, refused before anything is loaded, as the server's 400 on messages words it. */
     @Test void aChatWithImagesNeedsAVisionModel() throws Exception {
         try (var p = provider()) {

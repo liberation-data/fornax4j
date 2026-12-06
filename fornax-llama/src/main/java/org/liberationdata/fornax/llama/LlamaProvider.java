@@ -162,11 +162,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * @throws IllegalArgumentException for what the generic format can't take, naming the model
      */
     String genericRequest(String model, String requestJson) {
-        boolean calls = GenericTools.callsTools(requestJson);
-        if (!calls && !GenericTools.hasToolTurns(requestJson)) return null;
-        return runtime().models().gguf(model, Capability.CHAT).filter(templates::generic)
-                .map(gguf -> calls ? GenericTools.request(model, requestJson) : GenericTools.history(requestJson))
-                .orElse(null);
+        if (!GenericTools.callsTools(requestJson) && !GenericTools.hasToolTurns(requestJson)) return null;
+        return runtime().models().gguf(model, Capability.CHAT)
+                .map(gguf -> GenericTools.forModel(model, gguf, templates, requestJson)).orElse(null);
     }
 
     /**

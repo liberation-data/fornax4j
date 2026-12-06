@@ -18,7 +18,8 @@ import static org.liberationdata.fornax.Json.get;
 /**
  * Gemma 2 2B through Fornax4j Server, whose chat template has no tool-call format: /v1/models lists
  * {@code generic_tools}, a streamed request gets its tool call in the stream's last delta, and a response format with
- * tools is a 400 on {@code tools}. Skipped when the model isn't in the Hugging Face cache.
+ * tools is a 400 on {@code tools}, as is a reply cut off by max_tokens. Skipped when the model isn't in the Hugging
+ * Face cache.
  */
 class GenericToolsServerIT {
     static final String REPO = "bartowski/gemma-2-2b-it-GGUF", FILE = "gemma-2-2b-it-Q4_K_M.gguf";
@@ -85,5 +86,15 @@ class GenericToolsServerIT {
             assertEquals(400, r.statusCode(), r.body());
             assertEquals("tools", get(org.liberationdata.fornax.Json.parse(r.body()), "error", "param"), r.body());
         }
+    }
+
+    /** A reply cut off by max_tokens before its call is complete is a 400 that says so, not raw JSON as the answer. */
+    @Test void aReplyCutOffByMaxTokensIsABadRequestThatSaysSo() throws Exception {
+        var r = post("""
+                {"temperature": 0, "seed": 1, "max_tokens": 3,
+                 "messages": [{"role": "user", "content": "What's the weather like in Paris right now?"}], %s}""".formatted(TOOLS));
+        assertEquals(400, r.statusCode(), r.body());
+        assertTrue(((String) get(org.liberationdata.fornax.Json.parse(r.body()), "error", "message"))
+                .startsWith("the reply was cut off at max_tokens (finish_reason \"length\")"), r.body());
     }
 }

@@ -1,8 +1,12 @@
 package org.liberationdata.fornax.llama;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.api.internal.Json;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -259,10 +263,60 @@ class GenericToolsTest {
                 "message", "content"), "with no stream");
     }
 
-    @Test void aReplyCutOffIsLeftAsItIs() {
+    /**
+     * A reply cut off before its call or answer is complete is a failure the request caused, saying so, rather than the
+     * JSON written so far passed off as an answer: nothing is streamed.
+     */
+    @Test void aReplyCutOffIsAFailureThatSaysSo() {
         List<String> streamed = new ArrayList<>();
         String cut = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\": \\\"Par\"},\"finish_reason\":\"length\"}";
-        assertEquals(cut, GenericTools.reply(cut, streamed::add));
-        assertEquals(List.of("{\"answer\": \"Par"), streamed);
+        var x = assertThrows(IllegalStateException.class, () -> GenericTools.reply(cut, streamed::add));
+        assertTrue(EngineFailure.byRequest(x), "the request's fault: a server's 400, in-process an IllegalArgumentException");
+        assertEquals("the reply was cut off at max_tokens (finish_reason \"length\") before its tool call or answer was "
+                + "complete: raise max_tokens", EngineFailure.withoutCode(x));
+        assertEquals(List.of(), streamed);
+        String call = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"tool_call\\\": {\\\"name\"},\"finish_reason\":\"length\"}";
+        assertThrows(IllegalStateException.class, () -> GenericTools.reply(call, null), "a call cut off too");
+        String stopped = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answ\"},\"finish_reason\":\"stop\"}";
+        assertEquals("the reply was cut off (finish_reason \"stop\") before its tool call or answer was complete",
+                EngineFailure.withoutCode(assertThrows(IllegalStateException.class, () -> GenericTools.reply(stopped, null))));
+    }
+
+    /**
+     * Which requests a model sends through the generic format, by what its template is: tools, or only earlier calls,
+     * to one with no tool-call format; none to one with a format of its own; tools to one that can't be read refused.
+     */
+    @Test void aModelsTemplateSaysWhetherItsRequestGoesThroughTheGenericFormat() throws Exception {
+        Path gguf = Files.write(dir.resolve("gemma-2.gguf"), new byte[] {1});
+        List<Path> read = new ArrayList<>();
+        var none = templates(ChatTemplates.NO_TOOL_FORMAT, read);
+        String tools = "{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"tools\":" + TOOLS + "}";
+        String plain = "{\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}";
+        String history = """
+            {"messages":[{"role":"user","content":"x"},
+              {"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"get_time","arguments":"{}"}}]},
+              {"role":"tool","tool_call_id":"a","content":"09:00"}]}""";
+        assertNull(GenericTools.forModel("gemma", gguf, none, plain));
+        assertEquals(List.of(), read, "nothing to read for a request with neither");
+        assertNotNull(Json.get(Json.parse(GenericTools.forModel("gemma", gguf, none, tools)), "json_schema"));
+        Object h = Json.parse(GenericTools.forModel("gemma", gguf, none, history));
+        assertNull(Json.get(h, "json_schema"), "earlier calls alone: no schema");
+        assertEquals("Tool result: 09:00", Json.get(h, "messages", 2, "content"));
+        var native_ = templates(ChatTemplates.TOOLS_NATIVE, read);
+        assertNull(GenericTools.forModel("qwen3", gguf, native_, tools));
+        assertNull(GenericTools.forModel("qwen3", gguf, native_, history));
+        var broken = templates(ChatTemplates.UNREADABLE, read);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> GenericTools.forModel("broken", gguf, broken, tools))
+                .getMessage().startsWith("broken can't call tools: its chat template can't be read"), "never dropped");
+        assertNull(GenericTools.forModel("broken", gguf, broken, history), "no tools asked for: nothing refused");
+    }
+
+    @TempDir Path dir;
+
+    static ChatTemplates templates(int bits, List<Path> read) {
+        return new ChatTemplates(g -> {
+            read.add(g);
+            return new ChatTemplates.Read(bits, bits == ChatTemplates.UNREADABLE ? "it doesn't parse" : null, true);
+        });
     }
 }

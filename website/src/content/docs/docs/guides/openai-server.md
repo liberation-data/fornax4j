@@ -102,7 +102,8 @@ has none). A request takes:
   tools (`tool_choice: "none"`, or no `tools`). It does less than a template's own
   format: one tool call a turn; with `stream: true` the answer comes in one piece at the end, as it is JSON until the
   reply is complete; a request with both `tools` and `response_format` is a 400 on `tools`; and a reply cut off by
-  `max_tokens` comes back as the JSON written so far
+  `max_tokens` before its call or answer is complete is a 400 that says so (finish reason `length`), rather than the
+  JSON written so far passed off as an answer
 - `response_format`: `json_schema` (the reply is constrained to the schema) or `json_object`. An object in a schema,
   here or in a tool's parameters, can have at most 256 optional properties (a 400 says so), as llama.cpp's grammar can't take more
 - `temperature`, `top_p`, `seed`, `max_tokens` (or `max_completion_tokens`), and `top_k` and `min_p` beyond OpenAI's

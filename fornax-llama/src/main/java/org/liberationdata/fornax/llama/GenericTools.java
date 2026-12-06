@@ -2,6 +2,7 @@ package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.api.internal.Json;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,6 +32,24 @@ import java.util.stream.Collectors;
  */
 final class GenericTools {
     private GenericTools() {}
+
+    /**
+     * The request the engine is sent instead for this model, or null for the request as it is: {@link #request} for one
+     * that calls tools, {@link #history} for one that only has earlier calls and results, on a GGUF whose template has
+     * no tool-call format ({@link ChatTemplates#generic}). Tools to one whose template can't be read are refused, as
+     * llama.cpp would drop them. Nothing is read for a request with neither tools nor earlier calls.
+     *
+     * @param model the model's name, for a refusal
+     * @throws IllegalArgumentException naming the model, for tools to a template that can't be read, or with a
+     *                                  response schema on this format
+     */
+    static String forModel(String model, Path gguf, ChatTemplates templates, String requestJson) {
+        boolean calls = callsTools(requestJson);
+        if (!calls && !hasToolTurns(requestJson)) return null;
+        if (calls) templates.checkTools(model, gguf);
+        if (!templates.generic(gguf)) return null;
+        return calls ? request(model, requestJson) : history(requestJson);
+    }
 
     /** Whether this engine request asks for tools to be called: it has some, and {@code tool_choice} isn't {@code none}. */
     static boolean callsTools(String requestJson) {
@@ -251,10 +270,12 @@ final class GenericTools {
     /**
      * The engine's reply to a {@link #request} as the caller asked for it: a {@code tool_call} as one entry of
      * {@code tool_calls} (finish reason {@code tool_calls}), an {@code answer} as the content, given to {@code onContent}
-     * whole. A reply that isn't that JSON (cut off by {@code max_tokens}) is left as the engine gave it, and streamed
-     * so.
+     * whole. A reply that isn't that JSON, cut off by {@code max_tokens} (finish reason {@code length}) or stopped, is a
+     * failure the request caused rather than JSON passed off as an answer: there is no call or answer to give.
      *
      * @param onContent the content's stream, or null
+     * @throws IllegalStateException with the engine's code for a request's failure (a server's 400, in-process an
+     *                               {@code IllegalArgumentException}), saying the call or answer was cut off
      */
     static String reply(String responseJson, Consumer<String> onContent) {
         Map<String, Object> res = new LinkedHashMap<>(Json.map(Json.parse(responseJson)));
@@ -262,7 +283,7 @@ final class GenericTools {
         Object parsed = null;
         if (msg.get("content") instanceof String s) {
             try { parsed = Json.parse(s); }
-            catch (IllegalArgumentException e) { /* not JSON: cut off, and left as it is */ }
+            catch (IllegalArgumentException e) { /* not JSON: cut off, refused below */ }
         }
         if (Json.get(parsed, "tool_call") instanceof Map<?, ?> call) {
             msg.put("content", "");
@@ -271,9 +292,22 @@ final class GenericTools {
             if ("stop".equals(res.get("finish_reason"))) res.put("finish_reason", "tool_calls");
         } else if (Json.get(parsed, "answer") instanceof String answer) {
             msg.put("content", answer);
+        } else {
+            throw cutOff(res.get("finish_reason"));
         }
         res.put("message", msg);
         if (onContent != null && msg.get("content") instanceof String c && !c.isEmpty()) onContent.accept(c);
         return Json.write(res);
+    }
+
+    /** The engine's code for bad input, which a caller reads as the request's fault ({@code EngineFailure}). */
+    static final int BAD_INPUT = 7;
+
+    /** A reply that ended, with this finish reason, before its tool call or answer was complete. */
+    static IllegalStateException cutOff(Object finishReason) {
+        String why = "length".equals(finishReason) ? " at max_tokens" : "";
+        return LlamaModel.failure("chat", BAD_INPUT, "the reply was cut off" + why + " (finish_reason \"" + finishReason
+                + "\") before its tool call or answer was complete" + ("length".equals(finishReason)
+                ? ": raise max_tokens" : ""));
     }
 }

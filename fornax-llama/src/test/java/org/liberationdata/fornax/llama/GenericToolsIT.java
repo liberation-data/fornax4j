@@ -126,4 +126,35 @@ class GenericToolsIT {
         System.out.println("a user message after the result: " + r);
         assertFalse(r.text().isBlank() && r.toolCalls().isEmpty(), r.toString());
     }
+
+    /** A reply cut off by max_tokens before its call is complete fails, saying so, rather than returning raw JSON. */
+    @Test void aReplyCutOffByMaxTokensFailsSayingSo() {
+        var ask = ask(List.of(Message.user("What's the weather like in Paris right now?"))).withMaxTokens(3);
+        var x = assertThrows(IllegalArgumentException.class, () -> chat.chat(ask, d -> {}));
+        System.out.println("cut off: " + x.getMessage());
+        assertTrue(x.getMessage().startsWith("the reply was cut off at max_tokens (finish_reason \"length\")"), x.getMessage());
+    }
+
+    /**
+     * {@link LlamaModel#chatJson} on its own takes the generic format too, as Studio's in-process chat calls it: the
+     * tools aren't dropped, and a reply cut off by max_tokens fails rather than returning raw JSON.
+     */
+    @Test void llamaModelsOwnChatJsonCallsTheToolsToo() {
+        String tools = """
+                [{"type": "function", "function": {"name": "get_weather", "description": "The current weather in a city",
+                  "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]""";
+        try (var m = new LlamaModel(ChatTemplatesIT.cached(REPO, FILE).toString(), -1, 2048)) {
+            String request = """
+                    {"messages": [{"role": "user", "content": "What's the weather like in Paris right now?"}], "tools": %s,
+                     "temperature": 0, "seed": 1, "max_tokens": %d}""";
+            Object r = Json.parse(m.chatJson(request.formatted(tools, 256), null));
+            System.out.println("LlamaModel.chatJson: " + Json.write(r));
+            assertEquals("tool_calls", Json.get(r, "finish_reason"));
+            assertEquals("get_weather", Json.get(r, "message", "tool_calls", 0, "function", "name"));
+            assertEquals("Paris", Json.get(Json.parse((String) Json.get(r, "message", "tool_calls", 0, "function", "arguments")),
+                    "city"));
+            var x = assertThrows(IllegalStateException.class, () -> m.chatJson(request.formatted(tools, 3), null));
+            assertTrue(x.getMessage().contains("the reply was cut off at max_tokens"), x.getMessage());
+        }
+    }
 }

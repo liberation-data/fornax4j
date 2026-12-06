@@ -130,7 +130,9 @@ A model that can call tools has `TOOLS` among its `capabilities()` (in `Fornax.m
 downloaded: its chat template has a tool-call format, or has none and Fornax4j calls the tools through a generic
 format of its own, when it has `GENERIC_TOOLS` too. There the reply is held to a JSON schema of a call to one of the
 tools or an answer, so it does less than a template's own format: one tool call a turn, the answer delivered in one
-piece at the end rather than streamed, and no `withResponseSchema` with tools (an `IllegalArgumentException`). Tools
+piece at the end rather than streamed, and no `withResponseSchema` with tools (an `IllegalArgumentException`). A
+reply cut off by `withMaxTokens` before its call or answer is complete fails with an `IllegalArgumentException` that
+says so (finish reason `length`), rather than giving the JSON written so far as an answer. Tools
 for a model whose template can't be read are refused with an `IllegalArgumentException` that names it, rather than
 dropped. Reading the template loads the llama engine library,
 so on a GPU build `Fornax.models()` runs the library's GPU device check, though it starts no GPU backend: only a model's
