@@ -178,7 +178,8 @@ class ApiKeysTest {
             try { other = groups.lookupPrincipalByGroupName(name); break; }
             catch (java.nio.file.attribute.UserPrincipalNotFoundException e) { /* not on this system: the next */ }
         }
-        assumeTrue(other != null, "needs a group the writer isn't in");
+        // root may give a file any group, so as root (whose root group is skipped above) wheel would be kept on Linux
+        assumeTrue(other != null && !Files.getOwner(dir).getName().equals("root"), "needs a group the writer isn't in");
         Path tmp = Files.writeString(dir.resolve("tmp"), "content");
         Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"));
         ApiKeys.keepAccess(tmp, old(tmp, other, "rw-r-----"));
