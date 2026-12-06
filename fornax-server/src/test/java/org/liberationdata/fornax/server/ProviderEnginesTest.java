@@ -457,11 +457,13 @@ class ProviderEnginesTest {
 
     /**
      * Started on jitllm with an embedding model whose GGUF says BERT (bge-m3's architecture, here under another name):
-     * warm refuses it as a 400 on model, before anything loads, by its header and not its name.
+     * warm refuses it as a 400 on model, by its header and not its name, before anything loads: an embedding model
+     * started before it, which would fail otherwise as jitllm loads it, is never reached.
      */
     @Test void jitllmRefusesABertEmbeddingModelAtStart() throws Exception {
         String bert = gguf("multi.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
-        try (var e = jitllm(false, bert)) {
+        String first = gguf("embed.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 3L).toString();
+        try (var e = jitllm(false, first, bert)) {
             ApiError startup = assertThrows(ApiError.class, e::warm);
             assertEquals(400, startup.status);
             assertEquals("model", startup.param);

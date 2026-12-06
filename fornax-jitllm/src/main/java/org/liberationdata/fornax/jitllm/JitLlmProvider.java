@@ -20,7 +20,6 @@ import org.liberationdata.fornax.llama.LlamaModel;
 import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -117,7 +116,7 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
         if (f.set() != null && f.set().kind() == Kind.VISION)
             throw new ModelRefusedException(
                     new IllegalArgumentException(f.id() + " is a vision model, which " + engine() + " doesn't run"));
-        if (f.use() == Capability.EMBEDDING && onDisk(f).filter(JitLlmProvider::bert).isPresent())
+        if (f.use() == Capability.EMBEDDING && runtime().models().gguf(f.id(), f.use()).filter(JitLlmProvider::bert).isPresent())
             throw new ModelRefusedException(bertRefused(f));
         if (images) throw new IllegalArgumentException(engine() + " takes no images");
     }
@@ -128,14 +127,6 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
     private IllegalArgumentException bertRefused(Found f) {
         return new IllegalArgumentException(
                 f.id() + " is a BERT model, which " + engine() + " doesn't run; the llama.cpp engine does");
-    }
-
-    /** The model's GGUF, if it is on disk: found with its files, or, before they are fetched, the one already here. */
-    private Optional<Path> onDisk(Found f) {
-        Path p = f.files().get("gguf");
-        if (p != null) return Optional.of(p);
-        var models = runtime().models();
-        return models.embeddingFile(f.id()).or(() -> models.onDisk(f.id()));
     }
 
     /** Whether a GGUF's header says BERT's architecture: false for one it can't read, which the load then reports. */
