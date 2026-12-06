@@ -532,6 +532,25 @@ class ModelRoutesTest {
         assertEquals(List.of(), fake.loaded);
     }
 
+    /**
+     * A reranker's pin is saved, and a new server pins it again at start, before anything else has read its header:
+     * loaded for reranking (its own pool key), not chat, and the request that follows uses it.
+     */
+    @Test void aRerankersPinSurvivesARestart() throws Exception {
+        Path reranker = reranker();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        assertEquals(200, post("/v1/models/" + reranker + "/pin").statusCode());
+        assertEquals(List.of(reranker.toString()), saved());
+
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        assertEquals(List.of("RERANK:" + reranker), fake.loaded, "pinned again at start, for reranking");
+        assertEquals(true, get(listed(reranker.toString()), "pinned"));
+        assertEquals("rerank", get(listed(reranker.toString()), "kind"));
+        assertEquals(200, rerank(reranker).statusCode());
+        assertEquals(List.of("RERANK:" + reranker), fake.loaded, "the request used the pinned one");
+    }
+
     /** By default a request loads the model it names, and /health says models load on request. */
     @Test void onRequestARequestLoadsItsModel() throws Exception {
         assertEquals("on-request", get(json(send("GET", "/health")), "load"));

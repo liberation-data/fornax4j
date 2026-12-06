@@ -1201,6 +1201,11 @@ class ProviderEnginesTest {
             assertEquals("model", refused.param);
             assertTrue(refused.getMessage().contains("doesn't rerank"), refused.getMessage());
             assertEquals(List.of(), e.models().stream().filter(m -> m.id().equals(reranker)).findFirst().orElseThrow().capabilities());
+            for (var action : List.of(Engines.Action.LOAD, Engines.Action.PIN)) {   // the model routes too
+                ApiError routed = assertThrows(ApiError.class, () -> e.manage(reranker, action));
+                assertEquals(400, routed.status, action.toString());
+                assertEquals("model", routed.param, action.toString());
+            }
             assertEquals(400, assertThrows(ApiError.class, e::warm).status, "refused at start too");
             assertEquals(List.of(), fake.loaded);
         }
