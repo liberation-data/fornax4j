@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -323,6 +324,8 @@ class CommandsTest {
         assertTrue(err.toString().contains("--load must be on-request or explicit, not lazy"), err.toString());
         assertEquals(2, run("server", "--load"));
         assertTrue(err.toString().contains("--load needs a value"), err.toString());
+        assertEquals(2, run("server", "--data-dir", " "));
+        assertTrue(err.toString().contains("--data-dir needs a directory"), err.toString());
         assertEquals(2, run("server", "--parallel", "0"));
         assertTrue(err.toString().contains("--parallel must be from 1 to 256"), err.toString());
         assertEquals(2, run("server", "--parallel", "4", "--ctx", "0"));
@@ -468,16 +471,38 @@ class CommandsTest {
             assertThrows(Args.UsageException.class, () -> Server.loading(args(Set.of("load"), "--load", bad)), bad);
     }
 
-    /** {@code --load explicit} reaches the server: its {@code /health} says so. */
+    /** Each platform's place for an application's data, and {@code $XDG_DATA_HOME} only when it is a full path. */
+    @Test
+    void theDefaultDataDirIsThePlatformsPlaceForData() {
+        Map<String, String> none = Map.of();
+        assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"),
+                Server.defaultDataDir("Mac OS X", none::get, "/Users/jb"));
+        assertEquals(Path.of("C:\\Users\\jb\\AppData\\Local", "fornax", "server"),
+                Server.defaultDataDir("Windows 11", Map.of("LOCALAPPDATA", "C:\\Users\\jb\\AppData\\Local")::get, "C:\\Users\\jb"));
+        assertEquals(Path.of("C:\\Users\\jb", "AppData", "Local", "fornax", "server"),
+                Server.defaultDataDir("Windows 11", none::get, "C:\\Users\\jb"));
+        assertEquals(Path.of("/home/jb/.local/share/fornax/server"), Server.defaultDataDir("Linux", none::get, "/home/jb"));
+        assertEquals(Path.of("/data/fornax/server"), Server.defaultDataDir("Linux", Map.of("XDG_DATA_HOME", "/data")::get, "/home/jb"));
+        assertEquals(Path.of("/home/jb/.local/share/fornax/server"),
+                Server.defaultDataDir("Linux", Map.of("XDG_DATA_HOME", "relative")::get, "/home/jb"), "not a full path: ignored");
+        assertEquals(tmp.resolve("d"), Server.dataDir(args(Set.of("data-dir"), "--data-dir", tmp.resolve("d").toString())));
+    }
+
+    /**
+     * {@code --load explicit} reaches the server: its {@code /health} says so. And {@code --data-dir} does: a pin saved
+     * there is tried at start, one for a model that isn't here logged and dropped, and the server starts all the same.
+     */
     @Test
     void aServerStartedWithLoadExplicitSaysSoInItsHealth() throws Exception {
+        Path data = Files.createDirectories(tmp.resolve("data"));
+        Files.writeString(data.resolve("pins.json"), "{\"pinned\": [\"no-such-model\"]}");
         var hub = org.liberationdata.fornax.hub.FornaxHub.builder().cacheRoot(tmp.resolve("hub")).offline(true).build();
         var o = new java.io.PipedOutputStream();
         var lines = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.PipedInputStream(o)));
         var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
         var t = new Thread(() -> {
-            try { Server.run(args(Set.of("port", "api-key", "load"), "--port", "0", "--api-key", "", "--load", "explicit"), hub,
-                    new PrintStream(o, true), ps); }
+            try { Server.run(args(Set.of("port", "api-key", "load", "data-dir"), "--port", "0", "--api-key", "", "--load",
+                    "explicit", "--data-dir", data.toString()), hub, new PrintStream(o, true), ps); }
             catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         });
         t.start();
@@ -487,6 +512,8 @@ class CommandsTest {
                     java.net.http.HttpResponse.BodyHandlers.ofString());
             assertEquals(200, r.statusCode(), r.body());
             assertTrue(r.body().replace(" ", "").contains("\"load\":\"explicit\""), r.body());
+            assertTrue(err.toString(StandardCharsets.UTF_8).contains("[fornax] not pinning no-such-model again"), err.toString());
+            assertEquals("{\"pinned\":[]}", Files.readString(data.resolve("pins.json")).strip(), "dropped");
         } finally {
             t.interrupt();
             t.join();

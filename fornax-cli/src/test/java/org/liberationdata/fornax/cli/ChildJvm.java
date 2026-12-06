@@ -12,7 +12,7 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * {@code fornax} in a JVM of its own, for the tests of what belongs to the process (its core dump limit, its stdin, its
- * exit): offline, with an empty cache under {@code tmp}, and none of the settings this JVM's environment may carry, so
+ * exit): offline, with an empty cache and a server data directory under {@code tmp}, and none of the settings this JVM's environment may carry, so
  * the child sees only what the test gives it.
  */
 final class ChildJvm {
@@ -29,6 +29,7 @@ final class ChildJvm {
                 "HUGGING_FACE_HUB_TOKEN"));
         pb.environment().put("HF_HUB_CACHE", Files.createDirectories(tmp.resolve("hub")).toString());
         pb.environment().put("HF_HUB_OFFLINE", "1");
+        pb.environment().put(Server.DATA_DIR_ENV, tmp.resolve("data").toString());   // never the user's pins
         return pb;
     }
 
