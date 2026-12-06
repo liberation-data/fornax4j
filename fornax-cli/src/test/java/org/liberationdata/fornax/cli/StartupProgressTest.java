@@ -22,6 +22,35 @@ class StartupProgressTest {
         return StartupProgress.of(file, List.of(specs), hub, warned::add);
     }
 
+    /**
+     * A download's step begins with its first event, is resized once the Hub says how big the set is, and follows its
+     * bytes; a set with no download planned gets no listener.
+     */
+    @Test void aDownloadFollowsItsSizeAndItsBytes() throws Exception {
+        Path file = tmp.resolve("p.json");
+        List<String> warned = new CopyOnWriteArrayList<>();
+        var p = progress(file, warned, "qwen3-0.6b");   // not in the empty cache: a download planned
+        p.built();
+        double start = ProgressFileTest.read(file)[0];
+        var set = org.liberationdata.fornax.hub.ModelCatalog.byName("qwen3-0.6b").orElseThrow();
+        assertSame(org.liberationdata.fornax.hub.PullListener.NONE,
+                p.download(org.liberationdata.fornax.hub.ModelCatalog.byName("qwen3-4b").orElseThrow()));
+        var listener = p.download(set);
+        var part = set.parts().get(0);
+        listener.progress(new org.liberationdata.fornax.hub.PullProgress(set, part, 0, 1,
+                org.liberationdata.fornax.hub.PullProgress.Phase.CHECKING, 0, -1, 0, -1, 0));
+        assertEquals(start, ProgressFileTest.read(file)[0], 1e-4);   // begun, nothing of it done
+        listener.progress(new org.liberationdata.fornax.hub.PullProgress(set, part, 0, 1,
+                org.liberationdata.fornax.hub.PullProgress.Phase.DOWNLOADING, 2_500_000_000L, 5_000_000_000L, 2_500_000_000L, 5_000_000_000L, 0));
+        double[] r = ProgressFileTest.read(file);
+        // 5 GB, more than the size assumed (next never goes back), ahead of the load of a size not known
+        double download = ProgressFile.downloadSeconds(5_000_000_000L);
+        double end = start + (1 - start) * download / (download + ProgressFile.loadSeconds(StartupProgress.UNKNOWN_BYTES));
+        assertEquals(end, r[1], 1e-3);
+        assertEquals((start + end) / 2, r[0], 1e-3);
+        assertEquals(List.of(), warned);
+    }
+
     /** stop() while the ticker reads a load's fraction: it ends, and the last report (done = next = 1) is written. */
     @Test void stoppingTheTickerAsItReadsLeavesTheLastReportToBeWritten() throws Exception {
         Path file = tmp.resolve("p.json");

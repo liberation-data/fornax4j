@@ -18,9 +18,9 @@
   report. The last report, `D = N = 1`, is written just before the URL; a start that fails leaves its last one. The
   format is Embabel Worlds' startup bar's. `FornaxServer.Builder.preloading` tells a listener which `-m` model loads,
   and how far it has got. Each model in `GET /v1/models` now has `state`: `{"status": "loaded" | "loading" |
-  "not_loaded"}`, with `progress` from 0 to 1 while a language or embedding model loads, so an app can show a load any
-  client started; `loaded` is kept, `true` exactly when the status is `loaded`. `ModelPool.Entry` has two more
-  components, `loading` and `loadFraction`, so code that constructs one needs them.
+  "not_loaded"}`, with `progress` from 0 to 1 while llama.cpp loads a language or embedding model, so an app can show
+  a load any client started; `loaded` is kept, `true` exactly when the status is `loaded`. `ModelPool.Entry` has two
+  more components, `loading` and `loadFraction`, so code that constructs one needs them.
 
 - `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
   process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed
