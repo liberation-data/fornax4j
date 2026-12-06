@@ -124,6 +124,29 @@ try (var llm = new LlamaModel(LlamaModel.Weights.GPT_OSS_120B)) {
 }
 ```
 
+### Translation
+
+Tencent's Hy-MT3 models translate between 102 languages: `hy-mt3-1.8b` (about 1.3 GB, for any laptop) and
+`hy-mt3-7b` (about 5 GB). They are chat models with no system prompt, trained on their model card's prompts, so ask in
+that form and name the target language in full:
+
+<!-- snippet: LanguageModels#translate -->
+```java
+try (var mt = new LlamaModel(LlamaModel.Weights.HY_MT3_1_8B)) {
+    String ask = """
+            Translate the following text into French. Note that you should only output the translated result \
+            without any additional explanation:
+
+            %s""".formatted("The kiln has to cool for a full day before you open it.");
+    var r = mt.chat(List.of(Message.user(ask)), Options.DEFAULT.withTemperature(0));
+    System.out.println(r.text());
+}
+```
+
+The card also gives forms for a glossary of terms, a style, and text with delimiters or structured data to keep. Both
+are Apache-2.0. Measured on the Radeon 8060S with Vulkan, the 1.8B writes about 110 tokens a second in about 2 GB, and
+the 7B about 37 in about 6 GB.
+
 ## Streaming
 
 Pass a `Consumer<String>` and each piece of text arrives as soon as it is generated. The call still returns the whole
