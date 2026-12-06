@@ -107,6 +107,24 @@ class ModelPoolFailedTest {
         }
     }
 
+    /** Pinning a model that has failed doesn't just mark it: it is closed, loaded anew, and that one is pinned. */
+    @Test void pinningAFailedModelLoadsItAnew() throws Exception {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
+            Fake a = fail(pool, "a", 300);
+            assertTrue(pool.pin("a", 300, () -> { loads.incrementAndGet(); return new Fake(); }));
+            assertTrue(a.closed.await(5, TimeUnit.SECONDS), "the failed one is closed");
+            Fake again = use(pool, "a", 300);
+            assertNotSame(a, again, "never lent again");
+            again.failure = "the model failed (rc=17): it failed again";
+            assertFalse(pool.pin("a", 300, () -> { loads.incrementAndGet(); return new Fake(); }), "pinned already");
+            assertNotSame(again, use(pool, "a", 300), "but loaded anew all the same");
+            assertEquals(3, loads.get());
+            assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals("a") && e.loaded() && e.pinned()));
+            settled(pool);
+            assertEquals(300, pool.loadedBytes());
+        }
+    }
+
     @Test void aFreeingCloseGivesBackItsAccounting() throws Exception {
         try (var pool = new ModelPool(1000, null, stranded)) {
             fail(pool, "a", 600);
