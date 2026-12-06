@@ -627,6 +627,11 @@ class FornaxTest {
                 Map.of("FORNAX_SERVER", "http:me:hunter2@gpu-box"),                                 // opaque
                 Map.of("FORNAX_SERVER", "ftp://gpu-box/?token=hunter2"),
                 Map.of("FORNAX_SERVER", "ftp://gpu-box/#hunter2"),
+                Map.of("FORNAX_SERVER", "http://me:hunter2#x@gpu-box"),                             // # in the password
+                Map.of("FORNAX_SERVER", "http://me:hunter2?@gpu-box"),                              // ? in the password
+                Map.of("FORNAX_SERVER", "http:/me:hunter2@gpu-box"),                                // one slash
+                Map.of("FORNAX_SERVER", "http:me:hunter2@gpu-box//v1"),                             // opaque, // later
+                Map.of("FORNAX_SERVER", "hunter2@gpu-box:8080"),                                    // no scheme
                 Map.of("fornax.server", "https://me:hunter2@a", "FORNAX_SERVER", "https://me:hunter2@b", "FORNAX_API_KEY", "k"));
         for (Map<String, String> settings : refused) {
             var e = assertThrows(IllegalArgumentException.class, () -> FornaxConfig.fromSettings(settings::get), settings.toString());
@@ -672,6 +677,16 @@ class FornaxTest {
         assertEquals("http:gpu-box", FornaxConfig.shown("http:me:pw@gpu-box"));
         assertEquals("gpu-box:8080", FornaxConfig.shown("gpu-box:8080"));
         assertEquals("local", FornaxConfig.shown("local"));
+        assertEquals("", FornaxConfig.shown(""));
+        assertEquals("http://[::1]:8080", FornaxConfig.shown("http://[::1]:8080"));
+        assertEquals("http://[::1]:8080/v1", FornaxConfig.shown("http://me:pw@[::1]:8080/v1"));
+        assertEquals("http://host", FornaxConfig.shown("http://host?u=a@b"), "an @ in the query is the query's");
+        assertEquals("http://host", FornaxConfig.shown("http://host#a@b"), "an @ in the fragment is the fragment's");
+        assertEquals("http://host", FornaxConfig.shown("http://me%40x:pw@host"));
+        assertEquals("http://gpu-box", FornaxConfig.shown("http://me:pw#x@gpu-box"), "a # in a password, as no host ends there");
+        assertEquals("http:/gpu-box", FornaxConfig.shown("http:/me:pw@gpu-box"));
+        assertEquals("http:gpu-box//v1", FornaxConfig.shown("http:me:pw@gpu-box//v1"));
+        assertEquals("gpu-box:8080", FornaxConfig.shown("token@gpu-box:8080"));
     }
 
     private static void assertNoPassword(Throwable e) {

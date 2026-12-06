@@ -1,11 +1,14 @@
 package org.liberationdata.fornax.api;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Where each model runs: in-process (local) or on a Fornax4j Server, by default for every model and per model, and the
@@ -166,23 +169,33 @@ public final class FornaxConfig {
     /**
      * A server as a message or {@link #toString} shows it: without user info, a query or a fragment, any of which may
      * hold a password or a token, so that one never reaches a log or a start-up failure. Taken from the text, as the
-     * value may not parse as a URI: the user info is what comes before the last {@code @} in the authority, and for a
-     * form without {@code //} (such as {@code http:me:pw@host}) in what follows the scheme.
+     * value may not parse as a URI: the user info is what comes before the last {@code @} in the authority, which
+     * starts after the scheme and any slashes ({@code http:me:pw@host} has none) and ends at the next {@code /}. A
+     * {@code ?} or {@code #} ends it too, but only in a value that parses with a host: in one that doesn't, it may be
+     * in a password ({@code http://me:pw#1@host}).
      */
     static String shown(String value) {
-        String s = value;
-        int end = s.length();
+        Matcher scheme = SCHEME.matcher(value);
+        int start = scheme.lookingAt() ? scheme.end() : 0;
+        while (start < value.length() && value.charAt(start) == '/') start++;
+        String ends = hasHost(value) ? "/?#" : "/";
+        int end = start;
+        while (end < value.length() && ends.indexOf(value.charAt(end)) < 0) end++;
+        int at = value.lastIndexOf('@', end - 1);
+        String s = at >= start ? value.substring(0, start) + value.substring(at + 1) : value;
+        int cut = s.length();
         for (char c : new char[] {'?', '#'}) {
             int i = s.indexOf(c);
-            if (i >= 0) end = Math.min(end, i);
+            if (i >= 0) cut = Math.min(cut, i);
         }
-        s = s.substring(0, end);
-        int slashes = s.indexOf("//");
-        int start = slashes >= 0 ? slashes + 2 : s.indexOf(':') + 1;
-        int authorityEnd = s.indexOf('/', start);
-        if (authorityEnd < 0) authorityEnd = s.length();
-        int at = s.lastIndexOf('@', authorityEnd - 1);
-        return at >= start ? s.substring(0, start) + s.substring(at + 1) : s;
+        return s.substring(0, cut);
+    }
+
+    private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*:");
+
+    private static boolean hasHost(String value) {
+        try { return new URI(value).getHost() != null; }
+        catch (URISyntaxException e) { return false; }
     }
 
     /** To set where models run in code rather than through properties or the environment. */
