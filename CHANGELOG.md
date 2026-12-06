@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `sam2.1-tiny` and `sam2.1-small` are pinned at onnx-community's commits that add a model card stating Apache-2.0
+  (`b903491` and `e0218ac`); every model file is the same as at the old commits, so nothing downloads again.
+  `grounding-dino-tiny`'s pinned commit already stated it. `ModelCatalog.ONNX_COMMUNITY_LICENSE` now says the
+  conversions state Apache-2.0 themselves.
 - `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
   chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
   as long as its reasoning effort says, as gpt-oss-120b does

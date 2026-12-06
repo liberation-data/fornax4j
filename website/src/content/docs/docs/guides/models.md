@@ -265,8 +265,8 @@ models with the same files:
 where the weights' license limits what you may do with them or with what they make: YuE2 is CC BY-NC 4.0, MedGemma
 comes with Google's Health AI Developer Foundations terms, and OCRia-1's license is not open source: only personal or
 research use for organisations over US$2M in revenue or funding, and none in a service that competes with LlamaParse
-or LlamaCloud. It is also filled in where the repo states no license of its own: onnx-community's conversions of Grounding DINO
-and SAM 2.1 carry the original models' Apache-2.0.
+or LlamaCloud. It is also filled in for the ONNX vision models: onnx-community's conversions of Grounding DINO and
+SAM 2.1 state Apache-2.0, the original models' license.
 
 Your own models are model sets too:
 
