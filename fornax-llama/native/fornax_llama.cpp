@@ -1439,7 +1439,8 @@ int fornax_llama_chat_traits(const char * model_path) {
     };
     auto templates = init(plain);
     int traits = common_chat_templates_support_enable_thinking(templates.get()) ? 4 : 0;
-    if (with_tools != plain) templates = init(with_tools);
+    // a tool_use template that doesn't parse is ignored by a loaded model, whose chat with tools uses its own one then
+    if (with_tools != plain) try { templates = init(with_tools); } catch (const std::exception &) {}
     // One tool that must be called: a template with a tool-call format (a parser of its own, or one the autoparser found)
     // gives the grammar a call is held to. Without one, the autoparser's format is NONE (chat-auto-parser-generator.cpp)
     // and a chat with tools runs as if it had none, dropping them without a word.

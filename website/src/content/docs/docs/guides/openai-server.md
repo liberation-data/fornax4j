@@ -72,7 +72,9 @@ when its chat template has a tool-call format, and `thinking` when the template 
 once the GGUF is downloaded: until then a model isn't known to call tools, so their absence doesn't mean it can't. With
 `--engine jitllm`, which runs no tools, they aren't listed. A request with `tools` for a model whose template has no
 tool-call format is a 400 on `tools`, rather than an answer with the tools dropped; so is one whose template can't be
-read. A `tool_choice` of `"none"` isn't refused. `capabilities` are empty for a model this server lists but can't run a
+read. A `tool_choice` of `"none"` isn't refused. Reading the templates loads the llama engine library, so on a GPU
+build the first listing runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
+`capabilities` are empty for a model this server lists but can't run a
 request on: `qwen-image-edit`, which needs a picture to edit, and a vision model with `--engine jitllm`.
 
 `GET /health` answers `{"status": "ok"}`. Errors are OpenAI's: the HTTP status and

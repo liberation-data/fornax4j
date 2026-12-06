@@ -128,7 +128,9 @@ an id of its own, unique in the conversation, for the `tool` message that answer
 
 A model that can call tools has `TOOLS` among its `capabilities()` (in `Fornax.models()` too), once its GGUF is
 downloaded: its chat template has a tool-call format. Tools for a model whose template has none are refused with an
-`IllegalArgumentException` that names it, rather than dropped.
+`IllegalArgumentException` that names it, rather than dropped. Reading the template loads the llama engine library,
+so on a GPU build `Fornax.models()` runs the library's GPU device check, though it starts no GPU backend: only a model's
+load does.
 
 ## A reply that follows a JSON schema
 

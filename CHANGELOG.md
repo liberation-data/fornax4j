@@ -36,8 +36,9 @@
   ([#388](https://github.com/liberation-data/fornax4j/issues/388)). They are read from the GGUF's chat template by
   llama.cpp, from its header alone (no weights, no backend started), once the model is downloaded: `tools` for a template
   with a tool-call format, `thinking` for one that can be told to think. Listing models now loads the llama engine
-  library to read them. **Behaviour change:** a chat request with tools for a llama.cpp model whose template has no
-  tool-call format, or whose template can't be read, is refused (a 400 on `tools` from the server, an
+  library to read them, which on a GPU build runs its GPU device check (it starts no GPU backend). **Behaviour
+  change:** a chat request with tools for a llama.cpp model whose template has no tool-call format (a ChatML or Llama-2
+  template, for example), or whose template can't be read, is refused (a 400 on `tools` from the server, an
   `IllegalArgumentException` in-process) instead of being answered with the tools silently dropped. A request whose
   `tool_choice` is `"none"` isn't refused.
 

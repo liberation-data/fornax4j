@@ -42,6 +42,8 @@ gguf("none", {})
 gguf("gpt-oss", {"tokenizer.chat_template": read("openai-gpt-oss-120b.jinja")})
 gguf("tool-use", {"tokenizer.chat_template": CHATML,
                   "tokenizer.chat_template.tool_use": read("NousResearch-Hermes-2-Pro-Llama-3-8B-tool_use.jinja")})
+gguf("tool-use-broken", {"tokenizer.chat_template": CHATML,
+                         "tokenizer.chat_template.tool_use": "{% for message in messages %}{{ message['content'] }"})
 gguf("broken", {"tokenizer.chat_template": "{% for message in messages %}{{ message['content'] }"})
 open(f"{out}/not-a.gguf", "wb").write(b"this is no GGUF")
 PY
@@ -57,7 +59,8 @@ run chatml 2         # ChatML: none either
 run none 2           # no template at all: llama.cpp's ChatML
 run gpt-oss 5        # GPT-OSS: a parser of its own (Harmony), tools and thinking
 run tool-use 1       # a ChatML default with a tool_use variant (Hermes 2 Pro): tools go through the variant
-run broken -1        # a template that doesn't parse
+run tool-use-broken 2   # a tool_use variant that doesn't parse: ignored, as llama.cpp does, so ChatML's (none)
+run broken -1       # a template that doesn't parse
 run not-a -1         # a file that isn't a GGUF
 rm -rf "${OUT:?}"
 exit $rc
