@@ -79,6 +79,8 @@ public final class LocalRuntime implements AutoCloseable {
      * @param models         the models it was started with ({@code -m}), which may be named whether or not they are
      *                       downloaded, and which {@link #warm} loads
      * @param allowDownloads whether a name not among them, and not downloaded, may be: it is downloaded on first use
+     *                       (but never by a call when models load only when told to: {@link Loading#EXPLICIT})
+     * @param loading        whether a call loads a model it names that isn't loaded ({@link Loading})
      * @param embeddings     the embedding models known by name ({@link #EMBEDDINGS})
      * @param embeddingSha256 the sha256 of each of their references pinned to a commit ({@link #EMBEDDING_SHA256})
      * @param wording        how refusals name what serves the models ({@link LocalModels.Wording})
@@ -86,9 +88,9 @@ public final class LocalRuntime implements AutoCloseable {
      * @param log            where "downloading ...", "loading ..." and "loaded ..." go
      */
     public record Settings(FornaxHub hub, long budgetBytes, long pinCapBytes, Duration idleTimeout, int contextSize,
-                           int parallel, List<String> models, boolean allowDownloads, Map<String, String> embeddings,
-                           Map<String, String> embeddingSha256, LocalModels.Wording wording, PullListener pulls,
-                           Consumer<String> log) {
+                           int parallel, List<String> models, boolean allowDownloads, Loading loading,
+                           Map<String, String> embeddings, Map<String, String> embeddingSha256,
+                           LocalModels.Wording wording, PullListener pulls, Consumer<String> log) {
 
         /** The context a language model gets by default: llama.cpp's chat default, as Fornax4j Server's. */
         public static final int DEFAULT_CONTEXT = 8192;
@@ -106,6 +108,7 @@ public final class LocalRuntime implements AutoCloseable {
             Objects.requireNonNull(wording, "wording");
             Objects.requireNonNull(pulls, "pulls");
             Objects.requireNonNull(log, "log");
+            Objects.requireNonNull(loading, "loading");
             if (budgetBytes <= 0) throw new IllegalArgumentException("budgetBytes must be positive: " + budgetBytes);
             if (pinCapBytes < 0 || pinCapBytes > budgetBytes)   // pinned models are kept within the budget
                 throw new IllegalArgumentException("pinCapBytes must be from 0 to the budget (" + budgetBytes + "), not "
@@ -122,13 +125,16 @@ public final class LocalRuntime implements AutoCloseable {
             embeddingSha256 = Map.copyOf(embeddingSha256);
         }
 
-        /** These settings with a pin cap of half the budget: what they were before the pin cap could be given. */
+        /**
+         * These settings with a pin cap of half the budget, and models loaded on request ({@link Loading#ON_REQUEST}):
+         * what they were before either could be given.
+         */
         public Settings(FornaxHub hub, long budgetBytes, Duration idleTimeout, int contextSize, int parallel,
                         List<String> models, boolean allowDownloads, Map<String, String> embeddings,
                         Map<String, String> embeddingSha256, LocalModels.Wording wording, PullListener pulls,
                         Consumer<String> log) {
-            this(hub, budgetBytes, budgetBytes / 2, idleTimeout, contextSize, parallel, models, allowDownloads, embeddings,
-                    embeddingSha256, wording, pulls, log);
+            this(hub, budgetBytes, budgetBytes / 2, idleTimeout, contextSize, parallel, models, allowDownloads,
+                    Loading.ON_REQUEST, embeddings, embeddingSha256, wording, pulls, log);
         }
 
         /** {@link #defaults(FornaxHub)} with the standard hub: what {@code Fornax.open()} runs with. */
@@ -145,6 +151,23 @@ public final class LocalRuntime implements AutoCloseable {
                     List.of(), true, EMBEDDINGS, EMBEDDING_SHA256, LocalModels.Wording.IN_PROCESS,
                     PullListener.logging(), s -> logger.log(System.Logger.Level.INFO, s));
         }
+    }
+
+    /** When a model is loaded: whenever a call names it, or only when told to ({@link Settings#loading}). */
+    public enum Loading {
+        /**
+         * A call that names a model not loaded loads it, downloading it first where downloads are allowed: the default,
+         * as it has always been.
+         */
+        ON_REQUEST,
+        /**
+         * Only {@link LocalRuntime#load}, {@link LocalRuntime#pin} and {@link LocalRuntime#warm} load a model: a call
+         * that names one not loaded is refused with {@link NotLoadedException}, and nothing is downloaded or loaded for
+         * it ({@link LocalRuntime#forCall}). A call for a
+         * model being loaded waits for that load, and is refused if it fails. For a host sharing the machine with other
+         * work (a desktop app), so that no caller quietly loads a large model.
+         */
+        EXPLICIT
     }
 
     private final Settings settings;
@@ -312,6 +335,28 @@ public final class LocalRuntime implements AutoCloseable {
     private LoadListener loadedLog(Found f) {
         return LoadListener.of(() -> {}, took -> settings.log().accept(
                 String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), took.toNanos() / 1e9)));
+    }
+
+    /**
+     * The model a call names, for use, as the call takes it: with its files, downloaded first if need be
+     * ({@link LocalModels#find}); or, when models load only when told to ({@link Loading#EXPLICIT}), only if it is on
+     * disk already ({@link LocalModels#findDownloaded}), as such a call loads nothing, so has nothing to download.
+     *
+     * @throws UnknownModelException    as {@link LocalModels#find} throws it, or, when models load only when told to, for
+     *                                  a model that isn't downloaded
+     * @throws IllegalArgumentException as {@link LocalModels#find} throws it
+     */
+    public Found forCall(String name, Capability use) {
+        return settings.loading() == Loading.EXPLICIT ? models.findDownloaded(name, use) : models.find(name, use, true);
+    }
+
+    /**
+     * How a call leases the model {@link #forCall} gave it: loaded on demand ({@link ModelPool.Admission#ON_DEMAND}),
+     * or, when models load only when told to, only if it is loaded already ({@link ModelPool.Admission#EXISTING}), so
+     * that a model unloaded since it was found isn't loaded again by the call.
+     */
+    public ModelPool.Admission callAdmission() {
+        return settings.loading() == Loading.EXPLICIT ? ModelPool.Admission.EXISTING : ModelPool.Admission.ON_DEMAND;
     }
 
     /** How {@code name}'s models are leased for {@code use}, or {@link #warm}'s refusal if no provider here runs it. */

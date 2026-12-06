@@ -202,7 +202,9 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * {@code work} on the model by this name, found for {@code use} (downloaded first if it isn't yet) and leased from
-     * the pool (loaded first if it isn't), on the calling thread. A call {@link #close} cuts off fails with "this
+     * the pool (loaded first if it isn't), on the calling thread; or, where the runtime loads models only when told to
+     * ({@link LocalRuntime.Loading#EXPLICIT}), only a model on disk and loaded already: one that isn't loaded is refused
+     * with a {@link NotLoadedException}, and nothing is downloaded or loaded for it. A call {@link #close} cuts off fails with "this
      * Fornax is closed", whatever the engine gave back; a model that failed fails it with fornax-api's
      * {@link org.liberationdata.fornax.api.ModelFailedException}, with the engine's as its cause.
      *
@@ -227,7 +229,8 @@ public abstract class InProcessProvider implements LocalProvider {
             Function<? super M, ? extends R> work) {
         checkOpen();
         ModelPool.Lease<AutoCloseable> leased;
-        try { leased = lease(models.find(id, use, true), loads); }
+        // as the runtime's loading allows: a model not loaded is refused, not downloaded or loaded, when it loads none
+        try { leased = lease(runtime.forCall(id, use), runtime.callAdmission(), loads); }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
             if (closed || runtime.closed()) throw closed(e);
             if (e instanceof IllegalArgumentException refused && !(e instanceof UnknownModelException))
@@ -309,21 +312,13 @@ public abstract class InProcessProvider implements LocalProvider {
     final ModelPool pool() { return runtime.pool(); }
 
     /**
-     * The model from the pool, loaded on demand ({@link ModelPool.Admission#ON_DEMAND}) unless it already is, with its
-     * {@link #slots} and its {@link #extraBytes} counted in its size: what calls lease through. {@code loads} is told
-     * when {@link #load} runs for it: the pool runs the loader only for a
-     * model not loaded, and only for the one call that loads it, so this tells no one of a load that doesn't happen.
+     * The model from the pool, loaded with {@link #load} as {@code admission} allows unless it already is, with its
+     * {@link #slots} and its {@link #extraBytes} counted in its size: what calls (as the runtime's
+     * {@link LocalRuntime#callAdmission} allows), and the runtime's warm, load and pin ({@link LocalRuntime.Leases}),
+     * lease through. {@code loads} is told when {@link #load} runs for it: the pool runs the loader only for a model not
+     * loaded, and only for the one call that loads it, so this tells no one of a load that doesn't happen.
      * {@link LoadListener#loaded} is told once the lease is held, outside the pool's loader: a listener that throws
      * then gives back a model that has loaded, rather than leave the pool with a load it can't account for.
-     */
-    private ModelPool.Lease<AutoCloseable> lease(Found found, LoadListener loads) {
-        return lease(found, ModelPool.Admission.ON_DEMAND, loads);
-    }
-
-    /**
-     * The model from the pool, loaded with {@link #load} as {@code admission} allows unless it already is: with its
-     * {@link #slots} and its {@link #extraBytes} counted in its size. What calls, and the runtime's warm, load and pin
-     * ({@link LocalRuntime.Leases}), lease through, telling {@code loads} as {@link #lease(Found, LoadListener)} does.
      */
     private ModelPool.Lease<AutoCloseable> lease(Found found, ModelPool.Admission admission, LoadListener loads) {
         long[] took = {-1};

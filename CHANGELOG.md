@@ -20,6 +20,15 @@
   held against (a test's made-up machine), and a provider registers `LocalRuntime.Leases` (a lease by
   `Admission`, and a pin) where it registered a function; `LocalModels` has `findDownloaded`, `downloaded`, `pin`, and
   a `lease` that takes an `Admission`; `ModelRef` has `onBranch`.
+- `fornax server --load on-request|explicit` (`FornaxServer.Builder.loading`): with `explicit`, a request loads nothing
+  ([#397](https://github.com/liberation-data/fornax4j/issues/397)). A request of any kind for a model on disk but not
+  loaded is a `409` (`model_not_loaded`, `x-should-retry: false`) whose body has `id`, `pinned` and `size_bytes` (what
+  loading it takes) beside `error`, and only `POST /v1/models/{id}/load` and `/pin` load a model (the `-m` models still
+  load at start). A request for a model being loaded waits for that load. Nothing is downloaded for a request then,
+  `--allow-downloads` or not: a model not on disk is a 404 that says to download it. `on-request`, the default, is as
+  before. `GET /health` says which: `{"status": "ok", "load": "on-request"}`. For this, `LocalRuntime.Settings` has
+  `loading` (`LocalRuntime.Loading`) after `allowDownloads` (its constructor without the pin cap loads on request),
+  and `LocalRuntime` has `forCall` and `callAdmission`, through which every provider call finds and leases its model.
 - fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
   token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
   answers wrongly). The URL itself is kept as given for the requests.

@@ -820,11 +820,11 @@ class ProviderEnginesTest {
         volatile RuntimeException failure;
         /** Thrown by check, or null. */
         volatile RuntimeException refusal;
-        /** Thrown by load, or null. */
+        /** Thrown by load (once past {@link #loadGate}), or null. */
         volatile RuntimeException loadFailure;
         /** Held by load until it counts down (at most 10 seconds), with {@link #loadStarted} counted down; or null. */
         volatile CountDownLatch loadGate;
-        final CountDownLatch loadStarted = new CountDownLatch(1);
+        volatile CountDownLatch loadStarted = new CountDownLatch(1);
         /** Thrown by checkTools, or null. */
         volatile RuntimeException toolsRefusal;
         /** What loading a model takes besides its files, in the pool's budget: none unless a test says. */
@@ -846,13 +846,13 @@ class ProviderEnginesTest {
         @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
         @Override protected AutoCloseable load(Found f) {
-            if (loadFailure != null) throw loadFailure;
             CountDownLatch gate = loadGate;
             if (gate != null) {
                 loadStarted.countDown();
                 try { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
+            if (loadFailure != null) throw loadFailure;   // after the gate: a load that fails once others wait on it
             loaded.add(f.key());
             return new Engine();
         }

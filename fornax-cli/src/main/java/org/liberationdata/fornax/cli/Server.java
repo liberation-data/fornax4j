@@ -14,6 +14,7 @@ import java.net.BindException;
 import java.net.InetAddress;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -23,7 +24,7 @@ import java.util.Set;
  * ({@link org.liberationdata.fornax.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "ctx", "idle-minutes", "parallel", "engine", "progress-file");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "ctx", "idle-minutes", "parallel", "engine", "progress-file");
     static final Set<String> FLAGS = Set.of("allow-downloads", "exit-on-stdin-eof");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
@@ -43,6 +44,7 @@ final class Server {
             requests that name no model. A request may also name a catalogue model already downloaded, which is
             loaded on first use and kept loaded within --budget-gb; any other is refused (404) unless
             --allow-downloads lets a request name any model (an alias, org/name:TAG or a path), downloaded on first use.
+            With --load explicit, a request loads nothing: load models first with POST /v1/models/ID/load or /pin.
 
               -m, --model M        a model to load at start (repeat for more): an alias, org/name:TAG or a path
               --port N             default %d
@@ -54,6 +56,9 @@ final class Server {
               --budget-gb N        memory for loaded models, by their files' size (default 24)
               --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                                    at most all of it)
+              --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
+                                   it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
+                                   client quietly loads a large one (the -m models still load at start)
               --idle-minutes N     unload a model unused this long (default 15; 0 = never)
               --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                                    jitllm's embedding models: at most 2048)
@@ -63,7 +68,8 @@ final class Server {
                                    engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
                                    schemas, images, --parallel or BERT embedding models such as bge-m3)
               --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
-                                   models and catalogue models already downloaded)
+                                   models and catalogue models already downloaded); with --load explicit, any model
+                                   on disk, as nothing is downloaded then but the -m models
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                                    stdin, which closes when that program ends, however it ends. A terminal,
                                    /dev/null or a file as stdin is refused (Linux and macOS)
@@ -89,6 +95,16 @@ final class Server {
         HTTP_LIMITS.forEach((k, v) -> { if (System.getProperty(k) == null) System.setProperty(k, v); });
     }
 
+    /** {@code --load}: {@code on-request} (the default) or {@code explicit}. */
+    static LocalRuntime.Loading loading(Args a) {
+        String l = a.option("load", "on-request").strip().toLowerCase(Locale.ROOT);
+        return switch (l) {
+            case "on-request" -> LocalRuntime.Loading.ON_REQUEST;
+            case "explicit" -> LocalRuntime.Loading.EXPLICIT;
+            default -> throw new UsageException("--load must be on-request or explicit, not " + l);
+        };
+    }
+
     static int run(Args a, FornaxHub hub, PrintStream out, PrintStream err) throws IOException {
         if (!a.positional().isEmpty()) throw new UsageException("give models with -m (fornax server -m qwen3-4b), not " + a.positional());
         int port = a.intOption("port", FornaxServer.DEFAULT_PORT);
@@ -103,6 +119,7 @@ final class Server {
         if (!(pinCap >= 0)) throw new UsageException("--pin-cap-gb must be 0 or more");
         if (pinCap > budget)
             throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + a.option("budget-gb", "24") + "): pinned models are kept within the budget");
+        var loading = loading(a);
         int idle = a.intOption("idle-minutes", 15);
         if (idle < 0) throw new UsageException("--idle-minutes must be 0 or more");
         int ctx = a.intOption("ctx", 8192);
@@ -116,7 +133,7 @@ final class Server {
         boolean terminal = Main.terminal();
 
         var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub).budgetBytes((long) (budget * (1L << 30)))
-                .pinCapBytes((long) (pinCap * (1L << 30)))
+                .pinCapBytes((long) (pinCap * (1L << 30))).loading(loading)
                 .keysFile(keys == null ? null : Path.of(keys))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
