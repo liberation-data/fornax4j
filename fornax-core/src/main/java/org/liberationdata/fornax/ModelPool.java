@@ -14,6 +14,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -165,6 +167,9 @@ public final class ModelPool implements AutoCloseable {
      * and nothing blocks under it: makeRoom only tries other models' locks.
      */
     private final Object budgetLock = new Object();
+
+    /** The budgets and floors, as {@code List.of(budget, floor)}, already warned of in this process. Tests clear it. */
+    static final Set<List<Long>> warned = ConcurrentHashMap.newKeySet();
 
     /**
      * A pool with this budget and idle timeout, the default free-memory floor ({@link #defaultFloorBytes}) and a pin cap
@@ -489,11 +494,14 @@ public final class ModelPool implements AutoCloseable {
      * owner chose one, so the default budget on a 32 GiB machine isn't warned of). The floor is checked only for loads
      * that go over the budget, and for strict ones, so with such a budget a request's load within it can leave less
      * than the floor free. Not refused: the budget is the owner's choice, sizes are estimates, and a machine that runs
-     * nothing else may be given all of it. Where the machine's memory can't be read, nothing is said.
+     * nothing else may be given all of it. Where the machine's memory can't be read, nothing is said. Said once per
+     * process for a budget and floor ({@link #warned}): {@code Fornax.open()} makes a pool each time, and the same
+     * settings would otherwise warn on every open.
      */
     private static void warnIfTheFloorCantHold(long budget, long floor, MemoryReader memory) {
         OptionalLong installed = memory.installed();
         if (installed.isEmpty() || budget <= installed.getAsLong() - floor) return;
+        if (!warned.add(List.of(budget, floor))) return;
         System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, "the " + NoRoomException.gb(budget)
                 + " budget is over this machine's " + NoRoomException.gb(installed.getAsLong()) + " less the "
                 + NoRoomException.gb(floor) + " floor: loads within the budget can leave less than the floor free");

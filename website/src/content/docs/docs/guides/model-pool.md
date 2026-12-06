@@ -73,9 +73,10 @@ Closing the pool unloads everything.
 
 - **A budget over the machine's memory less the floor gets a warning.** The floor is checked only for loads that go
   over the budget (and for pins and explicit loads), so with a 120 GB budget on a 121 GB machine whose floor is 16 GB,
-  loads within the budget can leave less than the floor free. The pool allows it, and logs one warning when it is
-  created (`System.Logger` `org.liberationdata.fornax.ModelPool`); where the machine's memory can't be read, it says
-  nothing. The default 24 GiB budget gets none on a 32 GiB machine, whose floor is 8 GiB, but does on a 16 GiB one.
+  loads within the budget can leave less than the floor free. The pool allows it, and logs a warning when it is
+  created (`System.Logger` `org.liberationdata.fornax.ModelPool`), once per process for a budget and floor, so that
+  each `Fornax.open()` doesn't repeat it; where the machine's memory can't be read, it says nothing. The default
+  24 GiB budget gets none on a 32 GiB machine, whose floor is 8 GiB, but does on a 16 GiB one.
 - **A pin, or an explicit load, unloads nothing.** `pin`, and `acquire` with `ModelPool.Admission.STRICT`, must fit in
   the budget as things are and keep the floor, or throw `NoRoomException`: make room yourself, by unloading or
   unpinning. Where free memory can't be read, the budget alone decides. `Admission.EXISTING` lends a model only if it

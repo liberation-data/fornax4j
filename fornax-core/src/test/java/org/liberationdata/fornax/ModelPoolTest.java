@@ -632,6 +632,7 @@ class ModelPoolTest {
             @Override public void close() {}
         };
         log.addHandler(h);
+        ModelPool.warned.clear();   // another test's pool may have warned of the same budget and floor
         try {
             var machine = MadeUp.unified(new Memory.Room(100 * g, 121 * g));
             new ModelPool(105 * g, null, 16 * g, 0, machine, new Stranded()).close();   // 105 = 121 - 16: the floor holds
@@ -651,6 +652,35 @@ class ModelPoolTest {
             new ModelPool(budget, null, ModelPool.defaultFloorBytes(sixteen), 0, sixteen, new Stranded()).close();
             assertEquals(List.of("WARNING the 24 GB budget is over this machine's 16 GB less the 4 GB floor: loads within"
                     + " the budget can leave less than the floor free"), said);
+        } finally {
+            log.removeHandler(h);
+        }
+    }
+
+    /**
+     * {@code Fornax.open()} makes a pool each time: the same budget and floor are warned of once in the process, not on
+     * every open, while a different budget is warned of in its turn.
+     */
+    @Test
+    void theSameBudgetAndFloorAreWarnedOfOncePerProcess() {
+        long g = 1L << 30;
+        var said = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var log = java.util.logging.Logger.getLogger(ModelPool.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) { said.add(r.getMessage()); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        log.addHandler(h);
+        ModelPool.warned.clear();
+        try {
+            var machine = MadeUp.unified(new Memory.Room(10 * g, 16 * g));
+            new ModelPool(24 * g, null, 4 * g, 0, machine, new Stranded()).close();
+            new ModelPool(24 * g, null, 4 * g, 0, machine, new Stranded()).close();
+            assertEquals(1, said.size(), said.toString());
+            new ModelPool(20 * g, null, 4 * g, 0, machine, new Stranded()).close();
+            assertEquals(2, said.size(), said.toString());
+            assertTrue(said.get(1).startsWith("the 20 GB budget"), said.toString());
         } finally {
             log.removeHandler(h);
         }
