@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -666,6 +667,10 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
     });
 }
 
+// Whether load_model has started llama.cpp's backends: nothing before it reaches ggml's device registry, which is where a
+// GPU backend starts (fornax_llama_backend_started). Reading a header (kv_bytes, chat_traits) never sets it.
+std::atomic<bool> g_backend_started{false};
+
 // llama.cpp's and mtmd's log: quiet by default (only errors), all of it with FORNAX_VERBOSE; made printable either way.
 void log_line(ggml_log_level level, const char * text, void *) {
     if (level >= GGML_LOG_LEVEL_ERROR || fornax_log::verbose()) fornax_log::print(text);
@@ -679,11 +684,10 @@ thread_local float * t_load_progress = nullptr;
 fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     float * progress = t_load_progress;
     t_load_progress = nullptr;   // for this load only: a pointer left behind would outlive its float
-    static bool inited = false;
-    if (!inited) {
+    if (!g_backend_started.load()) {
         llama_log_set(log_line, nullptr);
         llama_backend_init();
-        inited = true;
+        g_backend_started = true;
     }
     if (std::string why = fornax_vocab::header_refusal(model_path); !why.empty()) { g_err = why; return nullptr; }
     auto * h = new fornax_llama();
@@ -1395,6 +1399,63 @@ int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx) {
     return n_layer * (int64_t) n_ctx * n_head_kv * (k_len + v_len) * 2;   // F16 keys and values, as llama.cpp's default
     });
 }
+
+int fornax_llama_chat_traits(const char * model_path) {
+    return guarded("the chat template", -1, [&]() -> int {
+    llama_log_set(log_line, nullptr);   // gguf's and the template's errors, as load_model's
+    gguf_init_params gp = {/*no_alloc*/ true, /*ctx*/ nullptr};
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> owned(gguf_init_from_file(model_path, gp), &gguf_free);
+    gguf_context * g = owned.get();
+    if (!g) { g_err = std::string("can't read the GGUF header of ") + model_path; return -1; }
+    auto text = [&](const char * key) -> std::string {
+        const int64_t id = gguf_find_key(g, key);
+        return id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
+    };
+    // A special token's text, as common_chat_templates_init gives a loaded model's to the template ({{ bos_token }}):
+    // empty when the vocabulary hasn't it, as a loaded model's LLAMA_TOKEN_NULL is.
+    auto token = [&](const char * key) -> std::string {
+        const int64_t id = gguf_find_key(g, key), tokens = gguf_find_key(g, "tokenizer.ggml.tokens");
+        if (id < 0 || tokens < 0 || gguf_get_kv_type(g, tokens) != GGUF_TYPE_ARRAY
+                || gguf_get_arr_type(g, tokens) != GGUF_TYPE_STRING) return "";
+        int64_t i;
+        switch (gguf_get_kv_type(g, id)) {
+            case GGUF_TYPE_UINT32: i = gguf_get_val_u32(g, id); break;
+            case GGUF_TYPE_INT32:  i = gguf_get_val_i32(g, id); break;
+            default: return "";
+        }
+        return i >= 0 && (size_t) i < gguf_get_arr_n(g, tokens) ? fornax_vocab::token_text(g, tokens, (size_t) i) : "";
+    };
+    const std::string chat = text("tokenizer.chat_template"), tool_use = text("tokenizer.chat_template.tool_use");
+    const std::string bos = token("tokenizer.ggml.bos_token_id"), eos = token("tokenizer.ggml.eos_token_id");
+    // The templates a loaded model's chat renders with (common_chat_templates_init from the model): its own, else its
+    // tool_use one, else ChatML; and a request with tools the tool_use one when it has one. Given here as overrides, since
+    // there is no model, and an override is never empty: llama.cpp asserts on an empty one without a model.
+    const std::string plain = !chat.empty() && chat != "chatml" ? chat : !tool_use.empty() ? tool_use : "chatml";
+    const std::string with_tools = tool_use.empty() ? plain : tool_use;
+    auto init = [&](const std::string & src) {
+        // it rethrows its parser's error as a plain std::exception (`throw e`), whose what() says nothing
+        try { return common_chat_templates_init(nullptr, src, bos, eos); }
+        catch (const std::exception &) { throw std::runtime_error("llama.cpp can't parse it"); }
+    };
+    auto templates = init(plain);
+    int traits = common_chat_templates_support_enable_thinking(templates.get()) ? 4 : 0;
+    if (with_tools != plain) templates = init(with_tools);
+    // One tool that must be called: a template with a tool-call format (a parser of its own, or one the autoparser found)
+    // gives the grammar a call is held to. Without one, the autoparser's format is NONE (chat-auto-parser-generator.cpp)
+    // and a chat with tools runs as if it had none, dropping them without a word.
+    common_chat_templates_inputs in;
+    common_chat_msg user;
+    user.role = "user";
+    user.content = "test";
+    in.messages = {user};
+    in.tools = {{"fornax_probe", "A tool.", R"({"type": "object", "properties": {"x": {"type": "string"}}})"}};
+    in.tool_choice = COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+    traits |= common_chat_templates_apply(templates.get(), in).grammar.empty() ? 2 : 1;
+    return traits;
+    });
+}
+
+int fornax_llama_backend_started(void) { return g_backend_started.load() ? 1 : 0; }
 
 void fornax_llama_free(void * p) { free(p); }
 

@@ -1,0 +1,81 @@
+package org.liberationdata.fornax.llama;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.internal.SharedState;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeaderTest;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * Listing the models reads each chat model's template through the engine library, so it loads the library, but it
+ * starts no backend: a GPU's starts only with a model's load ({@code fornax_llama_backend_started}). In a JVM of its
+ * own, where nothing has loaded a model before. Needs the built library; Linux, for {@code /proc/self/maps}.
+ */
+class ListingStartsNoBackendTest {
+    @TempDir Path dir;
+
+    @Test
+    void listingLoadsTheLibraryAndStartsNoBackend() throws Exception {
+        String libs = System.getProperty("fornax.library.path");
+        assumeTrue(libs != null && new File(libs, System.mapLibraryName("fornax_llama")).isFile(),
+                "native library not built");
+        assumeTrue(Files.isReadable(Path.of("/proc/self/maps")), "Linux only");
+        Files.createDirectories(dir.resolve("models"));
+        String file = ModelCatalog.require("qwen3-0.6b").parts().stream().filter(p -> p.role().equals("gguf")).findFirst()
+                .orElseThrow().primary().file();
+        Files.write(dir.resolve("models").resolve(file), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+
+        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "--enable-native-access=ALL-UNNAMED", "-Dfornax.library.path=" + libs, "-Dfornax.allowCpu=true",
+                "-cp", System.getProperty("java.class.path"), Child.class.getName(), dir.toString()));
+        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes());
+        assertTrue(p.waitFor(2, TimeUnit.MINUTES), "the child ended");
+        System.out.println(out);
+        assertEquals(0, p.exitValue(), out);
+        assertTrue(out.contains("before: library=false"), "nothing loaded it before: " + out);
+        assertTrue(out.contains("listed: [ModelInfo[id=qwen3-0.6b, capabilities=[CHAT]]]"), out);
+        assertTrue(out.contains("after: library=true backend=false"), "loaded to read the template, no backend: " + out);
+    }
+
+    /** Lists the models of a runtime over the model folder in args[0], and says what that loaded and started. */
+    static final class Child {
+        public static void main(String[] args) throws Exception {
+            FornaxHub hub = FornaxHub.builder().cacheRoot(Path.of(args[0], "hf"))
+                    .modelFolders(new ModelFolders(List.of(Path.of(args[0], "models")))).offline(true).token(null).build();
+            try (var shared = new SharedState()) {
+                shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+                try (var provider = new LlamaProvider(shared)) {
+                    System.out.println("before: library=" + libraryLoaded());
+                    long t0 = System.nanoTime();
+                    List<ModelInfo> listed = provider.models();
+                    long t1 = System.nanoTime();
+                    provider.models();
+                    long t2 = System.nanoTime();
+                    System.out.println("listed: " + listed);
+                    System.out.printf("first listing %.1f ms (the library's load included), second %.2f ms%n",
+                            (t1 - t0) / 1e6, (t2 - t1) / 1e6);
+                    System.out.println("after: library=" + libraryLoaded() + " backend=" + ChatTemplates.backendStarted());
+                }
+            }
+        }
+
+        private static boolean libraryLoaded() throws Exception {
+            return Files.readString(Path.of("/proc/self/maps")).contains(System.mapLibraryName("fornax_llama"));
+        }
+    }
+}

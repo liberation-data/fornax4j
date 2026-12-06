@@ -164,6 +164,19 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
 // alone: no weights are loaded. -1 when the file can't be read.
 int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx);
 
+// What the GGUF's chat template can do, from its header alone (no weights, no backend), as a bitmask:
+//   1: it has a tool-call format: a chat with tools, one of them required, gets the grammar a call is held to;
+//   2: it has none, so llama.cpp would run a chat with tools as if it had none, dropping them;
+//   4: it can be told to think or not (common_chat_templates_support_enable_thinking).
+// The template is the one a loaded model's chat uses: tokenizer.chat_template, its .tool_use variant for tools, or
+// ChatML when the file has neither. -1 when the header or the template can't be read or applied, with
+// fornax_llama_last_error saying why.
+int fornax_llama_chat_traits(const char * model_path);
+
+// 1 once a model has been loaded in this process, which starts llama.cpp's backends (a GPU's among them); 0 until then.
+// Reading a header (fornax_llama_kv_bytes, fornax_llama_chat_traits) doesn't.
+int fornax_llama_backend_started(void);
+
 // Whether a computation in this handle failed part-way, when the GPU may still be at work on its memory. From then on every
 // call on it fails with 17, before anything else. destroy frees it still, unless that free fails part-way too.
 int fornax_llama_failed(fornax_llama * h);

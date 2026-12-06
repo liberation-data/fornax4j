@@ -100,6 +100,17 @@ class ChatRequestTest {
         assertThrows(ApiError.class, () -> of("{" + MSG + ", \"chat_template_kwargs\": [1]}"));
     }
 
+    /** Whether the model may call tools: some given, and a tool_choice other than "none" (a named one included). */
+    @Test void whetherTheModelMayCallTools() {
+        String tools = "\"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"f\", \"parameters\": {\"type\": \"object\"}}}]";
+        assertFalse(of("{" + MSG + "}").tools());
+        assertFalse(of("{" + MSG + ", \"tools\": []}").tools(), "none given");
+        assertTrue(of("{" + MSG + ", " + tools + "}").tools());
+        assertTrue(of("{" + MSG + ", " + tools + ", \"tool_choice\": \"required\"}").tools());
+        assertTrue(of("{" + MSG + ", " + tools + ", \"tool_choice\": {\"type\": \"function\", \"function\": {\"name\": \"f\"}}}").tools());
+        assertFalse(of("{" + MSG + ", " + tools + ", \"tool_choice\": \"none\"}").tools(), "none may be called");
+    }
+
     @Test void streamingStopsAndImages() {
         var r = of("{" + MSG + ", \"stream\": true, \"stream_options\": {\"include_usage\": true}, \"stop\": \"\\n\\n\"}");
         assertTrue(r.stream());

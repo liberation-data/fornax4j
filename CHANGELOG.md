@@ -31,6 +31,16 @@
   a load any client started; `loaded` is kept, `true` exactly when the status is `loaded`. `ModelPool.Entry` has two
   more components, `loading` and `loadFraction`, so code that constructs one needs them.
 
+- `GET /v1/models` and `Fornax.models()` say which chat models call tools and think: `"capabilities": ["chat", "tools",
+  "thinking"]`, the same traits in-process and through `Fornax.open()` against a server
+  ([#388](https://github.com/liberation-data/fornax4j/issues/388)). They are read from the GGUF's chat template by
+  llama.cpp, from its header alone (no weights, no backend started), once the model is downloaded: `tools` for a template
+  with a tool-call format, `thinking` for one that can be told to think. Listing models now loads the llama engine
+  library to read them. **Behaviour change:** a chat request with tools for a llama.cpp model whose template has no
+  tool-call format, or whose template can't be read, is refused (a 400 on `tools` from the server, an
+  `IllegalArgumentException` in-process) instead of being answered with the tools silently dropped. A request whose
+  `tool_choice` is `"none"` isn't refused.
+
 - `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
   process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed
   ([#383](https://github.com/liberation-data/fornax4j/issues/383)). What is written to stdin is ignored. At the end of

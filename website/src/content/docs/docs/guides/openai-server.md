@@ -48,10 +48,10 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 
-Each model in `GET /v1/models` has `kind`, `state`, `loaded` and `capabilities`: what a request can ask of it here (`chat`,
-`vision`, `embedding`, `image`, `speech`, `transcription`). For a language or embedding model whose GGUF is on disk,
-the file's header also gives, without loading the model, `context_length`, the longest context it was trained for,
-and, for an embedding model, `dimensions`, the width of its vectors:
+Each model in `GET /v1/models` has `kind`, `state`, `loaded` and `capabilities`: what a request can ask of it here
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `image`, `speech`, `transcription`). For a language or embedding
+model whose GGUF is on disk, the file's header also gives, without loading the model, `context_length`, the longest
+context it was trained for, and, for an embedding model, `dimensions`, the width of its vectors:
 
 ```json
 {"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "kind": "embedding",
@@ -66,10 +66,14 @@ it is left out for them, as it is for a model loaded in a worker process (`-Dfor
 
 `context_length` is what the model was trained for, not what the server loads it with: that is `--ctx`. A field the
 file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is
-`dimensions` for a model with dense layers after its pooling, which may change its width. `capabilities` doesn't say
-whether a model calls tools or thinks, so their absence there doesn't mean it can't. They are empty for a model this
-server lists but can't run a request on: `qwen-image-edit`, which needs a picture to edit, and a vision model with
-`--engine jitllm`.
+`dimensions` for a model with dense layers after its pooling, which may change its width. A chat model lists `tools`
+when its chat template has a tool-call format, and `thinking` when the template can be told to think
+(`enable_thinking`), as llama.cpp reads the template from the GGUF's header, without loading the model. They are listed
+once the GGUF is downloaded: until then a model isn't known to call tools, so their absence doesn't mean it can't. With
+`--engine jitllm`, which runs no tools, they aren't listed. A request with `tools` for a model whose template has no
+tool-call format is a 400 on `tools`, rather than an answer with the tools dropped; so is one whose template can't be
+read. A `tool_choice` of `"none"` isn't refused. `capabilities` are empty for a model this server lists but can't run a
+request on: `qwen-image-edit`, which needs a picture to edit, and a vision model with `--engine jitllm`.
 
 `GET /health` answers `{"status": "ok"}`. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work

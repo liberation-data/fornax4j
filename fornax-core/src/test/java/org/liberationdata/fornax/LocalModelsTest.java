@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -291,6 +292,60 @@ class LocalModelsTest {
         assertEquals(set, f.set());
         assertTrue(f.files().containsKey("gguf"), f.files().toString());
         assertTrue(logged.isEmpty(), logged.toString());
+    }
+
+    // ---- what a model's template adds ----
+
+    /**
+     * A chat model's template adds its traits (TOOLS, THINKING) to its kind's; no other use gets them, nor a set chat
+     * can't be asked anything of (a song model named for chat), whatever its file's template holds.
+     */
+    @Test void onlyAChatModelGetsItsTemplatesTraits() {
+        Set<Capability> tools = Set.of(Capability.TOOLS, Capability.THINKING);
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), LocalModels.traits(Capability.CHAT, null, tools));
+        assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS, Capability.THINKING),
+                LocalModels.traits(Capability.CHAT, ModelCatalog.require("qwen3-vl-4b"), tools));
+        assertEquals(Set.of(Capability.CHAT), LocalModels.traits(Capability.CHAT, null, Set.of()), "a template with neither");
+        assertEquals(Set.of(Capability.EMBEDDING), LocalModels.traits(Capability.EMBEDDING, null, tools));
+        assertEquals(Set.of(), LocalModels.traits(Capability.CHAT, ModelCatalog.require("ace-step"), tools));
+    }
+
+    /** A model's GGUF where it is on disk, by each kind of name, without a fetch; its template read only from there. */
+    @Test void aModelsGgufIsFoundOnDiskWithoutAFetch() throws Exception {
+        var m = models(true);
+        Path path = gguf("chat.gguf", "general.architecture", "qwen3");
+        assertEquals(Optional.of(path), m.gguf(path.toString(), Capability.CHAT));
+        assertEquals(Optional.empty(), m.gguf(dir.resolve("gone.gguf").toString(), Capability.CHAT));
+        assertEquals(Optional.empty(), m.gguf("qwen3-0.6b", Capability.CHAT), "not downloaded");
+        assertEquals(Optional.empty(), m.gguf(REF, Capability.CHAT), "nor in the cache");
+        assertEquals(Optional.empty(), m.template("qwen3-0.6b", Capability.CHAT, g -> Set.of(Capability.TOOLS)),
+                "no file to read the template of yet");
+        Files.createDirectories(dir.resolve("models"));
+        Path qwen = Files.write(dir.resolve("models").resolve(ModelCatalog.require("qwen3-0.6b").parts().stream()
+                .filter(p -> p.role().equals("gguf")).findFirst().orElseThrow().primary().file()), new byte[] {0});
+        assertEquals(Optional.of(qwen), m.gguf("Qwen3-0.6B", Capability.CHAT), "a catalogue model, by its alias in any case");
+        assertEquals(Optional.of(Set.of(Capability.TOOLS)), m.template("qwen3-0.6b", Capability.CHAT, g -> Set.of(Capability.TOOLS)));
+        Path embed = Files.write(dir.resolve("models/tiny-embed-Q8_0.gguf"), new byte[] {0});
+        assertEquals(Optional.of(embed), m.gguf("tiny-embed", Capability.EMBEDDING), "an embedding model known by name");
+        assertEquals(Optional.of(Set.of()), m.template("tiny-embed", Capability.EMBEDDING, g -> { throw new AssertionError("read"); }),
+                "no template is read for any use but chat");
+        var found = m.find(path.toString(), Capability.CHAT, true);
+        assertEquals(Optional.of(found.file("gguf")), m.gguf(path.toString(), Capability.CHAT), "a model found with its files");
+    }
+
+    /** The stamp a cache keys a file's reading by changes with the file, and is empty for one that isn't there. */
+    @Test void aFilesStampChangesWithIt() throws Exception {
+        Path f = Files.write(dir.resolve("a.gguf"), new byte[] {1});
+        String before = LocalModels.stamp(f);
+        assertFalse(before.isEmpty());
+        assertEquals(before, LocalModels.stamp(f), "unchanged");
+        Files.write(f, new byte[] {1, 2});
+        assertNotEquals(before, LocalModels.stamp(f), "another size");
+        Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(0));
+        String old = LocalModels.stamp(f);
+        Files.setLastModifiedTime(f, java.nio.file.attribute.FileTime.fromMillis(60_000));
+        assertNotEquals(old, LocalModels.stamp(f), "another modification time");
+        assertEquals("", LocalModels.stamp(dir.resolve("gone.gguf")));
     }
 
     // ---- leasing ----

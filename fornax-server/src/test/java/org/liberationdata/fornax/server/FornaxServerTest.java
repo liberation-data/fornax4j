@@ -4,6 +4,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.PullListener;
 
 import javax.imageio.ImageIO;
 import java.io.ByteArrayInputStream;
@@ -22,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -459,6 +469,58 @@ class FornaxServerTest {
                 + "[{\"type\": \"image_url\", \"image_url\": {\"url\": \"https://example.com/a.png\"}}]}]}");
         assertEquals(400, url.statusCode());
         assertTrue(((String) get(json(url), "error", "message")).contains("data: URI"));
+    }
+
+    /**
+     * Tools for a model that can't call them are a 400 on tools, streamed or not, rather than dropped; a tool_choice of
+     * "none" calls none, so it isn't refused, nor is the same model without tools.
+     */
+    @Test void toolsGoToAModelThatCanCallThemOnly() throws Exception {
+        String tools = "[{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"parameters\": {\"type\": \"object\"}}}]";
+        String ask = "\"model\": \"no-tools\", \"messages\": [{\"role\": \"user\", \"content\": \"Weather?\"}]";
+        for (String stream : List.of("false", "true")) {
+            var r = post("/v1/chat/completions", "{" + ask + ", \"stream\": " + stream + ", \"tools\": " + tools + "}");
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("no-tools can't call tools", get(json(r), "error", "message"));
+            assertEquals("tools", get(json(r), "error", "param"));
+        }
+        var named = post("/v1/chat/completions", "{" + ask + ", \"tools\": " + tools
+                + ", \"tool_choice\": {\"type\": \"function\", \"function\": {\"name\": \"weather\"}}}");
+        assertEquals(400, named.statusCode(), "one named, which must be called");
+        assertEquals(200, post("/v1/chat/completions", "{" + ask + ", \"tools\": " + tools + ", \"tool_choice\": \"none\"}")
+                .statusCode());
+        assertEquals(200, post("/v1/chat/completions", "{" + ask + "}").statusCode());
+        assertEquals(200, post("/v1/chat/completions", "{" + ask.replace("no-tools", "qwen3-4b") + ", \"tools\": " + tools + "}")
+                .statusCode());
+    }
+
+    /**
+     * A client of a server lists each model with the traits it has in-process, over the same provider: a chat model's
+     * template's (tools, thinking) among them, so an application picks a model for tools the same way either side.
+     */
+    @Test void aServersModelsHaveTheTraitsTheyHaveInProcess(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        for (String id : List.of("qwen3-0.6b", "qwen3-4b", "qwen3-vl-4b")) for (var p : ModelCatalog.require(id).parts()) {
+            java.nio.file.Path f = dir.resolve("models").resolve(p.primary().file());
+            java.nio.file.Files.createDirectories(f.getParent());
+            java.nio.file.Files.write(f, new byte[] {0});
+        }
+        java.nio.file.Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), new byte[] {0});
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(true).build();
+        ProviderEnginesTest.Fake[] fake = {null};
+        LocalProvider.Factory factory = (config, shared) -> fake[0] = new ProviderEnginesTest.Fake(shared);
+        var providers = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of(), 0, 1, PullListener.NONE, s -> {}, false),
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
+        try (var remote = FornaxServer.builder().port(0).engines(providers).log(s -> {}).build().start();
+             var client = Fornax.open(FornaxConfig.builder().server(URI.create("http://127.0.0.1:" + remote.port()), null).build())) {
+            fake[0].template = ProviderEnginesTest::qwen3Template;
+            List<ModelInfo> inProcess = fake[0].models();
+            assertTrue(inProcess.contains(new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING))),
+                    inProcess.toString());
+            assertTrue(inProcess.contains(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT))), inProcess.toString());
+            assertEquals(inProcess, client.models());
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), client.open("qwen3-0.6b").capabilities());
+        }
     }
 
     @Test void badRequestsAreOpenAIErrors() throws Exception {
