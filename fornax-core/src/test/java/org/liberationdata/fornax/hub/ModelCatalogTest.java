@@ -102,6 +102,10 @@ class ModelCatalogTest {
         assertFalse(ModelCatalog.thinksTooLong("gpt-oss-20b"));     // its effort, not thinking, says how long
         assertEquals(Kind.CHAT, ModelCatalog.require("qwen3-coder-30b").kind());
         assertNull(ModelCatalog.require("qwen3-coder-30b").license());   // Apache-2.0: nothing to flag
+        for (String mt : List.of("hy-mt3-1.8b", "hy-mt3-7b")) {   // translation models are chat models asked to translate
+            assertEquals(Kind.CHAT, ModelCatalog.require(mt).kind(), mt);
+            assertNull(ModelCatalog.require(mt).license(), mt);   // plain Apache-2.0 (the repos' LICENSE.txt): nothing to flag
+        }
         assertTrue(ModelCatalog.thinksTooLong("qwen3.5-4b"));
         assertTrue(ModelCatalog.thinksTooLong("vision:qwen3.5-9b"));
         assertTrue(ModelCatalog.thinksTooLong("ocria-1"));

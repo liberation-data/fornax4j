@@ -60,6 +60,8 @@ public final class ModelCatalog {
     private static final At QWEN3_ASR_1_7B = new At("ggml-org/Qwen3-ASR-1.7B-GGUF", "3b2c29585c2180452ccb14d3b6b58127f352400d");
     private static final At GPT_OSS_20B = new At("ggml-org/gpt-oss-20b-GGUF", "41e8a94d15d62070b36cf4553a0250717ecf46b8");
     private static final At QWEN3_CODER_30B = new At("ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF", "ef85c7f175f00be8af4e1de0c14e59ce7e5d0db3");
+    private static final At HY_MT3_1_8B = new At("tencent/Hy-MT3-1.8B-GGUF", "02969629feae5b30a9c084179517a5de188f8862");
+    private static final At HY_MT3_7B = new At("tencent/Hy-MT3-7B-GGUF", "4447cb3fa166b0a9b7219fe942a7fa979ac46423");
     private static final At GPT_OSS_120B = new At("ggml-org/gpt-oss-120b-GGUF", "f59990363fbbb67f01bce03e5e7bf0929e3e320b");
     private static final At QWEN3_5_4B = new At("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523");
     private static final At QWEN3_5_9B = new At("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5");
@@ -199,6 +201,11 @@ public final class ModelCatalog {
         // Qwen3-Coder 30B-A3B: 18 GB, for 32 GB machines; a coding model that calls tools, and answers without reasoning
         l.add(ModelSet.of("qwen3-coder-30b", Kind.CHAT, "Qwen3-Coder 30B-A3B Instruct", "llama.cpp",
                 QWEN3_CODER_30B.part("gguf", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", "f6050b4da22869aa3fb9d94bb3314e9fc5a027d4741c1f97761c387d6b2b2335")));
+        // translation (chat models asked to translate): Tencent's Hy-MT3, 102 languages; 1.8B for any laptop, 7B for 16 GB
+        l.add(ModelSet.of("hy-mt3-1.8b", Kind.CHAT, "Hy-MT3 1.8B (translation)", "llama.cpp",
+                HY_MT3_1_8B.part("gguf", "Hy-MT3-1.8B-Q4_K_M.gguf", "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942")));
+        l.add(ModelSet.of("hy-mt3-7b", Kind.CHAT, "Hy-MT3 7B (translation)", "llama.cpp",
+                HY_MT3_7B.part("gguf", "Hy-MT3-7B-Q4_K_M.gguf", "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9")));
         // gpt-oss-120b: 63 GB, for 128 GB machines; it reasons first, as long as its reasoning effort says
         l.add(ModelSet.of("gpt-oss-120b", Kind.CHAT, "gpt-oss-120b", "llama.cpp",
                 GPT_OSS_120B.part("gguf", "gpt-oss-120b-MXFP4.gguf", "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d")));

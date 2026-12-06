@@ -380,6 +380,15 @@ public final class LlamaModel implements FailableModel {
          */
         QWEN3_CODER_30B("ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", null),
         /**
+         * Tencent Hy-MT3 1.8B (Q4_K_M, 1.3 GB): translation between 102 languages, as a chat model with no system
+         * prompt. Ask in its card's form, the language by its full name: {@code "Translate the following text into
+         * French. Note that you should only output the translated result without any additional explanation:\n\n"}
+         * then the text. Apache-2.0.
+         */
+        HY_MT3_1_8B("tencent/Hy-MT3-1.8B-GGUF", "Hy-MT3-1.8B-Q4_K_M.gguf", null),
+        /** Tencent Hy-MT3 7B (Q4_K_M, 5.1 GB): {@link #HY_MT3_1_8B}'s larger sibling, a little more idiomatic. Apache-2.0. */
+        HY_MT3_7B("tencent/Hy-MT3-7B-GGUF", "Hy-MT3-7B-Q4_K_M.gguf", null),
+        /**
          * OpenAI gpt-oss-120b (MXFP4, 63 GB): text only; a mixture of experts with about 5B parameters active per token,
          * for 128 GB machines (it needs about 65 GB of GPU memory). It reasons before answering, for as long as
          * {@link Options#withReasoningEffort} says: "low", "medium" (its default) or "high". Apache-2.0.
