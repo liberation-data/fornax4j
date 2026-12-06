@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.Downloads;
 import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
@@ -396,7 +397,74 @@ final class ProviderEngines implements Engines {
             out.putIfAbsent(id, listed(id, use, pooled));
         }
         for (LocalModels.Here h : models.here(LocalModels.USES)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
+        // the downloads asked for: under way (a model not on disk yet is listed as downloading), or the last that failed
+        for (Downloads.Status d : runtime.downloads().statuses()) {
+            Listed l = out.get(d.id());
+            if (l == null) {
+                Capability use = models.use(d.id());
+                l = listed(d.id(), use, pooled);
+            }
+            out.put(d.id(), l.with(state(d, l.state())));
+        }
         return List.copyOf(out.values());
+    }
+
+    /** A model's state with its download's: downloading, unless loaded or loading; or saying why its last one failed. */
+    private static State state(Downloads.Status d, State pooled) {
+        if (d.failed()) {
+            ApiError why = ApiError.download(d.cause());
+            return pooled.failed(new Failure(why.code, why.getMessage()));
+        }
+        if (pooled.status() != Status.NOT_LOADED) return pooled;
+        return State.downloading(d.progress(), d.downloadedBytes(), d.totalBytes());
+    }
+
+    // ---- download ----
+
+    /**
+     * Through the runtime ({@link LocalRuntime#download}), by {@code fornax pull}'s rules, but only a model a route
+     * here serves: a catalogue set of a kind no endpoint takes, or an image set that edits a picture, is a 400 before
+     * anything is downloaded. What the lookup refuses is a 404 or a 400 ({@link #apiError}); the Hub's and the disk's
+     * refusals as {@link ApiError#download} says.
+     */
+    @Override public Download download(String model) {
+        ModelCatalog.byName(model.strip()).ifPresent(this::served);
+        Downloads.Download d;
+        try { d = runtime.download(model); }
+        catch (IllegalArgumentException e) { throw apiError(e); }
+        catch (java.io.IOException e) { throw ApiError.download(e); }
+        String id = d != null ? d.set().id() : runtime.downloadId(model);
+        Listed l = listedNow(id);
+        if (l == null) {   // not listed yet: a reference downloaded meanwhile, before the runtime marked it requested
+            Capability use = models.use(id);
+            l = listed(id, use, pooled());
+        }
+        return new Download(l, d != null);
+    }
+
+    /** A catalogue set a route here serves; else a 400 on {@code model}, as nothing here could run it once downloaded. */
+    private void served(ModelSet set) {
+        if (!ModelCatalog.hasServerEndpoint(set.kind()) || !LocalModels.served(set) || ModelCatalog.needsRefImage(set))
+            throw ApiError.badRequest(set.id() + " is a " + set.kind().name().toLowerCase(Locale.ROOT) + " model, "
+                    + "which no route of this server runs: it isn't downloaded", "model");
+    }
+
+    @Override public Listed cancelDownload(String model) {
+        String id = runtime.downloadId(model);
+        var stopped = runtime.downloads().cancel(id, true);
+        if (stopped.isPresent()) {
+            try { stopped.get().result().handle((files, e) -> null).get(30, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) { /* listed as it is */ }
+        }
+        Listed l = listedNow(id);
+        return l != null ? l : listed(id, models.use(id), pooled());   // not on disk: as one not loaded
+    }
+
+    /** The model by id as {@link #models} lists it now, or null. */
+    private Listed listedNow(String id) {
+        for (Listed l : models()) if (l.id().equals(id)) return l;
+        return null;
     }
 
     /** The pool's models by key: one that isn't there is not loaded. */
@@ -416,7 +484,7 @@ final class ProviderEngines implements Engines {
         State state = switch (info.state()) {
             case LOADED -> State.LOADED;
             case LOADING -> State.loading(e.loadFraction());
-            case NOT_LOADED -> State.NOT_LOADED;
+            case NOT_LOADED, DOWNLOADING -> State.NOT_LOADED;   // the pool's: a download is told apart in models()
         };
         return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use), info.residentBytes(), info.pinned());
     }

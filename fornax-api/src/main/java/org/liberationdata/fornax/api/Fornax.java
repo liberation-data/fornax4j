@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -167,6 +168,41 @@ public final class Fornax implements AutoCloseable {
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo unpin(String id) { return manage(id, LocalProvider.Action.UNPIN); }
+
+    /** {@link #download(String, Consumer)}, not told how far it has got. */
+    public Download download(String id) { return download(id, p -> {}); }
+
+    /**
+     * Downloads the model to the cache, where the config puts it, in the background, and doesn't load it: on a Fornax4j
+     * Server ({@code POST /v1/models/{id}/download}), whose own cache it fills, or in-process. Takes what
+     * {@code fornax pull} takes: a catalogue alias, an {@code org/name:TAG} reference or {@code org/name@<commit>:TAG};
+     * never a path or a URL. {@code progress} hears how far it has got, from another thread, until it is done. A model
+     * on disk already is done at once, with nothing downloaded; a download of a model under way (by another call, or
+     * another client of the same server) is joined, not started again. The free disk is checked before it starts. A
+     * model downloaded so is served after, as one a server was started with is, without {@code --allow-downloads}.
+     * {@link #models} lists it as {@link ModelInfo.State#DOWNLOADING} meanwhile.
+     *
+     * @throws UnknownModelException  for a name that names nothing there, or a reference the Hub hasn't
+     * @throws ModelRefusedException  for a model there that nothing there runs
+     * @throws NoDiskSpaceException   if the disk hasn't room for it
+     * @throws IllegalArgumentException for a path or a URL
+     * @throws IllegalStateException  if it would run in-process and no engine module is here, from a server that turns
+     *                                downloads off ({@code --no-download-route}), refuses the key or fails, and as the
+     *                                Hub refuses (a gated repo, offline)
+     * @throws java.io.UncheckedIOException for a server that can't be reached
+     */
+    public Download download(String id, Consumer<DownloadProgress> progress) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(progress, "progress");
+        FornaxConfig.Target target = config.target(id);
+        if (target.server() != null) return server(target).download(id, progress);
+        for (LocalProvider p : providers()) {
+            Download d = p.download(id, progress);
+            if (d != null) return d;
+        }
+        if (providers().isEmpty()) throw noProvider(null);
+        throw noModel(id);
+    }
 
     /** {@code action} on the model, on its server or by the first engine here that runs it. */
     private ModelInfo manage(String id, LocalProvider.Action action) {

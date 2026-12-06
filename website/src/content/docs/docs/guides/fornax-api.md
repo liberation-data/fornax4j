@@ -180,8 +180,8 @@ System.out.println(fornax.chat("qwen3-vl-4b").chat(request, piece -> {}).text())
 A model loads on its first call, and may be unloaded to make room for another or once it has been idle. A host that
 manages memory itself (a desktop app sharing the machine) does that explicitly: `load(id)` loads a model ahead of its
 first call, `pin(id)` keeps it loaded until `unpin(id)` or `unload(id)`, and `unload(id)` frees it once its running
-calls are done. Each answers with the model as `models()` lists it after: its `state()` (`LOADED`, `LOADING` or
-`NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`) and whether it is `pinned()`. In-process they
+calls are done. Each answers with the model as `models()` lists it after: its `state()` (`LOADED`, `LOADING`,
+`DOWNLOADING` or `NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`) and whether it is `pinned()`. In-process they
 act on the `Fornax`'s own pool; with `fornax.server` they call the server's model routes with your key
 (`POST /v1/models/{id}/load`, and the rest: see the [server guide](/docs/guides/openai-server/#load-unload-and-pin)).
 The two behave alike.
@@ -203,7 +203,7 @@ for (ModelInfo m : fornax.models())
 fornax.unload("qwen3-4b");                   // once its running calls are done; unpins it too
 ```
 
-Only models already on disk load this way: nothing is downloaded (`fornax pull` fetches one), and a model that isn't
+Only models already on disk load this way: nothing is downloaded (`download(id)` or `fornax pull` fetches one), and a model that isn't
 there is an `UnknownModelException`. A load or a pin unloads nothing to make room. One that doesn't fit in the memory
 budget, or would leave the machine less free memory than the floor kept for the rest of it, is a `NoRoomException`
 whose `holders()` are the models holding the memory, pinned ones included, by id and bytes, so a UI can offer to unload
@@ -211,6 +211,38 @@ them; a pin is refused too once the pinned models would take more than the pin c
 load of a loaded model, a pin of a pinned one and an unload of one not loaded do nothing. Unloading a pinned model
 unpins it without asking: a UI that wants to ask ("qwen3-4b is pinned. Unload it anyway?") checks `pinned()` first. A
 call that comes while its model is being unloaded waits, and then loads it again.
+
+### Downloading a model
+
+`download(id, progress)` downloads a model to the cache without loading it, in the background: what `fornax pull`
+takes (a catalogue alias, an `org/name:TAG` reference or `org/name@<commit>:TAG`; never a path or a URL), with the
+same file checks. `progress` hears how far it has got (`DownloadProgress`: the bytes so far of those still missing, and
+`fraction()`), from another thread. Its `Download` has the model's `result()` once it is on disk, and `cancel()`, which
+stops it and deletes its partial files. A model on disk already is done at once; a model being downloaded already (by
+another call, or another client of the same server) is joined rather than downloaded twice, and `models()` lists it as
+`DOWNLOADING` meanwhile. The free disk is checked before it starts: a model that doesn't fit is a
+`NoDiskSpaceException`. With `fornax.server` it calls the server's download route, and the files land on the server's
+machine ([server guide](/docs/guides/openai-server/#downloading-a-model)); a model downloaded so is served after,
+without `--allow-downloads`.
+
+<!-- snippet: FornaxApi#download -->
+```java
+import org.liberationdata.fornax.api.Download;
+import org.liberationdata.fornax.api.NoDiskSpaceException;
+
+try {
+    Download d = fornax.download("qwen3-4b", p ->   // on the server's disk with fornax.server, else this one's
+            System.out.printf("%s: %.0f%%%n", p.id(), p.fraction() * 100));
+    ModelInfo m = d.result().get();          // on disk now, not loaded; d.cancel() stops it and deletes its parts
+    System.out.println(m.id() + " is " + m.state());
+} catch (NoDiskSpaceException e) {
+    System.out.println(e.getMessage());      // what it needs, and what is free
+}
+```
+
+A download that fails once started fails its `result()`: a `NoDiskSpaceException` if the disk filled meanwhile, an
+`UnknownModelException` for a file the Hub hasn't, else an `IllegalStateException` that says what the Hub or the disk
+refused.
 
 ## When it fails
 

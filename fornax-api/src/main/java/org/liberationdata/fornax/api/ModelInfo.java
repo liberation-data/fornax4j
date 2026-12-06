@@ -19,8 +19,11 @@ import java.util.Set;
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, boolean pinned) {
 
-    /** Whether a model is loaded now, being loaded (by a call, or by {@link Fornax#load}), or neither. */
-    public enum State { NOT_LOADED, LOADING, LOADED }
+    /**
+     * Whether a model is loaded now, being loaded (by a call, or by {@link Fornax#load}), being downloaded
+     * ({@link Fornax#download}), or none of these.
+     */
+    public enum State { NOT_LOADED, DOWNLOADING, LOADING, LOADED }
 
     public ModelInfo {
         Objects.requireNonNull(id, "id");

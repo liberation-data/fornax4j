@@ -30,21 +30,47 @@ interface Engines extends AutoCloseable {
                   boolean pinned) {
         /** {@code "loaded"} in the listing: kept for the clients that read it, as {@code state} loaded. */
         boolean loaded() { return state.status() == Status.LOADED; }
+
+        /** The same model in another state: a download's, over the pool's. */
+        Listed with(State s) { return new Listed(id, kind, s, facts, capabilities, residentBytes, pinned); }
     }
 
-    /** Whether a model is loaded now, being loaded (by any client's request, or at startup), or neither. */
-    enum Status { LOADED, LOADING, NOT_LOADED }
+    /**
+     * Whether a model is loaded now, being loaded (by any client's request, or at startup), being downloaded
+     * ({@code POST /v1/models/{id}/download}), or none of these.
+     */
+    enum Status { LOADED, LOADING, DOWNLOADING, NOT_LOADED }
 
     /**
-     * A model's {@link Status}, and how far its load has got (0 to 1) where the engine reports it, else NaN; NaN unless
-     * loading.
+     * A model's {@link Status}, and how far its load or download has got (0 to 1) where that is known, else NaN; NaN
+     * unless loading or downloading. A download's bytes so far and of all it needs, each -1 where not known (and unless
+     * downloading); and why the model's last download failed ({@link Failure}), kept until its next, else null.
      */
-    record State(Status status, double progress) {
+    record State(Status status, double progress, long downloadedBytes, long totalBytes, Failure error) {
         static final State LOADED = new State(Status.LOADED, Double.NaN);
         static final State NOT_LOADED = new State(Status.NOT_LOADED, Double.NaN);
 
+        State(Status status, double progress) { this(status, progress, -1, -1, null); }
+
         static State loading(double progress) { return new State(Status.LOADING, progress); }
+
+        static State downloading(double progress, long downloadedBytes, long totalBytes) {
+            return new State(Status.DOWNLOADING, progress, downloadedBytes, totalBytes, null);
+        }
+
+        /** This state, saying why the model's last download failed. */
+        State failed(Failure why) { return new State(status, progress, downloadedBytes, totalBytes, why); }
     }
+
+    /**
+     * Why a download failed: the {@code code} its {@code POST} would have been refused with had it failed before it
+     * started ({@link ApiError#download}: {@code insufficient_disk}, {@code checksum_mismatch}, ...), and a message
+     * without local paths.
+     */
+    record Failure(String code, String message) {}
+
+    /** A download asked for ({@link #download}): the model as listed after, and whether it is under way (else on disk). */
+    record Download(Listed model, boolean underway) {}
 
     /**
      * An image request, checked. steps and cfg are null where the request leaves them to the model
@@ -95,6 +121,23 @@ interface Engines extends AutoCloseable {
      *                  the pin cap (a 409)
      */
     Listed manage(String model, LocalProvider.Action action);
+
+    /**
+     * Downloads the model to the cache in the background, or joins its download under way, and gives it as
+     * {@link #models} lists it after: downloading, or, when it is on disk already, as it is (nothing is downloaded).
+     * Nothing is loaded. A model downloaded so is served after, as one the server was started with is.
+     *
+     * @throws ApiError a 400 for a path, a URL or a model no route here runs; a 404 for one the Hub hasn't; a 409
+     *                  ({@code insufficient_disk}) when the disk hasn't room; else as {@link ApiError#download} says
+     */
+    Download download(String model);
+
+    /**
+     * Stops the model's download, if one is under way, and deletes its partial files (those of a download that failed
+     * too, forgetting why it failed); gives the model as {@link #models} lists it after, or, where it isn't listed (not on
+     * disk), as not loaded. Nothing under way is nothing to stop: as idempotent as the route.
+     */
+    Listed cancelDownload(String model);
 
     /** Whether the model is pinned now; false for a name that names nothing. For a model route's error, and the pins saved ({@link SavedPins}). */
     boolean pinned(String model);

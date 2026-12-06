@@ -25,7 +25,7 @@ import java.util.Set;
  */
 final class Server {
     static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file");
-    static final Set<String> FLAGS = Set.of("allow-downloads", "exit-on-stdin-eof");
+    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
     static final String USAGE = """
@@ -45,6 +45,8 @@ final class Server {
             loaded on first use and kept loaded within --budget-gb; any other is refused (404) unless
             --allow-downloads lets a request name any model (an alias, org/name:TAG or a path), downloaded on first use.
             With --load explicit, a request loads nothing: load models first with POST /v1/models/ID/load or /pin.
+            POST /v1/models/ID/download downloads a model to the cache (an alias or org/name:TAG), with its progress
+            in GET /v1/models; DELETE stops it.
 
               -m, --model M        a model to load at start (repeat for more): an alias, org/name:TAG or a path
               --port N             default %d
@@ -72,6 +74,8 @@ final class Server {
               --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
                                    models and catalogue models already downloaded); with --load explicit, any model
                                    on disk, as nothing is downloaded then but the -m models
+              --no-download-route  refuse POST /v1/models/ID/download (404): for a host that manages its models
+                                   another way
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                                    stdin, which closes when that program ends, however it ends. A terminal,
                                    /dev/null or a file as stdin is refused (Linux and macOS)
@@ -183,6 +187,7 @@ final class Server {
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads"))
+                .downloadRoute(!a.has("no-download-route"))
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         for (String spec : a.all("model")) {

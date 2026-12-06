@@ -723,6 +723,73 @@ class FornaxServerTest {
         assertEquals(true, get(json(getPath("/v1/models/flux2-klein")), "loaded"));
     }
 
+    /**
+     * POST /v1/models/{id}/download: a 202 with the model as listed, downloading, while it runs; a 200 for one on disk;
+     * its refusals as the engines give them, the disk's a 409. DELETE stops it: a 200 with the model as listed after.
+     * Ids with slashes, as the other model routes take them.
+     */
+    @Test void theDownloadRoutes() throws Exception {
+        String ref = "someone/some-model-GGUF:Q4_K_M";
+        var started = post("/v1/models/" + ref + "/download", "");
+        assertEquals(202, started.statusCode(), started.body());
+        assertEquals(ref, get(json(started), "id"));
+        assertEquals(Map.of("status", "downloading", "progress", 0.4, "downloaded_bytes", 40L, "total_bytes", 100L),
+                longs(get(json(started), "state")));
+        var onDisk = post("/v1/models/qwen3-4b/download", "");
+        assertEquals(200, onDisk.statusCode());
+        assertEquals("loaded", get(json(onDisk), "state", "status"));
+        var stopped = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models/" + ref + "/download"))
+                .DELETE().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, stopped.statusCode());
+        assertEquals("not_loaded", get(json(stopped), "state", "status"));
+        assertEquals(List.of("DOWNLOAD " + ref, "DOWNLOAD qwen3-4b", "CANCEL " + ref), engines.downloads);
+
+        assertEquals("model_not_found", get(json(post("/v1/models/missing/download", "")), "error", "code"));
+        engines.downloadFails = ApiError.download(new org.liberationdata.fornax.hub.HubException(
+                org.liberationdata.fornax.hub.HubException.Reason.DISK_SPACE, null, "needs 9 GB more in /home/someone/.cache/hf, which has 2 GB free"));
+        var full = post("/v1/models/" + ref + "/download", "");
+        assertEquals(409, full.statusCode());
+        assertEquals("insufficient_disk", get(json(full), "error", "code"));
+        assertFalse(full.body().contains("/home/someone"), "no local paths: " + full.body());
+
+        assertEquals("GET, HEAD, POST, DELETE", FornaxServer.allowed("/v1/models/qwen3-4b/download"));
+        assertEquals(404, getPath("/v1/models/" + ref + "/download").statusCode(), "a GET is a model by that id");
+        assertEquals(true, get(json(getPath("/health")), "downloads"));
+    }
+
+    /** --no-download-route: both download routes refused, and /health says so, for a client to hide its downloads. */
+    @Test void theDownloadRouteTurnedOff() throws Exception {
+        try (var off = FornaxServer.builder().port(0).engines(engines).log(s -> {}).downloadRoute(false).build().start()) {
+            var base = "http://127.0.0.1:" + off.port();
+            for (String method : List.of("POST", "DELETE")) {
+                var r = http.send(HttpRequest.newBuilder(URI.create(base + "/v1/models/qwen3-4b/download"))
+                        .method(method, HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+                assertEquals(404, r.statusCode(), method);
+                assertEquals("download_route_off", get(json(r), "error", "code"));
+            }
+            var health = http.send(HttpRequest.newBuilder(URI.create(base + "/health")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(false, get(json(health), "downloads"));
+            assertTrue(engines.downloads.isEmpty(), "nothing asked of the engines");
+        }
+    }
+
+    /** A download's state: its progress and bytes where known, and a failed download's error until the next. */
+    @Test void aDownloadsStateSaysHowFarAndWhyItFailed() {
+        assertEquals(Map.of("status", "downloading"), FornaxServer.stateJson(Engines.State.downloading(Double.NaN, -1, -1)));
+        assertEquals(Map.of("status", "downloading", "progress", 0.5, "downloaded_bytes", 5L, "total_bytes", 10L),
+                FornaxServer.stateJson(Engines.State.downloading(0.5, 5, 10)));
+        assertEquals(Map.of("status", "not_loaded", "error", Map.of("code", "checksum_mismatch", "message", "bad bytes")),
+                FornaxServer.stateJson(Engines.State.NOT_LOADED.failed(new Engines.Failure("checksum_mismatch", "bad bytes"))));
+    }
+
+    /** A map with its whole numbers as longs, as the parser may give them as ints. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> longs(Object o) {
+        var out = new java.util.LinkedHashMap<String, Object>();
+        ((Map<String, Object>) o).forEach((k, v) -> out.put(k, v instanceof Integer i ? (Object) i.longValue() : v));
+        return out;
+    }
+
     @Test void aLoadsProgressIsKeptFrom0To1() {
         assertEquals(Map.of("status", "loading", "progress", 1.0), FornaxServer.stateJson(Engines.State.loading(1.2)));
         assertEquals(Map.of("status", "loading", "progress", 0.0), FornaxServer.stateJson(Engines.State.loading(-0.1)));
