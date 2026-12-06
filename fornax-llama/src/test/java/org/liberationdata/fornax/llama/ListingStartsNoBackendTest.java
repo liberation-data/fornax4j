@@ -45,6 +45,14 @@ class ListingStartsNoBackendTest {
         assertTrue(out.contains("after: library=false"), "read in the helper, not here: " + out);
     }
 
+    /** With fornax.isolation=process, the KV cache's size is read in the helper process too: still no library here. */
+    @Test
+    void underProcessIsolationKvSizingLeavesTheLibraryOutOfThisJvm() throws Exception {
+        String out = listInAChild("-Dfornax.isolation=process", "-Dfornax.test.kvSizing=true");
+        assertTrue(out.contains("kv: "), out);
+        assertTrue(out.contains("after: library=false"), "read in the helper, not here: " + out);
+    }
+
     /** Lists the models in a child JVM with {@code jvmArgs}, and checks what both kinds of listing share. */
     private String listInAChild(String... jvmArgs) throws Exception {
         String libs = System.getProperty("fornax.library.path");
@@ -87,6 +95,14 @@ class ListingStartsNoBackendTest {
                     System.out.println("listed: " + listed);
                     System.out.printf("first listing %.1f ms (the library's load included), second %.2f ms%n",
                             (t1 - t0) / 1e6, (t2 - t1) / 1e6);
+                    if (Boolean.getBoolean("fornax.test.kvSizing")) {
+                        Path gguf;
+                        try (var files = Files.list(Path.of(args[0], "models"))) { gguf = files.findFirst().orElseThrow(); }
+                        String kv;
+                        try { kv = Long.toString(LlamaProvider.kvCacheBytes(gguf.toString(), 4096)); }
+                        catch (IllegalStateException e) { kv = "unreadable (" + e.getMessage() + ")"; }
+                        System.out.println("kv: " + kv);
+                    }
                     System.out.println("after: library=" + libraryLoaded() + " backend=" + ChatTemplates.backendStarted());
                 }
             }
