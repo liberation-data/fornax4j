@@ -32,7 +32,7 @@ public interface Songs {
 
     /**
      * The catalogue engines ({@code ModelSet.engine()}) whose sets this makes songs with, the server picking the
-     * provider by these; empty for every engine's.
+     * provider by these; empty for every engine's. An {@code InProcessProvider} has it already, as it was made with.
      */
     Set<String> engines();
 

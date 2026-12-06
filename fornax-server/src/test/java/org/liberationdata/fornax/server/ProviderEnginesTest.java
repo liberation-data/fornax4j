@@ -931,9 +931,6 @@ class ProviderEnginesTest {
             });
         }
 
-        /** Every engine's song sets, as a provider made for none in particular runs them. */
-        @Override public Set<String> engines() { return Set.of(); }
-
         /** A second of silence but its first sample, the request's seed in hundredths (within a WAV's range for a small seed). */
         @Override public Audio song(String model, Songs.Request r) {
             return call(model, Capability.SONG, (Engine e) -> {
@@ -1268,18 +1265,13 @@ class ProviderEnginesTest {
 
     /** A song provider for one engine's sets, as fornax-acestep's and fornax-yue2's are: it says which it loaded, and makes a second of the request's seed. */
     static final class Singer extends InProcessProvider implements Songs {
-        final String engine;
         final List<String> loaded = new CopyOnWriteArrayList<>();
 
-        Singer(Shared shared, String engine) {
-            super(shared, EnumSet.of(Capability.SONG), Set.of(engine));
-            this.engine = engine;
-        }
+        Singer(Shared shared, String engine) { super(shared, EnumSet.of(Capability.SONG), Set.of(engine)); }
 
         @Override protected Model model(String id, Set<Capability> traits) { return null; }
         @Override protected AutoCloseable load(Found f) { loaded.add(f.key()); return () -> {}; }
         @Override protected void stop(AutoCloseable model) {}
-        @Override public Set<String> engines() { return Set.of(engine); }
 
         /** What the engine throws for a request, as acestep.cpp and yue2.cpp refuse one they can't make; null for none. */
         volatile RuntimeException refusal;

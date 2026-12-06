@@ -52,8 +52,6 @@ public final class Yue2Provider extends InProcessProvider implements Songs {
 
     @Override protected void stop(AutoCloseable model) { ((Yue2Model) model).cancel(); }
 
-    @Override public Set<String> engines() { return Set.of(ENGINE); }
-
     @Override public Audio song(String model, Songs.Request r) {
         String json = request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps());
         return call(model, Capability.SONG, (Yue2Model m) -> m.generate(json).audio());

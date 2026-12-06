@@ -140,6 +140,12 @@ public abstract class InProcessProvider implements LocalProvider {
     /** Whether it runs this catalogue set (null for a file or reference): every set, unless it was made for some engines. */
     private boolean runs(ModelSet set) { return set == null || engines.isEmpty() || engines.contains(set.engine()); }
 
+    /**
+     * The catalogue engines whose sets it runs ({@link ModelSet#engine}), as it was made with them; empty for every
+     * one. Public so that a song provider's {@code internal.Songs#engines} is this, never a second list to keep in step.
+     */
+    public Set<String> engines() { return engines; }
+
     /** The runtime its providers share: its settings say how models are loaded (a language model's context, slots). */
     protected final LocalRuntime runtime() { return runtime; }
 
