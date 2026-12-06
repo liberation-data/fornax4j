@@ -100,6 +100,9 @@ class PlacementRoutesTest {
         assertEquals(200, call("GET", "/api/models", null).statusCode());
         assertEquals(PlacementTest.SERVER_FEATURES, Json.object(call("GET", "/api/placement", null).body()).get("features"));
         assertEquals(405, call("GET", "/api/image", null).statusCode(), "a wrong method is still that");
+        var page = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/image"))
+                .header("Origin", "https://evil.example").POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        assertEquals(403, client.send(page, HttpResponse.BodyHandlers.ofString()).statusCode(), "a caller refused is still that");
         assertEquals(0, remote.requests.get(), "nor was the server asked");
     }
 

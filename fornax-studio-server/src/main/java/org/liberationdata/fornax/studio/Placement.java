@@ -65,7 +65,8 @@ import java.util.function.UnaryOperator;
  * and a server that can't be reached, refuses the key or fails is the request's error, naming it, and nothing runs
  * here instead; with a server set in Settings that can't be used, which was never asked, every such request is an
  * error naming the problem, as only a server that answered can say it doesn't serve a model. Images, songs, video and
- * transcription run here, as fornax-api's remote side doesn't cover what the studio asks of them yet.
+ * transcription have no remote path yet, as fornax-api's remote side doesn't cover what the studio asks of them: with a
+ * server their routes refuse them ({@link Features}), and they never run here instead.
  *
  * <p>The studio knows a model by its own id ({@link Catalog}); a server by the names Fornax gives it in
  * {@code /v1/models} ({@link #serverName}): the catalogue's set ids ({@code qwen3-4b}, {@code qwen3-vl-4b}), and the

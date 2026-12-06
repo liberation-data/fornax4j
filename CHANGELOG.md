@@ -169,8 +169,8 @@
   with `FORNAX_SERVER` alone: an app such as Worlds, or a headless run) is shown as not Studio's to change, and a
   server that can't be used stops the backend at start. One chosen in Studio's Settings that can't be used (not a URL,
   or a key for plain http to another computer) leaves the backend running, `GET /api/placement` saying `valid: false`
-  and the problem in fixed words, and chat, tools and Inspect a 409 naming it, never a run here; what runs only here
-  still runs. Any other marker stops the backend. Chat, the tool-calling demo and Inspect go through fornax-api's
+  and the problem in fixed words, and chat, tools and Inspect a 409 naming it, never a run here.
+  Any other marker stops the backend. Chat, the tool-calling demo and Inspect go through fornax-api's
   `Chat`: a model the server serves (by the catalogue's name, or the Hugging Face reference the server was started
   with) runs there, and any other on this computer, each reply saying where (`ranOn`). The server's load streams the
   same loading and loaded status as a load here, and the reply is timed from it, as one here is. Never a fallback: a
@@ -181,8 +181,8 @@
   run, whether the app that started the backend provided the server, whether it can be used, never the key) and
   `POST /api/placement/check` (asks a server for `/v1/models` and says whether it answered, refused the key, or how
   many models it serves, warning of plain http to another computer, in fixed words: never the key or the server's
-  own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription still run on
-  this computer.
+  own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription aren't supported
+  with a server yet ([#417](https://github.com/liberation-data/fornax4j/issues/417)).
 
 - Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
   `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
