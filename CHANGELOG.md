@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A `json_schema` request to TinyLlama-1.1B-Chat failed with "Unexpected empty grammar stack after accepting
+  piece: |". llama.cpp's grammar prefill dropped the first token of the generation prompt, which there held the
+  prompt's first `<` with a space its SentencePiece tokenizer adds. A llama.cpp patch keeps that character, so the
+  request answers. Other models whose tokenizer adds a space prefix and whose generation prompt starts with plain text
+  may have failed the same way ([#403](https://github.com/liberation-data/fornax4j/issues/403)).
+
 - stable-diffusion.cpp's engine log printed warnings by default, and `FORNAX_VERBOSE` printed its verbose lines too:
   Fornax read its levels as 0 debug, 1 info, 2 warn, 3 error, where they are 0 debug, 1 verbose, 2 info, 3 warn,
   4 error. By default only errors print now, and `FORNAX_VERBOSE` shows info and up. `Sd.SD_LOG_DEBUG` to
