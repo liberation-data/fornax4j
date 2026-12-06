@@ -9,6 +9,8 @@ import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.net.http.HttpClient;
@@ -101,7 +103,7 @@ class PlacementTest {
         for (String marker : Arrays.asList(null, "provided")) {
             var e = assertThrows(IllegalArgumentException.class,
                     () -> of("FORNAX_SERVER", "http://gpu-box:8080", "FORNAX_API_KEY", "fxk_secret", Placement.MARKER, marker));
-            assertTrue(e.getMessage().contains("in the clear") && !e.getMessage().contains("fxk_secret"), e.getMessage());
+            assertEquals(Placement.KEY_IN_CLEAR, e.getMessage(), "fixed words: never the key, nor the URL");
             for (String url : List.of("ftp://x", "not a url", "gpu-box:8080"))
                 assertThrows(IllegalArgumentException.class, () -> of("FORNAX_SERVER", url, Placement.MARKER, marker), url);
         }
@@ -215,9 +217,33 @@ class PlacementTest {
         assertEquals(0, server.requests.get());
     }
 
+    /**
+     * A provided URL that passes {@code hasUrlParts} but that FornaxConfig refuses stops the backend in fixed words,
+     * with no cause: FornaxConfig's words repeat the URL, and a start-up failure prints the whole cause chain.
+     */
+    @Test void aProvidedUrlFornaxConfigRefusesStopsTheBackendWithoutRepeatingIt() {
+        for (String url : List.of("ftp://gpu-box/hunter2-pw", "http://me:hunter2-pw/", "https://me:hunter2-pw",
+                "gpu-box:hunter2-pw")) {
+            for (String marker : Arrays.asList(null, "provided")) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> of("FORNAX_SERVER", url, "FORNAX_API_KEY", "fxk_secret", Placement.MARKER, marker), url);
+                assertEquals(Placement.SERVER_NOT_A_URL, e.getMessage(), url);
+                assertNull(e.getCause(), url);
+                var printed = new StringWriter();
+                e.printStackTrace(new PrintWriter(printed));
+                assertFalse(printed.toString().contains("hunter2") || printed.toString().contains("fxk_"), url);
+            }
+        }
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> of("FORNAX_SERVER", "http://gpu-box:8080/hunter2-pw", "FORNAX_API_KEY", "fxk_secret"));
+        assertEquals(Placement.KEY_IN_CLEAR, e.getMessage());
+        assertNull(e.getCause());
+        assertEquals(0, server.requests.get());
+    }
+
     @Test void refusesWhatFornaxConfigRefusesAndAnUnknownLocalSetting() {
         var e = assertThrows(IllegalArgumentException.class, () -> new Placement("http://gpu-box:8080", "fxk_secret", true, true));
-        assertTrue(e.getMessage().contains("in the clear") && !e.getMessage().contains("fxk_secret"), e.getMessage());
+        assertEquals(Placement.KEY_IN_CLEAR, e.getMessage(), "fixed words: never the key, nor the URL");
         assertThrows(IllegalArgumentException.class, () -> new Placement("ftp://x", null, true, true));
         assertEquals("FORNAX_LOCAL is on or off", assertThrows(IllegalArgumentException.class, () -> of("FORNAX_LOCAL", "no")).getMessage());
         try (var p = of("FORNAX_LOCAL", "OFF")) { assertEquals("off", p.status().get("local")); }

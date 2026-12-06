@@ -43,8 +43,9 @@ import java.util.function.UnaryOperator;
  * <ul>
  * <li>{@code provided} (the default when only {@code FORNAX_SERVER} is set): an app that embeds Studio and runs a
  *     server of its own (Worlds), or a headless run, chose it, so Studio shows it and doesn't offer to change it. One
- *     that can't be used stops the backend at start with {@link FornaxConfig}'s message, which never holds the key,
- *     so that the app sees an exit rather than a studio that can't do what it was started for.</li>
+ *     that can't be used stops the backend at start, saying why in fixed words that never hold the key or the URL
+ *     (whose password {@link FornaxConfig}'s message would repeat), so that the app sees an exit rather than a studio
+ *     that can't do what it was started for.</li>
  * <li>{@code settings}: Studio's own settings chose it, and the app started the backend with it, so the status says
  *     it isn't provided. One that can't be used (a URL that isn't one, or a key for plain http to another computer)
  *     doesn't stop the backend: a server mistyped in Settings mustn't leave Studio unable to start and so to fix it.
@@ -85,6 +86,12 @@ final class Placement implements AutoCloseable {
     /** The problem of a server set in Settings that isn't an http(s) URL: fixed words, as a URL may hold a password. */
     static final String NOT_A_URL = "the server set in Settings isn't an http(s) URL";
 
+    /**
+     * Why a provided server (or one given in code) can't be used as a URL: fixed words, as a URL may hold a password,
+     * in place of {@link FornaxConfig}'s, which repeat it.
+     */
+    static final String SERVER_NOT_A_URL = "the server must be local or an http(s) URL";
+
     /** The problem of a server set in Settings that a key would reach in the clear, as {@link FornaxConfig} refuses. */
     static final String KEY_IN_CLEAR =
             "a key isn't sent over plain http to another computer: use https, or http on this computer";
@@ -104,15 +111,22 @@ final class Placement implements AutoCloseable {
      * @param key      the key the server asks for, or null
      * @param provided whether the app that started the backend chose the server, not Studio's settings
      * @param local    false to refuse every model that would run on this computer
-     * @throws IllegalArgumentException for a server that isn't an http(s) URL, or a key that would go to it in the
-     *                                  clear ({@link FornaxConfig}'s own checks), or one with user info, a query or a
-     *                                  fragment ({@link #CHECK_URL_PARTS}: checked first, as FornaxConfig's words
-     *                                  repeat the URL)
+     * @throws IllegalArgumentException for a server that isn't an http(s) URL ({@link #SERVER_NOT_A_URL}), or a key
+     *                                  that would go to it in the clear ({@link #KEY_IN_CLEAR}), {@link FornaxConfig}'s
+     *                                  own checks, or one with user info, a query or a fragment
+     *                                  ({@link #CHECK_URL_PARTS}); always in fixed words, never FornaxConfig's, which
+     *                                  repeat the URL and so any password in it, nor with them as the cause, which a
+     *                                  start-up failure prints too
      */
     Placement(String server, String key, boolean provided, boolean local) {
         URI uri = server == null || server.isBlank() ? null : uri(server.strip());
         if (uri != null && hasUrlParts(uri)) throw new IllegalArgumentException(CHECK_URL_PARTS);
-        FornaxConfig config = uri == null ? FornaxConfig.local() : FornaxConfig.builder().server(uri, key).build();
+        FornaxConfig config;
+        try { config = uri == null ? FornaxConfig.local() : FornaxConfig.builder().server(uri, key).build(); }
+        catch (IllegalArgumentException repeatsTheUrl) {   // not chained: a start-up failure prints its cause's words
+            URI u = httpUrl(server);
+            throw new IllegalArgumentException(u != null && key != null && inClear(u) ? KEY_IN_CLEAR : SERVER_NOT_A_URL);
+        }
         this.server = config.server();
         this.shown = this.server == null ? null : shown(this.server);
         this.provided = provided;
@@ -215,7 +229,7 @@ final class Placement implements AutoCloseable {
 
     private static URI uri(String s) {
         try { return new URI(s); }
-        catch (URISyntaxException e) { throw new IllegalArgumentException("the server must be local or an http(s) URL"); }
+        catch (URISyntaxException e) { throw new IllegalArgumentException(SERVER_NOT_A_URL); }
     }
 
     /** The server as the studio shows it, and as a request says it ran there: its scheme, host, port and path. */
@@ -224,7 +238,7 @@ final class Placement implements AutoCloseable {
             String path = u.getPath() == null ? "" : u.getPath().replaceAll("/+$", "");
             return new URI(u.getScheme().toLowerCase(Locale.ROOT), null, u.getHost(), u.getPort(), path, null, null).toString();
         } catch (URISyntaxException e) {
-            throw new IllegalArgumentException("the server must be local or an http(s) URL");
+            throw new IllegalArgumentException(SERVER_NOT_A_URL);
         }
     }
 

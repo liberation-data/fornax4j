@@ -38,7 +38,8 @@
   server's answer, so the key goes only to the server named. The reply still holds only the fixed messages, never the
   server's body. A server URL with user info, a query or a fragment is now refused wherever it is set, as the check
   refuses it, rather than used and shown without them: saved in Settings, the backend starts invalid with that problem
-  (chat, tools and Inspect a 409); provided, it stops the backend at start.
+  (chat, tools and Inspect a 409); provided, it stops the backend at start. A provided server that can't be used
+  stops the backend in fixed words that never repeat the URL, and so never a password in it.
 - Tencent's Hy-MT3 translation models are in the catalogue as `hy-mt3-1.8b` and `hy-mt3-7b`
   (`LlamaModel.Weights.HY_MT3_1_8B`, `HY_MT3_7B`, #352): 102 languages, Q4_K_M, about 1.3 and 5 GB, Apache-2.0.
   They are chat models asked to translate in their card's form; the Language models guide shows it.
