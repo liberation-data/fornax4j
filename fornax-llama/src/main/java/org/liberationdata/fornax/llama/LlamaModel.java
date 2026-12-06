@@ -217,7 +217,8 @@ public final class LlamaModel implements FailableModel {
      * Stops the generation in progress (every one, for a model with slots: to stop one, cancel its future) (from any
      * thread, including its own callback) after the current token; the
      * call returns what was generated so far ({@link #extract} throws a {@link CancellationException} instead, and so
-     * do {@link #embed} and {@link #rerank}, which on CPU stop within the batch being computed). Works
+     * do {@link #embed} and {@link #rerank}, which on CPU stop within the batch being computed, and {@link #chatJson}
+     * with tools through the generic format stopped before its call or answer is complete). Works
      * for every call, streaming or not, blocking or async. A call that hasn't started yet
      * isn't affected: cancel its future instead.
      */
