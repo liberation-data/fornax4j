@@ -196,8 +196,9 @@ public final class LocalModels {
 
     /**
      * What a model is for: its catalogue kind; else, for a GGUF, reranking, embeddings or chat as its header's pooling
-     * type says ({@link GgufHeader#reranker}, {@link GgufHeader#embedding}); else, when there's no header to read or it
-     * doesn't say, reranking or embeddings for a name that says so, else chat. A reranker is its own use, not chat: its
+     * type says ({@link GgufHeader#reranker}, {@link GgufHeader#embedding}); else, when there's no header to read,
+     * reranking for a name that says so; else, with no header or one that doesn't say, embeddings for a name that says
+     * so, else chat. A reranker is its own use, not chat: its
      * GGUF is a language model's with a classifier head, which llama.cpp would load for chat and answer nonsense with.
      */
     public static Capability use(String name, Optional<Path> gguf) {
@@ -213,12 +214,23 @@ public final class LocalModels {
         var embedding = header.flatMap(GgufHeader::embedding);
         if (embedding.isPresent()) return embedding.get() ? Capability.EMBEDDING : Capability.CHAT;
         String lower = name.toLowerCase(Locale.ROOT);
-        // a path's file name, not its folders: a chat GGUF kept in ~/rerank-tests/ would be refused for chat otherwise
-        String file = ModelReferences.isPath(name) ? String.valueOf(Path.of(name).getFileName()).toLowerCase(Locale.ROOT) : lower;
-        if (file.contains("rerank")) return Capability.RERANK;
+        // only with no header to read: llama.cpp reranks only by a header's rank pooling, so a GGUF here without it is
+        // no reranker, whatever its name; and only the model's own name, not a path's folders or a reference's org
+        if (header.map(Map::isEmpty).orElse(true) && ownName(name).contains("rerank")) return Capability.RERANK;
         if (lower.contains("embed")) return Capability.EMBEDDING;
         if (lower.contains("whisper") && !lower.endsWith(".gguf")) return Capability.TRANSCRIPTION;
         return Capability.CHAT;
+    }
+
+    /**
+     * The part of a name that names the model, lower-cased, for {@link #use(String, Optional)} to read: a path's file
+     * name, not its folders (a chat GGUF kept in {@code ~/rerank-tests/}); a reference's repository name and tag, not
+     * its org (a chat model published by an org named for reranking); else the name.
+     */
+    private static String ownName(String name) {
+        if (ModelReferences.isPath(name)) return String.valueOf(Path.of(name).getFileName()).toLowerCase(Locale.ROOT);
+        return ModelRef.tryParse(name).map(r -> r.repo().substring(r.repo().indexOf('/') + 1) + ":" + Objects.toString(r.tag(), ""))
+                .orElse(name).toLowerCase(Locale.ROOT);
     }
 
     /** The GGUF a path or reference names, if it is on disk: the path's file, or the reference's in the cache. Never fetched. */

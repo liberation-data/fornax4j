@@ -18,8 +18,9 @@
   client looking for chat models never picks it (the catalogue has no rerankers, and Studio's own list of chat models
   already left them out); fornax-llama's provider loads it in
   `Mode.RERANK`; the chat and embeddings routes, and `Fornax.open(...).as(Chat.class)`, refuse it (a 400 on `model`), as
-  `/v1/rerank` refuses a chat or embedding model. A GGUF with no pooling type in its header is a reranker when its name
-  says "rerank". `LocalModels.USES` has `RERANK`; `GgufHeader` has `reranker(Path)`; `internal.JsonChat` has
+  `/v1/rerank` refuses a chat or embedding model. A reference not downloaded yet, with no header to read, is a reranker
+  when its repository or file name says "rerank"; a GGUF whose header has no rank pooling isn't one, whatever its name,
+  as llama.cpp couldn't rerank with it. `LocalModels.USES` has `RERANK`; `GgufHeader` has `reranker(Path)`; `internal.JsonChat` has
   `rerank`; `LlamaModel` has `reranking(query, documents)`, the scores with the tokens they took (`Reranking`).
 
 ## 0.3.6 (2026-12-07)

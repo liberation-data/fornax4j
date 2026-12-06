@@ -89,8 +89,9 @@ class LocalModelsTest {
     }
 
     /**
-     * With no pooling type, a path's file name says "rerank", not the folder it is in: a chat GGUF kept in a folder
-     * named for reranking is still for chat, and found for it.
+     * A path's file name says "rerank", not the folder it is in, and only with no header to read: a chat GGUF kept in
+     * a folder named for reranking, or named for one with no rank pooling in its header, is still for chat, and found
+     * for it.
      */
     @Test void aFolderNamedRerankDoesntMakeAChatModelAReranker() throws Exception {
         Files.createDirectories(dir.resolve("rerank-tests"));
@@ -99,7 +100,20 @@ class LocalModelsTest {
         var m = models(false, chat, named);
         assertEquals(Capability.CHAT, m.use(chat));
         assertEquals("CHAT:" + chat, m.find(chat, Capability.CHAT, false).key());
-        assertEquals(Capability.RERANK, m.use(named), "its own file name still says so");
+        assertEquals(Capability.CHAT, m.use(named), "a header without rank pooling: llama.cpp couldn't rerank it, whatever its name");
+        assertEquals("CHAT:" + named, m.find(named, Capability.CHAT, false).key());
+        assertEquals(Capability.RERANK, LocalModels.use(dir.resolve("rerank-tests/absent-reranker.gguf").toString(), Optional.empty()),
+                "with no header to read, its own file name still says so");
+    }
+
+    /**
+     * Before it is downloaded, a reference's own name says "rerank", not its org: a chat model an org named for
+     * reranking publishes is for chat. Its repository name or tag still says so.
+     */
+    @Test void anOrgNamedRerankDoesntMakeAChatModelAReranker() {
+        assertEquals(Capability.CHAT, LocalModels.use("rerank-lab/Qwen3-4B-GGUF:Q4_K_M", Optional.empty()));
+        assertEquals(Capability.RERANK, LocalModels.use("someone/Qwen3-Reranker-0.6B-GGUF:Q8_0", Optional.empty()));
+        assertEquals(Capability.RERANK, LocalModels.use("someone/Scorers-GGUF:qwen3-reranker-0.6b-q8_0.gguf", Optional.empty()));
     }
 
     /**

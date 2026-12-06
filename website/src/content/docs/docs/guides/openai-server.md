@@ -378,8 +378,9 @@ before any download) and loaded before the server starts answering. The first ch
 answers a request that names none. A reference or path is loaded for reranking when its GGUF header says it is a
 reranker (its pooling type is rank, as Qwen3-Reranker's is), for embeddings when it says it is an embedding model (its
 pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat when it says otherwise (a
-chat model's has none). A header that doesn't say (no pooling type) leaves it to the name: one with "rerank" in it is
-loaded for reranking, one with "embed" in it for embeddings, any other for chat.
+chat model's has none). A header that doesn't say (no pooling type) leaves it to the name: one with "embed" in it is
+loaded for embeddings, any other for chat. Only a header says a GGUF is a reranker, as llama.cpp reranks by it alone;
+the name (its file or repository name, with "rerank" in it) says so only until a reference is downloaded.
 
 ## Options
 
