@@ -1,8 +1,10 @@
 package org.liberationdata.fornax.server;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import javax.crypto.Mac;
 
 /**
  * The keys a server takes, as names and SHA-256 digests (never the keys themselves): {@link FornaxServer.Builder#apiKey}'s
@@ -10,6 +12,9 @@ import java.util.List;
  * while a reload makes the next.
  */
 final class KeySet {
+    /** The empty string's SHA-256: a key anyone can compute, so it neither lets a request in nor answers a challenge. */
+    private static final byte[] EMPTY = ApiKeys.digest("");
+
     private final String[] names;
     private final byte[][] digests;
 
@@ -49,5 +54,28 @@ final class KeySet {
             found = (found & ~hit) | (i & hit);
         }
         return found < 0 || token.isEmpty() ? null : names[found];
+    }
+
+    /**
+     * The answer to the challenge {@code nonce} and {@code mac} ({@link Attestation}), from the key whose digest made
+     * it, or null when none did. As in {@link #match}, the mac is compared with every key's expected one
+     * ({@link MessageDigest#isEqual}, on 43 ASCII bytes each), all of them whatever matches, the match kept without a
+     * branch: which key it was doesn't show in the time taken. Whether one did shows anyway, as the answer is sent or
+     * not. They are compared as text, as Desk's rule has it, so a mac whose last character carries other spare bits
+     * (another spelling of the same bytes) isn't taken. A key whose digest is the empty string's answers nothing, as it
+     * lets nothing in: anyone can compute that K. Each key costs one HMAC per challenged request, a few microseconds;
+     * the digests never leave this class.
+     */
+    String attest(String nonce, byte[] mac) {
+        Mac hmac = Attestation.hmac();
+        int found = -1;
+        for (int i = 0; i < digests.length; i++) {
+            byte[] expected = Attestation.mac(hmac, digests[i], Attestation.CHALLENGE_LABEL, nonce);
+            int usable = MessageDigest.isEqual(digests[i], EMPTY) ? 0 : 1;
+            int hit = -((MessageDigest.isEqual(expected, mac) ? 1 : 0) & usable);   // all ones on a match, else 0
+            found = (found & ~hit) | (i & hit);
+        }
+        if (found < 0) return null;
+        return new String(Attestation.mac(hmac, digests[found], Attestation.ANSWER_LABEL, nonce), StandardCharsets.US_ASCII);
     }
 }

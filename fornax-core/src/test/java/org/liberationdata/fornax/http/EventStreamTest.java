@@ -112,6 +112,17 @@ class EventStreamTest {
         }
     }
 
+    /** No cache keeps a stream (an attested one carries the answer to one nonce), and no proxy holds it back. */
+    @Test void theHeadersKeepAStreamOutOfCachesAndUnbuffered() throws Exception {
+        var ex = exchange(new ByteArrayOutputStream());
+        try (var a = new EventStream(ex, 60_000, () -> {})) {
+            a.start();
+            assertEquals("text/event-stream; charset=utf-8", ex.getResponseHeaders().getFirst("Content-Type"));
+            assertEquals("no-store, no-transform", ex.getResponseHeaders().getFirst("Cache-Control"));
+            assertEquals("no", ex.getResponseHeaders().getFirst("X-Accel-Buffering"));
+        }
+    }
+
     @Test void headersThatFailToGoOutThrowFromStartAndEndTheStream() throws Exception {
         var body = new ByteArrayOutputStream();
         var gone = new CountDownLatch(1);

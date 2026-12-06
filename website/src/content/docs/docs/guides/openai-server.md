@@ -334,7 +334,10 @@ key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key=
   keeps the key: lost, revoke it and add another. A key that can't be printed (stdout closed) isn't added. A name is 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or
   digit (but not `fxk_`, which would put the key prefix in the log), and is unique in the file; `default` is `--api-key`'s.
 - **The file** holds one line per key, `NAME sha256:<hash> created=<date>`, with blank lines and `#` comments
-  allowed. It holds the key's SHA-256, never the key, so reading it gives no key away. A fast hash is right for a
+  allowed. It holds the key's SHA-256, never the key, so reading it gives no key away and grants no access. It does
+  let its reader impersonate the server to clients that check
+  [attestation](#checking-its-your-server), since the hash is what the server answers with: keep the file private.
+  A fast hash is right for a
   key of 256 random bits, where a slow one, as a password needs, would protect nothing and cost every request.
   `add` and `revoke` write it through a temporary file and a rename, so a server never reads half of one, under a
   lock file (`FILE.lock`) so that two at once keep both their changes, and flush the directory after the rename, so
@@ -398,3 +401,101 @@ that is a symbolic link is refused by `add` and `revoke` everywhere.
 
 Not yet: keys that expire, keys limited to some endpoints or models (scopes), throttling a caller that keeps sending
 wrong keys, and cutting off a request under way when its key is revoked.
+
+## Checking it's your server
+
+A client that starts a server, such as a desktop app, talks to it on a loopback port. If the server crashes, another
+local process can take that port, and the client would send it the API key and the user's prompts. A client that
+holds a key can ask the server to prove it holds the key too, before it trusts the reply. This is Desk's
+hosted-backend attestation, with Fornax4j's labels.
+
+On each request, the client sends one header:
+
+```text
+X-Desk-Challenge: <nonce>.<mac>
+K     = SHA-256(the API key's UTF-8)                                      32 bytes
+nonce = base64url(16 random bytes, new for every request)                 22 characters
+mac   = base64url(HMAC-SHA256(K, "fornax-challenge.v1." + nonce))         43 characters
+```
+
+If the challenge was made with one of the server's keys (`--keys`' or `--api-key`'s), every response to that request
+carries the answer, which the client checks against its own computation, comparing in constant time:
+
+```text
+X-Desk-Attestation: base64url(HMAC-SHA256(K, "fornax-attest.v1." + nonce))
+```
+
+base64url is unpadded everywhere, and both MACs are compared as text. K is the SHA-256 the keys file stores, so a
+named key needs nothing new, and the server never holds a key itself.
+
+The client takes a response as its server's only if it carries exactly one `X-Desk-Attestation`, equal to the answer
+for the nonce it sent on that request. A response with no answer, two, or a wrong one is from something else (or a
+server that no longer has the key): drop it, and stop using the server. Treating a missing answer as "this server
+doesn't attest" would let any process that took the port pass, as it only has to leave the header out.
+
+The answer protects responses, not the key a request carries, which has gone out before the answer comes back. So:
+
+1. **Put a challenge on every request**, each with a new nonce, not only on the first.
+2. **Probe right before the key's first request**: `GET /health` with the challenge and no `Authorization` is
+   refused (401) and answered, and the key hasn't left the client.
+3. **Send the key on the connection that answer came on**, where the client can pin one (keep-alive; the 401 leaves
+   it open). A process that took the port after a crash can only be reached on a new connection.
+4. **Drop any response without the right answer, and stop using the server**: no more requests, and no key, until
+   the client has started it again or probed it anew.
+
+What is left: a request that carries the key on a new connection (the old one closed, or a client that can't choose
+its connection) can still reach an impostor that took the port after the probe; the client sees it only from the
+missing answer, after the key has gone. That is why the probe comes right before, on the same connection.
+
+- **Every response is answered**: 401s, 404s, 405s, 413s, 503s, other error bodies, streams, CORS preflights,
+  `/health` and `/v1/models`. The answer is set as soon as the request passes the `Host` and `Origin` checks, before
+  anything else is written; the server's only 403s are those checks' refusals, which get none (below).
+- **No answer**, and the request is served as if it carried no challenge, when the challenge is missing, malformed
+  (not 22 base64url characters, a dot, and 43), sent twice, or made with no key the server has. A request refused for
+  its `Host` or `Origin` gets no answer: it was meant for some other server, or sent from a web page. A server with no
+  keys gives no answer, nor does one whose keys file can't be read (while it answers 503), nor a key whose hash is
+  the empty string's.
+- **Requests the JDK's HTTP server refuses before Fornax4j sees them carry no answer**: a malformed request line or
+  URI (400), a header name with illegal characters (400), a bad or conflicting `Content-Length` or
+  `Transfer-Encoding` (400, 501), a target that isn't a path, such as `OPTIONS *` (404), and headers over the JDK's
+  limits (`sun.net.httpserver.maxReqHeaderSize`, `maxReqHeaders`), whose connection is closed with no reply at all.
+  The `100 Continue` the JDK sends to `Expect: 100-continue` carries none either; the final response does.
+- **The labels keep the MACs apart.** An answer is never taken for a challenge, and Desk's own MACs, made with
+  `desk-challenge.v1.` and `desk-attest.v1.`, get no answer here.
+- **The server compares the mac with every key's**, in constant time and with no early exit, as it does a bearer
+  token, so the time taken doesn't show which key made it.
+
+What it proves, and what it doesn't:
+
+- **It proves the server holds a key's hash, to a client that holds the key.** Only a key holder can check the
+  answer, so it proves nothing to anyone else. A fresh nonce on every request means an answer copied from one
+  response is useless for the next.
+- **It isn't authentication.** A request still needs `Authorization: Bearer <key>`: a challenge can't make a refused
+  request succeed. A client learns the server is genuine even from a 401, so it can check before it sends its key
+  (the probe above). A revoked key's challenge gets no answer, as the server no longer holds its hash.
+- **Answered responses carry `Cache-Control: no-store`**, so no cache keeps an answer to a nonce already used.
+- **A leaked keys file grants no access, but lets its reader impersonate the server** to clients that check
+  attestation, since the stored hash is K. That follows from storing hashes and not keys. Keep the file private: the
+  server warns when others may read it, and refuses a file on a path others may write.
+- **It doesn't encrypt anything.** On loopback nothing else sees the traffic; across a network, put TLS in front.
+
+Test vectors, computed with Python's `hmac` and again with `openssl dgst -sha256 -mac HMAC`; Fornax4j's tests check
+them (`AttestationTest`):
+
+| | |
+|---|---|
+| key | `fxk_test` |
+| K (hex) | `b8cc9f62f66bc25ef9a193f05f6415698a5677af06fb81f9efb0fa55f98c319c` |
+| nonce | `AAECAwQFBgcICQoLDA0ODw` (bytes 0x00 to 0x0f) |
+| challenge | `AAECAwQFBgcICQoLDA0ODw.YDLHsHeuoVeCMhzX3yG8YehDnNrZrN9SNkYtIvMdydY` |
+| answer | `R5BgXi6zCQY19u-cX1EYgpvgBFRrddk4vyTF4GdG9Ls` |
+
+| | |
+|---|---|
+| K (hex) | `0707070707070707070707070707070707070707070707070707070707070707` (Desk's test secret) |
+| nonce | `AAECAwQFBgcICQoLDA0ODw` |
+| challenge | `AAECAwQFBgcICQoLDA0ODw.kIt4LnPmMg6rs_xlXuyJg0J9FPR6bAeRJtWC2_yyU40` |
+| answer | `yTq0zDMv9qcDfqYfS70Iw0TuX-Ubpqv78Mb9tiX7Wrk` |
+
+With the second K, Desk's own challenge for the same nonce
+(`AAECAwQFBgcICQoLDA0ODw.zQw3csr8rrxwtjPoKo_8-sc6u8YnQhMmfNBtE2saLyQ`) gets no answer, as its label differs.

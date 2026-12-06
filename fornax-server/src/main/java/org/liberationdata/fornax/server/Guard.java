@@ -26,6 +26,12 @@ import java.util.regex.Pattern;
  *       be read, every request is refused (503) rather than let in</li>
  * </ul>
  * The reasons are generic, and never repeat what was sent.
+ *
+ * <p>A request that passes the Host and Origin checks, to a server with keys it can read, also has its challenge
+ * answered ({@link Attestation}), whatever its bearer token: the answer lets no one in, and a client that holds a key
+ * can then check this is its server before it sends the key, with a first request that carries the challenge alone
+ * (refused, 401, and answered). A revoked key's challenge gets no answer, its hash being gone. One refused for its
+ * Host or Origin gets no answer, as Desk's rule has it: it was meant for some other server, or sent by a page.
  */
 final class Guard {
     private static final Pattern HEADER_LIST = Pattern.compile("[A-Za-z0-9-]+(\\s*,\\s*[A-Za-z0-9-]+)*");
@@ -34,9 +40,13 @@ final class Guard {
     private final Set<String> origins;   // "*" allows any
     private final Supplier<KeySet> keys;   // null for none; gives null while the keys file can't be read
 
-    /** A request's admission: why it is refused (null when it isn't), and the name of the key it carried (null for none). */
-    record Verdict(ApiError refusal, String key) {
-        static final Verdict IN = new Verdict(null, null);
+    /**
+     * A request's admission: why it is refused (null when it isn't), the name of the key it carried (null for none), and
+     * the answer to its challenge ({@link Attestation#ANSWER}'s value; null for none), which every response to it
+     * carries, a refusal too.
+     */
+    record Verdict(ApiError refusal, String key, String answer) {
+        static final Verdict IN = new Verdict(null, null, null);
 
         /** Whether it was refused for its key (not its Host, Origin or an unreadable keys file): logged with its address. */
         boolean badKey() { return refusal != null && "invalid_api_key".equals(refusal.code); }
@@ -54,28 +64,39 @@ final class Guard {
         this.keys = keys;
     }
 
-    /** Whether the request may go on, and its key's name. {@code port} is the server's own; {@code preflight}: a CORS preflight. */
+    /**
+     * Whether the request may go on, its key's name, and the answer to its challenge. {@code port} is the server's own;
+     * {@code preflight}: a CORS preflight. The challenge is checked against the same keys as the bearer token, read
+     * once, so a reload between the two can't answer from one set and admit from another.
+     */
     Verdict check(Headers h, int port, boolean preflight) {
         if (checkHost) {
             List<String> hosts = h.get("Host");
             if (hosts == null || hosts.size() != 1 || !Loopback.host(hosts.get(0), port))
-                return new Verdict(forbidden("this server only answers requests to its own loopback address (wrong Host)"), null);
+                return new Verdict(forbidden("this server only answers requests to its own loopback address (wrong Host)"),
+                        null, null);
         }
         if (h.containsKey("Origin") && allowedOrigin(h) == null)
             return new Verdict(forbidden("requests from web pages are refused unless their origin is allowed "
-                    + "(start the server with --cors ORIGIN)"), null);
-        if (keys == null || preflight) return Verdict.IN;
+                    + "(start the server with --cors ORIGIN)"), null, null);
+        if (keys == null) return Verdict.IN;
         KeySet set = keys.get();
-        if (set == null)
-            return new Verdict(new ApiError(503, "server_error", "the server's API keys couldn't be read", null, null), null);
+        // keys it can't read: no answer (there is nothing to answer with), and every request but a preflight refused
+        if (set == null) {
+            if (preflight) return Verdict.IN;
+            return new Verdict(new ApiError(503, "server_error", "the server's API keys couldn't be read", null, null),
+                    null, null);
+        }
+        String answer = Attestation.answer(h, set);
+        if (preflight) return new Verdict(null, null, answer);   // a preflight carries no credentials, so needs none
         String auth = h.getFirst("Authorization");
         // no header, or not a bearer one, is the empty token, checked the same way (and matching nothing)
         String token = auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7) ? auth.substring(7).strip() : "";
         String name = set.match(token);
         if (name == null)
             return new Verdict(new ApiError(401, "invalid_request_error", "a valid API key is required (Authorization: Bearer <key>)",
-                    null, "invalid_api_key"), null);
-        return new Verdict(null, name);
+                    null, "invalid_api_key"), null, answer);
+        return new Verdict(null, name, answer);
     }
 
     /** The request's Origin when it may call (one Origin, allowed), else null. */

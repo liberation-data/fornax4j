@@ -14,7 +14,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * The writer under a server-sent-events reply, shared by fornax-server and fornax-studio-server (each formats its own
  * events): blocks of text, each written and flushed whole. The status and headers go out with the first block, or at
- * once with {@link #start}.
+ * once with {@link #start}. They say {@code Cache-Control: no-store, no-transform}: a stream is never reused, so no
+ * cache should keep one, an attested one (fornax-server's) carries the answer to a single nonce, and a proxy that
+ * compressed or buffered it would hold its events back ({@code X-Accel-Buffering: no} says so to nginx).
  *
  * <p>While nothing else is sent (a model loading, a reasoning model thinking, a video decoding), a
  * {@code : keep-alive} comment goes out every keepAliveMillis, which clients skip; it keeps proxies and clients that
@@ -102,7 +104,8 @@ public final class EventStream implements AutoCloseable {
         if (out != null) return;
         var h = exchange.getResponseHeaders();
         h.set("Content-Type", "text/event-stream; charset=utf-8");
-        h.set("Cache-Control", "no-cache, no-transform");
+        // no-store, not just no-cache: a stream is never reused, and an attested one carries an answer to one nonce
+        h.set("Cache-Control", "no-store, no-transform");
         h.set("X-Accel-Buffering", "no");
         exchange.sendResponseHeaders(200, 0);
         out = exchange.getResponseBody();

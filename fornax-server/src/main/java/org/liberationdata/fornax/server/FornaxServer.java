@@ -78,7 +78,10 @@ import java.util.function.Consumer;
  * <p>Who may call it: it listens on 127.0.0.1 unless told otherwise; on loopback, it refuses a request whose
  * {@code Host} isn't a loopback name or address with its port (DNS rebinding); it refuses a request from a web page
  * (an {@code Origin}) unless that origin is allowed with {@link Builder#corsOrigin}; and with an {@link Builder#apiKey}
- * or a {@link Builder#keysFile}, it refuses a request without {@code Authorization: Bearer <key>} for one of them. Errors are OpenAI's: {@code {"error": {"message",
+ * or a {@link Builder#keysFile}, it refuses a request without {@code Authorization: Bearer <key>} for one of them. With
+ * keys, it also answers a key holder's {@code X-Desk-Challenge} on every response to a request past the Host and
+ * Origin checks ({@code X-Desk-Attestation}, with {@code Cache-Control: no-store}), so that a client can tell it from
+ * another process that took its port before sending its key. Errors are OpenAI's: {@code {"error": {"message",
  * "type", "param", "code"}}} with the HTTP status; a 500's message has each local path cut to its file name (the
  * {@link Builder#log} keeps it). A refused request's body is read first, up to 64 KB more of it, so that its client
  * gets the error rather than a reset; past that, the error says {@code Connection: close}.
@@ -260,6 +263,14 @@ public final class FornaxServer implements AutoCloseable {
             // CORS headers first, so a page from an allowed origin can read why it was refused (a missing API key)
             guard.cors(h, ex.getResponseHeaders(), preflight);
             Guard.Verdict verdict = guard.check(h, port(), preflight);
+            // the answer to a challenge goes on every response to the request, so it is set before anything can send
+            // one: a refusal, a preflight, an error, a stream. Every reply goes out through sendResponseHeaders (send,
+            // the 204 below, EventStream), which writes the headers set by then, and nothing removes one. An answered
+            // reply is never stored: a cached copy would carry the answer to a nonce already used, as Desk's rule says
+            if (verdict.answer() != null) {
+                ex.getResponseHeaders().set(Attestation.ANSWER, verdict.answer());
+                ex.getResponseHeaders().set("Cache-Control", "no-store");
+            }
             if (verdict.refusal() != null) {
                 // the caller's address alone: never the header, the token, any of it or its hash
                 if (verdict.badKey()) log.accept("refused: invalid API key from " + remote(ex));

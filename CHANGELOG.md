@@ -12,27 +12,44 @@
   that is a terminal, `/dev/null` or a file is refused at start, with the reason; on Windows stdin isn't checked.
   Without the flag nothing changes.
 
+- Fornax4j Server proves to a client that holds an API key that it is the server the client started, not another
+  process that took its port (#382). A client sends `X-Desk-Challenge: <nonce>.<mac>`, a fresh 16-byte nonce and its
+  HMAC-SHA256 under K, the SHA-256 of the key, labelled `fornax-challenge.v1.`; a server holding that key's hash (from
+  `--keys` or `--api-key`) answers on every response to the request, refusals, errors and streams included, with
+  `X-Desk-Attestation`, the nonce's HMAC under K labelled `fornax-attest.v1.`, and `Cache-Control: no-store`. It is
+  Desk's hosted-backend scheme with Fornax4j's labels. The mac is compared with every key's in constant time, with no
+  early exit. A missing, malformed, doubled or wrong challenge gets no answer and the request is served as usual, as
+  does one refused for its `Host` or `Origin`, or sent to a server with no keys or a keys file it can't read, or made
+  with a revoked key. It isn't authentication: a request still needs its bearer token, and a client can check the
+  server before sending its key, as a request with the challenge alone is refused and answered, then send the key on
+  that kept-open connection, which a process that took the port can't be on. Since K is the hash
+  the keys file stores, a leaked keys file still grants no access, but lets its reader impersonate the server to
+  clients that check attestation: keep it private. The guide's "Checking it's your server" has the scheme and test
+  vectors. Every server-sent-events stream, Fornax4j Server's and Fornax Studio's, answered or not, now says
+  `Cache-Control: no-store, no-transform` rather than `no-cache, no-transform`, as no stream is ever reused.
+
 - Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
   `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
-  `add` makes a key (`fxk_` and 32 random bytes) and prints it once; the file holds each key's name, SHA-256 and
-  date, never the key. The server re-reads the file at most once a second, by a hash of its content, so a revoked key
-  is refused without a restart (a request under way runs to its end). An authorised request's log line ends with
-  `key=NAME`, and a refused one logs `refused: invalid API key` with the caller's address; the header, the key and its
-  hash are never logged. It fails closed: an empty file refuses every request, a bad one stops the server at start
-  with the reason, and one that turns bad while it runs makes every request a 503 until it is fixed, as does a look at
-  it that hangs for 5 seconds; a file over 1 MiB is malformed. On POSIX, the server refuses to start with a file, or
-  its directory, that its group or others may write, and warns when they may read it. `add` and `revoke` flush the
-  directory after their rename, refuse a keys file that is a symbolic link, open their lock file without following a
-  link, and, on POSIX, work only in a directory the user running them owns and no one else may write (keep the file in
-  one such as `~/.config/fornax`, 0700). A keys file whose directory, or any directory above it up to `/`, can be
-  written by group or others (sticky ones such as `/tmp` aside) stops the server from starting, and `add` and
-  `revoke` refuse it; so does a keys file, or a directory or link on its path, owned by someone other than root or
-  the server's user (for `add` and `revoke`, the user running them), as sshd's StrictModes does. A keys file must be
-  a regular file, owned by root or the server's user. `add` won't make a missing directory inside one its group may
-  write (under a umask of 002, `chmod g-w ~/.config` first), and works in the checked directory by its file
-  descriptor, so a rename on its path can't redirect the write. `--api-key` still works, alone or with `--keys`, as a key named
-  `default`, now held only as its SHA-256. New public type: `ApiKeys`. Not yet: expiry, scopes, throttling of wrong
-  keys, and cutting off a request under way when its key is revoked.
+  `add` makes a key (`fxk_` and 32 random bytes) and prints it once; the file holds each key's name, SHA-256 and date,
+  never the key, so a leaked file grants no access, but it lets its reader impersonate the server to clients that
+  check attestation (above): keep it private. The server re-reads the file at most once a second, by a hash of its
+  content, so a revoked key is refused without a restart (a request under way runs to its end). An authorised
+  request's log line ends with `key=NAME`, and a refused one logs `refused: invalid API key` with the caller's
+  address; the header, the key and its hash are never logged. It fails closed: an empty file refuses every request, a
+  bad one stops the server at start with the reason, and one that turns bad while it runs makes every request a 503
+  until it is fixed, as does a look at it that hangs for 5 seconds; a file over 1 MiB is malformed. On POSIX, the
+  server refuses to start with a file, or its directory, that its group or others may write, and warns when they may
+  read it. `add` and `revoke` flush the directory after their rename, refuse a keys file that is a symbolic link, open
+  their lock file without following a link, and, on POSIX, work only in a directory the user running them owns and no
+  one else may write (keep the file in one such as `~/.config/fornax`, 0700). A keys file whose directory, or any
+  directory above it up to `/`, can be written by group or others (sticky ones such as `/tmp` aside) stops the server
+  from starting, and `add` and `revoke` refuse it; so does a keys file, or a directory or link on its path, owned by
+  someone other than root or the server's user (for `add` and `revoke`, the user running them), as sshd's StrictModes
+  does. A keys file must be a regular file, owned by root or the server's user. `add` won't make a missing directory
+  inside one its group may write (under a umask of 002, `chmod g-w ~/.config` first), and works in the checked
+  directory by its file descriptor, so a rename on its path can't redirect the write. `--api-key` still works, alone
+  or with `--keys`, as a key named `default`, now held only as its SHA-256. New public type: `ApiKeys`. Not yet:
+  expiry, scopes, throttling of wrong keys, and cutting off a request under way when its key is revoked.
 
 - fornax-api's `Chat` streams, calls tools, follows a JSON schema and reads images (#335), so that a chat application
   (Fornax4j Studio's chat and Inspect windows first) runs against a local model or a Fornax4j Server through one
