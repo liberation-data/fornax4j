@@ -93,6 +93,11 @@ public final class Sd {
 
     public static final int SD_TENSOR_U8 = 1;
     public static final int SD_TENSOR_F32 = 4;
+    /**
+     * sd_status_t of a run that found its context busy: on a model's own thread, only one that a cancel's moment on the
+     * context's lock kept from starting ({@link DiffusionModel#checkRun}).
+     */
+    static final int SD_STATUS_BUSY = 9;
     /** sd_status_t of a run stopped by sd_cancel_generation. */
     static final int SD_STATUS_CANCELLED = 10;
     /** sd_cancel_mode_t: stop the current generation as soon as possible. */

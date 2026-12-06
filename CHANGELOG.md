@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A cancel always ends a `DiffusionModel` or `Upscaler` call with `CancellationException`
+  ([#422](https://github.com/liberation-data/fornax4j/issues/422)). A cancel arriving just as a run began could make
+  stable-diffusion.cpp give up as busy, and the call threw `SdException` ("context is busy") for a call that was being
+  cancelled.
+
 - bge-m3 (BAAI, ggml-org's Q8_0 GGUF, 0.6 GB, MIT) is an embedding model Fornax4j knows by name, for retrieval across
   languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
   `/v1/embeddings`. It is pinned to the commit it was checked at, with its file's sha256, as a catalogue model is

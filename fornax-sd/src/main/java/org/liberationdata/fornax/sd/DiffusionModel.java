@@ -357,12 +357,16 @@ public final class DiffusionModel implements AutoCloseable {
     /**
      * A status from a generate call: a lost device first (the run may have returned 0 with a result of zeros, and
      * nothing else will work until a restart), then a sink's exception, then cancellation, then any other failure.
-     * {@link Upscaler} checks its runs here too.
+     * {@link Upscaler} checks its runs here too. A call that was being stopped and found its context busy was
+     * cancelled too: the cancel holds the context's lock for a moment, and a run beginning in that moment gives up as
+     * busy (calls on one model run one at a time, so nothing else can make it busy). A cancel is always a
+     * CancellationException.
      */
     static void checkRun(Call call, int status, String what) {
         Sd.LOST.check();
         call.rethrow();
-        if (status == Sd.SD_STATUS_CANCELLED) throw new CancellationException(what + " was cancelled");
+        if (status == Sd.SD_STATUS_CANCELLED || status == Sd.SD_STATUS_BUSY && call.stopRequested())
+            throw new CancellationException(what + " was cancelled");
         Sd.check(status, what);
     }
 

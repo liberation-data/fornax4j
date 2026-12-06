@@ -8,6 +8,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 import static java.lang.foreign.MemoryLayout.PathElement.groupElement;
 import static java.lang.foreign.ValueLayout.*;
@@ -72,6 +73,25 @@ class SdCallbacksTest {
             }));
             assertSame(boom, thrown);
             assertFalse(cancels.isEmpty(), "the engine was asked to stop");
+        }
+    }
+
+    /** A cancel's moment on the context's lock can make the run it stops give up as busy: that is a cancellation too. */
+    @Test
+    void aStoppedCallThatFoundItsContextBusyWasCancelled() {
+        requireNatives();
+        try (var t = new ModelThread("sd", () -> {}, () -> {}, null)) {
+            assertThrows(Sd.SdException.class, () -> t.run(call -> {
+                DiffusionModel.checkRun(call, Sd.SD_STATUS_BUSY, "generate");   // not stopped: busy is a failure
+                return null;
+            }));
+            var stopped = assertThrows(CancellationException.class, () -> t.run(call -> {
+                t.cancel();
+                assertTrue(call.stopRequested());
+                DiffusionModel.checkRun(call, Sd.SD_STATUS_BUSY, "generate");
+                return null;
+            }));
+            assertEquals("generate was cancelled", stopped.getMessage());
         }
     }
 
