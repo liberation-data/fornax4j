@@ -63,6 +63,20 @@
   `~/.local/share` elsewhere); `FornaxServer.Builder.dataDir` in Java, which saves nothing without one. For this,
   `LocalRuntime` has `savedPins` and `pinsOnCall`, through which every provider call pins such a model before it
   leases it, downloaded first if need be.
+- fornax-api loads, unloads and pins models ([#397](https://github.com/liberation-data/fornax4j/issues/397)):
+  `Fornax.load(id)`, `unload(id)`, `pin(id)` and `unpin(id)`, in-process and on a Fornax4j Server alike (there through
+  its model routes, with the configured key), each answering with the model as `models()` lists it. `ModelInfo` now has
+  each model's `state` (`LOADED`, `LOADING`, `NOT_LOADED`), `residentBytes` and `pinned`; `new ModelInfo(id,
+  capabilities)` is one not loaded. A server's errors are typed by status and code: `UnknownModelException` (404
+  `model_not_found`), `ModelRefusedException` (a 400 on `model`), `NoRoomException` (409 `insufficient_memory`, with
+  `holders()` and the figures) and `NotLoadedException` (409 `model_not_loaded`, with `sizeBytes()`), new in
+  fornax-api and still the `IllegalArgumentException` or `IllegalStateException` they were; fornax-core's
+  `UnknownModelException` and `ModelRefusedException` are fornax-api's. The server's `insufficient_memory` body gains
+  `needed_bytes`, `available_bytes` and `holders` (each `id`, `resident_bytes`, `pinned`, `in_use`). A load or pin of a
+  model on disk that nothing can be asked of (an image set that edits a picture) is refused in-process as on a server.
+  For this, `LocalProvider` has `manage(id, action)` and `LocalProvider.Action` (which replaces the server's own),
+  `LocalRuntime` has `manage(name, action, check)` (what the server's routes and the in-process providers both run)
+  and `info`, and fornax-core's `NoRoomException` has `told()`.
 - fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
   token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
   answers wrongly). The URL itself is kept as given for the requests.

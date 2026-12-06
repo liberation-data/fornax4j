@@ -23,6 +23,10 @@ import org.liberationdata.fornax.api.Image;
 import java.nio.file.Files;
 import java.nio.file.Path;
 // --8<-- [end:image]
+// --8<-- [start:models]
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.NoRoomException;
+// --8<-- [end:models]
 
 /** The snippets of website/src/content/docs/docs/guides/fornax-api.md: compiled, never run. */
 class FornaxApi {
@@ -105,5 +109,20 @@ class FornaxApi {
         var request = ChatRequest.of(List.of(Message.user("What is the total?", List.of(invoice))));
         System.out.println(fornax.chat("qwen3-vl-4b").chat(request, piece -> {}).text());
         // --8<-- [end:image]
+    }
+
+    void models(Fornax fornax) {
+        // --8<-- [start:models]
+        try {
+            fornax.load("qwen3-4b");                 // ahead of the first call; nothing is unloaded to make room
+        } catch (NoRoomException e) {
+            System.out.println(e.getMessage());      // what it needs, what is free, and which models hold the rest
+            for (var h : e.holders()) System.out.println("held by " + h.id() + (h.pinned() ? " (pinned)" : ""));
+        }
+        fornax.pin("qwen3-embedding-0.6b");          // kept loaded until it is unpinned or unloaded
+        for (ModelInfo m : fornax.models())
+            System.out.printf("%s: %s, %d MB%s%n", m.id(), m.state(), m.residentBytes() >> 20, m.pinned() ? ", pinned" : "");
+        fornax.unload("qwen3-4b");                   // once its running calls are done; unpins it too
+        // --8<-- [end:models]
     }
 }
