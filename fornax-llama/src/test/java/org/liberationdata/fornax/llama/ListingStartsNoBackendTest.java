@@ -24,13 +24,38 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * Listing the models reads each chat model's template through the engine library, so it loads the library, but it
  * starts no backend: a GPU's starts only with a model's load ({@code fornax_llama_backend_started}). In a JVM of its
- * own, where nothing has loaded a model before. Needs the built library; Linux, for {@code /proc/self/maps}.
+ * own, where nothing has loaded a model before. With {@code fornax.isolation=process} the helper process reads it, and
+ * this JVM doesn't load the library at all. Needs the built library; Linux, for {@code /proc/self/maps}.
  */
 class ListingStartsNoBackendTest {
     @TempDir Path dir;
 
     @Test
     void listingLoadsTheLibraryAndStartsNoBackend() throws Exception {
+        String out = listInAChild();
+        assertTrue(out.contains("after: library=true backend=false"), "loaded to read the template, no backend: " + out);
+    }
+
+    /**
+     * With fornax.isolation=process, the template is read in the helper process: this JVM doesn't load the library at
+     * all, and lists the same.
+     */
+    @Test
+    void underProcessIsolationListingLeavesTheLibraryOutOfThisJvm() throws Exception {
+        String out = listInAChild("-Dfornax.isolation=process");
+        assertTrue(out.contains("after: library=false"), "read in the helper, not here: " + out);
+    }
+
+    /** With fornax.isolation=process, the KV cache's size is read in the helper process too: still no library here. */
+    @Test
+    void underProcessIsolationKvSizingLeavesTheLibraryOutOfThisJvm() throws Exception {
+        String out = listInAChild("-Dfornax.isolation=process", "-Dfornax.test.kvSizing=true");
+        assertTrue(out.contains("kv: "), out);
+        assertTrue(out.contains("after: library=false"), "read in the helper, not here: " + out);
+    }
+
+    /** Lists the models in a child JVM with {@code jvmArgs}, and checks what both kinds of listing share. */
+    private String listInAChild(String... jvmArgs) throws Exception {
         String libs = System.getProperty("fornax.library.path");
         assumeTrue(libs != null && new File(libs, System.mapLibraryName("fornax_llama")).isFile(),
                 "native library not built");
@@ -41,8 +66,9 @@ class ListingStartsNoBackendTest {
         Files.write(dir.resolve("models").resolve(file), GgufHeaderTest.gguf("general.architecture", "qwen3"));
 
         List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "--enable-native-access=ALL-UNNAMED", "-Dfornax.library.path=" + libs, "-Dfornax.allowCpu=true",
-                "-cp", System.getProperty("java.class.path"), Child.class.getName(), dir.toString()));
+                "--enable-native-access=ALL-UNNAMED", "-Dfornax.library.path=" + libs, "-Dfornax.allowCpu=true"));
+        cmd.addAll(List.of(jvmArgs));
+        cmd.addAll(List.of("-cp", System.getProperty("java.class.path"), Child.class.getName(), dir.toString()));
         Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
         String out = new String(p.getInputStream().readAllBytes());
         assertTrue(p.waitFor(2, TimeUnit.MINUTES), "the child ended");
@@ -54,7 +80,7 @@ class ListingStartsNoBackendTest {
         assertTrue(listed.startsWith("listed: [ModelInfo[id=qwen3-0.6b, capabilities=["), out);
         assertEquals(Set.of("CHAT", "TOOLS", "GENERIC_TOOLS"),
                 Set.of(listed.replaceAll(".*capabilities=\\[(.*)]]]$", "$1").split(", ")), out);
-        assertTrue(out.contains("after: library=true backend=false"), "loaded to read the template, no backend: " + out);
+        return out;
     }
 
     /** Lists the models of a runtime over the model folder in args[0], and says what that loaded and started. */
@@ -74,6 +100,14 @@ class ListingStartsNoBackendTest {
                     System.out.println("listed: " + listed);
                     System.out.printf("first listing %.1f ms (the library's load included), second %.2f ms%n",
                             (t1 - t0) / 1e6, (t2 - t1) / 1e6);
+                    if (Boolean.getBoolean("fornax.test.kvSizing")) {
+                        Path gguf;
+                        try (var files = Files.list(Path.of(args[0], "models"))) { gguf = files.findFirst().orElseThrow(); }
+                        String kv;
+                        try { kv = Long.toString(LlamaProvider.kvCacheBytes(gguf.toString(), 4096)); }
+                        catch (IllegalStateException e) { kv = "unreadable (" + e.getMessage() + ")"; }
+                        System.out.println("kv: " + kv);
+                    }
                     System.out.println("after: library=" + libraryLoaded() + " backend=" + ChatTemplates.backendStarted());
                 }
             }

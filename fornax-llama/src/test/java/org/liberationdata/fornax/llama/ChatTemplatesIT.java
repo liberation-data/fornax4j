@@ -46,6 +46,22 @@ class ChatTemplatesIT {
         new ChatTemplates(ChatTemplates::classify).checkTools("qwen3-0.6b", gguf);
     }
 
+    /** Under fornax.isolation=process the helper process reads them, and reads them the same. */
+    @Test
+    void theHelperProcessReadsThemTheSame() {
+        Path qwen = cached(LlamaIsolatedIT.REPO, LlamaIsolatedIT.FILE);
+        try (var helper = new HeaderReader(HeaderService.class.getName(), java.time.Duration.ofMinutes(1),
+                java.time.Duration.ofSeconds(60), org.liberationdata.fornax.Worker.Options.DEFAULT)) {
+            assertEquals(ChatTemplates.classify(qwen), helper.chatTraits(qwen));
+            assertNotEquals(ProcessHandle.current().pid(), helper.pid());
+            assertEquals(LlamaModel.kvCacheBytes(qwen.toString(), 4096), helper.kvBytes(qwen.toString(), 4096));
+            var x = assertThrows(IllegalStateException.class, () -> helper.kvBytes(qwen + ".missing", 4096));
+            assertNotNull(x.getMessage());
+            ChatTemplates.Read missing = helper.chatTraits(Path.of(qwen + ".missing"));
+            assertEquals(ChatTemplates.classify(Path.of(qwen + ".missing")).bits(), missing.bits());
+        }
+    }
+
     @Test
     void tinyLlamaDoesNeitherSoItsToolsAreGeneric() {
         Path gguf = cached(TINYLLAMA_REPO, TINYLLAMA_FILE);

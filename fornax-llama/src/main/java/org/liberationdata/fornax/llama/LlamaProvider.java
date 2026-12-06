@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.llama;
 
+import org.liberationdata.fornax.Isolation;
 import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.InProcessProvider;
@@ -68,7 +69,17 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /** What each chat model's template can do, which its traits and its tool refusal both read. */
     private final ChatTemplates templates;
 
-    LlamaProvider(Shared shared) { this(shared, LlamaModel::kvCacheBytes); }
+    LlamaProvider(Shared shared) { this(shared, LlamaProvider::kvCacheBytes); }
+
+    /**
+     * The KV cache's size, read from the GGUF's header where {@code fornax.isolation} says models run: in this JVM
+     * ({@link LlamaModel#kvCacheBytes}), or with {@code process} in the helper process that reads headers
+     * ({@link HeaderReader}), so that this JVM never parses a downloaded file's header.
+     */
+    static long kvCacheBytes(String gguf, int contextTokens) {
+        return Isolation.configured() == Isolation.PROCESS ? HeaderReader.SHARED.kvBytes(gguf, contextTokens)
+                : LlamaModel.kvCacheBytes(gguf, contextTokens);
+    }
 
     /** With the KV cache's size worked out by {@code kvCacheBytes} (GGUF, context tokens): the engine's, but in tests. */
     LlamaProvider(Shared shared, ToLongBiFunction<String, Integer> kvCacheBytes) {

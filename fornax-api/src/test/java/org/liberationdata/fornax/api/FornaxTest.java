@@ -613,6 +613,93 @@ class FornaxTest {
         assertEquals("fornax.server must be local or an http(s) URL, not http://a b", e.getMessage());
     }
 
+    /**
+     * A server's user info, query or fragment may hold a password or a token: no message, cause or toString repeats
+     * them, whether the value parses as a URI or not, as a start-up failure prints its whole cause chain.
+     */
+    @Test
+    void noMessageRepeatsAPasswordInTheServer() {
+        List<Map<String, String>> refused = List.of(
+                Map.of("FORNAX_SERVER", "http://me:hunter2@gpu-box:8080", "FORNAX_API_KEY", "k"),   // in the clear
+                Map.of("FORNAX_SERVER", "ftp://me:hunter2@gpu-box"),                                // not http(s)
+                Map.of("FORNAX_SERVER", "http://me:hunter2@my_host"),                               // no host Java parses
+                Map.of("FORNAX_SERVER", "http://me:hunter2@a b"),                                   // not a URI
+                Map.of("FORNAX_SERVER", "http:me:hunter2@gpu-box"),                                 // opaque
+                Map.of("FORNAX_SERVER", "ftp://gpu-box/?token=hunter2"),
+                Map.of("FORNAX_SERVER", "ftp://gpu-box/#hunter2"),
+                Map.of("FORNAX_SERVER", "http://me:hunter2#x@gpu-box"),                             // # in the password
+                Map.of("FORNAX_SERVER", "http://me:hunter2?@gpu-box"),                              // ? in the password
+                Map.of("FORNAX_SERVER", "http:/me:hunter2@gpu-box"),                                // one slash
+                Map.of("FORNAX_SERVER", "http:me:hunter2@gpu-box//v1"),                             // opaque, // later
+                Map.of("FORNAX_SERVER", "hunter2@gpu-box:8080"),                                    // no scheme
+                Map.of("FORNAX_SERVER", "http://me:hunter2/@gpu-box"),                              // / in the password
+                Map.of("FORNAX_SERVER", "1http://me:hunter2@gpu-box"),                              // not a scheme
+                Map.of("fornax.server", "https://me:hunter2@a", "FORNAX_SERVER", "https://me:hunter2@b", "FORNAX_API_KEY", "k"));
+        for (Map<String, String> settings : refused) {
+            var e = assertThrows(IllegalArgumentException.class, () -> FornaxConfig.fromSettings(settings::get), settings.toString());
+            assertNoPassword(e);
+        }
+        var clear = assertThrows(IllegalArgumentException.class,
+                () -> FornaxConfig.builder().server(URI.create("http://me:hunter2@gpu-box:8080/?t=hunter2"), "k"));
+        assertEquals("a key would go in the clear to http://gpu-box:8080/: use https, or http on this machine "
+                + "(localhost, 127.0.0.1, ::1)", clear.getMessage());
+        assertNoPassword(clear);
+        var config = FornaxConfig.builder().server(URI.create("https://me:hunter2@gpu-box"), "k")
+                .model("qwen3-4b", URI.create("https://gpu-box/?token=hunter2")).build();
+        assertEquals("FornaxConfig[server=https://gpu-box (with a key), models={qwen3-4b=https://gpu-box/}]", config.toString());
+        assertEquals(URI.create("https://me:hunter2@gpu-box"), config.server(), "kept for the requests, only not shown");
+    }
+
+    /** Nor does a server's failure: what the client says of one it can't reach, or that answers wrongly, names it shown. */
+    @Test
+    void aServersFailureDoesntRepeatAPasswordInItsUrl() throws Exception {
+        int closed;
+        try (var socket = new java.net.ServerSocket(0)) { closed = socket.getLocalPort(); }
+        var unreachable = new RemoteServer(URI.create("http://me:hunter2@127.0.0.1:" + closed + "/?token=hunter2"), null);
+        try {
+            var e = assertThrows(UncheckedIOException.class, unreachable::models);
+            assertTrue(e.getMessage().startsWith("can't connect to http://127.0.0.1:" + closed + "/"), e.getMessage());
+            assertNoPassword(e);
+        } finally {
+            unreachable.close();
+        }
+        var wrong = new RemoteServer(URI.create(url.toString().replace("http://", "http://me:hunter2@") + "/nowhere"), null);
+        try {
+            assertNoPassword(assertThrows(RuntimeException.class, wrong::models));
+        } finally {
+            wrong.close();
+        }
+    }
+
+    @Test
+    void aServerIsShownWithoutUserInfoQueryOrFragment() {
+        assertEquals("https://gpu-box:8080/v1", FornaxConfig.shown("https://me:pw@gpu-box:8080/v1?k=pw#pw"));
+        assertEquals("http://host/a@b", FornaxConfig.shown("http://host/a@b"), "an @ in the path is the path's");
+        assertEquals("http://host", FornaxConfig.shown("http://a@b:pw@host"), "up to the authority's last @");
+        assertEquals("http:gpu-box", FornaxConfig.shown("http:me:pw@gpu-box"));
+        assertEquals("gpu-box:8080", FornaxConfig.shown("gpu-box:8080"));
+        assertEquals("local", FornaxConfig.shown("local"));
+        assertEquals("", FornaxConfig.shown(""));
+        assertEquals("http://[::1]:8080", FornaxConfig.shown("http://[::1]:8080"));
+        assertEquals("http://[::1]:8080/v1", FornaxConfig.shown("http://me:pw@[::1]:8080/v1"));
+        assertEquals("http://host", FornaxConfig.shown("http://host?u=a@b"), "an @ in the query is the query's");
+        assertEquals("http://host", FornaxConfig.shown("http://host#a@b"), "an @ in the fragment is the fragment's");
+        assertEquals("http://host", FornaxConfig.shown("http://me%40x:pw@host"));
+        assertEquals("http://gpu-box", FornaxConfig.shown("http://me:pw#x@gpu-box"), "a # in a password, as no host ends there");
+        assertEquals("http:/gpu-box", FornaxConfig.shown("http:/me:pw@gpu-box"));
+        assertEquals("http:gpu-box//v1", FornaxConfig.shown("http:me:pw@gpu-box//v1"));
+        assertEquals("gpu-box:8080", FornaxConfig.shown("token@gpu-box:8080"));
+        assertEquals("http://gpu-box", FornaxConfig.shown("http://me:p/w@gpu-box"), "a / in a password, as no host ends there");
+        assertEquals("http://gpu-box", FornaxConfig.shown("http://my_host/a@gpu-box"), "with no host, up to the last @");
+        assertEquals("gpu-box", FornaxConfig.shown("1http://me:pw@gpu-box"), "no scheme, so no authority to start from");
+    }
+
+    private static void assertNoPassword(Throwable e) {
+        var trace = new java.io.StringWriter();
+        e.printStackTrace(new java.io.PrintWriter(trace));
+        assertFalse(trace.toString().contains("hunter2"), trace.toString());
+    }
+
     @Test
     void aServerUrlEndingInV1IsTakenAsIs() {
         assertEquals(URI.create(url + "/v1"), new RemoteServer(URI.create(url + "/v1/"), null).base());

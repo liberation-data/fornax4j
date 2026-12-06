@@ -87,7 +87,8 @@ final class Studio implements AutoCloseable {
 
     boolean unload(String id) { return pool.unload(id); }
 
-    void unloadAll() { pool.unloadAll(); }
+    /** Every model not in use; pinned ones only with {@code includePinned}, as {@link ModelPool#unloadAll(boolean)}. */
+    void unloadAll(boolean includePinned) { pool.unloadAll(includePinned); }
 
     private AutoCloseable load(Catalog.Model m) {
         loading.add(m.id());

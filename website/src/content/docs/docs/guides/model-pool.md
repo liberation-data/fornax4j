@@ -44,8 +44,43 @@ Closing the pool unloads everything.
 - **Room is made least recently used first.** Loading a model that would take the pool over its budget first unloads
   idle models, the one used longest ago first. A model counts against the budget from the moment its load starts, so
   two models loading at once make room for both.
-- **Models in use are never unloaded.** If the models in use alone are over the budget, the load goes ahead anyway:
-  the budget is a target, not a hard limit.
+- **Models in use are never unloaded, nor are pinned ones.** `pin(key, sizeBytes, loader)` loads a model if need be
+  and keeps it loaded, however long it is idle and whatever else needs the room, until `unpin(key)` (it stays loaded,
+  and is unloaded like any other from then on) or `unload(key)` (which unpins it too). `unloadAll()` leaves pinned
+  models loaded and pinned; `unloadAll(true)` unloads and unpins them too. Pinning a pinned model does nothing. Pinned
+  models may take at most the pin cap, half the budget unless you choose.
+- **Over the budget only while the machine keeps its floor.** If the models in use and the pinned ones leave too little
+  of the budget, the load may still go over it, but only if the machine's free memory, less the model, stays at or
+  above the free-memory floor: an eighth of its memory and at least 16 GiB, but at most a quarter of it
+  (`ModelPool.defaultFloorBytes()`; 16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's
+  own memory-pressure level, the figure it goes by when it kills a process. Otherwise, or where free memory can't be
+  read, `acquire` throws a `NoRoomException` that says what the model needs, what is free and which models hold the
+  rest, pinned ones included (`needed()`, `available()`, `budget()`, `floor()`, `holders()`). Nothing is unloaded for a
+  load that is then refused, unless unloading idle models gives the machine back less memory than the pool counted
+  on, which it checks once they are gone. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the
+  floor and the pin cap.
+
+  A big shared machine keeps the headroom its other heavy jobs need, while a laptop, for which 16 GiB would be all or
+  half its memory, can still load and pin:
+
+  | Machine's memory | Floor |
+  |---|---|
+  | 16 GB | 4 GB |
+  | 32 GB | 8 GB |
+  | 64 GB | 16 GB |
+  | 128 GB | 16 GB |
+  | 256 GB | 32 GB |
+
+- **A budget over the machine's memory less the floor gets a warning.** The floor is checked only for loads that go
+  over the budget (and for pins and explicit loads), so with a 120 GB budget on a 121 GB machine whose floor is 16 GB,
+  loads within the budget can leave less than the floor free. The pool allows it, and logs a warning when it is
+  created (`System.Logger` `org.liberationdata.fornax.ModelPool`), once per process for a budget and floor, so that
+  each `Fornax.open()` doesn't repeat it; where the machine's memory can't be read, it says nothing. The default
+  24 GiB budget gets none on a 32 GiB machine, whose floor is 8 GiB, but does on a 16 GiB one.
+- **A pin, or an explicit load, unloads nothing.** `pin`, and `acquire` with `ModelPool.Admission.STRICT`, must fit in
+  the budget as things are and keep the floor, or throw `NoRoomException`: make room yourself, by unloading or
+  unpinning. Where free memory can't be read, the budget alone decides. `Admission.EXISTING` lends a model only if it
+  is loaded already, and throws `NotLoadedException` otherwise, even for a request that waited behind an `unload`.
 - **A model that has failed isn't lent again.** When a computation in it
   [failed part-way](/docs/troubleshooting/#a-computation-in-this-model-failed), the pool closes it, which gives its memory
   back, and the next `acquire` loads it anew. Should the close itself fail part-way (another model lost the device), its
@@ -55,8 +90,8 @@ Closing the pool unloads everything.
 - **A lost device stops every load.** When a failure says the device was lost, no model is loaded again in the process:
   each `acquire` that would load one throws a `ModelFailedException` with that message, without trying. Models still
   loaded and well are lent as before. Restart the process.
-- **Idle models are unloaded in the background** once they have been idle longer than the timeout. Pass `null` for
-  no timeout.
+- **Idle models are unloaded in the background** once they have been idle longer than the timeout, pinned ones aside.
+  Pass `null` for no timeout.
 - **One user at a time.** A model has one lease at a time; `acquire` waits until the model is free (on a fair
   semaphore, which a virtual thread waits on without pinning its carrier). Different models can be used from different
   threads at once. From virtual threads, call the model's `...Async` methods and await them before closing the lease:
@@ -100,7 +135,8 @@ for (ModelPool.Entry e : pool.entries()) {
 System.out.println((pool.loadedBytes() >> 20) + " MB loaded");
 
 pool.unload("flux2-klein");   // waits until it is free, then unloads it; false if it wasn't loaded
-pool.unloadAll();             // unloads every model that isn't in use
+pool.unloadAll();             // unloads every model that isn't in use, but not pinned ones
+pool.unloadAll(true);         // pinned ones too, which it unpins
 ```
 
 ## Isolated models

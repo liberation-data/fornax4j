@@ -42,6 +42,20 @@ class LocalRuntimeTest {
         return Files.write(dir.resolve(name), GgufHeaderTest.gguf("general.architecture", "qwen3"));
     }
 
+    /** Leases that lease with {@code lease}, whatever the admission, and never pin: what warm takes. */
+    static LocalRuntime.Leases leasing(java.util.function.Function<Found, ModelPool.Lease<?>> lease) {
+        return new LocalRuntime.Leases() {
+            @Override public ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission,
+                                                     org.liberationdata.fornax.internal.LoadListener loads) {
+                return lease.apply(f);
+            }
+
+            @Override public void pin(Found f, org.liberationdata.fornax.internal.LoadListener loads) {
+                throw new AssertionError("warm doesn't pin");
+            }
+        };
+    }
+
     /**
      * What every in-process provider had before there was a choice, and so what {@code Fornax.open()} still has: the
      * server's default budget and idle timeout, llama.cpp's chat context and one slot, no models of its own, downloads
@@ -54,11 +68,13 @@ class LocalRuntimeTest {
         assertSame(hub, d.hub());
         assertEquals(24L << 30, d.budgetBytes());
         assertEquals(ModelPool.DEFAULT_BUDGET_BYTES, d.budgetBytes());
+        assertEquals(12L << 30, d.pinCapBytes(), "half the budget");
         assertEquals(Duration.ofMinutes(15), d.idleTimeout());
         assertEquals(8192, d.contextSize());
         assertEquals(1, d.parallel());
         assertEquals(List.of(), d.models());
         assertTrue(d.allowDownloads());
+        assertEquals(LocalRuntime.Loading.ON_REQUEST, d.loading(), "a call loads the model it names");
         assertEquals(Map.of("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf",
                 "bge-m3", "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf"), d.embeddings());
         assertEquals(LocalRuntime.EMBEDDING_SHA256, d.embeddingSha256());
@@ -81,6 +97,20 @@ class LocalRuntimeTest {
         assertEquals("parallel needs each slot's context size: set contextSize (not 0)", e.getMessage());
         assertThrows(NullPointerException.class, () -> new LocalRuntime.Settings(null, 1, null, 2048, 1, List.of(), false,
                 Map.of(), Map.of(), d.wording(), d.pulls(), d.log()));
+        for (long cap : new long[] {-1, 101}) {
+            var c = assertThrows(IllegalArgumentException.class, () -> new LocalRuntime.Settings(d.hub(), 100, cap, null, 2048,
+                    1, List.of(), false, LocalRuntime.Loading.ON_REQUEST, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()), "a pin cap of " + cap);
+            assertEquals("pinCapBytes must be from 0 to the budget (100), not " + cap, c.getMessage());
+        }
+        assertEquals(100, new LocalRuntime.Settings(d.hub(), 100, 100, null, 2048, 1, List.of(), false,
+                LocalRuntime.Loading.ON_REQUEST, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()).pinCapBytes(),
+                "all of the budget");
+        var given = new LocalRuntime.Settings(d.hub(), 100, null, 2048, 1, List.of(), false, Map.of(), Map.of(),
+                d.wording(), d.pulls(), d.log());
+        assertEquals(50, given.pinCapBytes(), "half of it, not given");
+        assertEquals(LocalRuntime.Loading.ON_REQUEST, given.loading(), "loaded on request, not given");
+        assertThrows(NullPointerException.class, () -> new LocalRuntime.Settings(d.hub(), 100, 50, null, 2048, 1, List.of(),
+                false, null, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()), "no loading");
         var models = new java.util.ArrayList<>(List.of("qwen3-4b"));
         var s = settings(models);
         models.add("kokoro");
@@ -261,11 +291,11 @@ class LocalRuntimeTest {
         String path = chatGguf("model.gguf").toString();
         try (var r = new LocalRuntime(settings(List.of(path)))) {
             List<Found> leased = new CopyOnWriteArrayList<>();
-            r.leases(Capability.CHAT, f -> {
+            r.leases(Capability.CHAT, leasing(f -> {
                 leased.add(f);
                 return r.models().lease(f, 0, 1, x -> () -> {});
-            });
-            r.leases(Capability.CHAT, f -> { throw new AssertionError("the first registered for a use keeps it"); });
+            }));
+            r.leases(Capability.CHAT, leasing(f -> { throw new AssertionError("the first registered for a use keeps it"); }));
             assertEquals(Set.of(Capability.CHAT), r.leasable());
             r.warm();
             assertEquals(1, leased.size());
@@ -287,12 +317,12 @@ class LocalRuntimeTest {
             List<String> told = new CopyOnWriteArrayList<>();
             List<java.util.function.DoubleSupplier> fractions = new CopyOnWriteArrayList<>();
             List<Double> during = new CopyOnWriteArrayList<>();
-            r.leases(Capability.CHAT, f -> r.models().lease(f, 0, 1, x -> {
+            r.leases(Capability.CHAT, leasing(f -> r.models().lease(f, 0, 1, x -> {
                 org.liberationdata.fornax.internal.LoadProgress.current().orElseThrow().fraction()
                         .set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 0, 0.5f);   // as llama.cpp's callback does
                 during.add(fractions.getLast().getAsDouble());
                 return () -> {};
-            }));
+            })));
             r.warm((model, index, count, fraction) -> { told.add(model + " " + index + "/" + count); fractions.add(fraction); });
             assertEquals(List.of(a + " 0/2", b + " 1/2"), told);
             assertEquals(List.of(0.5, 0.5), during);
@@ -328,11 +358,11 @@ class LocalRuntimeTest {
                 false, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()))) {
             assertEquals(Capability.CHAT, r.models().use(ref), "before: its name says chat");
             List<Found> leased = new CopyOnWriteArrayList<>();
-            r.leases(Capability.CHAT, f -> { throw new AssertionError("leased for its name, not its header"); });
-            r.leases(Capability.EMBEDDING, f -> {
+            r.leases(Capability.CHAT, leasing(f -> { throw new AssertionError("leased for its name, not its header"); }));
+            r.leases(Capability.EMBEDDING, leasing(f -> {
                 leased.add(f);
                 return r.models().lease(f, 0, 1, x -> () -> {});
-            });
+            }));
             r.warm();
             assertEquals(1, leased.size());
             assertEquals(Capability.EMBEDDING, leased.getFirst().use());
@@ -345,7 +375,7 @@ class LocalRuntimeTest {
     void warmRefusesAModelNoProviderHereRuns() throws Exception {
         String path = chatGguf("model.gguf").toString();
         try (var r = new LocalRuntime(settings(List.of(path)))) {
-            r.leases(Capability.TRANSCRIPTION, f -> { throw new AssertionError("not for chat"); });
+            r.leases(Capability.TRANSCRIPTION, leasing(f -> { throw new AssertionError("not for chat"); }));
             var e = assertThrows(IllegalStateException.class, r::warm);
             assertEquals(path + " is for chat, which no engine module here runs", e.getMessage());
         }
@@ -358,7 +388,7 @@ class LocalRuntimeTest {
     @Test
     void warmRefusesAModelNoProviderHereRunsBeforeDownloadingIt() {
         try (var r = new LocalRuntime(settings(List.of("kokoro")))) {
-            r.leases(Capability.CHAT, f -> { throw new AssertionError("not for speech"); });
+            r.leases(Capability.CHAT, leasing(f -> { throw new AssertionError("not for speech"); }));
             var e = assertThrows(IllegalStateException.class, r::warm);
             assertEquals("kokoro is for speech, which no engine module here runs", e.getMessage());
             assertEquals(List.of(), logged, "nothing downloaded");
@@ -371,6 +401,62 @@ class LocalRuntimeTest {
         try (var r = new LocalRuntime(settings(List.of()))) {
             r.warm();
             assertEquals(List.of(), r.pool().entries());
+        }
+    }
+
+    /**
+     * An explicit load leases strictly through its use's provider, unless the model is loaded, and a pin pins through it;
+     * each logs "loaded" only when it loaded the model. A model not downloaded is found only by find(), never by findDownloaded, which says so.
+     */
+    @Test
+    void loadIsStrictAndPinPinsThroughTheUsesLeases() throws Exception {
+        String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
+        try (var r = new LocalRuntime(settings(List.of(a, b, "qwen3-4b")), MadeUp.small())) {   // not this machine's free memory
+            List<ModelPool.Admission> admissions = new CopyOnWriteArrayList<>();
+            r.leases(Capability.CHAT, new LocalRuntime.Leases() {
+                @Override public ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission,
+                                                         org.liberationdata.fornax.internal.LoadListener loads) {
+                    admissions.add(admission);
+                    return r.models().lease(f, 0, 1, admission, x -> {
+                        loads.loaded(Duration.ofMillis(5));
+                        return () -> {};
+                    });
+                }
+
+                @Override public void pin(Found f, org.liberationdata.fornax.internal.LoadListener loads) {
+                    r.models().pin(f, 0, 1, x -> {
+                        loads.loaded(Duration.ofMillis(5));
+                        return () -> {};
+                    });
+                }
+            });
+            r.load(r.models().findDownloaded(a, Capability.CHAT));
+            r.load(r.models().findDownloaded(a, Capability.CHAT));
+            assertEquals(List.of(ModelPool.Admission.STRICT), admissions, "a loaded model isn't leased again, nor waited for");
+            assertEquals(1, logged.stream().filter(s -> s.startsWith("loaded " + a + " in ")).count(), "loaded once: " + logged);
+            r.pin(r.models().findDownloaded(b, Capability.CHAT));
+            assertTrue(logged.stream().anyMatch(s -> s.startsWith("loaded " + b + " in ")), logged.toString());
+            assertEquals(List.of(false, true), r.pool().entries().stream().map(ModelPool.Entry::pinned).toList());
+            assertTrue(r.pool().entries().stream().allMatch(ModelPool.Entry::loaded));
+
+            assertFalse(r.models().downloaded("qwen3-4b", Capability.CHAT));
+            assertEquals(Map.of(), r.models().find("qwen3-4b", Capability.CHAT, false).files(), "started with it");
+            var x = assertThrows(UnknownModelException.class, () -> r.models().findDownloaded("qwen3-4b", Capability.CHAT));
+            assertTrue(x.getMessage().startsWith("no model qwen3-4b on disk here: it isn't downloaded"), x.getMessage());
+        }
+    }
+
+    /** The pool's pin cap is the settings': a pin past it is refused, naming the cap. */
+    @Test
+    void thePoolsPinCapIsTheSettings() throws Exception {
+        Path a = chatGguf("a.gguf");   // a few bytes; with 100 more besides its files, over a 64-byte cap
+        var d = settings(List.of());
+        try (var r = new LocalRuntime(new LocalRuntime.Settings(d.hub(), 1L << 30, 64, null, 2048, 1, List.of(a.toString()), false,
+                LocalRuntime.Loading.ON_REQUEST, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log()), MadeUp.small())) {
+            Found f = r.models().findDownloaded(a.toString(), Capability.CHAT);
+            var e = assertThrows(NoRoomException.class, () -> r.models().pin(f, 100, 1, x -> () -> {}));
+            assertTrue(e.getMessage().contains("can't be pinned"), e.getMessage());
+            assertEquals(List.of(), r.pool().entries().stream().filter(ModelPool.Entry::pinned).toList());
         }
     }
 }

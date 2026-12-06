@@ -17,6 +17,40 @@
   the JSON written so far. A model whose template can't be read is still refused tools. `LlamaModel.chatJson` takes
   the same path, so it no longer drops tools on such a template either (a reply cut off there is an
   `IllegalStateException`, as its other engine failures are, and one stopped by `cancel()` a `CancellationException`).
+- Studio's backend answers a model the memory budget has no room for with
+  `409 {"error", "code": "insufficient_memory"}`, its words still naming the models that hold the memory, so every 409
+  from its routes carries a `code` ([#430](https://github.com/liberation-data/fornax4j/issues/430)).
+- Fornax4j Server loads, unloads and pins models on request ([#397](https://github.com/liberation-data/fornax4j/issues/397)):
+  `POST /v1/models/{id}/load`, `POST /v1/models/{id}/unload`, `POST /v1/models/{id}/pin` and
+  `DELETE /v1/models/{id}/pin`, for models already on disk (never downloaded: one that isn't is a 404, as is a reference on a branch or tag, `@main`,
+  whose file only the Hub can name; one no route here runs, such as an image set that edits a picture, is a 400). A load or pin
+  unloads nothing to make room, and one that doesn't fit, or a pin past the pin cap, is a `409` (`insufficient_memory`)
+  naming the models that hold the memory. An unload waits for the model's running requests, and unpins it; an unpin
+  leaves it loaded; a web page `--cors` allows may send the `DELETE` (its preflight allows it). Each answer is the model's listing, and every error has `id` and `pinned` beside `error`.
+  `GET /v1/models` gives each model's `resident_bytes` and `pinned`. Pins last until the server stops. Pinned models
+  take at most `--pin-cap-gb` together (`FornaxServer.Builder.pinCapBytes`; by default half of `--budget-gb`, as
+  before); a cap over the budget is refused at start. `LocalRuntime.Settings` has `pinCapBytes` after `budgetBytes`,
+  and its constructor without it still gives half the budget. For this,
+  `LocalRuntime` has `load(Found)` and `pin(Found)`, a constructor that takes the `MemoryReader` its pool's floor is
+  held against (a test's made-up machine), and a provider registers `LocalRuntime.Leases` (a lease by
+  `Admission`, and a pin) where it registered a function; `LocalModels` has `findDownloaded`, `downloaded`, `pin`, and
+  a `lease` that takes an `Admission`; `ModelRef` has `onBranch`.
+- `fornax server --load on-request|explicit` (`FornaxServer.Builder.loading`): with `explicit`, a request loads nothing
+  ([#397](https://github.com/liberation-data/fornax4j/issues/397)). A request of any kind for a model on disk but not
+  loaded is a `409` (`model_not_loaded`, `x-should-retry: false`) whose body has `id`, `pinned` and `size_bytes` (what
+  loading it takes) beside `error`, and only `POST /v1/models/{id}/load` and `/pin` load a model (the `-m` models still
+  load at start). A request for a model being loaded waits for that load. Nothing is downloaded for a request then,
+  `--allow-downloads` or not: a model not on disk is a 404 that says to download it. `on-request`, the default, is as
+  before. `GET /health` says which: `{"status": "ok", "load": "on-request"}`. For this, `LocalRuntime.Settings` has
+  `loading` (`LocalRuntime.Loading`) after `allowDownloads` (its constructor without the pin cap loads on request),
+  and `LocalRuntime` has `forCall` and `callAdmission`, through which every provider call finds and leases its model.
+- fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
+  token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
+  answers wrongly). The URL itself is kept as given for the requests.
+- A cancel always ends a `DiffusionModel` or `Upscaler` call with `CancellationException`
+  ([#422](https://github.com/liberation-data/fornax4j/issues/422)). A cancel arriving just as a run began could make
+  stable-diffusion.cpp give up as busy, and the call threw `SdException` ("context is busy") for a call that was being
+  cancelled.
 
 - bge-m3 (BAAI, ggml-org's Q8_0 GGUF, 0.6 GB, MIT) is an embedding model Fornax4j knows by name, for retrieval across
   languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
@@ -41,6 +75,33 @@
   and `lightonocr-2-1b` (LightOnOCR-2 1B, Apache-2.0, `LlamaModel.Weights.LIGHTONOCR_2_1B`), which writes a page as
   markdown with its tables as HTML. `fornax see` gives GLM-OCR "Text Recognition:" and LightOnOCR the page alone when
   no question is given.
+- With a Fornax4j Server, Studio's backend runs nothing on this computer, whatever `FORNAX_LOCAL` says
+  ([#417](https://github.com/liberation-data/fornax4j/issues/417)). Chat, the tool-calling demo and Inspect with a
+  model the server doesn't serve (or doesn't serve with the traits asked for) answer
+  `409 {"error": "<model> is not served by <server>; nothing ran on this computer instead", "code": "model_not_served"}`
+  rather than running it here; Inspect's reading model must be served there, and the model that fills its JSON schema
+  is the first vision model the server serves, whether or not it is downloaded here (a server that serves none is the
+  same 409, naming it). Every such 409 from the placement now carries a `code`: `server_unusable` for a server set in Settings that
+  can't be used, `model_not_served`, and `server_provided` for `POST /api/placement/check` with a provided server.
+  Without a server, `FORNAX_LOCAL=off` is still a 400. What has no remote path yet is refused too: images, songs,
+  video, transcription, loading, unloading and pinning models, downloading them, and setting the Hugging Face token
+  each answer
+  `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
+  before the request is read. That holds for a server provided by the app (a hosted Studio's too) and for one set in
+  Settings, usable or not. `GET /api/placement` gains `features`, the one table both the routes and the page go by:
+  `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, each `server`,
+  `local` or `unsupported`. **Behaviour change:** a model the server didn't serve, and these, ran on this computer
+  with a server set before.
+- Studio's `POST /api/placement/check` does less: it only checks the server being saved in Settings, asking it for
+  `<url>/v1/models` and nothing else; the answer must begin within 5 seconds, and the whole check take 10. It isn't
+  available when the server is provided (`FORNAX_STUDIO_PLACEMENT=provided`, or `FORNAX_SERVER` alone), as Settings
+  can't change it then: the route answers 409 (`"code": "server_provided"`) and asks no server. A URL with user info, a query or a fragment is a
+  400, and the check asks the URL as written, as the backend will. Redirects aren't followed: a 3xx is reported as the
+  server's answer, so the key goes only to the server named. The reply still holds only the fixed messages, never the
+  server's body. A server URL with user info, a query or a fragment is now refused wherever it is set, as the check
+  refuses it, rather than used and shown without them: saved in Settings, the backend starts invalid with that problem
+  (chat, tools and Inspect a 409); provided, it stops the backend at start. A provided server that can't be used
+  stops the backend in fixed words that never repeat the URL, and so never a password in it.
 - Tencent's Hy-MT3 translation models are in the catalogue as `hy-mt3-1.8b` and `hy-mt3-7b`
   (`LlamaModel.Weights.HY_MT3_1_8B`, `HY_MT3_7B`, #352): 102 languages, Q4_K_M, about 1.3 and 5 GB, Apache-2.0.
   They are chat models asked to translate in their card's form; the Language models guide shows it.
@@ -66,6 +127,27 @@
   prompt's first `<` with a space its SentencePiece tokenizer adds. A llama.cpp patch keeps that character, so the
   request answers. Other models whose tokenizer adds a space prefix and whose generation prompt starts with plain text
   may have failed the same way ([#403](https://github.com/liberation-data/fornax4j/issues/403)).
+- `ModelPool` pins models, and refuses a load it can't make room for instead of going over its budget blindly
+  ([#397](https://github.com/liberation-data/fornax4j/issues/397)). `pin(key, sizeBytes, loader)` loads a model if need
+  be and keeps it loaded, idle or not, until `unpin(key)` or `unload(key)` (which unpins it); pinned models may take at
+  most the pin cap, half the budget by default. `acquire` takes an `Admission`: `ON_DEMAND`, as before, `STRICT` (an
+  explicit load: nothing is unloaded for it, and it must fit in the budget and keep the floor) or `EXISTING` (a loaded
+  model only, else `NotLoadedException`). `ModelPool.Entry` has one more component, `pinned`, so code that constructs
+  one needs it. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the floor and the cap. Fornax4j
+  Server answers a load that doesn't fit with a `409`, code `insufficient_memory`, and Studio with a `409` too.
+  **Behaviour change:** pinned models are never unloaded to make room or for being idle, and a load that doesn't fit
+  once idle unpinned models are unloaded now goes over the budget only if the machine's free memory, less the model,
+  stays at or above the free-memory floor: an eighth of its memory and at least 16 GiB, but at most a quarter of it
+  (`ModelPool.defaultFloorBytes()`: 4 GiB on a 16 GiB machine, 8 on 32, 16 on 64 and 128, 32 on 256).
+  Otherwise, or where free memory can't be read, it throws `NoRoomException`, which says what is needed, what is free
+  and which models hold the rest, pinned ones included. Before, it went over the budget whatever the machine had left.
+  **Behaviour change:** `unloadAll()` leaves pinned models loaded and pinned; `unloadAll(true)` unloads and unpins them
+  too, as `unloadAll()` did. Closing a pool still unloads everything. Studio's `POST /api/models/unload` with
+  `{"id": "*"}` keeps pinned models, and takes `"includePinned": true` to unload them too. A pool whose budget is over
+  the machine's memory less the floor logs a warning when it is created, once per process for a budget and floor
+  (Fornax4j Server's at start, for its `--budget-gb`): loads within the budget aren't held to the floor, so they can
+  leave less than it free.
+
 - `sam2.1-tiny` and `sam2.1-small` are pinned at onnx-community's commits that add a model card stating Apache-2.0
   (`b903491` and `e0218ac`); every model file is the same as at the old commits, so nothing downloads again.
   `grounding-dino-tiny`'s pinned commit already stated it. `ModelCatalog.ONNX_COMMUNITY_LICENSE` now says the
@@ -138,20 +220,21 @@
   with `FORNAX_SERVER` alone: an app such as Worlds, or a headless run) is shown as not Studio's to change, and a
   server that can't be used stops the backend at start. One chosen in Studio's Settings that can't be used (not a URL,
   or a key for plain http to another computer) leaves the backend running, `GET /api/placement` saying `valid: false`
-  and the problem in fixed words, and chat, tools and Inspect a 409 naming it, never a run here; what runs only here
-  still runs. Any other marker stops the backend. Chat, the tool-calling demo and Inspect go through fornax-api's
+  and the problem in fixed words, and chat, tools and Inspect a 409 naming it (`"code": "server_unusable"`), never a
+  run here.
+  Any other marker stops the backend. Chat, the tool-calling demo and Inspect go through fornax-api's
   `Chat`: a model the server serves (by the catalogue's name, or the Hugging Face reference the server was started
-  with) runs there, and any other on this computer, each reply saying where (`ranOn`). The server's load streams the
-  same loading and loaded status as a load here, and the reply is timed from it, as one here is. Never a fallback: a
-  server that can't be reached, refuses the key (not tried again), fails, doesn't list its models within 30 seconds or
+  with) runs there, each reply saying where (`ranOn`), and any other is refused, never run on this computer (#417,
+  above). The server's load streams the same loading and loaded status as a load here, and the reply is timed from
+  it, as one here is. A server that can't be reached, refuses the key (not tried again), fails, doesn't list its models within 30 seconds or
   answers with something that isn't a list of them is the request's error, naming it (a 502 before the stream), and
   nothing runs here instead (fornax-api's `Fornax.models()` now fails on such a list too, rather than taking it for
-  none). `FORNAX_LOCAL=off` refuses every model that would run here. New routes: `GET /api/placement` (where models
+  none). Without a server, `FORNAX_LOCAL=off` refuses every model. New routes: `GET /api/placement` (where models
   run, whether the app that started the backend provided the server, whether it can be used, never the key) and
   `POST /api/placement/check` (asks a server for `/v1/models` and says whether it answered, refused the key, or how
   many models it serves, warning of plain http to another computer, in fixed words: never the key or the server's
-  own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription still run on
-  this computer.
+  own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription aren't supported
+  with a server yet ([#417](https://github.com/liberation-data/fornax4j/issues/417)).
 
 - Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
   `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
@@ -304,6 +387,12 @@
   a pass that had started always ran to the end, and `close()` waited for it; now `close()` stops it the same way, then
   waits. Smaller tiles (`new Upscaler(path, tileSize)`) stop sooner. A Fornax
   patch to stable-diffusion.cpp adds `sd_upscaler_cancel`, its `sd_cancel_generation` for an upscaler.
+
+- With `fornax.isolation=process`, GGUF headers are read in a short-lived helper process, not in the application's JVM
+  ([#398](https://github.com/liberation-data/fornax4j/issues/398)): a listing's chat-template reads (`tools`,
+  `thinking`) and the server's KV cache sizing. A template is untrusted input, and a parser crash or hang now takes
+  down the helper; that file is then unreadable until it changes. The helper opens the engine library without the GPU
+  check, so listing models no longer reaches the GPU driver from the application's JVM.
 
 ## 0.3.5 (2026-12-05)
 

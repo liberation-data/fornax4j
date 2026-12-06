@@ -93,8 +93,57 @@ class ModelPoolFailedTest {
         }
     }
 
-    @Test void aFreeingCloseGivesBackItsAccounting() throws Exception {
+    /** A pinned model that fails keeps its pin, and its place under the pin cap until a request loads it again. */
+    @Test void aFailedPinnedModelKeepsItsPinAndItsPlaceUnderThePinCap() throws Exception {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
+            assertTrue(pool.pin("a", 300, Fake::new));
+            Fake a = fail(pool, "a", 300);
+            use(pool, "b", 100);   // b's load retires a
+            settled(pool);
+            assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals("a") && !e.loaded() && e.pinned()));
+            assertThrows(NoRoomException.class, () -> pool.pin("c", 300, Fake::new), "300 of a's and 300 over the 500 cap");
+            assertNotSame(a, use(pool, "a", 300), "loaded anew on request");
+            assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals("a") && e.loaded() && e.pinned()));
+        }
+    }
+
+    /** Pinning a model that has failed doesn't just mark it: it is closed, loaded anew, and that one is pinned. */
+    @Test void pinningAFailedModelLoadsItAnew() throws Exception {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
+            Fake a = fail(pool, "a", 300);
+            assertTrue(pool.pin("a", 300, () -> { loads.incrementAndGet(); return new Fake(); }));
+            assertTrue(a.closed.await(5, TimeUnit.SECONDS), "the failed one is closed");
+            Fake again = use(pool, "a", 300);
+            assertNotSame(a, again, "never lent again");
+            again.failure = "the model failed (rc=17): it failed again";
+            assertFalse(pool.pin("a", 300, () -> { loads.incrementAndGet(); return new Fake(); }), "pinned already");
+            assertNotSame(again, use(pool, "a", 300), "but loaded anew all the same");
+            assertEquals(3, loads.get());
+            assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals("a") && e.loaded() && e.pinned()));
+            settled(pool);
+            assertEquals(300, pool.loadedBytes());
+        }
+    }
+
+    /**
+     * An explicit load's fast path ({@link LocalRuntime#load}) finds only a model loaded and well: one not pooled, or one
+     * that has failed, isn't "loaded", so the load leases it, and a failed one is loaded anew, as a pin's fast path does.
+     */
+    @Test void touchIfLoadedFindsOnlyAModelLoadedAndWell() throws Exception {
         try (var pool = new ModelPool(1000, null, stranded)) {
+            assertFalse(pool.touchIfLoaded("a"), "not pooled");
+            Fake a = use(pool, "a", 300);
+            assertTrue(pool.touchIfLoaded("a"));
+            a.failure = "the model failed (rc=17): a computation in this model failed part-way";
+            assertFalse(pool.touchIfLoaded("a"), "failed: never lent again, so not loaded");
+            assertNotSame(a, use(pool, "a", 300), "the lease it falls back to loads it anew");
+            assertTrue(pool.touchIfLoaded("a"));
+            assertEquals(2, loads.get());
+        }
+    }
+
+    @Test void aFreeingCloseGivesBackItsAccounting() throws Exception {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
             fail(pool, "a", 600);
             Fake b = use(pool, "b", 900);   // a is retired (another key's load meets it), and b is loaded beside nothing
             settled(pool);
@@ -131,7 +180,7 @@ class ModelPoolFailedTest {
                 super.close();
             }
         }
-        try (var pool = new ModelPool(1000, null, stranded)) {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
             Fake idle = use(pool, "c", 300);
             Slow a;
             try (var l = pool.<Slow>acquire("a", 600, Slow::new)) { a = l.model(); }
@@ -333,7 +382,51 @@ class ModelPoolFailedTest {
             use(pool, "c", 40);   // b, which is idle and healthy, makes room
             assertEquals(40, pool.loadedBytes());
         }
-        try (var pool = new ModelPool(100, null, new Stranded())) { use(pool, "big", 500); }   // as ever, with nothing kept
+        // as ever, with nothing kept, where the floor holds
+        try (var pool = new ModelPool(100, null, 0, 50, MadeUp.roomy(), new Stranded())) { use(pool, "big", 500); }
+    }
+
+    /** A pinned model stays as surely as one in use: a load that can't fit beside it and what is kept unloads nothing. */
+    @Test void whileAnythingIsKeptALoadThatCantFitBesideAPinnedModelUnloadsNothing() throws Exception {
+        try (var pool = new ModelPool(100, null, 0, 100, MadeUp.roomy(), stranded)) {
+            fail(pool, "x", 10, true);
+            pool.unload("x");
+            assertTrue(pool.pin("p", 60, Fake::new));
+            Fake u = use(pool, "u", 20);
+            refused("doesn't fit", () -> use(pool, "b", 35));   // 10 kept + 60 pinned + 35 is over 100, u gone or not
+            assertEquals(1, u.closed.getCount(), "u isn't unloaded for a load that is refused");
+            assertEquals(80, pool.loadedBytes());
+        }
+    }
+
+    /**
+     * While anything is kept, a load that would be over the budget even with every idle model gone is refused before
+     * any goes, counting a failed model whose close is still running, which the first check doesn't.
+     */
+    @Test void whileAnythingIsKeptALoadPastTheBudgetUnloadsNothingWhileAFailedOnesCloseRuns() throws Exception {
+        var go = new CountDownLatch(1);
+        final class Slow extends Fake {
+            @Override public void close() {
+                // bounded: a failed assertion mustn't leave its close waiting for ever
+                try { go.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                super.close();
+            }
+        }
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
+            fail(pool, "x", 100, true);
+            pool.unload("x");
+            Fake idle = use(pool, "c", 200);
+            Slow a;
+            try (var l = pool.<Slow>acquire("a", 500, Slow::new)) { a = l.model(); }
+            a.failure = "the model failed (rc=17): it failed";
+            try {
+                // b meets a, whose close runs on its own thread: 100 kept + 500 closing + 500 is over, c gone or not
+                refused("doesn't fit", () -> use(pool, "b", 500));
+                assertEquals(500, pool.closingBytes());
+                assertEquals(1, idle.closed.getCount(), "c isn't unloaded for a load that is refused");
+            } finally { go.countDown(); }
+            settled(pool);
+        }
     }
 
     @Test void manySmallKeysCantAddUp() throws Exception {
@@ -435,12 +528,23 @@ class ModelPoolFailedTest {
     }
 
     @Test void whatAnEvictionKeptIsntHandedOutAgain() {
-        try (var pool = new ModelPool(1000, null, stranded)) {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
             use(pool, "a", 600, true);
             use(pool, "c", 100);
             refused("doesn't fit", () -> use(pool, "b", 700));   // making room for it unloads a, which keeps its memory
             assertEquals(600, stranded.bytes());
             use(pool, "b", 300);
+        }
+    }
+
+    /** Kept memory is the reason, whatever the machine has free: not the floor, which a load past it never gets to. */
+    @Test void whatAnEvictionKeptIsTheRefusalEvenWhereFreeMemoryCantBeRead() {
+        try (var pool = new ModelPool(1000, null, 0, 500, new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN),
+                stranded)) {
+            use(pool, "a", 600, true);
+            use(pool, "c", 100);
+            refused("doesn't fit", () -> use(pool, "b", 700));
+            assertEquals(600, stranded.bytes());
         }
     }
 

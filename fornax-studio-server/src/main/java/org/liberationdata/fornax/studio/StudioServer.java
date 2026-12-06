@@ -5,13 +5,16 @@ import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
 import org.liberationdata.fornax.NativeLibrary;
+import org.liberationdata.fornax.NoRoomException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
+import org.liberationdata.fornax.studio.Features.Feature;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -47,7 +50,8 @@ import java.util.regex.Pattern;
  * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", ...}; those two null when not known (yet)
  * GET  /api/models                 the catalogue, what is loaded, and the memory in use
  * POST /api/models/load   {id}     loads a model into the pool
- * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use)
+ * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
+ *                                  {"id": "*", "includePinned": true} those too, unpinning them)
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error)
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
  * POST /api/image                  generates an image, from reference images too (status, progress, done | error)
@@ -62,18 +66,23 @@ import java.util.regex.Pattern;
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off"} ({@link Placement#status})
- * POST /api/placement/check {url, key?}  asks a Fornax4j Server for its models: status, reachable, ok, models, message, warning ({@link Placement#check})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features"} ({@link Placement#status}, {@link Features})
+ * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
  *
- * Where models run ({@link Placement}): chat, the tool-calling demo and inspect run a model on the Fornax4j Server
- * {@code FORNAX_SERVER} names (with {@code FORNAX_API_KEY}; {@code FORNAX_STUDIO_PLACEMENT} says whether the app
- * provided it or Studio's settings chose it) when it serves it, and here otherwise; their status and done events say
- * where ({@code ranOn}: "this computer" or the server's URL). A server that can't be reached or refuses the key is the
- * request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that can't be used
- * (not a URL, or a key for plain http to another computer) leaves the backend running, the status saying why, and
- * those requests a 409 naming the problem, while what runs only here still runs. {@code FORNAX_LOCAL=off} refuses
- * every model that would run here. Images, songs, video and transcription run here.
+ * Where models run ({@link Placement}): with a Fornax4j Server ({@code FORNAX_SERVER}, with {@code FORNAX_API_KEY};
+ * {@code FORNAX_STUDIO_PLACEMENT} says whether the app provided it or Studio's settings chose it), nothing runs on this
+ * computer, whatever {@code FORNAX_LOCAL} says (fornax4j#417). Chat, the tool-calling demo and inspect run a model the
+ * server serves there, their status and done events saying where ({@code ranOn}: the server's URL, or "this computer"
+ * with no server); a model it doesn't serve is a 409 naming it and the server ({@code "code": "model_not_served"}), and
+ * inspect's reading model must be served there, its schema filler being one the server serves. A server that can't be reached or refuses the
+ * key is the request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that
+ * can't be used (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer)
+ * leaves the backend running, the status saying why, and those requests a 409 naming the problem
+ * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
+ * server, usable or not, what has no remote path yet (images, songs, video, transcription, loading models, downloading
+ * them, setting the hub token) is refused at its route as {@linkplain Features not supported}, a 409, and never runs
+ * here instead.
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
@@ -113,8 +122,13 @@ public final class StudioServer {
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
     /** Where each model runs: here, or on a Fornax4j Server. */
     private final Placement placement;
-    /** What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else. */
-    private final HttpClient checks = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    /**
+     * What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else, and no
+     * longer than {@link Placement#checkTimeout} to connect, so a server that isn't there is said quickly.
+     */
+    private final HttpClient checks = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)   // the JDK's default, set so that no change of it goes unseen
+            .connectTimeout(Placement.checkTimeout).build();
 
     StudioServer(Studio studio, int port) throws IOException {
         this(studio, port, Mp4.find(setting("fornax.studio.ffmpeg", "FORNAX_STUDIO_FFMPEG", "")));
@@ -151,18 +165,18 @@ public final class StudioServer {
         }));
         route("/api/health", "GET", this::health);
         route("/api/models", "GET", ex -> json(ex, 200, studio.status()));
-        route("/api/models/load", "POST", this::load);
-        route("/api/models/unload", "POST", this::unload);
-        route("/api/chat", "POST", this::chat);
-        route("/api/chat/tools", "POST", this::chatTools);
-        route("/api/image", "POST", this::image);
-        route("/api/song", "POST", this::song);
-        route("/api/video", "POST", this::video);
-        route("/api/inspect", "POST", this::inspect);
-        route("/api/transcribe", "POST", this::transcribe);
+        route("/api/models/load", "POST", Feature.LOAD, this::load);
+        route("/api/models/unload", "POST", Feature.LOAD, this::unload);
+        route("/api/chat", "POST", Feature.CHAT, this::chat);
+        route("/api/chat/tools", "POST", Feature.TOOLS, this::chatTools);
+        route("/api/image", "POST", Feature.IMAGE, this::image);
+        route("/api/song", "POST", Feature.SONG, this::song);
+        route("/api/video", "POST", Feature.VIDEO, this::video);
+        route("/api/inspect", "POST", Feature.INSPECT, this::inspect);
+        route("/api/transcribe", "POST", Feature.TRANSCRIPTION, this::transcribe);
         http.createContext("/api/outputs/", ex -> handle(ex, "GET", this::output));
         route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", pulls.catalogue())));
-        route("/api/models/plan", "POST", ex -> {
+        route("/api/models/plan", "POST", Feature.PULL, ex -> {
             var b = body(ex);
             String id = Json.str(b, "id", null);
             try { json(ex, 200, pulls.plan(id, token(b))); }
@@ -172,15 +186,18 @@ public final class StudioServer {
                 json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, f);
             }
         });
-        route("/api/models/pull", "POST", this::pull);
+        route("/api/models/pull", "POST", Feature.PULL, this::pull);
         route("/api/hub", "GET", ex -> json(ex, 200, Json.obj("tokenSet", pulls.hasToken())));
-        route("/api/hub/token", "POST", ex -> {
+        route("/api/hub/token", "POST", Feature.HUB_TOKEN, ex -> {
             pulls.token(token(body(ex)));
             json(ex, 200, Json.obj("tokenSet", pulls.hasToken()));
         });
-        route("/api/models/pull/cancel", "POST", ex -> json(ex, 200, Json.obj("cancelled", pulls.cancel(Json.str(body(ex), "id", null)))));
+        route("/api/models/pull/cancel", "POST", Feature.PULL, ex -> json(ex, 200, Json.obj("cancelled", pulls.cancel(Json.str(body(ex), "id", null)))));
         route("/api/placement", "GET", ex -> json(ex, 200, placement.status()));
         route("/api/placement/check", "POST", ex -> {
+            // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
+            // the body is read, and before anything is asked of any server.
+            if (placement.provided()) throw new Placement.InvalidServer(Placement.CHECK_PROVIDED, Placement.SERVER_PROVIDED);
             var b = body(ex);
             if (b.get("url") != null && !(b.get("url") instanceof String) || b.get("key") != null && !(b.get("key") instanceof String))
                 throw new IllegalArgumentException("url and key are strings");
@@ -288,11 +305,17 @@ public final class StudioServer {
         json(ex, 200, Json.obj("id", id, "loaded", true, "loadSeconds", studio.loadSeconds(id)));
     }
 
+    /**
+     * {"id"} unloads that model. {"id": "*"} unloads every model not in use but the pinned ones, which a pin is for;
+     * "includePinned": true unloads and unpins those too, once the app has asked whoever pinned them.
+     */
     private void unload(HttpExchange ex) throws IOException {
-        String id = Json.str(body(ex), "id", "");
+        Map<String, Object> req = body(ex);
+        String id = Json.str(req, "id", "");
         if (id.equals("*")) {
-            studio.unloadAll();
-            json(ex, 200, Json.obj("id", id, "unloaded", true));
+            boolean includePinned = Json.bool(req, "includePinned", false);
+            studio.unloadAll(includePinned);
+            json(ex, 200, Json.obj("id", id, "unloaded", true, "includePinned", includePinned));
         } else {
             json(ex, 200, Json.obj("id", id, "unloaded", studio.unload(id)));
         }
@@ -669,7 +692,8 @@ public final class StudioServer {
      * whose "thinking" default is false (OCRia-1, Qwen3.5) is asked with its template's thinking off, as the filler too. The reply streams as tokens; with a schema it
      * is constrained to it, and done carries it parsed as "json". An OCR model (PaddleOCR-VL) reads the image with its task
      * prompt ("OCR:" unless the prompt is one); with a schema, another vision model then fills it from the text read, as
-     * Fornax's Invoice example does, and the stream says so with a "structuring" status between the two (its "ranOn"
+     * Fornax's Invoice example does (with no server, the first downloaded here; with one, the first it serves, a 409
+     * {@code model_not_served} when it serves none), and the stream says so with a "structuring" status between the two (its "ranOn"
      * where the filler runs, "readRanOn" where the text was read). done's
      * "ranOn" says where the answer was made ("this computer" or the server's URL: {@link Placement}), and "readRanOn"
      * where the text was read, when a filler made the answer.
@@ -694,14 +718,28 @@ public final class StudioServer {
         if (prompt.isEmpty() && !ocr) throw new IllegalArgumentException("no prompt: say what to look for");
         long maxTokens = Json.num(req, "maxTokens", Json.num(d, "maxTokens", 1024));
         double temperature = Json.dbl(req, "temperature", Json.dbl(d, "temperature", 0));
+        var served = placement.served();   // the server's models, asked once for the reader and the filler; null for none
+        var where = place(m, served, Capability.CHAT, Capability.VISION);   // the request's own model first
         Catalog.Model filler = null;
+        Placement.Where fillerWhere = null;
         if (ocr && schema != null) {
-            filler = studio.catalog().models().stream()
+            var fillers = studio.catalog().models().stream()
                     // not OCRia-1 either: it transcribes pages rather than following an instruction
-                    .filter(v -> v.kind() == Catalog.Kind.vision && v.available() && !Json.bool(v.defaults(), "ocr", false)
+                    .filter(v -> v.kind() == Catalog.Kind.vision && !Json.bool(v.defaults(), "ocr", false)
                             && !v.id().equals(Catalog.visionId(LlamaModel.Weights.OCRIA_1)))
-                    .findFirst().orElseThrow(() -> new IllegalArgumentException(m.name()
-                            + " reads text but doesn't fill a JSON schema well; download Qwen3-VL 4B to fill it from what it reads"));
+                    .toList();
+            if (served == null) {   // with no server, one downloaded here
+                filler = fillers.stream().filter(Catalog.Model::available).findFirst()
+                        .orElseThrow(() -> new IllegalArgumentException(m.name() + " reads text but doesn't fill a JSON schema"
+                                + " well; download Qwen3-VL 4B to fill it from what it reads"));
+            } else {   // with one, one it serves, downloaded here or not (fornax4j#417)
+                var placed = placement.firstServed(fillers, Set.of(Capability.CHAT), served);
+                if (placed == null) throw new Placement.InvalidServer(placement.server()
+                        + " serves no vision model to fill the schema with; nothing ran on this computer instead",
+                        Placement.MODEL_NOT_SERVED);
+                filler = placed.model();
+                fillerWhere = placed.where();
+            }
         }
         // What the model is asked: an OCR model its task, and the text it reads then goes to the filler with the prompt.
         String look = !ocr ? prompt : OCR_TASK.matcher(prompt).matches() ? prompt : "OCR:";
@@ -712,8 +750,7 @@ public final class StudioServer {
         if (schema != null && filler == null) ask.put("json_schema", schema);
         if (!Json.bool(d, "thinking", true)) ask.put("enable_thinking", false);
         int width = picture.getWidth(), height = picture.getHeight();
-        var where = place(m, Capability.CHAT, Capability.VISION);
-        var fillerWhere = filler == null ? null : place(filler, Capability.CHAT);
+        if (filler != null && fillerWhere == null) fillerWhere = place(filler, served, Capability.CHAT);
 
         try (var sse = new Sse(ex)) {
             try {
@@ -1009,8 +1046,8 @@ public final class StudioServer {
     }
 
     /**
-     * Borrows the model here, saying first when it has to be loaded, and how long that took; refused when models here
-     * are off ({@link Placement#requireLocal}).
+     * Borrows the model here, saying first when it has to be loaded, and how long that took; refused with a server, or
+     * with none while models here are off ({@link Placement#requireLocal}).
      */
     private <M extends AutoCloseable> org.liberationdata.fornax.ModelPool.Lease<M> leaseSaying(Sse sse, Catalog.Model m, Class<M> type) {
         placement.requireLocal(m);
@@ -1023,11 +1060,14 @@ public final class StudioServer {
     }
 
     /**
-     * Where a chat or vision request's model runs ({@link Placement#place}): one that runs here needs its files here, as
-     * before; one the server serves needn't be downloaded here at all.
+     * Where a chat or vision request's model runs ({@link Placement#place}): with no server, here, where it needs its
+     * files; with one, on the server, which needn't have it downloaded here at all (one it doesn't serve is refused).
      */
-    private Placement.Where place(Catalog.Model m, Capability... needs) {
-        var where = placement.place(m, Set.of(needs));
+    private Placement.Where place(Catalog.Model m, Capability... needs) { return place(m, placement.served(), needs); }
+
+    /** {@link #place}, by the server's models as {@link Placement#served} listed them for this request. */
+    private Placement.Where place(Catalog.Model m, List<ModelInfo> served, Capability... needs) {
+        var where = placement.place(m, Set.of(needs), served);
         if (!where.remote()) Studio.withFiles(m);
         return where;
     }
@@ -1127,6 +1167,17 @@ public final class StudioServer {
     }
 
     /**
+     * A feature's route: refused, before its body is read, where the placement doesn't support it ({@link Features}),
+     * so it never runs on this computer instead.
+     */
+    private void route(String path, String method, Feature feature, Handler h) {
+        route(path, method, ex -> {
+            Features.require(placement, feature);
+            h.handle(ex);
+        });
+    }
+
+    /**
      * Why the request is refused, or null: a Host that isn't this server's loopback address (DNS rebinding), an Origin
      * (a web page), or a missing or wrong secret. The reasons are generic, and never repeat what was sent.
      */
@@ -1163,8 +1214,12 @@ public final class StudioServer {
             tryJson(ex, 413, e);
         } catch (Placement.ServerFailure e) {   // the Fornax4j Server failed, not this one: its message names it
             tryJson(ex, 502, e);
-        } catch (Placement.InvalidServer e) {   // the server set in Settings can't be used: never asked, nothing run
-            tryJson(ex, 409, e);
+        } catch (Placement.InvalidServer e) {   // with a server, what can't go there: nothing run here instead
+            if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", e.code));
+        } catch (NoRoomException e) {   // the pool's memory is held: its message says by what
+            if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", INSUFFICIENT_MEMORY));
+        } catch (Features.NotSupported e) {   // no remote path yet: the page shows the same words
+            error(ex, 409, Json.obj("error", e.getMessage(), "code", Features.NOT_SUPPORTED_CODE, "feature", e.feature.key));
         } catch (RuntimeException | IOException | Error e) {
             System.err.println("[fornax-studio] " + ex.getRequestMethod() + " " + ex.getRequestURI() + ": " + e);
             tryJson(ex, 500, e);
@@ -1177,6 +1232,9 @@ public final class StudioServer {
     private static void tryJson(HttpExchange ex, int status, Throwable e) {
         try { if (ex.getResponseCode() == -1) error(ex, status, Json.obj("error", message(e))); } catch (IOException | RuntimeException ignored) {}
     }
+
+    /** The code of a 409 for a model the memory budget has no room for here: its words name what holds the memory. */
+    static final String INSUFFICIENT_MEMORY = "insufficient_memory";
 
     /** The most of an unread request body read (and dropped) before an error reply; the JDK's own drain is the same. */
     static final int DRAIN_BYTES = 64 << 10;

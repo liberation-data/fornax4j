@@ -63,6 +63,9 @@ import java.util.function.Consumer;
  *       schema), {@code temperature}, {@code top_p}, {@code seed}, {@code max_tokens}, {@code stop}, images as
  *       {@code image_url} data: URIs for a vision model, and {@code stream: true} as server-sent events</li>
  *   <li>{@code GET /v1/models}: the models it was started with, those loaded, and those downloaded</li>
+ *   <li>{@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}:
+ *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
+ *       unpinned ({@link Engines.Action})</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
@@ -74,7 +77,8 @@ import java.util.function.Consumer;
  * a 404 ({@code model_not_found}) unless {@link Builder#allowDownloads} lets a request name any model Fornax can load
  * (a catalogue alias, an {@code org/name[:TAG]} reference or a path), downloaded the first time. Models are kept
  * loaded in a {@link ModelPool} (least recently used unloaded to stay within the budget, and idle ones after the idle
- * timeout).
+ * timeout). With {@link Builder#loading} {@link LocalRuntime.Loading#EXPLICIT}, a request loads nothing: one for a
+ * model that isn't loaded is a 409 ({@code model_not_loaded}), and only the model routes load one.
  *
  * <p>Who may call it: it listens on 127.0.0.1 unless told otherwise; on loopback, it refuses a request whose
  * {@code Host} isn't a loopback name or address with its port (DNS rebinding); it refuses a request from a web page
@@ -121,6 +125,8 @@ public final class FornaxServer implements AutoCloseable {
     private final HttpServer http;
     private final ExecutorService executor;
     private final Engines engines;
+    /** Whether a request loads the model it names, or only the model routes load one: what {@code /health} says. */
+    private final LocalRuntime.Loading loading;
     private final Guard guard;
     private final Consumer<String> log;
     private final long maxBody;
@@ -141,6 +147,7 @@ public final class FornaxServer implements AutoCloseable {
     private FornaxServer(Builder b) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
+        this.loading = b.loading;
         // a bad keys file: before the port is taken
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys(b.apiKey, b.keysFile, log, b.nanos));
         this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
@@ -254,9 +261,14 @@ public final class FornaxServer implements AutoCloseable {
 
     private Route route(String method, String path) {
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
-        if (path.equals("/health")) return get ? ex -> json(ex, 200, Json.obj("status", "ok")) : null;
+        if (path.equals("/health")) return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading))) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
-        if (path.startsWith("/v1/models/")) return get ? ex -> model(ex, path.substring("/v1/models/".length())) : null;
+        if (path.startsWith("/v1/models/")) {
+            String rest = path.substring("/v1/models/".length());
+            Engines.Action action = action(method, rest);
+            if (action != null) return ex -> manage(ex, rest.substring(0, rest.lastIndexOf('/')), action);
+            return get ? ex -> model(ex, rest) : null;
+        }
         return switch (path) {
             case "/v1/chat/completions" -> post ? this::chat : null;
             case "/v1/embeddings" -> post ? this::embeddings : null;
@@ -299,27 +311,40 @@ public final class FornaxServer implements AutoCloseable {
             }
             Route r = route(method, path);
             if (r == null) {
-                ex.getResponseHeaders().set("Allow", path.equals("/health") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST");
+                ex.getResponseHeaders().set("Allow", allowed(path));
                 status[0] = error(ex, new ApiError(405, "invalid_request_error", method + " isn't allowed on " + path, null, "method_not_allowed"));
                 return;
             }
             r.handle(ex);
             status[0] = ex.getResponseCode();
         } catch (ApiError e) {
-            status[0] = error(ex, e);
-            // a 500's body has its paths cut (ApiError.body): the log keeps them for whoever runs the server
+            // a 500's body has its paths cut (ApiError.body): the log keeps them for whoever runs the server. Logged
+            // before the reply goes out, so that a client that has its error finds the detail in the log already.
             if (e.status == 500) log.accept("error in " + method + " " + path + ": " + e.getMessage());
+            status[0] = error(ex, e);
         } catch (CancellationException e) {
             status[0] = 499;   // the client went away mid-stream: there is no one to tell
         } catch (RuntimeException | IOException | Error e) {
+            if (!(e instanceof IOException)) log.accept("error in " + method + " " + path + ": " + e);   // before the reply, as above
             status[0] = error(ex, ApiError.server(e));
-            if (!(e instanceof IOException)) log.accept("error in " + method + " " + path + ": " + e);
         } finally {
             release(ex);
             ex.close();
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
                     + (key != null ? " key=" + key : ""));
         }
+    }
+
+    /**
+     * The methods a path takes, for a 405's {@code Allow}: a model's {@code /load} and {@code /unload} take POST, its
+     * {@code /pin} POST and DELETE, beside the GET every path under {@code /v1/models} takes.
+     */
+    static String allowed(String path) {
+        if (path.startsWith("/v1/models/") && path.lastIndexOf('/') > "/v1/models/".length() - 1) {
+            if (path.endsWith("/load") || path.endsWith("/unload")) return "GET, HEAD, POST";
+            if (path.endsWith("/pin")) return "GET, HEAD, POST, DELETE";
+        }
+        return path.equals("/health") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST";
     }
 
     /** The caller's IP address, without its port. */
@@ -479,6 +504,46 @@ public final class FornaxServer implements AutoCloseable {
         throw ApiError.noSuchModel("no model " + id + " here (GET /v1/models lists them)");
     }
 
+    /**
+     * What a model route asks of the model after {@code /v1/models/}: {@code POST {id}/load}, {@code {id}/unload} or
+     * {@code {id}/pin}, or {@code DELETE {id}/pin}; null for anything else (a GET of a model, whose id may have slashes).
+     */
+    static Engines.Action action(String method, String rest) {
+        int slash = rest.lastIndexOf('/');
+        if (slash <= 0) return null;   // no id before it
+        return switch (method + " " + rest.substring(slash + 1)) {
+            case "POST load" -> Engines.Action.LOAD;
+            case "POST unload" -> Engines.Action.UNLOAD;
+            case "POST pin" -> Engines.Action.PIN;
+            case "DELETE pin" -> Engines.Action.UNPIN;
+            default -> null;
+        };
+    }
+
+    /**
+     * Loads, unloads, pins or unpins a model on disk, and answers with the model as {@code GET /v1/models} lists it.
+     * Every answer says the model's {@code id} and whether it is {@code pinned}: an error's beside the error
+     * ({@link ApiError#about}), so that a client can tell whatever happened. Nothing is downloaded; a load or pin that
+     * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}).
+     */
+    private void manage(HttpExchange ex, String id, Engines.Action action) throws IOException {
+        Engines.Listed m;
+        try { m = engines.manage(id, action); }
+        catch (RuntimeException e) {
+            ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
+            // as handle() logs what isn't an ApiError (a failed model's detail, which its 503 doesn't say); a 500 it logs
+            if (!(e instanceof ApiError) && told.status != 500)
+                log.accept("error in " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath() + ": " + e);
+            throw told.about(id, engines.pinned(id));
+        }
+        json(ex, 200, modelJson(m));
+    }
+
+    /** How {@code /health} and {@code fornax server --load} name a loading: {@code on-request} or {@code explicit}. */
+    static String loadWord(LocalRuntime.Loading loading) {
+        return loading.name().toLowerCase(Locale.ROOT).replace('_', '-');
+    }
+
     /** {"status": "loaded" | "loading" | "not_loaded"}, with "progress" while loading where the engine says how far. */
     static Map<String, Object> stateJson(Engines.State s) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -490,7 +555,8 @@ public final class FornaxServer implements AutoCloseable {
 
     private static Map<String, Object> modelJson(Engines.Listed m) {
         Map<String, Object> out = new LinkedHashMap<>(Json.obj("id", m.id(), "object", "model", "created", 0,
-                "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded(), "state", stateJson(m.state())));
+                "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded(), "state", stateJson(m.state()),
+                "resident_bytes", m.residentBytes(), "pinned", m.pinned()));
         // Left out, not null, where the model's file doesn't say
         if (m.facts().dimensions() != null) out.put("dimensions", m.facts().dimensions());
         if (m.facts().contextLength() != null) out.put("context_length", m.facts().contextLength());
@@ -793,6 +859,10 @@ public final class FornaxServer implements AutoCloseable {
             if (ex.getResponseCode() == -1) {
                 if (!drained(ex)) ex.getResponseHeaders().set("Connection", "close");
                 if ("model_failed".equals(e.code)) ex.getResponseHeaders().set("x-should-retry", "false");   // it may fail the next one too
+                // OpenAI's SDKs send a 409 again by themselves; these wait for someone to free memory or load the
+                // model, not a second
+                else if ("insufficient_memory".equals(e.code) || "model_not_loaded".equals(e.code))
+                    ex.getResponseHeaders().set("x-should-retry", "false");
                 else if (e.status == 503) ex.getResponseHeaders().set("Retry-After", "1");
                 json(ex, e.status, e.body());
             }
@@ -843,6 +913,8 @@ public final class FornaxServer implements AutoCloseable {
         private java.nio.file.Path keysFile;
         private final Set<String> cors = new LinkedHashSet<>();
         private long budgetBytes = ModelPool.DEFAULT_BUDGET_BYTES;
+        /** Negative for the default: half the budget. */
+        private long pinCapBytes = -1;
         private Duration idleTimeout = ModelPool.DEFAULT_IDLE_TIMEOUT;
         private int contextSize = LocalRuntime.Settings.DEFAULT_CONTEXT;
         private int parallel = 1;
@@ -853,6 +925,7 @@ public final class FornaxServer implements AutoCloseable {
         private long maxBodyBytes = 64L << 20;
         private long maxBufferedBytes = 256L << 20;
         private boolean allowDownloads;
+        private LocalRuntime.Loading loading = LocalRuntime.Loading.ON_REQUEST;
         private LanguageEngine languageEngine = LanguageEngine.LLAMA_CPP;
         private Preloading preloading;
         private Engines engines;
@@ -908,6 +981,16 @@ public final class FornaxServer implements AutoCloseable {
         public Builder budgetBytes(long bytes) {
             if (bytes <= 0) throw new IllegalArgumentException("budgetBytes must be more than 0, not " + bytes);
             this.budgetBytes = bytes;
+            return this;
+        }
+
+        /**
+         * The most the pinned models may take of the budget together (default half the {@link #budgetBytes}; 0 or more,
+         * and at most the budget, which {@link #build} checks): a pin past it is a 409.
+         */
+        public Builder pinCapBytes(long bytes) {
+            if (bytes < 0) throw new IllegalArgumentException("pinCapBytes must be 0 or more, not " + bytes);
+            this.pinCapBytes = bytes;
             return this;
         }
 
@@ -974,6 +1057,19 @@ public final class FornaxServer implements AutoCloseable {
          */
         public Builder allowDownloads(boolean allow) { this.allowDownloads = allow; return this; }
 
+        /**
+         * Whether a request loads the model it names (default {@link LocalRuntime.Loading#ON_REQUEST}), or only
+         * {@code POST /v1/models/{id}/load} and {@code /pin} load one ({@link LocalRuntime.Loading#EXPLICIT}): then a
+         * request for a model on disk but not loaded is a 409 ({@code model_not_loaded}) that says its size, and nothing
+         * is loaded or downloaded for it, {@link #allowDownloads} or not. A request for a model being loaded waits for
+         * that load. The {@link #model} models are still loaded at start. For a host sharing the machine with other work,
+         * so that no client quietly loads a large model. {@code /health} says which ({@code "load"}).
+         */
+        public Builder loading(LocalRuntime.Loading loading) {
+            this.loading = Objects.requireNonNull(loading, "loading");
+            return this;
+        }
+
         /** What runs the language and embedding models (default {@link LanguageEngine#LLAMA_CPP}). */
         public Builder languageEngine(LanguageEngine engine) { this.languageEngine = Objects.requireNonNull(engine, "engine"); return this; }
 
@@ -1002,9 +1098,10 @@ public final class FornaxServer implements AutoCloseable {
          * then find and keep models as the server's options say ({@link ProviderEngines}).
          */
         LocalRuntime.Settings settings() {
-            return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes, idleTimeout, contextSize,
-                    parallel, models, allowDownloads, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
-                    ProviderEngines.WORDING, pulls, log);
+            return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes,
+                    pinCapBytes < 0 ? budgetBytes / 2 : pinCapBytes, idleTimeout, contextSize, parallel, models,
+                    allowDownloads, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
+                    ProviderEngines.wording(loading), pulls, log);
         }
 
         /** A test's engines instead of Fornax's. */
@@ -1018,6 +1115,9 @@ public final class FornaxServer implements AutoCloseable {
          */
         public FornaxServer build() throws IOException {
             // here, before the server makes its model pool, whose reaper thread a refused build would leave running
+            if (pinCapBytes > budgetBytes)
+                throw new IllegalArgumentException("pinCapBytes (" + pinCapBytes + ") can't be more than budgetBytes ("
+                        + budgetBytes + "): pinned models are kept within the budget");
             if (engines == null && parallel > 1 && contextSize == 0)
                 throw new IllegalArgumentException("parallel needs each slot's context size: set contextSize (not 0)");
             if (engines == null && parallel > 1 && languageEngine == LanguageEngine.JITLLM)

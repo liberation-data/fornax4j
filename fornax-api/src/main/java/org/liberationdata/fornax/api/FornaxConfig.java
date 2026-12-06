@@ -1,11 +1,14 @@
 package org.liberationdata.fornax.api;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Where each model runs: in-process (local) or on a Fornax4j Server, by default for every model and per model, and the
@@ -98,7 +101,7 @@ public final class FornaxConfig {
         String k = where == null ? null : setting(settings, key);   // a key for no server goes nowhere
         if (k != null && fromProperty != null && blankToNull(settings.apply(key)) == null && fromEnv != null
                 && !sameServer(where, where(fromEnv, serverEnv)))
-            throw new IllegalArgumentException(server + " (" + fromProperty + ") and " + serverEnv + " (" + fromEnv + ") name different "
+            throw new IllegalArgumentException(server + " (" + shown(fromProperty) + ") and " + serverEnv + " (" + shown(fromEnv) + ") name different "
                     + "servers, and " + keyEnv + " was set beside " + serverEnv + ": set " + key + " for " + server
                     + "'s server, or make the two agree");
         try { return new Target(where, k); }
@@ -111,7 +114,7 @@ public final class FornaxConfig {
      */
     static void checkKeyCanGoTo(URI server) {
         if (server == null || "https".equalsIgnoreCase(server.getScheme()) || loopback(server.getHost())) return;
-        throw new IllegalArgumentException("a key would go in the clear to " + server + ": use https, or http on this machine "
+        throw new IllegalArgumentException("a key would go in the clear to " + shown(server.toString()) + ": use https, or http on this machine "
                 + "(localhost, 127.0.0.1, ::1)");
     }
 
@@ -129,9 +132,9 @@ public final class FornaxConfig {
         if (value == null || value.equalsIgnoreCase("local")) return null;
         URI u;
         try { u = URI.create(value); }
-        catch (IllegalArgumentException e) { throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + value); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + shown(value)); }
         if (!"http".equalsIgnoreCase(u.getScheme()) && !"https".equalsIgnoreCase(u.getScheme()) || u.getHost() == null)
-            throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + value);
+            throw new IllegalArgumentException(setting + " must be local or an http(s) URL, not " + shown(value));
         return u;
     }
 
@@ -160,7 +163,38 @@ public final class FornaxConfig {
 
     private static String describe(Target t) {
         if (t.server() == null || t.server() == LOCAL) return "local";
-        return t.server() + (t.key() == null ? "" : " (with a key)");
+        return shown(t.server().toString()) + (t.key() == null ? "" : " (with a key)");
+    }
+
+    /**
+     * A server as a message or {@link #toString} shows it: without user info, a query or a fragment, any of which may
+     * hold a password or a token, so that one never reaches a log or a start-up failure. Taken from the text, as the
+     * value may not parse as a URI: the user info is what comes before the last {@code @} in the authority, which
+     * starts after the scheme and any slashes ({@code http:me:pw@host} has none). In a value that parses with a host,
+     * the authority ends at the next {@code /}, {@code ?} or {@code #}; in one that doesn't, any of them may be in a
+     * password ({@code http://me:p/w#1@host}), so the user info is what comes before the value's last {@code @}.
+     */
+    static String shown(String value) {
+        Matcher scheme = SCHEME.matcher(value);
+        int start = scheme.lookingAt() ? scheme.end() : 0;
+        while (start < value.length() && value.charAt(start) == '/') start++;
+        int end = hasHost(value) ? start : value.length();
+        while (end < value.length() && "/?#".indexOf(value.charAt(end)) < 0) end++;
+        int at = value.lastIndexOf('@', end - 1);
+        String s = at >= start ? value.substring(0, start) + value.substring(at + 1) : value;
+        int cut = s.length();
+        for (char c : new char[] {'?', '#'}) {
+            int i = s.indexOf(c);
+            if (i >= 0) cut = Math.min(cut, i);
+        }
+        return s.substring(0, cut);
+    }
+
+    private static final Pattern SCHEME = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*:");
+
+    private static boolean hasHost(String value) {
+        try { return new URI(value).getHost() != null; }
+        catch (URISyntaxException e) { return false; }
     }
 
     /** To set where models run in code rather than through properties or the environment. */

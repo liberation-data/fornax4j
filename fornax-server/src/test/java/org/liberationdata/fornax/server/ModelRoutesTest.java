@@ -1,0 +1,622 @@
+package org.liberationdata.fornax.server;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.MemoryReader;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.internal.LoadListener;
+import org.liberationdata.fornax.internal.Stopper;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.liberationdata.fornax.Json.get;
+
+/**
+ * {@code POST /v1/models/{id}/load}, {@code /unload}, {@code /pin} and {@code DELETE /v1/models/{id}/pin}, over the
+ * server's own engines and pool with a provider that loads nothing ({@link ProviderEnginesTest.Fake}). Four catalogue
+ * models are "downloaded" (files of a header), each counted as 300 MB in the 1 GB budget, whose pin cap is half of it:
+ * three fit, and one pinned beside another doesn't. The machine is a made-up one ({@link #machine}), a 16 GiB one with
+ * 6 GiB free, whose floor is 4 GiB: what the routes do doesn't hang on the memory free where the test runs.
+ */
+class ModelRoutesTest {
+    static final String KEY = "the-key";
+    static final long MB = 1L << 20;
+    static final String CHAT = "qwen3-0.6b", IMAGE = "flux2-klein", SPEECH = "kokoro", TRANSCRIPTION = "whisper-base.en";
+
+    @TempDir Path dir;
+    private ProviderEnginesTest.Fake fake;
+    private ProviderEngines engines;
+    private FornaxServer server;
+    private final List<String> logged = new CopyOnWriteArrayList<>();
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    /** Writes the made-up machine's /proc/meminfo: 16 GiB, of which {@code availableBytes} is free. */
+    private void free(long availableBytes) throws Exception {
+        Path meminfo = dir.resolve("machine/proc/meminfo");
+        Files.createDirectories(meminfo.getParent());
+        Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (availableBytes >> 10) + " kB\n");
+    }
+
+    @BeforeEach void start() throws Exception {
+        free(6L << 30);
+        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION))
+            for (var p : ModelCatalog.require(id).parts()) {
+                Path f = dir.resolve("models").resolve(p.primary().file());
+                Files.createDirectories(f.getParent());
+                Files.write(f, ProviderEnginesTest.header(1024));
+            }
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+    }
+
+    /**
+     * The engines and the server over them, with models loaded as {@code loading} says, started with these models, and
+     * downloads allowed or not; any server before them closed, with its engines.
+     */
+    private void start(LocalRuntime.Loading loading, List<String> models, boolean allowDownloads) throws Exception {
+        if (server != null) server.close();
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
+        LocalProvider.Factory factory = (config, shared) -> fake = new ProviderEnginesTest.Fake(shared);
+        var d = ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, logged::add, allowDownloads);
+        var settings = new LocalRuntime.Settings(d.hub(), d.budgetBytes(), d.pinCapBytes(), d.idleTimeout(), d.contextSize(),
+                d.parallel(), d.models(), d.allowDownloads(), loading, d.embeddings(), d.embeddingSha256(),
+                ProviderEngines.wording(loading), d.pulls(), d.log());
+        engines = new ProviderEngines(settings, FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory),
+                MemoryReader.linux(dir.resolve("machine")));
+        fake.extra = f -> 300 * MB;
+        server = FornaxServer.builder().port(0).engines(engines).loading(loading).apiKey(KEY).log(logged::add).build().start();
+    }
+
+    /** {@link #start(LocalRuntime.Loading, List, boolean)} with models loaded only when told to, and no models of its own. */
+    private void explicit() throws Exception { start(LocalRuntime.Loading.EXPLICIT, List.of(), false); }
+
+    @AfterEach void stop() { server.close(); }
+
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).header("Authorization", "Bearer " + KEY);
+    }
+
+    private HttpResponse<String> send(String method, String path) throws Exception {
+        return http.send(request(path).method(method, HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> post(String path) throws Exception { return send("POST", path); }
+
+    /** A JSON request to a route, as a client sends one. */
+    private HttpResponse<String> post(String path, String json) throws Exception {
+        return http.send(request(path).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> chat(String model, boolean stream) throws Exception {
+        return post("/v1/chat/completions", "{\"model\": \"" + model + "\", \"stream\": " + stream
+                + ", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+    }
+
+    private static Object json(HttpResponse<String> r) { return org.liberationdata.fornax.Json.parse(r.body()); }
+
+    /** The pool keys loaded now. */
+    private Set<String> loaded() {
+        return engines.runtime().pool().entries().stream().filter(e -> e.loaded()).map(e -> e.key()).collect(Collectors.toSet());
+    }
+
+    /** A request's own load: a chat, an image, speech or a transcription, on the engines the routes run. */
+    private void use(String model) {
+        switch (model) {
+            case CHAT -> engines.chat(CHAT, "{}", false, false, null, new Stopper(), LoadListener.NONE);
+            case IMAGE -> engines.images(IMAGE, ProviderEnginesTest.JOB);
+            case SPEECH -> engines.speak(SPEECH, "Hi", null, 0);
+            default -> engines.transcribe(TRANSCRIPTION, ProviderEnginesTest.AUDIO, "en", null);
+        }
+    }
+
+    /**
+     * A load puts the model in the pool, through its provider, as a request's would (its "loading" line), and answers
+     * with the model as /v1/models lists it; a second load of it loads nothing and answers the same.
+     */
+    @Test void loadLoadsTheModelOnceAndAnswersWithItsListing() throws Exception {
+        var r = post("/v1/models/" + CHAT + "/load");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(CHAT, get(json(r), "id"));
+        assertEquals("loaded", get(json(r), "state", "status"));
+        assertEquals(true, get(json(r), "loaded"));
+        assertEquals(false, get(json(r), "pinned"));
+        assertTrue(((Number) get(json(r), "resident_bytes")).longValue() >= 300 * MB, r.body());
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
+        assertTrue(logged.contains("loading " + CHAT + " for chat"), logged.toString());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("loaded " + CHAT + " in ")), logged.toString());
+
+        var again = post("/v1/models/" + CHAT + "/load");
+        assertEquals(200, again.statusCode(), again.body());
+        assertEquals(r.body(), again.body(), "idempotent");
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded again");
+    }
+
+    /**
+     * An explicit load unloads nothing to make room: one that doesn't fit is a 409 that says what it needs, what is
+     * free and which models hold the rest, and the body says the model and that it isn't pinned.
+     */
+    @Test void aLoadThatDoesntFitIsA409NamingTheHolders() throws Exception {
+        for (String m : List.of(CHAT, IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+        var r = post("/v1/models/" + TRANSCRIPTION + "/load");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.startsWith(TRANSCRIPTION + " needs 0.3 GB"), message);
+        for (String m : List.of(CHAT, IMAGE, SPEECH)) assertTrue(message.contains(m + " (loaded, "), message);
+        assertTrue(message.contains("Nothing is unloaded"), message);
+        assertFalse(r.body().contains("CHAT:"), "named by id, not pool key: " + r.body());
+        assertEquals(TRANSCRIPTION, get(json(r), "id"));
+        assertEquals(false, get(json(r), "pinned"));
+        assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+        assertEquals(Set.of("CHAT:" + CHAT, "IMAGE:" + IMAGE, "SPEECH:" + SPEECH), loaded(), "nothing unloaded for it");
+    }
+
+    /**
+     * A load that fits in the budget but would leave the machine less than its free-memory floor (4 GiB on a 16 GiB
+     * machine) is a 409 that says so, and nothing is loaded; with more free, it loads.
+     */
+    @Test void aLoadThatWouldBreakTheFloorIsA409() throws Exception {
+        free((4L << 30) + 100 * MB);   // 0.3 GB more would leave under 4 GiB
+        var r = post("/v1/models/" + CHAT + "/load");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.contains("under the 4 GB kept for the rest of it"), message);
+        assertEquals(false, get(json(r), "pinned"));
+        assertEquals(409, post("/v1/models/" + CHAT + "/pin").statusCode(), "a pin is held to it too");
+        assertEquals(List.of(), fake.loaded);
+
+        free(6L << 30);
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+    }
+
+    /**
+     * An unload while a stream runs on the model waits for it: the reply finishes whole, then the model is unloaded,
+     * and the next request loads it again.
+     */
+    @Test void unloadWaitsForTheRunningStreamAndTheNextRequestLoadsItAgain() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        fake.block = true;
+        CompletableFuture<HttpResponse<String>> stream = http.sendAsync(request("/v1/chat/completions")
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(
+                        "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertTrue(fake.started.await(10, TimeUnit.SECONDS), "the stream is running");
+        CompletableFuture<HttpResponse<String>> unload = http.sendAsync(request("/v1/models/" + CHAT + "/unload")
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        Thread.sleep(300);
+        assertFalse(unload.isDone(), "the unload waits for the reply");
+        assertEquals(Set.of("CHAT:" + CHAT), loaded());
+        fake.block = false;
+
+        var streamed = stream.get(10, TimeUnit.SECONDS);
+        assertEquals(200, streamed.statusCode());
+        assertTrue(streamed.body().contains("\"content\":\"Hi.\"") && streamed.body().strip().endsWith("data: [DONE]"),
+                "the reply finished whole: " + streamed.body());
+        var r = unload.get(10, TimeUnit.SECONDS);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("not_loaded", get(json(r), "state", "status"));
+        assertEquals(0L, ((Number) get(json(r), "resident_bytes")).longValue());
+        assertEquals(false, get(json(r), "pinned"));
+        assertEquals(Set.of(), loaded());
+
+        use(CHAT);
+        assertEquals(List.of("CHAT:" + CHAT, "CHAT:" + CHAT), fake.loaded, "loaded again for the next request");
+    }
+
+    /**
+     * A load of a model loaded already answers at once, as a pin of it does: it doesn't wait for the request running on
+     * it, whose reply may take minutes.
+     */
+    @Test void aLoadOfALoadedModelDoesntWaitForItsRunningRequest() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        fake.block = true;
+        CompletableFuture<HttpResponse<String>> stream = http.sendAsync(request("/v1/chat/completions")
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(
+                        "{\"model\": \"" + CHAT + "\", \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        try {
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS), "the stream is running");
+            var load = http.sendAsync(request("/v1/models/" + CHAT + "/load").POST(HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            var r = load.get(10, TimeUnit.SECONDS);
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals("loaded", get(json(r), "state", "status"));
+            assertFalse(stream.isDone(), "answered while the reply runs");
+        } finally { fake.block = false; }
+        assertEquals(200, stream.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded again");
+    }
+
+    /**
+     * A pinned model is never unloaded to make room for a request's load; the idle unpinned ones are, least recently
+     * used first.
+     */
+    @Test void aPinnedModelIsNeverEvictedAndIdleOnesGoOldestFirst() throws Exception {
+        var pinned = post("/v1/models/" + CHAT + "/pin");
+        assertEquals(200, pinned.statusCode(), pinned.body());
+        assertEquals(true, get(json(pinned), "pinned"));
+        assertEquals("loaded", get(json(pinned), "state", "status"));
+        use(IMAGE);
+        use(SPEECH);
+        use(TRANSCRIPTION);   // a fourth 300 MB: the oldest unpinned goes
+        assertEquals(Set.of("CHAT:" + CHAT, "SPEECH:" + SPEECH, "TRANSCRIPTION:" + TRANSCRIPTION), loaded());
+        use(IMAGE);           // again: speech is the oldest unpinned now
+        assertEquals(Set.of("CHAT:" + CHAT, "TRANSCRIPTION:" + TRANSCRIPTION, "IMAGE:" + IMAGE), loaded());
+        use(SPEECH);
+        assertEquals(Set.of("CHAT:" + CHAT, "IMAGE:" + IMAGE, "SPEECH:" + SPEECH), loaded(), "the pinned one stays");
+        assertEquals(1, fake.loaded.stream().filter(k -> k.equals("CHAT:" + CHAT)).count(), "never reloaded");
+    }
+
+    /**
+     * A pin past the pin cap is refused with a 409 that names the pinned models holding it, before the model is loaded;
+     * the body says it isn't pinned.
+     */
+    @Test void aPinOverThePinCapIsA409NamingThePinnedHolders() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        var r = post("/v1/models/" + IMAGE + "/pin");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.startsWith(IMAGE + " can't be pinned"), message);
+        assertTrue(message.contains(CHAT + " (pinned, "), message);
+        assertTrue(message.contains("pin cap"), message);
+        assertEquals(IMAGE, get(json(r), "id"));
+        assertEquals(false, get(json(r), "pinned"));
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded for a pin refused");
+    }
+
+    /**
+     * Unpinning leaves the model loaded, and evictable; unloading a pinned model unpins it; each answer says pinned.
+     * Pinning a pinned model is fine, and pins a loaded model without loading it again.
+     */
+    @Test void unpinLeavesItLoadedAndUnloadingAPinnedModelUnpinsIt() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        var pinned = post("/v1/models/" + CHAT + "/pin");
+        assertEquals(true, get(json(pinned), "pinned"));
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode(), "pinned already");
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "pinned where it was");
+
+        var unpinned = send("DELETE", "/v1/models/" + CHAT + "/pin");
+        assertEquals(200, unpinned.statusCode(), unpinned.body());
+        assertEquals(false, get(json(unpinned), "pinned"));
+        assertEquals("loaded", get(json(unpinned), "state", "status"), "still loaded");
+
+        assertEquals(true, get(json(post("/v1/models/" + CHAT + "/pin")), "pinned"));
+        var unloaded = post("/v1/models/" + CHAT + "/unload");
+        assertEquals(200, unloaded.statusCode(), unloaded.body());
+        assertEquals(false, get(json(unloaded), "pinned"), "unloading it unpinned it");
+        assertEquals("not_loaded", get(json(unloaded), "state", "status"));
+        assertFalse(engines.runtime().pool().entries().getFirst().pinned());
+
+        var again = post("/v1/models/" + CHAT + "/unload");
+        assertEquals(200, again.statusCode(), "unloading a model that isn't loaded: " + again.body());
+    }
+
+    /** With a key set, each route needs it, as every /v1 route does; nothing is loaded for a request without it. */
+    @Test void theRoutesNeedTheKey() throws Exception {
+        for (var mp : List.of(List.of("POST", "load"), List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"))) {
+            var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models/" + CHAT + "/" + mp.get(1)))
+                    .method(mp.get(0), HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(401, r.statusCode(), mp + ": " + r.body());
+            assertEquals("invalid_api_key", get(json(r), "error", "code"));
+        }
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A model that isn't on disk is a 404 for every route, never downloaded: a catalogue model not downloaded, and a
+     * reference that isn't in the cache. The body says the model, not pinned.
+     */
+    @Test void aModelNotOnDiskIsA404() throws Exception {
+        for (String id : List.of("qwen3-4b", "someone/some-model-GGUF:Q4_K_M", "no-such-model"))
+            for (var mp : List.of(List.of("POST", "load"), List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"))) {
+                var r = send(mp.get(0), "/v1/models/" + id + "/" + mp.get(1));
+                assertEquals(404, r.statusCode(), id + " " + mp + ": " + r.body());
+                assertEquals("model_not_found", get(json(r), "error", "code"));
+                assertEquals(id, get(json(r), "id"));
+                assertEquals(false, get(json(r), "pinned"));
+            }
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A model the server was started with but hasn't downloaded yet (a request would download it) is a 404 for every
+     * route: they never download, and it isn't in memory to unload or unpin.
+     */
+    @Test void aModelStartedWithButNotDownloadedIsA404ToLoadOrPin() {
+        LocalProvider.Factory factory = (config, shared) -> new ProviderEnginesTest.Fake(shared);
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
+        try (var e = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of("qwen3-4b"), 0, 1, PullListener.NONE,
+                s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory))) {
+            for (var action : List.of(Engines.Action.LOAD, Engines.Action.PIN)) {
+                var x = assertThrows(ApiError.class, () -> e.manage("qwen3-4b", action));
+                assertEquals(404, x.status);
+                assertEquals("model_not_found", x.code);
+                assertTrue(x.getMessage().startsWith("no model qwen3-4b on disk here: it isn't downloaded"), x.getMessage());
+                assertTrue(x.getMessage().contains("fornax pull qwen3-4b"), x.getMessage());
+            }
+            for (var action : List.of(Engines.Action.UNLOAD, Engines.Action.UNPIN))
+                assertEquals(404, assertThrows(ApiError.class, () -> e.manage("qwen3-4b", action)).status);
+            assertFalse(e.runtime().models().downloaded("qwen3-4b", org.liberationdata.fornax.api.Capability.CHAT));
+            assertTrue(e.runtime().pool().entries().isEmpty(), "nothing loaded");
+        }
+    }
+
+    /**
+     * An image set that edits a picture, which no route here takes (/v1/images/generations refuses it, and it is listed
+     * with no capabilities), is a 400 on {@code model} to load or pin, as the request's own refusal says: it would only
+     * hold memory. Nothing is loaded.
+     */
+    @Test void aModelNoRouteHereRunsIsA400ToLoadOrPin() throws Exception {
+        String edit = "qwen-image-edit";
+        for (var p : ModelCatalog.require(edit).parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, ProviderEnginesTest.header(1024));
+        }
+        for (String action : List.of("load", "pin")) {
+            var r = post("/v1/models/" + edit + "/" + action);
+            assertEquals(400, r.statusCode(), action + ": " + r.body());
+            assertEquals("model", get(json(r), "error", "param"));
+            assertTrue(((String) get(json(r), "error", "message")).contains("edits an image"), r.body());
+            assertEquals(edit, get(json(r), "id"));
+            assertEquals(false, get(json(r), "pinned"));
+        }
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** /v1/models gives each model's resident bytes (0 unless loading or loaded) and whether it is pinned. */
+    @Test void theListingSaysEachModelsResidentBytesAndPin() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(200, post("/v1/models/" + IMAGE + "/load").statusCode());
+        var r = send("GET", "/v1/models");
+        assertEquals(200, r.statusCode(), r.body());
+        Map<String, Map<?, ?>> byId = new java.util.HashMap<>();
+        for (Object m : (List<?>) get(json(r), "data")) byId.put((String) ((Map<?, ?>) m).get("id"), (Map<?, ?>) m);
+        long size = engines.runtime().pool().entries().stream().filter(e -> e.key().equals("CHAT:" + CHAT)).findFirst()
+                .orElseThrow().sizeBytes();
+        assertEquals(size, ((Number) byId.get(CHAT).get("resident_bytes")).longValue());
+        assertEquals(true, byId.get(CHAT).get("pinned"));
+        assertTrue(((Number) byId.get(IMAGE).get("resident_bytes")).longValue() >= 300 * MB);
+        assertEquals(false, byId.get(IMAGE).get("pinned"));
+        assertEquals(0L, ((Number) byId.get(SPEECH).get("resident_bytes")).longValue());
+        assertEquals(false, byId.get(SPEECH).get("pinned"));
+        assertEquals("not_loaded", get(byId.get(SPEECH), "state", "status"));
+    }
+
+    /**
+     * While a model loads, its listing says the memory it holds of the budget already, as the pool counts its
+     * reservation and a 409 names it holding it: not 0, so a host sees what is taking the memory.
+     */
+    @Test void aLoadingModelsResidentBytesAreWhatItHoldsOfTheBudget() throws Exception {
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        fake.loadGate = gate;
+        CompletableFuture<HttpResponse<String>> load = http.sendAsync(request("/v1/models/" + CHAT + "/load")
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        try {
+            assertTrue(fake.loadStarted.await(10, TimeUnit.SECONDS), "the load is under way");
+            fake.loadGate = null;   // the other loads go straight through
+            var r = send("GET", "/v1/models/" + CHAT);
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals("loading", get(json(r), "state", "status"));
+            assertTrue(((Number) get(json(r), "resident_bytes")).longValue() >= 300 * MB, r.body());
+            for (String m : List.of(IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+            var r409 = post("/v1/models/" + TRANSCRIPTION + "/load");   // the 1 GB budget holds three
+            assertEquals(409, r409.statusCode(), r409.body());
+            assertTrue(((String) get(json(r409), "error", "message")).contains(CHAT + " (in use, 0.3 GB)"), r409.body());
+        } finally { gate.countDown(); }
+        assertEquals(200, load.get(10, TimeUnit.SECONDS).statusCode());
+    }
+    // ---- --load explicit ----
+
+    /** The pool size of a model the pool has held: what a 409 for it says loading it takes. */
+    private long poolSize(String key) {
+        return engines.runtime().pool().entries().stream().filter(e -> e.key().equals(key)).findFirst().orElseThrow().sizeBytes();
+    }
+
+    /** By default a request loads the model it names, and /health says models load on request. */
+    @Test void onRequestARequestLoadsItsModel() throws Exception {
+        assertEquals("on-request", get(json(send("GET", "/health")), "load"));
+        var r = chat(CHAT, false);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
+    }
+
+    /**
+     * With models loaded only when told to, a request for a model on disk but not loaded is a 409 that says it isn't
+     * loaded and what loading it takes, and nothing is loaded for it, streaming or not; /health says so.
+     */
+    @Test void explicitRefusesARequestForAModelNotLoadedWithItsSize() throws Exception {
+        explicit();
+        assertEquals("explicit", get(json(send("GET", "/health")), "load"));
+        for (boolean stream : List.of(false, true)) {
+            var r = chat(CHAT, stream);
+            assertEquals(409, r.statusCode(), r.body());
+            assertEquals("model_not_loaded", get(json(r), "error", "code"));
+            assertEquals("model", get(json(r), "error", "param"));
+            assertEquals("invalid_request_error", get(json(r), "error", "type"));
+            String message = (String) get(json(r), "error", "message");
+            assertTrue(message.startsWith(CHAT + " is not loaded; load it first (it needs 0.3 GB)"), message);
+            assertTrue(message.contains("POST /v1/models/{id}/load"), message);
+            assertFalse(r.body().contains("CHAT:"), "named by id, not pool key: " + r.body());
+            assertEquals(CHAT, get(json(r), "id"));
+            assertEquals(false, get(json(r), "pinned"));
+            long size = ((Number) get(json(r), "size_bytes")).longValue();
+            assertTrue(size >= 300 * MB && size < 301 * MB, "its files and the 300 MB it takes besides: " + size);
+            assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+        }
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+        assertEquals(Set.of(), loaded());
+
+        var load = post("/v1/models/" + CHAT + "/load");   // what the 409 said it takes is what it took
+        assertEquals(200, load.statusCode(), load.body());
+        assertEquals(poolSize("CHAT:" + CHAT), ((Number) get(json(load), "resident_bytes")).longValue());
+    }
+
+    /**
+     * Every request that would load a model is refused alike: chat, embeddings, images and speech over HTTP, and
+     * transcription through the engines the route runs.
+     */
+    @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
+        Path embedding = Files.write(dir.resolve("embed.gguf"),
+                org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
+        start(LocalRuntime.Loading.EXPLICIT, List.of(embedding.toString()), false);   // started with it; not warmed here
+        var requests = List.of(
+                List.of("/v1/chat/completions", "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
+                List.of("/v1/embeddings", "{\"model\": " + org.liberationdata.fornax.Json.quote(embedding.toString()) + ", \"input\": \"Hi\"}"),
+                List.of("/v1/images/generations", "{\"model\": \"" + IMAGE + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}"),
+                List.of("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}"));
+        for (var q : requests) {
+            var r = post(q.get(0), q.get(1));
+            assertEquals(409, r.statusCode(), q.get(0) + ": " + r.body());
+            assertEquals("model_not_loaded", get(json(r), "error", "code"), q.get(0));
+            assertTrue(((Number) get(json(r), "size_bytes")).longValue() > 0, r.body());
+        }
+        var e = assertThrows(org.liberationdata.fornax.NotLoadedException.class, () -> use(TRANSCRIPTION));
+        assertEquals("TRANSCRIPTION:" + TRANSCRIPTION, e.key());
+        assertEquals(409, ApiError.server(e).status);
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+    }
+
+    /**
+     * With models loaded only when told to, a model loaded with /load and one pinned with /pin serve requests as ever;
+     * once one is unloaded, a request for it is refused again.
+     */
+    @Test void explicitServesAModelLoadedOrPinnedAndRefusesItOnceUnloaded() throws Exception {
+        explicit();
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + IMAGE + "/pin").statusCode());
+        for (int i = 0; i < 2; i++) {
+            var r = chat(CHAT, i == 1);
+            assertEquals(200, r.statusCode(), r.body());
+            assertTrue(r.body().contains("Hi."), r.body());
+            use(IMAGE);
+        }
+        assertEquals(List.of("CHAT:" + CHAT, "IMAGE:" + IMAGE), fake.loaded, "loaded once each, by the routes");
+
+        assertEquals(200, post("/v1/models/" + CHAT + "/unload").statusCode());
+        var r = chat(CHAT, false);
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("model_not_loaded", get(json(r), "error", "code"));
+        assertEquals(200, post("/v1/models/" + IMAGE + "/unload").statusCode(), "a pinned one too");
+        assertThrows(org.liberationdata.fornax.NotLoadedException.class, () -> use(IMAGE));
+        assertEquals(List.of("CHAT:" + CHAT, "IMAGE:" + IMAGE), fake.loaded, "nothing loaded again");
+    }
+
+    /**
+     * A request for a model that /load is loading waits for that load, and is then served on it; one waiting on a load
+     * that fails is refused, and loads nothing itself.
+     */
+    @Test void explicitARequestForAModelBeingLoadedWaitsForTheLoad() throws Exception {
+        explicit();
+        for (boolean fails : List.of(false, true)) {
+            String model = fails ? IMAGE : CHAT;
+            var gate = new java.util.concurrent.CountDownLatch(1);
+            fake.loadStarted = new java.util.concurrent.CountDownLatch(1);
+            fake.loadGate = gate;
+            if (fails) fake.loadFailure = new IllegalStateException("the engine failed to load it");
+            CompletableFuture<HttpResponse<String>> load = http.sendAsync(request("/v1/models/" + model + "/load")
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+            CompletableFuture<Void> asked;
+            try {
+                assertTrue(fake.loadStarted.await(10, TimeUnit.SECONDS), "the load is under way");
+                asked = CompletableFuture.runAsync(() -> {
+                    if (fails) assertThrows(org.liberationdata.fornax.NotLoadedException.class, () -> use(IMAGE));
+                    else {
+                        try { assertEquals(200, chat(CHAT, false).statusCode()); }
+                        catch (Exception x) { throw new AssertionError(x); }
+                    }
+                });
+                Thread.sleep(300);
+                assertFalse(asked.isDone(), "the request waits for the load");
+            } finally {
+                fake.loadGate = null;
+                gate.countDown();
+            }
+            asked.get(10, TimeUnit.SECONDS);
+            assertEquals(fails ? 500 : 200, load.get(10, TimeUnit.SECONDS).statusCode());
+            fake.loadFailure = null;
+        }
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "the load's own, and nothing for the failed one");
+        assertEquals(Set.of("CHAT:" + CHAT), loaded());
+    }
+
+    /** With models loaded only when told to, the models the server starts with load at start and serve requests. */
+    @Test void explicitLoadsTheModelsItStartsWith() throws Exception {
+        start(LocalRuntime.Loading.EXPLICIT, List.of(CHAT), false);
+        engines.warm();   // what start() runs for a server that makes its own engines
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
+        for (boolean stream : List.of(false, true)) {
+            var r = chat(CHAT, stream);
+            assertEquals(200, r.statusCode(), r.body());
+        }
+        assertThrows(org.liberationdata.fornax.NotLoadedException.class, () -> use(IMAGE), "the others aren't loaded");
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "loaded once, at start");
+    }
+
+    /**
+     * With models loaded only when told to and no downloads, a 404 for a model this server won't serve says what does
+     * work: a catalogue model is pulled, then loaded or pinned; another is named at start or with --allow-downloads.
+     * Neither says a request downloads it, as none does here; with models loaded on request, it says so as ever.
+     */
+    @Test void explicitSaysToPullAndLoadAModelNotServed() throws Exception {
+        explicit();
+        var catalogue = chat("qwen3-4b", false);
+        assertEquals(404, catalogue.statusCode(), catalogue.body());
+        String message = (String) get(json(catalogue), "error", "message");
+        assertTrue(message.contains("Download it first (fornax pull qwen3-4b), then load or pin it: POST "
+                + "/v1/models/{id}/load or /pin"), message);
+        assertFalse(message.contains("on first use"), message);
+        var reference = chat("someone/some-model-GGUF:Q4_K_M", false);
+        assertEquals(404, reference.statusCode(), reference.body());
+        message = (String) get(json(reference), "error", "message");
+        assertTrue(message.contains("Start it with -m someone/some-model-GGUF:Q4_K_M (loaded at start), or with "
+                + "--allow-downloads to let one on disk be loaded or pinned"), message);
+        assertFalse(message.contains("on first use"), message);
+        assertEquals(List.of(), fake.loaded);
+
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        message = (String) get(json(chat("qwen3-4b", false)), "error", "message");
+        assertTrue(message.contains("--allow-downloads to let requests name any model (downloaded on first use)"), message);
+    }
+
+    /**
+     * With models loaded only when told to, a request never downloads, even with downloads allowed: a model not on disk
+     * is a 404 that says to download it (the Hub here is offline, so a download would fail otherwise).
+     */
+    @Test void explicitNeverDownloadsForARequest() throws Exception {
+        start(LocalRuntime.Loading.EXPLICIT, List.of(), true);
+        for (String model : List.of("qwen3-4b", "someone/some-model-GGUF:Q4_K_M")) {
+            var r = chat(model, false);
+            assertEquals(404, r.statusCode(), model + ": " + r.body());
+            assertEquals("model_not_found", get(json(r), "error", "code"));
+            String message = (String) get(json(r), "error", "message");
+            assertTrue(message.contains("isn't downloaded") && message.contains("fornax pull"), message);
+        }
+        assertEquals(List.of(), fake.loaded);
+    }
+}

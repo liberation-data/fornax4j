@@ -3,6 +3,7 @@ package org.liberationdata.fornax.cli;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
 
@@ -311,6 +312,17 @@ class CommandsTest {
         assertEquals(2, run("server", "--port", "70000"));
         assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
         assertEquals(2, run("server", "--budget-gb", "0"));
+        assertEquals(2, run("server", "--budget-gb", "8", "--pin-cap-gb", "9"));
+        assertTrue(err.toString().contains("--pin-cap-gb can't be more than --budget-gb (8): pinned models are kept within the budget"),
+                err.toString());
+        assertEquals(2, run("server", "--pin-cap-gb", "25"));
+        assertTrue(err.toString().contains("--pin-cap-gb can't be more than --budget-gb (24)"), err.toString());
+        assertEquals(2, run("server", "--pin-cap-gb", "-1"));
+        assertTrue(err.toString().contains("--pin-cap-gb must be 0 or more"), err.toString());
+        assertEquals(2, run("server", "--load", "lazy"));
+        assertTrue(err.toString().contains("--load must be on-request or explicit, not lazy"), err.toString());
+        assertEquals(2, run("server", "--load"));
+        assertTrue(err.toString().contains("--load needs a value"), err.toString());
         assertEquals(2, run("server", "--parallel", "0"));
         assertTrue(err.toString().contains("--parallel must be from 1 to 256"), err.toString());
         assertEquals(2, run("server", "--parallel", "4", "--ctx", "0"));
@@ -326,6 +338,7 @@ class CommandsTest {
         assertEquals(0, run("server", "--help"));
         assertTrue(out.toString().contains("--allow-downloads"), out.toString());
         assertTrue(out.toString().contains("--exit-on-stdin-eof  stop when stdin ends"), out.toString());
+        assertTrue(out.toString().contains("--load WHEN          on-request (default)"), out.toString());
         assertEquals(2, run("server", "-m"));
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
         assertEquals(1, run("server", "-m", "ace-step-turbo", "--port", "0"));   // refused before anything is downloaded
@@ -443,6 +456,41 @@ class CommandsTest {
             t.join();
         }
         assertTrue(err.toString(StandardCharsets.UTF_8).contains("[fornax] GET /a??[2Jb "), err.toString());
+    }
+
+    @Test
+    void loadIsOnRequestOrExplicit() {
+        assertEquals(LocalRuntime.Loading.ON_REQUEST, Server.loading(args(Set.of("load"))), "the default");
+        assertEquals(LocalRuntime.Loading.ON_REQUEST, Server.loading(args(Set.of("load"), "--load", "on-request")));
+        assertEquals(LocalRuntime.Loading.EXPLICIT, Server.loading(args(Set.of("load"), "--load", "explicit")));
+        assertEquals(LocalRuntime.Loading.EXPLICIT, Server.loading(args(Set.of("load"), "--load", " Explicit ")));
+        for (String bad : List.of("on_request", "ondemand", ""))
+            assertThrows(Args.UsageException.class, () -> Server.loading(args(Set.of("load"), "--load", bad)), bad);
+    }
+
+    /** {@code --load explicit} reaches the server: its {@code /health} says so. */
+    @Test
+    void aServerStartedWithLoadExplicitSaysSoInItsHealth() throws Exception {
+        var hub = org.liberationdata.fornax.hub.FornaxHub.builder().cacheRoot(tmp.resolve("hub")).offline(true).build();
+        var o = new java.io.PipedOutputStream();
+        var lines = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.PipedInputStream(o)));
+        var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
+        var t = new Thread(() -> {
+            try { Server.run(args(Set.of("port", "api-key", "load"), "--port", "0", "--api-key", "", "--load", "explicit"), hub,
+                    new PrintStream(o, true), ps); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
+        t.start();
+        try (var http = java.net.http.HttpClient.newHttpClient()) {
+            var url = java.net.URI.create(lines.readLine()).resolve("/health");
+            var r = http.send(java.net.http.HttpRequest.newBuilder(url).timeout(java.time.Duration.ofSeconds(10)).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode(), r.body());
+            assertTrue(r.body().replace(" ", "").contains("\"load\":\"explicit\""), r.body());
+        } finally {
+            t.interrupt();
+            t.join();
+        }
     }
 
     @Test

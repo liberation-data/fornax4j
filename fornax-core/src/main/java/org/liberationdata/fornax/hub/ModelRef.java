@@ -114,6 +114,9 @@ public record ModelRef(String repo, String revision, String tag) {
         return String.join("\n  ", names.stream().map(n -> RepoIndex.CONTROL.matcher(n).replaceAll("?")).toList());
     }
 
+    /** Whether its revision is a branch or tag ({@code @main}), not a commit: whose file only the Hub can name. */
+    public boolean onBranch() { return revision != null && !CacheLayout.isCommit(revision); }
+
     @Override public String toString() {
         return repo + (revision == null ? "" : "@" + revision) + (tag == null ? "" : ":" + tag);
     }

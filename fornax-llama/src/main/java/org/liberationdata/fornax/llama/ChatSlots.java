@@ -23,7 +23,7 @@ final class ChatSlots {
     /**
      * @param contextSize  each slot's context in tokens
      * @param parallel     the slots a chat model is loaded with ({@code parallel}, 1 for none)
-     * @param kvCacheBytes the KV cache's size (GGUF, context tokens): {@code LlamaModel::kvCacheBytes}, but in tests
+     * @param kvCacheBytes the KV cache's size (GGUF, context tokens): {@code LlamaProvider::kvCacheBytes}, but in tests
      */
     ChatSlots(int contextSize, int parallel, ToLongBiFunction<String, Integer> kvCacheBytes) {
         this.contextSize = contextSize;

@@ -5,6 +5,7 @@ import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.ModelRefusedException;
@@ -22,6 +23,8 @@ import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelFacts;
+import org.liberationdata.fornax.hub.ModelRef;
+import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
@@ -107,6 +110,24 @@ final class ProviderEngines implements Engines {
             (name, download) -> "Start it with -m " + name + ", or with --allow-downloads to let requests name any model "
                     + "(downloaded on first use)",
             "GET /v1/models lists what is here");
+    /**
+     * {@link #WORDING} for a server that loads models only when told to ({@code --load explicit}), where no request
+     * downloads or loads one: a catalogue model (or an embedding model known by name) is pulled and then loaded or
+     * pinned; a reference or path is named at start, or let in by --allow-downloads to be loaded once on disk.
+     */
+    static final LocalModels.Wording EXPLICIT_WORDING = new LocalModels.Wording(WORDING.serves(),
+            (name, download) -> ModelReferences.isPath(name) || ModelRef.tryParse(name).isPresent()
+                    ? "Start it with -m " + name + " (loaded at start), or with --allow-downloads to let one on disk be "
+                    + "loaded or pinned: POST /v1/models/{id}/load or /pin"
+                    : "Download it first (fornax pull " + download + "), then load or pin it: "
+                    + "POST /v1/models/{id}/load or /pin",
+            WORDING.whereListed());
+
+    /** How the refusals of a server that loads models as {@code loading} says read. */
+    static LocalModels.Wording wording(LocalRuntime.Loading loading) {
+        return loading == LocalRuntime.Loading.EXPLICIT ? EXPLICIT_WORDING : WORDING;
+    }
+
     private final LocalModels models;
     private final boolean jitllm;   // language and embedding models run on jitllm, not llama.cpp
 
@@ -128,9 +149,19 @@ final class ProviderEngines implements Engines {
      */
     ProviderEngines(LocalRuntime.Settings settings, FornaxServer.LanguageEngine languageEngine,
                     List<LocalProvider.Factory> factories) {
+        this(settings, languageEngine, factories, MemoryReader.thisMachine());
+    }
+
+    /**
+     * {@link #ProviderEngines(LocalRuntime.Settings, FornaxServer.LanguageEngine, List)} on the machine {@code memory}
+     * reads ({@link LocalRuntime#LocalRuntime(LocalRuntime.Settings, MemoryReader)}): a test's, so that its explicit
+     * loads and pins don't hang on the memory free where it runs.
+     */
+    ProviderEngines(LocalRuntime.Settings settings, FornaxServer.LanguageEngine languageEngine,
+                    List<LocalProvider.Factory> factories, MemoryReader memory) {
         this.jitllm = languageEngine == FornaxServer.LanguageEngine.JITLLM;
         this.configured = settings.models();
-        this.runtime = new LocalRuntime(settings);
+        this.runtime = new LocalRuntime(settings, memory);
         this.pool = runtime.pool();
         this.models = runtime.models();
         this.state = new SharedState();
@@ -271,14 +302,19 @@ final class ProviderEngines implements Engines {
      * names a file is refused by the maker before the set loads, a 400 on {@code prompt}.
      */
     @Override public List<Image> images(String model, ImageJob job) {
-        Found f = find(model, Capability.IMAGE, true);
-        if (ModelCatalog.needsRefImage(f.set()))
-            throw ApiError.badRequest(f.set().id() + " edits an image, which /v1/images/generations doesn't take; use "
-                    + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream().filter(m -> !ModelCatalog.needsRefImage(m))
-                            .map(ModelSet::id).toList()), "model");
+        Found f = checkImage(find(model, Capability.IMAGE, true));
         var request = new ImageRequest(job.prompt(), job.width(), job.height(), job.n(), job.steps(), job.cfg(), job.seed());
         try { return opened(imageProvider, f.id(), ImageMaker.class).generate(request); }
         catch (RuntimeException e) { throw provided(e, "prompt"); }
+    }
+
+    /** The image model, unless it is a set that edits an image, which no route here takes: a 400 on {@code model}. */
+    private static Found checkImage(Found f) {
+        if (f.set() != null && ModelCatalog.needsRefImage(f.set()))
+            throw ApiError.badRequest(f.set().id() + " edits an image, which /v1/images/generations doesn't take; use "
+                    + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream().filter(m -> !ModelCatalog.needsRefImage(m))
+                            .map(ModelSet::id).toList()), "model");
+        return f;
     }
 
     // ---- speech ----
@@ -353,22 +389,91 @@ final class ProviderEngines implements Engines {
      */
     @Override public List<Listed> models() {
         Map<String, Listed> out = new LinkedHashMap<>();
-        Map<String, State> states = new java.util.HashMap<>();   // by pool key: what isn't there is not loaded
-        for (var e : pool.entries())
-            if (e.loaded()) states.put(e.key(), State.LOADED);
-            else if (e.loading()) states.put(e.key(), State.loading(e.loadFraction()));
+        Map<String, ModelPool.Entry> pooled = pooled();
         for (String name : configured) {
             Capability use = models.use(name);
             String id = models.canonical(name, use);
-            out.putIfAbsent(id, listed(id, use, states.getOrDefault(LocalModels.key(use, id), State.NOT_LOADED)));
+            out.putIfAbsent(id, listed(id, use, pooled));
         }
-        for (LocalModels.Here h : models.here(LocalModels.USES))
-            out.putIfAbsent(h.id(), listed(h.id(), h.use(), states.getOrDefault(LocalModels.key(h.use(), h.id()), State.NOT_LOADED)));
+        for (LocalModels.Here h : models.here(LocalModels.USES)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
         return List.copyOf(out.values());
     }
 
-    private Listed listed(String id, Capability use, State state) {
-        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use));
+    /** The pool's models by key: one that isn't there is not loaded. */
+    private Map<String, ModelPool.Entry> pooled() {
+        Map<String, ModelPool.Entry> out = new java.util.HashMap<>();
+        for (var e : pool.entries()) out.put(e.key(), e);
+        return out;
+    }
+
+    /**
+     * The model as listed: its state, its resident bytes and its pin from the pool's entry for it. A model loading holds
+     * its size of the budget already, as the pool counts it (and a 409 names it holding it), so its resident bytes are
+     * that size, not 0.
+     */
+    private Listed listed(String id, Capability use, Map<String, ModelPool.Entry> pooled) {
+        ModelPool.Entry e = pooled.get(LocalModels.key(use, id));
+        State state = e == null ? State.NOT_LOADED : e.loaded() ? State.LOADED
+                : e.loading() ? State.loading(e.loadFraction()) : State.NOT_LOADED;
+        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use),
+                e != null && (e.loaded() || e.loading()) ? e.sizeBytes() : 0, e != null && e.pinned());
+    }
+
+    // ---- load, unload, pin ----
+
+    /**
+     * Through the runtime the requests load with ({@link LocalRuntime#load}, {@link LocalRuntime#pin}), so a model loads
+     * as a request's load does (its provider's loader, size and slots, its "loading" state and log lines), but strictly:
+     * nothing is unloaded to make room. A load or pin takes only a model already downloaded
+     * ({@link LocalModels#findDownloaded}), checked first as {@link #warm} checks it; an unload or unpin, one in memory
+     * as well. An unload waits for the model's requests to finish ({@link ModelPool#unload}).
+     */
+    @Override public Listed manage(String model, Action action) {
+        Capability use = models.use(model);
+        Found f = switch (action) {
+            case LOAD, PIN -> runnable(downloaded(model, use));
+            case UNLOAD, UNPIN -> inMemoryOrDownloaded(model, use);
+        };
+        switch (action) {
+            case LOAD -> runtime.load(f);
+            case PIN -> runtime.pin(f);
+            case UNLOAD -> pool.unload(f.key());
+            case UNPIN -> pool.unpin(f.key());
+        }
+        return listed(f.id(), use, pooled());
+    }
+
+    @Override public boolean pinned(String model) {
+        try {
+            Capability use = models.use(model);
+            ModelPool.Entry e = pooled().get(LocalModels.key(use, models.canonical(model, use)));
+            return e != null && e.pinned();
+        } catch (RuntimeException e) { return false; }   // a name that names nothing isn't pinned
+    }
+
+    private Found downloaded(String model, Capability use) {
+        try { return models.findDownloaded(model, use); }
+        catch (RuntimeException e) { throw apiError(e); }
+    }
+
+    /** The model, if it is loaded, loading or pinned; else as {@link #downloaded}: a 404 for one that isn't on disk. */
+    private Found inMemoryOrDownloaded(String model, Capability use) {
+        Found f = find(model, use, false);
+        ModelPool.Entry e = pooled().get(f.key());
+        return e != null && (e.loaded() || e.loading() || e.pinned()) ? f : downloaded(model, use);
+    }
+
+    /**
+     * The model, if a route here runs it: a chat or embedding model the language engine refuses, or an image set that
+     * edits an image ({@link #checkImage}), is a 400 on {@code model}.
+     */
+    private Found runnable(Found f) {
+        if (f.use() == Capability.CHAT) {
+            try { chats.check(f, false); }
+            catch (RuntimeException e) { throw provided(e, "model"); }
+        } else if (f.use() == Capability.EMBEDDING) checkEmbedding(f);
+        else if (f.use() == Capability.IMAGE) checkImage(f);
+        return f;
     }
 
     /**
@@ -422,9 +527,12 @@ final class ProviderEngines implements Engines {
     /**
      * The model a request names, for use ({@link LocalModels#find}), its refusals as the HTTP errors they are: a name
      * that names nothing here a 404, a request about a model that is there a 400, the Hub or the disk failing a 500.
+     * With {@code fetch}, its files as the request's call takes them ({@link LocalRuntime#forCall}): downloaded first if
+     * need be, or, where models load only when told to, only if on disk already (else a 404), the call then refused if
+     * the model isn't loaded ({@link ApiError#notLoaded}).
      */
     Found find(String model, Capability use, boolean fetch) {
-        try { return models.find(model, use, fetch); }
+        try { return fetch ? runtime.forCall(model, use) : models.find(model, use, false); }
         catch (RuntimeException e) { throw apiError(e); }
     }
 

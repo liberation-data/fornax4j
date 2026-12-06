@@ -1,6 +1,12 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.NoRoomException;
+import org.liberationdata.fornax.NotLoadedException;
 import org.liberationdata.fornax.api.ModelFailedException;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -12,16 +18,43 @@ final class ApiError extends RuntimeException {
 
     final int status;
     final String type, param, code;
+    /**
+     * For a model route's error ({@link #about}), or a request's for a model not loaded ({@link #notLoaded}), the
+     * model's id and whether it is pinned; else null.
+     */
+    final String model;
+    final Boolean pinned;
+    /** For a request's error for a model not loaded ({@link #notLoaded}), the bytes loading it takes; else null. */
+    final Long sizeBytes;
 
     /** The longest message an error carries: one that quotes what was sent (a model's name, a bad number) is cut short. */
     static final int MAX_MESSAGE = 1000;
 
     ApiError(int status, String type, String message, String param, String code) {
+        this(status, type, message, param, code, null, null, null);
+    }
+
+    private ApiError(int status, String type, String message, String param, String code, String model, Boolean pinned,
+                     Long sizeBytes) {
         super(shorten(message));
         this.status = status;
         this.type = type;
         this.param = param;
         this.code = code;
+        this.model = model;
+        this.pinned = pinned;
+        this.sizeBytes = sizeBytes;
+    }
+
+    /**
+     * This error, about a model a model route was asked to load, unload, pin or unpin: its body says the model's
+     * {@code id} and whether it is {@code pinned}, beside the error, as the route's 200 does, so that a client can tell
+     * whether the model is pinned whatever the answer.
+     */
+    ApiError about(String id, boolean pinned) {
+        ApiError e = new ApiError(status, type, getMessage(), param, code, id, pinned, sizeBytes);
+        e.setStackTrace(getStackTrace());
+        return e;
     }
 
     private static String shorten(String m) {
@@ -39,6 +72,38 @@ final class ApiError extends RuntimeException {
     }
 
     /**
+     * A 409: the model won't load in the memory the server has now ({@link NoRoomException}), which names what it needs
+     * and the models holding the rest. The request is fine, and goes through once a model is unloaded or unpinned, so it
+     * is a conflict with the server's state, not a 4xx of the request's or a 5xx of the server's. The message names
+     * models by their pool keys ({@code CHAT:qwen3-4b}, {@code CHAT:/models/m.gguf}), which are said as the model's id
+     * instead, a path cut to its file name as a 500's are: the caller has no business knowing the directories.
+     */
+    static ApiError insufficientMemory(NoRoomException e) {
+        List<String> keys = new ArrayList<>();
+        keys.add(e.key());
+        for (var h : e.holders()) keys.add(h.key());
+        keys.sort(Comparator.comparingInt(String::length).reversed());   // a key inside a longer one is replaced after it
+        String message = e.getMessage();
+        for (String key : keys) message = message.replace(key, withoutPaths(key.substring(key.indexOf(':') + 1)));
+        return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory");
+    }
+
+    /**
+     * A 409: a request named a model that isn't loaded, on a server that loads models only when told to
+     * ({@code --load explicit}), so nothing was loaded for it. Like {@link #insufficientMemory}, a conflict with the
+     * server's state that goes away once the model is loaded ({@code POST /v1/models/{id}/load} or {@code /pin}). Its
+     * body says the model's {@code id}, that it isn't {@code pinned} (a model route's error says both), and the
+     * {@code size_bytes} loading it takes, for a host weighing whether to load it; the message names it by id, not by
+     * pool key, a path cut to its file name.
+     */
+    static ApiError notLoaded(NotLoadedException e) {
+        String key = e.key(), id = key.substring(key.indexOf(':') + 1);
+        String message = e.getMessage().replace(key, withoutPaths(id))
+                + ". This server loads a model only when told to: POST /v1/models/{id}/load or /pin";
+        return new ApiError(409, "invalid_request_error", message, "model", "model_not_loaded", id, false, e.sizeBytes());
+    }
+
+    /**
      * A 500. Its {@link #body} cuts each local path in the message to its file name ({@link #withoutPaths}); its
      * message keeps them, for whoever runs the server ({@link FornaxServer#start} fails with it; a request's is logged).
      */
@@ -47,7 +112,9 @@ final class ApiError extends RuntimeException {
     /**
      * A 500 for an unexpected exception: its message (or its class, without one), whose body has each local path cut
      * to its file name, since engine errors name model and cache files and a caller has no business knowing the
-     * directories.
+     * directories. Three aren't 500s: a failed model's 503, and the pool's refusals for want of memory and of a model
+     * not loaded, 409s ({@link #insufficientMemory}, {@link #notLoaded}), which reach here from any route, streaming or
+     * not.
      */
     static ApiError server(Throwable e) {
         // a model that can't be used any more: the request may be sent again, and then the model is loaded anew, or it
@@ -55,6 +122,8 @@ final class ApiError extends RuntimeException {
         // never the engine's, which may name a pool key (a path), a worker's pid or the backend: the log has that.
         if (e instanceof ModelFailedException)
             return new ApiError(503, "server_error", ModelFailedException.of(e).getMessage(), null, "model_failed");
+        if (e instanceof NoRoomException n) return insufficientMemory(n);
+        if (e instanceof NotLoadedException n) return notLoaded(n);
         return server(e.getMessage() != null ? e.getMessage() : e.toString());
     }
 
@@ -77,6 +146,12 @@ final class ApiError extends RuntimeException {
     /** What the caller is sent: a 500's or a 503's message has its local paths cut ({@link #withoutPaths}). */
     Map<String, Object> body() {
         String message = status >= 500 && getMessage() != null ? withoutPaths(getMessage()) : getMessage();
-        return Json.obj("error", Json.obj("message", message, "type", type, "param", param, "code", code));
+        Map<String, Object> body = Json.obj("error", Json.obj("message", message, "type", type, "param", param, "code", code));
+        if (model != null) {   // beside the error, as the route's 200 has them
+            body.put("id", model);
+            body.put("pinned", pinned);
+        }
+        if (sizeBytes != null) body.put("size_bytes", sizeBytes);
+        return body;
     }
 }

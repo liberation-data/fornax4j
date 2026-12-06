@@ -20,8 +20,13 @@ import java.util.function.Consumer;
  */
 interface Engines extends AutoCloseable {
 
-    /** One served model, for {@code GET /v1/models}. Its capabilities are what this server does with it. */
-    record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities) {
+    /**
+     * One served model, for {@code GET /v1/models}. Its capabilities are what this server does with it.
+     * {@code residentBytes} is what it holds of the memory budget while loading or loaded (its pool size: its files,
+     * and a language model's KV cache), else 0; {@code pinned} whether it is kept loaded until unpinned or unloaded ({@link Action#PIN}).
+     */
+    record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
+                  boolean pinned) {
         /** {@code "loaded"} in the listing: kept for the clients that read it, as {@code state} loaded. */
         boolean loaded() { return state.status() == Status.LOADED; }
     }
@@ -77,6 +82,34 @@ interface Engines extends AutoCloseable {
 
     /** The models this server would serve: those it was started with, those loaded or loading, and what is downloaded. */
     List<Listed> models();
+
+    /**
+     * What the model routes do to a model already on disk: {@code POST /v1/models/{id}/load}, {@code /unload} and
+     * {@code /pin}, and {@code DELETE /v1/models/{id}/pin}.
+     */
+    enum Action {
+        /** Loads it unless it is loaded, with nothing unloaded to make room. */
+        LOAD,
+        /** Unloads it once the requests running on it are done, and unpins it. */
+        UNLOAD,
+        /** Loads it as {@link #LOAD} does unless it is loaded, and keeps it loaded: never unloaded to make room or idle. */
+        PIN,
+        /** Lets a pinned model go: it stays loaded, and is unloaded as any other is. */
+        UNPIN
+    }
+
+    /**
+     * Does {@code action} to the model, and gives it as {@link #models} lists it after. Nothing is downloaded.
+     *
+     * @throws ApiError a 404 for a name that names nothing here, or a model not on disk (nor, to unload or unpin, in
+     *                  memory); a 400 for one the server can't run
+     * @throws org.liberationdata.fornax.NoRoomException for a load or pin that doesn't fit as things are, or a pin over
+     *                  the pin cap (a 409)
+     */
+    Listed manage(String model, Action action);
+
+    /** Whether the model is pinned now; false for a name that names nothing. For a model route's error. */
+    boolean pinned(String model);
 
     /** The model a request for use (chat, embeddings, images, speech or transcription) that names none gets, or null. */
     String defaultModel(Capability use);

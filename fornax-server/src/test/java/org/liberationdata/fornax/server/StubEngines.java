@@ -156,9 +156,21 @@ class StubEngines implements Engines {
     volatile State kleinState = State.NOT_LOADED;
 
     @Override public List<Listed> models() {
-        return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768), List.of("chat")),
-                new Listed("flux2-klein", "image", kleinState, ModelFacts.NONE, List.of("image")));
+        return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768), List.of("chat"), 2500, false),
+                new Listed("flux2-klein", "image", kleinState, ModelFacts.NONE, List.of("image"), 0, false));
     }
+
+    /** What the model routes asked: "PIN qwen3-4b". */
+    final List<String> managed = new CopyOnWriteArrayList<>();
+
+    /** Records it; the model is listed loaded, and pinned if it was pinned. "missing" names nothing. */
+    @Override public Listed manage(String model, Action action) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        managed.add(action + " " + model);
+        return new Listed(model, "chat", State.LOADED, ModelFacts.NONE, List.of("chat"), 2500, action == Action.PIN);
+    }
+
+    @Override public boolean pinned(String model) { return false; }
 
     @Override public String defaultModel(Capability use) {
         return switch (use) {
