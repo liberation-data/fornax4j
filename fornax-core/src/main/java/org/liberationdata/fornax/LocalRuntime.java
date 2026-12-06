@@ -160,7 +160,7 @@ public final class LocalRuntime implements AutoCloseable {
             this.models = new LocalModels(settings.hub(), pool, settings.models(), settings.allowDownloads(),
                     settings.embeddings(), settings.embeddingSha256(), settings.pulls(), settings.log(),
                     settings.wording());
-        } catch (RuntimeException e) {   // an embedding that isn't a reference: nobody else could stop the pool's reaper
+        } catch (RuntimeException e) {   // an embedding or hash LocalModels refuses: nobody else could stop the reaper
             close();
             throw e;
         }

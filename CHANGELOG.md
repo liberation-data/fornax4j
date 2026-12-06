@@ -9,8 +9,10 @@
   `Weights.BGE_M3.downloadCommand()` gives the `--revision`, a first-use download is checked against the sha256, and
   the same file under another commit, linked to its blob, counts as downloaded. `LocalRuntime.Settings` and
   `LocalModels` take the hashes as `embeddingSha256`, beside `embeddings` (`LocalRuntime.EMBEDDING_SHA256` by
-  default). An embedding model known by name is now taken for embeddings even when its name doesn't contain "embed",
-  and `LocalRuntime.EMBEDDINGS` keeps its order. An application's refusal of one that isn't downloaded now says
+  default). `HfCache` finds and fetches a file by its `ModelSet.Source` (`find(Source)`, `find(Path, Source)`,
+  `require(Source)`, `downloadCommand(Source, Source...)`), and `LocalModels.embeddingFile(name)` is public. An
+  embedding model known by name is now taken for embeddings even when its name doesn't contain "embed", and
+  `LocalRuntime.EMBEDDINGS` keeps its order. An application's refusal of one that isn't downloaded now says
   `fornax pull` with its reference, which `fornax pull` takes, rather than its name, which it doesn't
   (`qwen3-embedding-0.6b`'s too). For that, `LocalModels.Wording.howToServe` is now a `BiFunction` of the model's
   name and what downloads it (its reference, for an embedding model known by name; else the name): a caller with its
