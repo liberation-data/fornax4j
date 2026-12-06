@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.hub;
 
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.ModelSet.Part;
 import org.liberationdata.fornax.hub.ModelSet.Source;
@@ -8,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -52,26 +54,30 @@ public final class ModelCatalog {
     private static final At KOKORO = new At("ggml-org/Kokoro-82M-GGUF", "ed4a98eab16351c7d803ff011e88267a5b036666");
     private static final At ZONOS3 = new At("ggml-org/ZONOS3-Mini-GGUF", "932e429e3c75b5eda8325bf9c21f6c3d2b3059e2");
     private static final At VOXCPM2 = new At("ggml-org/VoxCPM2-GGUF", "7ea3060b0878d56dc14325b24daadd18de7a943c");
+    private static final At WHISPER_VAD = new At("ggml-org/whisper-vad", "9ffd54a1e1ee413ddf265af9913beaf518d1639b");
     private static final At WHISPER = new At("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1");
     private static final At QWEN3_ASR_0_6B = new At("ggml-org/Qwen3-ASR-0.6B-GGUF", "b98bf4381df3b400b929dcaff0dc83b6dafe221b");
     private static final At QWEN3_ASR_1_7B = new At("ggml-org/Qwen3-ASR-1.7B-GGUF", "3b2c29585c2180452ccb14d3b6b58127f352400d");
     private static final At GPT_OSS_20B = new At("ggml-org/gpt-oss-20b-GGUF", "41e8a94d15d62070b36cf4553a0250717ecf46b8");
+    private static final At QWEN3_CODER_30B = new At("ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF", "ef85c7f175f00be8af4e1de0c14e59ce7e5d0db3");
     private static final At HY_MT3_1_8B = new At("tencent/Hy-MT3-1.8B-GGUF", "02969629feae5b30a9c084179517a5de188f8862");
     private static final At HY_MT3_7B = new At("tencent/Hy-MT3-7B-GGUF", "4447cb3fa166b0a9b7219fe942a7fa979ac46423");
     private static final At GPT_OSS_120B = new At("ggml-org/gpt-oss-120b-GGUF", "f59990363fbbb67f01bce03e5e7bf0929e3e320b");
     private static final At QWEN3_5_4B = new At("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523");
     private static final At QWEN3_5_9B = new At("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5");
     private static final At GEMMA4_26B = new At("unsloth/gemma-4-26B-A4B-it-GGUF", "c099eb48e663fd284577b04978a94ffccb261841");
+    private static final At GEMMA4_E4B = new At("ggml-org/gemma-4-E4B-it-GGUF", "8903cb408c7df39cde2ed15fac397e6d7be92951");
+    private static final At QWEN3_8_27B = new At("ggml-org/Qwen3.8-27B-GGUF", "04022f64f79dd60cc01a1916a0021683f6bf5a06");
     private static final At INKLING_2_MINI = new At("ggml-org/Inkling-2-Mini-GGUF", "0bdc580634ceac4c4d921f452777bf44228de9af");
     private static final At GROUNDING_DINO_TINY = new At("onnx-community/grounding-dino-tiny-ONNX", "ff690b0a8050566c290287545bd059350f3e9096");
-    private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "814a066640debee5a91e70aa401fb8e17e030503");
-    private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "a7df49d8de14b9d2e4504d1687b0d568f905fd8d");
+    private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "b9034919d2d898944252ac8984061e0efa48ed21");
+    private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "e0218acf80c8609ba2c7e53ef9666927653193fa");
 
     /**
-     * The ONNX vision models' license: onnx-community's conversions state none of their own, so it is the original
-     * models' (IDEA-Research's Grounding DINO, Meta's SAM 2.1), and the conversion's repo and commit are the source.
+     * The ONNX vision models' license: Apache-2.0, as onnx-community's conversions state on their model cards at the
+     * pinned commits, and the original models' too (IDEA-Research's Grounding DINO, Meta's SAM 2.1).
      */
-    public static final String ONNX_COMMUNITY_LICENSE = "Apache-2.0, the original model's (this is onnx-community's ONNX conversion)";
+    public static final String ONNX_COMMUNITY_LICENSE = "Apache-2.0 (onnx-community's ONNX conversion, as its model card states)";
     private static final At FLUX2_KLEIN = new At("black-forest-labs/FLUX.2-klein-base-4b-fp8", "103db268c10d4d3921101b46057671f9ac460da6");
     private static final At FLUX2_DEV = new At("Comfy-Org/flux2-dev", "9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7");
     private static final At Z_IMAGE = new At("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5");
@@ -145,12 +151,13 @@ public final class ModelCatalog {
     /**
      * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,
      * transcriptions). Songs, video, detection and segmentation have none, so the server neither lists nor loads them,
-     * and {@code fornax server} refuses one before downloading it; they run from Java.
+     * and {@code fornax server} refuses one before downloading it; they run from Java. Nor has a voice activity
+     * detector, which a transcription uses rather than a request naming it.
      */
     public static boolean hasServerEndpoint(Kind kind) {
         return switch (kind) {
             case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE -> true;
-            case SONG, VIDEO, DETECTION, SEGMENTATION -> false;
+            case SONG, VIDEO, DETECTION, SEGMENTATION, VAD -> false;
         };
     }
 
@@ -164,7 +171,21 @@ public final class ModelCatalog {
         return byName(id == null ? "" : id).map(m -> THINKS_TOO_LONG.contains(m.id())).orElse(false);
     }
 
-    private static final java.util.Set<String> THINKS_TOO_LONG = java.util.Set.of("ocria-1", "qwen3.5-4b", "qwen3.5-9b");
+    private static final Set<String> THINKS_TOO_LONG = Set.of("ocria-1", "qwen3.5-4b", "qwen3.5-9b");
+
+    /**
+     * The traits llama.cpp reads from a catalogue chat model's template ({@code TOOLS}, {@code THINKING}) that the model
+     * hasn't got, which {@code LocalModels.traits} takes away. llama.cpp says what the template accepts, not what the
+     * model was trained to do: Qwen3 4B Instruct 2507's template handles {@code <think>} blocks, as Qwen3's do, so
+     * llama.cpp says it can be told to think, but the model never does, and a router choosing a model that thinks
+     * mustn't choose it. Only the catalogue's own sets, as it knows their weights; a GGUF from anywhere else, even a set
+     * with the same id, keeps llama.cpp's answer.
+     */
+    public static Set<Capability> withoutTraits(ModelSet m) {
+        return ALL.contains(m) ? WITHOUT_TRAITS.getOrDefault(m.id(), Set.of()) : Set.of();
+    }
+
+    private static final Map<String, Set<Capability>> WITHOUT_TRAITS = Map.of("qwen3-4b", Set.of(Capability.THINKING));
 
     private static List<ModelSet> build() {
         List<ModelSet> l = new ArrayList<>();
@@ -177,6 +198,9 @@ public final class ModelCatalog {
         // gpt-oss-20b: 12 GB, for 16 to 24 GB machines; calls tools, and reasons first as gpt-oss-120b does
         l.add(ModelSet.of("gpt-oss-20b", Kind.CHAT, "gpt-oss-20b", "llama.cpp",
                 GPT_OSS_20B.part("gguf", "gpt-oss-20b-MXFP4.gguf", "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901")));
+        // Qwen3-Coder 30B-A3B: 18 GB, for 32 GB machines; a coding model that calls tools, and answers without reasoning
+        l.add(ModelSet.of("qwen3-coder-30b", Kind.CHAT, "Qwen3-Coder 30B-A3B Instruct", "llama.cpp",
+                QWEN3_CODER_30B.part("gguf", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", "f6050b4da22869aa3fb9d94bb3314e9fc5a027d4741c1f97761c387d6b2b2335")));
         // translation (chat models asked to translate): Tencent's Hy-MT3, 102 languages; 1.8B for any laptop, 7B for 16 GB
         l.add(ModelSet.of("hy-mt3-1.8b", Kind.CHAT, "Hy-MT3 1.8B (translation)", "llama.cpp",
                 HY_MT3_1_8B.part("gguf", "Hy-MT3-1.8B-Q4_K_M.gguf", "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942")));
@@ -204,7 +228,8 @@ public final class ModelCatalog {
                 OCRIA.part("mmproj", "mmproj-OCRia-1-f16.gguf", "14ce448b6433c9261a749899c511ebe30b3945cbd8f6a5da27113a66bc0b1205"))
                 .withLicense(OCRIA_LICENSE).withAliases("vision:ocria-1"));
         // chat and images both, so the CLI's chat takes them as its own: Qwen3.5 (thinking off by default, see
-        // thinksTooLong), Gemma 4 26B-A4B (for 32 GB machines) and Inkling-2-Mini (about 32 GB)
+        // thinksTooLong), Gemma 4 E4B (which hears audio too), Gemma 4 26B-A4B and Qwen3.8 27B (for 32 GB machines)
+        // and Inkling-2-Mini (about 32 GB)
         for (var v : List.of(
                 new ChatAndImages("qwen3.5-4b", "Qwen3.5 4B",
                         QWEN3_5_4B.part("gguf", "Qwen3.5-4B-Q4_K_M.gguf", "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"),
@@ -212,9 +237,15 @@ public final class ModelCatalog {
                 new ChatAndImages("qwen3.5-9b", "Qwen3.5 9B",
                         QWEN3_5_9B.part("gguf", "Qwen3.5-9B-Q4_K_M.gguf", "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"),
                         QWEN3_5_9B.part("mmproj", "mmproj-F16.gguf", "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f")),
+                new ChatAndImages("gemma4-e4b", "Gemma 4 E4B",
+                        GEMMA4_E4B.part("gguf", "gemma-4-E4B-it-Q8_0.gguf", "49008e7cc7edadf154c8748904a89ee86eb6905d220aac568f6b7b92ca6aa0c6"),
+                        GEMMA4_E4B.part("mmproj", "mmproj-gemma-4-E4B-it-Q8_0.gguf", "9257f21a0f5358204b4a612cff83fad2e56412f4f607f0049331ce60c0cf9d34")),
                 new ChatAndImages("gemma4-26b", "Gemma 4 26B-A4B",
                         GEMMA4_26B.part("gguf", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f"),
                         GEMMA4_26B.part("mmproj", "mmproj-F16.gguf", "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f")),
+                new ChatAndImages("qwen3.8-27b", "Qwen3.8 27B",
+                        QWEN3_8_27B.part("gguf", "Qwen3.8-27B-Q4_K_M.gguf", "53c76c79094c8f908c185c12a7b341454be014f18bf43f140c4589890657c8cb"),
+                        QWEN3_8_27B.part("mmproj", "mmproj-Qwen3.8-27B-Q8_0.gguf", "2e968a6af97ce35d8971890b257b9b7edabf20ad91450501fa53162a19ee33eb")),
                 new ChatAndImages("inkling-2-mini", "Inkling-2-Mini",
                         INKLING_2_MINI.part("gguf", "Inkling-2-Mini-Q8_0.gguf", "d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da"),
                         INKLING_2_MINI.part("mmproj", "mmproj-Inkling-2-Mini-Q8_0.gguf", "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb"))))
@@ -328,6 +359,10 @@ public final class ModelCatalog {
                 SAM2_1_SMALL.part("decoder", "onnx/prompt_encoder_mask_decoder.onnx", "079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f"),
                 SAM2_1_SMALL.part("decoder data", "onnx/prompt_encoder_mask_decoder.onnx_data", "f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864"))
                 .withLicense(ONNX_COMMUNITY_LICENSE));
+        // voice activity detection (whisper.cpp): WhisperModel.VadWeights.SILERO_V6_2_0, the version whisper.cpp's README
+        // uses. Under 1 MB; WhisperModel.Options.withVad (fornax transcribe --vad) transcribes only the speech it finds
+        l.add(ModelSet.of("silero-vad", Kind.VAD, "Silero VAD v6.2.0", "whisper.cpp",
+                WHISPER_VAD.part("model", "ggml-silero-v6.2.0.bin", "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987")));
         return List.copyOf(l);
     }
 }

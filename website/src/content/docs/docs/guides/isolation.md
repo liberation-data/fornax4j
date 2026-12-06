@@ -107,7 +107,10 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
 
 - **The worker** is `java` from your JVM's `java.home`, with the same class path, every `-Dfornax.*` property and
   `--enable-native-access=ALL-UNNAMED`. It finds the same natives your JVM
-  would. Your JVM doesn't load the engine library at all for an isolated model. Workers start when the model loads.
+  would. Your JVM doesn't load the engine library to run an isolated model, but it does load it to read a GGUF's header
+  without loading the weights: to size a chat model's KV cache, and, when models are listed, to read a downloaded chat
+  model's template for `tools` and `thinking` (llama.cpp parses the template there). A template that crashes the parser
+  would crash your JVM, not a worker. Workers start when the model loads.
 - **Its environment** is only what a worker needs: the system's variables (`PATH`, `HOME`, the locale, `LD_LIBRARY_PATH`,
   ...), the settings of the GPU drivers and engines (`VK_*`, `GGML_*`, `HSA_*`, `HIP_*`, `CUDA_*`, `MESA_*`, ...), where
   models are (`HF_HOME`, `HF_HUB_CACHE`), and Fornax's `FORNAX_ACESTEP_VAE_CHUNK`, `FORNAX_ALLOW_CPU`, `FORNAX_BACKEND`,

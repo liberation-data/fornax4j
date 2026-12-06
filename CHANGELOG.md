@@ -5,7 +5,32 @@
 - Tencent's Hy-MT3 translation models are in the catalogue as `hy-mt3-1.8b` and `hy-mt3-7b`
   (`LlamaModel.Weights.HY_MT3_1_8B`, `HY_MT3_7B`, #352): 102 languages, Q4_K_M, about 1.3 and 5 GB, Apache-2.0.
   They are chat models asked to translate in their card's form; the Language models guide shows it.
-
+- Qwen3-Coder 30B-A3B Instruct is in the catalogue as `qwen3-coder-30b` (`LlamaModel.Weights.QWEN3_CODER_30B`, #349):
+  a coding model that calls tools, Q4_K_M, about 17 GB on the GPU, for 32 GB machines. It answers without reasoning
+  first. `fornax chat` and `fornax server` take it.
+- Gemma 4 E4B is in the catalogue as `gemma4-e4b` (alias `vision:gemma4-e4b`, `LlamaModel.Weights.GEMMA4_E4B`, #346):
+  Q8_0 with a Q8_0 mmproj, about 10 GB of GPU memory (about 12 GB hearing audio). It is the first model in the catalogue that takes images and audio both:
+  `Message.user(text, audio)` asks it about a recording (`supportsAudio()` and `supportsVision()` are both true).
+  `fornax chat`, `fornax see` and Studio's Inspect window take it. See Speech to text.
+- Qwen3.8 27B is in the catalogue as `qwen3.8-27b` (alias `vision:qwen3.8-27b`, `LlamaModel.Weights.QWEN3_8_27B`, #345):
+  a dense 27B model with images, Q4_K_M with a Q8_0 mmproj, about 20 GB, for 32 GB machines. `fornax chat`,
+  `fornax see` and Studio's Inspect window take it. Unlike Qwen3.5, it reasons briefly before it answers, so thinking
+  stays on by default.
+- Silero VAD v6.2.0 is in the catalogue as `silero-vad` (ggml-org/whisper-vad, under 1 MB, MIT), a new kind,
+  `ModelSet.Kind.VAD` ("voice activity detector"), so `fornax pull silero-vad` fetches it, pinned like the other
+  models. `fornax transcribe --vad` has Whisper hear only the speech it finds, pulling it first if need be, so long
+  silences are skipped and not heard as words; it is refused with Qwen3-ASR. From Java it is
+  `WhisperModel.Options.withVad(VadWeights.SILERO_V6_2_0)`, as before
+  ([#353](https://github.com/liberation-data/fornax4j/issues/353)).
+- A `json_schema` request to TinyLlama-1.1B-Chat failed with "Unexpected empty grammar stack after accepting
+  piece: |". llama.cpp's grammar prefill dropped the first token of the generation prompt, which there held the
+  prompt's first `<` with a space its SentencePiece tokenizer adds. A llama.cpp patch keeps that character, so the
+  request answers. Other models whose tokenizer adds a space prefix and whose generation prompt starts with plain text
+  may have failed the same way ([#403](https://github.com/liberation-data/fornax4j/issues/403)).
+- `sam2.1-tiny` and `sam2.1-small` are pinned at onnx-community's commits that add a model card stating Apache-2.0
+  (`b903491` and `e0218ac`); every model file is the same as at the old commits, so nothing downloads again.
+  `grounding-dino-tiny`'s pinned commit already stated it. `ModelCatalog.ONNX_COMMUNITY_LICENSE` now says the
+  conversions state Apache-2.0 themselves.
 - `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
   chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
   as long as its reasoning effort says, as gpt-oss-120b does
@@ -30,6 +55,20 @@
   "not_loaded"}`, with `progress` from 0 to 1 while llama.cpp loads a language or embedding model, so an app can show
   a load any client started; `loaded` is kept, `true` exactly when the status is `loaded`. `ModelPool.Entry` has two
   more components, `loading` and `loadFraction`, so code that constructs one needs them.
+
+- `GET /v1/models` and `Fornax.models()` say which chat models call tools and think: `"capabilities": ["chat", "tools",
+  "thinking"]`, the same traits in-process and through `Fornax.open()` against a server
+  ([#388](https://github.com/liberation-data/fornax4j/issues/388)). They are read from the GGUF's chat template by
+  llama.cpp, from its header alone (no weights, no backend started), once the model is downloaded: `tools` for a template
+  with a tool-call format, `thinking` for one that can be told to think. Listing models now loads the llama engine
+  library to read them, which on a GPU build runs its GPU device check (it starts no GPU backend). **Behaviour
+  change:** a chat request with tools for a llama.cpp model whose template has no tool-call format (a ChatML or Llama-2
+  template, for example), or whose template can't be read, is refused (a 400 on `tools` from the server, an
+  `IllegalArgumentException` in-process) instead of being answered with the tools silently dropped. A request whose
+  `tool_choice` is `"none"` isn't refused.
+  `thinking` is what llama.cpp says the template accepts (thinking on or off), except where Fornax4j's catalogue knows
+  better: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that takes it but doesn't think, so it doesn't list
+  `thinking`; a GGUF that isn't the catalogue's keeps llama.cpp's answer.
 
 - `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
   process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed

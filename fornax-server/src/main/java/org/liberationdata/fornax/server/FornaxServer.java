@@ -338,7 +338,7 @@ public final class FornaxServer implements AutoCloseable {
         String res;
         generating.add(stopper);
         try {
-            res = engines.chat(req.model(), req.engineJson(), req.images(),
+            res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(),
                     req.stops().isEmpty() ? null : piece -> { if (stops.accept(piece)) stopper.stop(); }, stopper,
                     LoadListener.NONE);
         } finally { generating.remove(stopper); }
@@ -368,7 +368,7 @@ public final class FornaxServer implements AutoCloseable {
      * first keep-alive was already; a model the server won't load is still refused with a status.
      */
     private void stream(HttpExchange ex, ChatRequest req, String id, long created) {
-        engines.checkChat(req.model(), req.images());   // a name it won't serve is still an error status, not a stream
+        engines.checkChat(req.model(), req.images(), req.tools());   // a name it won't serve is still an error status, not a stream
         Stopper stopper = new Stopper();
         generating.add(stopper);
         Sse sse = new Sse(ex, stopper::stop);
@@ -383,7 +383,7 @@ public final class FornaxServer implements AutoCloseable {
         try {
             Stops stops = new Stops(req.stops(), piece -> delta.accept(Json.obj("content", piece)));
             boolean[] reasoned = {false};
-            String res = engines.chat(req.model(), req.engineJson(), req.images(), piece -> {
+            String res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(), piece -> {
                 if (!piece.isEmpty() && piece.charAt(0) == JsonChat.REASONING_MARK) {
                     reasoned[0] = true;
                     delta.accept(Json.obj("reasoning_content", piece.substring(1)));

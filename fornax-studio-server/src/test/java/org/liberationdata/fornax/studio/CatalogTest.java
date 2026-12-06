@@ -175,13 +175,16 @@ class CatalogTest {
     @Test void inspectOffersTheNewVisionModelsByTheCataloguesIdsQwen35WithThinkingOff() throws Exception {
         var catalog = new Catalog(root);
         var ids = catalog.visionPresets().stream().map(Catalog.Model::id).toList();
-        assertTrue(ids.containsAll(List.of("vision:qwen3.5-4b", "vision:qwen3.5-9b", "vision:gemma4-26b", "vision:inkling-2-mini")), ids.toString());
+        assertTrue(ids.containsAll(List.of("vision:qwen3.5-4b", "vision:qwen3.5-9b", "vision:gemma4-e4b", "vision:gemma4-26b", "vision:qwen3.8-27b", "vision:inkling-2-mini")), ids.toString());
         for (String id : ids)   // every preset's id finds its catalogue set, so Studio can pull it
             assertTrue(org.liberationdata.fornax.hub.ModelCatalog.byName(id).isPresent(), id);
         var qwen = catalog.visionPresets().stream().filter(m -> m.id().equals("vision:qwen3.5-4b")).findFirst().orElseThrow();
         assertEquals(false, qwen.defaults().get("thinking"));
         var gemma = catalog.visionPresets().stream().filter(m -> m.id().equals("vision:gemma4-26b")).findFirst().orElseThrow();
         assertNull(gemma.defaults().get("thinking"));
+        var qwen38 = catalog.visionPresets().stream().filter(m -> m.id().equals("vision:qwen3.8-27b")).findFirst().orElseThrow();
+        assertNull(qwen38.defaults().get("thinking"));   // it reasons briefly, then answers: thinking stays on
+        assertEquals("Qwen3.8 27B", qwen38.name());
         assertEquals("vision:qwen3-vl-4b", catalog.visionPresets().getFirst().id());   // still the default
     }
 

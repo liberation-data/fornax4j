@@ -27,8 +27,10 @@ import java.util.stream.Collectors;
  */
 final class Transcribe {
     static final Set<String> OPTIONS = Set.of("model", "language");
-    static final Set<String> FLAGS = Set.of("words", Fit.FLAG);
+    static final Set<String> FLAGS = Set.of("words", "vad", Fit.FLAG);
     static final String MODEL = "whisper-base.en";
+    /** The voice activity detector --vad uses: the catalogue's. */
+    static final String VAD = "silero-vad";
 
     static final String USAGE = """
             usage: fornax transcribe <audio.wav> [options]
@@ -41,6 +43,9 @@ final class Transcribe {
                                    qwen3-asr-0.6b (30 languages, about twice large-v3-turbo's speed) or qwen3-asr-1.7b
               --language xx        the language spoken (default: detected; an .en model hears English only). Whisper only
               --words              a line per word instead: start and end in seconds, then the word. Whisper only
+              --vad                transcribe only the speech that voice activity detection (silero-vad, pulled
+                                   first if it isn't downloaded) finds, so silence isn't heard as words and long
+                                   gaps are skipped. Whisper only
               --force              load it even if it looks too big for the memory there is""";
 
     static int run(Args a, FornaxHub hub, PrintStream out, PrintStream err) throws IOException {
@@ -51,6 +56,8 @@ final class Transcribe {
         boolean textOnly = textOnly(spec);
         if (textOnly && a.has("words"))
             throw new UsageException(spec + " gives text only, with no word times: --words needs a Whisper model (" + whisperIds() + ")");
+        if (textOnly && a.has("vad"))
+            throw new UsageException(spec + " hears each piece of the audio whole: --vad is for a Whisper model (" + whisperIds() + ")");
         if (textOnly && a.option("language", null) != null)
             throw new UsageException(spec + " detects the language itself: --language is for a Whisper model (" + whisperIds() + ")");
         if (!textOnly && ModelCatalog.byName(spec).isEmpty() && spec.toLowerCase(Locale.ROOT).endsWith(".gguf"))
@@ -70,11 +77,15 @@ final class Transcribe {
             return 0;
         }
         var m = Models.fetch(spec, Kind.TRANSCRIPTION, "transcribe", true, hub, err, Main.terminal());
-        return textOnly ? qwen3Asr(m, audio, a, out, err) : whisper(m, audio, a, out, err);
+        if (textOnly) return qwen3Asr(m, audio, a, out, err);
+        Path vad = a.has("vad") ? Models.fetch(VAD, Kind.VAD, "transcribe --vad", false, hub, err, Main.terminal()).file("model") : null;
+        return whisper(m, vad, audio, a, out, err);
     }
 
-    private static int whisper(Models.Fetched m, Audio audio, Args a, PrintStream out, PrintStream err) {
+    /** vad is the voice activity detector's file, or null to transcribe the whole of the audio. */
+    private static int whisper(Models.Fetched m, Path vad, Audio audio, Args a, PrintStream out, PrintStream err) {
         Options o = a.option("language", null) == null ? Options.DEFAULT : Options.DEFAULT.withLanguage(a.option("language", null));
+        if (vad != null) o = o.withVad(WhisperModel.Vad.of(vad.toString()));
         Path model = m.file("model");
         Fit.files(a, "fornax_whisper", m.name(), List.of(model), err);
         err.println("[fornax] loading " + Fmt.name(m.name()));

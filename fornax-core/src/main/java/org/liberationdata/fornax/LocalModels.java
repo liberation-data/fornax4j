@@ -325,7 +325,13 @@ public final class LocalModels {
      * that are downloaded. The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
      * these, so the two list the same models; each adds its own (the server, the models it was started with).
      */
-    public List<Here> here(Set<Capability> uses) {
+    public List<Here> here(Set<Capability> uses) { return here(uses, gguf -> Set.of()); }
+
+    /**
+     * {@link #here(Set)}, a chat model's traits with what its template can do, read by {@code template} from its GGUF
+     * ({@link #template}): an in-process provider's listing, which gives each model's traits as they are.
+     */
+    public List<Here> here(Set<Capability> uses, Function<Path, Set<Capability>> template) {
         Map<String, Here> out = new LinkedHashMap<>();
         for (var e : pool.entries()) {
             if (!e.loaded() && !e.loading()) continue;   // a load under way is listed too, as loading
@@ -334,12 +340,14 @@ public final class LocalModels {
             String id = e.key().substring(colon + 1);
             // the pool may be shared with another LocalModels: the catalogue's set, not this one's finds
             if (uses.contains(use))
-                out.putIfAbsent(id, new Here(id, use, traits(use, ModelCatalog.byName(id).orElse(null)), e.loaded()));
+                out.putIfAbsent(id, new Here(id, use, traits(id, use, ModelCatalog.byName(id).orElse(null), template),
+                        e.loaded()));
         }
         for (ModelSet m : ModelCatalog.all()) {
             if (out.containsKey(m.id()) || !ModelCatalog.hasServerEndpoint(m.kind()) || !served(m)) continue;
             Capability use = use(m.id(), Optional.empty());
-            if (uses.contains(use) && hub.status(m).available()) out.put(m.id(), new Here(m.id(), use, traits(use, m), false));
+            if (uses.contains(use) && hub.status(m).available())
+                out.put(m.id(), new Here(m.id(), use, traits(m.id(), use, m, template), false));
         }
         if (uses.contains(Capability.EMBEDDING))
             for (String name : embeddings.keySet())
@@ -361,6 +369,68 @@ public final class LocalModels {
         if (use == Capability.CHAT && set.kind() == Kind.VISION)
             return Collections.unmodifiableSet(EnumSet.of(Capability.CHAT, Capability.VISION));
         return fits(set.kind(), use) ? Collections.unmodifiableSet(EnumSet.of(use)) : Set.of();
+    }
+
+    /**
+     * {@link #traits(Capability, ModelSet)}, with what a chat model's template can do ({@code TOOLS}, {@code THINKING}),
+     * which only the language engine can read from its GGUF ({@code JsonChat.templateTraits}). Added only for chat, and
+     * only to a model something can be asked of: an embedding model's GGUF may have a template too, and a set of a kind
+     * chat doesn't take has no traits at all. The template's are llama.cpp's reading of it, what it accepts, but less
+     * what the catalogue knows a set's model hasn't got ({@link ModelCatalog#withoutTraits}: a template that takes
+     * thinking on a model that doesn't think). Both the server's {@code /v1/models} and the in-process providers come
+     * here, so neither lists a trait the other doesn't.
+     */
+    public static Set<Capability> traits(Capability use, ModelSet set, Set<Capability> template) {
+        Set<Capability> traits = traits(use, set);
+        if (use != Capability.CHAT || template.isEmpty() || traits.isEmpty()) return traits;
+        EnumSet<Capability> fromTemplate = EnumSet.copyOf(template);
+        if (set != null) fromTemplate.removeAll(ModelCatalog.withoutTraits(set));
+        EnumSet<Capability> t = EnumSet.copyOf(traits);
+        t.addAll(fromTemplate);
+        return Collections.unmodifiableSet(t);
+    }
+
+    /**
+     * A model's traits for a use, with its template's ({@link #template}) once its GGUF is on disk: what {@link #here}
+     * lists, and what the server's {@code /v1/models} gives for the models it was started with too, so the two agree.
+     */
+    public Set<Capability> traits(String id, Capability use, ModelSet set, Function<Path, Set<Capability>> template) {
+        return traits(use, set, template(id, use, template).orElse(Set.of()));
+    }
+
+    /**
+     * What the chat template of a model's GGUF can do, read by {@code read} (the language engine's
+     * {@code templateTraits}); none for any use but chat. Empty while a chat model's GGUF isn't on disk (it is downloaded
+     * by its first call): its template can't be read until then, so a caller that keeps the traits asks again later.
+     */
+    public Optional<Set<Capability>> template(String id, Capability use, Function<Path, Set<Capability>> read) {
+        if (use != Capability.CHAT) return Optional.of(Set.of());
+        return gguf(id, use).map(read);
+    }
+
+    /**
+     * The model's GGUF, if it is on disk: a path, a model found for a request, an embedding model known by name, or a
+     * cached catalogue or Hub file. Nothing is fetched.
+     */
+    public Optional<Path> gguf(String id, Capability use) {
+        if (ModelReferences.isPath(id)) return onDisk(id);
+        String name = canonical(id, use);
+        Found f = found(use, name).orElse(null);
+        if (f != null && f.files().containsKey("gguf")) return Optional.of(f.file("gguf"));
+        if (use == Capability.EMBEDDING && embeddings.containsKey(name)) return embeddingFile(name);
+        var set = ModelCatalog.byName(name);
+        if (set.isPresent())
+            return set.get().parts().stream().filter(p -> p.role().equals("gguf")).findFirst().flatMap(hub::find);
+        return onDisk(name);
+    }
+
+    /**
+     * What changes when a file does (its size and modification time), for a cache of what was read from it, so a file
+     * replaced while the process runs is read again; empty when it can't be read, which a cache doesn't keep.
+     */
+    public static String stamp(Path p) {
+        try { return Files.size(p) + ":" + Files.getLastModifiedTime(p).toMillis(); }
+        catch (IOException e) { return ""; }
     }
 
     // ---- leasing ----

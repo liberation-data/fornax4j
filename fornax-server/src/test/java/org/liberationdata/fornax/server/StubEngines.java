@@ -57,9 +57,9 @@ class StubEngines implements Engines {
     final CountDownLatch loadEnded = new CountDownLatch(1);
     final java.util.concurrent.atomic.AtomicInteger generated = new java.util.concurrent.atomic.AtomicInteger();
 
-    @Override public String chat(String model, String requestJson, boolean images, Consumer<String> onContent, Stopper stop,
-            LoadListener loads) {
-        checkChat(model, images);
+    @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
+            Stopper stop, LoadListener loads) {
+        checkChat(model, images, tools);
         requests.add(requestJson);
         models.add(model);
         java.time.Duration load = coldLoad;
@@ -104,9 +104,10 @@ class StubEngines implements Engines {
                 + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size() + "}}";
     }
 
-    @Override public void checkChat(String model, boolean images) {
+    @Override public void checkChat(String model, boolean images, boolean tools) {
         if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
         if (images && !model.equals("vision")) throw ApiError.badRequest(model + " takes no images", "messages");
+        if (tools && model.equals("no-tools")) throw ApiError.badRequest(model + " can't call tools", "tools");
     }
 
     /** Each text takes its length in tokens, plus one. */
