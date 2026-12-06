@@ -90,7 +90,8 @@ class GenericToolsIT {
 
     /**
      * A turn that calls no tools after one that did is answered, not refused by the template: the earlier call and
-     * result still go back as text it holds. What the model makes of them is its own affair.
+     * result still go back as text it holds, through {@code chat(messages)} as through a request. What the model makes
+     * of them is its own affair.
      */
     @Test void itAnswersFromAToolsResultOnATurnWithoutTools() {
         var question = Message.user("What's the weather like in Paris right now?");
@@ -103,6 +104,12 @@ class GenericToolsIT {
         assertEquals(List.of(), r.toolCalls(), r.toString());
         assertEquals("stop", r.finishReason(), r.toString());
         assertFalse(r.text().isBlank(), r.toString());
+        var history = List.of(question, call.message(),
+                Message.tool(call.toolCalls().getFirst().id(), "{\"temperature_c\": 18, \"sky\": \"cloudy\"}"));
+        for (Reply plain : List.of(chat.chat(history), chat.chatAsync(history).join())) {
+            System.out.println("from the result, chat(messages): " + plain);
+            assertFalse(plain.text().isBlank(), plain.toString());
+        }
     }
 
     /**

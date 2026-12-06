@@ -170,6 +170,16 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     }
 
     /**
+     * A request that calls no tools ({@code chat(messages)}) as the engine is sent it: with earlier calls and results
+     * written as text for a model whose template has no tool-call format ({@link #genericRequest}), which can't render
+     * them as they are; else as it is. Asked once the model is loaded, so a GGUF this call downloaded is read.
+     */
+    String withHistory(String model, String requestJson) {
+        String generic = genericRequest(model, requestJson);
+        return generic != null ? generic : requestJson;
+    }
+
+    /**
      * On a model with slots, the request takes one ({@link #chatInSlot}), and a stop ends only it; else the model's
      * {@code cancel()} stops it. The engine's failures are thrown as they are, not as {@link #chatError} gives them: the
      * server reads their code.
@@ -328,7 +338,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
             return call(id(), Capability.CHAT, (LlamaModel m) -> {
-                try { return reply(m.chatJson(request, null)); }
+                try { return reply(m.chatJson(withHistory(id(), request), null)); }
                 catch (IllegalStateException e) { throw chatError(e); }
             });
         }
@@ -338,7 +348,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
             return callAsync(id(), Capability.CHAT, (LlamaModel m, CompletableFuture<Reply> out) -> {
-                CompletableFuture<String> engine = m.chatJsonAsync(request);
+                CompletableFuture<String> engine = m.chatJsonAsync(withHistory(id(), request));
                 out.whenComplete((r, e) -> { if (out.isCancelled()) engine.cancel(true); });
                 try { return reply(engine.join()); }
                 catch (CompletionException e) {

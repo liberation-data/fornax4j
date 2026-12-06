@@ -455,6 +455,10 @@ class LlamaProviderTest {
             assertNull(Json.get(after, "json_schema"));
             assertNull(p.genericRequest(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"), LlamaProvider.request(called)),
                     "a format of its own renders them itself");
+            assertEquals(after, Json.parse(p.withHistory(plain, LlamaProvider.request(called))),
+                    "chat(messages) sends them as text too");
+            String hi = LlamaProvider.request(List.of(Message.user("Hi")));
+            assertEquals(hi, p.withHistory(plain, hi), "and anything else as it is");
         }
     }
 
