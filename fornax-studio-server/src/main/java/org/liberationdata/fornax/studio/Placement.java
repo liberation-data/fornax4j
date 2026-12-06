@@ -210,6 +210,9 @@ final class Placement implements AutoCloseable {
     /** The server's URL as shown, or null when every model runs here or the server set can't be shown. */
     String server() { return shown; }
 
+    /** Whether the app that started the backend chose where models run, so that Studio's settings don't. */
+    boolean provided() { return provided; }
+
     /** Whether the server can be used: false for one set in Settings that can't be ({@link #problem()}). */
     boolean valid() { return problem == null; }
 
@@ -348,8 +351,9 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * The server set in Settings can't be used ({@link #problem()}): a 409, as the request conflicts with how the
-     * backend was started, not a fault of the request nor of a server, which was never asked.
+     * The server set in Settings can't be used ({@link #problem()}), or the request is one only a server chosen in
+     * Settings can make ({@link #CHECK_PROVIDED}): a 409, as the request conflicts with how the backend was started, not
+     * a fault of the request nor of a server, which was never asked.
      */
     static final class InvalidServer extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -411,49 +415,97 @@ final class Placement implements AutoCloseable {
     static final int MAX_CHECK_BYTES = 4 << 20;
 
     /**
+     * How long the check waits to connect, and then for the server's answer to begin: a server that is there answers
+     * {@code /v1/models} at once, and Settings waits on the check. Reading the answer gets as long again.
+     */
+    static final Duration CHECK_TIMEOUT = Duration.ofSeconds(5);
+
+    /**
+     * Why the check is refused with a provided server: the app that started the backend chose it, so Settings can't
+     * change it, and there is no server being saved to check.
+     */
+    static final String CHECK_PROVIDED =
+            "the server is provided by the app that started Studio, so Settings has no server to check";
+
+    /** Why the check refuses a URL with user info, a query or a fragment, which the check would otherwise drop. */
+    static final String CHECK_URL_PARTS = "the server's URL can't have a user, a query or a fragment";
+
+    /**
      * What {@code POST /api/placement/check} answers for a server and a key, for Studio's settings to show before the
-     * backend is restarted with them: it asks the server for {@code /v1/models}. {@code status} is {@code ok} (with
-     * {@code models}, how many it serves), {@code unreachable}, {@code key-refused} (a 401 or 403), {@code failed}
-     * (another answer), or {@code insecure} (a key, not sent, for plain http to another computer, which fornax-api
-     * would refuse); {@code reachable} and {@code ok} say it too. {@code warning} is set for plain http to another
-     * computer, whose traffic anyone on the network can read. The messages are fixed: never the key, nor anything the
-     * server said, which a page would otherwise show as the studio's own words.
+     * backend is restarted with them; the route refuses it outright when the server is {@linkplain #provided()
+     * provided}. It is one request, {@code GET <url>/v1/models}, and nothing else: the URL is taken as a server being
+     * saved in Settings is ({@link #httpUrl}, {@link #inClear}), less a trailing slash or {@code /v1}, and one with
+     * user info, a query or a fragment is refused, so that the URL asked is the URL shown. A redirect isn't followed
+     * (the caller's client doesn't, and its 3xx is a failure here), so the key, sent only in that request's
+     * {@code Authorization} header, reaches that server alone. The connection and the start of the answer each get
+     * {@link #CHECK_TIMEOUT}, and the whole check twice that.
      *
-     * @throws IllegalArgumentException for a URL that isn't http(s), or a key that isn't one, in fixed words
+     * <p>{@code status} is {@code ok} (with {@code models}, how many it serves), {@code unreachable},
+     * {@code key-refused} (a 401 or 403), {@code failed} (another answer), or {@code insecure} (a key, not sent, for
+     * plain http to another computer, which fornax-api would refuse); {@code reachable} and {@code ok} say it too.
+     * {@code warning} is set for plain http to another computer, whose traffic anyone on the network can read. The
+     * messages are fixed: never the key, nor anything the server said, which a page would otherwise show as the
+     * studio's own words; of the server's answer only its status code and the length of its model list are used.
+     *
+     * @param http a client that doesn't follow redirects
+     * @throws IllegalArgumentException for a URL that isn't http(s), or has user info, a query or a fragment, or a key
+     *                                  that isn't one, in fixed words
      */
     static Map<String, Object> check(HttpClient http, String url, String key) {
         URI u = httpUrl(url);
         if (u == null) throw new IllegalArgumentException("the server must be an http(s) URL");
+        if (u.getRawUserInfo() != null || u.getRawQuery() != null || u.getRawFragment() != null)
+            throw new IllegalArgumentException(CHECK_URL_PARTS);
         if (key != null && !key.matches("[\\x21-\\x7e]{1,512}")) throw new IllegalArgumentException("the key isn't a key");
         String warning = inClear(u)
                 ? "plain http to another computer: anyone on the network can read the prompts and replies; use https" : null;
         if (key != null && warning != null)
             return result("insecure", false, null, "a key isn't sent over plain http to another computer: use https", warning);
         String base = shown(u).replaceAll("/v1$", "");
-        var req = HttpRequest.newBuilder(URI.create(base + "/v1/models")).timeout(Duration.ofSeconds(10)).GET();
+        var req = HttpRequest.newBuilder(URI.create(base + "/v1/models")).timeout(CHECK_TIMEOUT).GET();
         if (key != null) req.header("Authorization", "Bearer " + key);
-        int status;
-        byte[] body;
-        try {
+        var exchange = new FutureTask<>(() -> {
             HttpResponse<InputStream> res = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
-            status = res.statusCode();
-            try (InputStream in = res.body()) { body = in.readNBytes(MAX_CHECK_BYTES); }
-        } catch (IOException e) {
-            return result("unreachable", false, null, "can't reach the server", warning);
+            try (InputStream in = res.body()) {   // only a list is read: any other answer's body is dropped unread
+                return new Answer(res.statusCode(), res.statusCode() / 100 == 2 ? in.readNBytes(MAX_CHECK_BYTES) : null);
+            }
+        });
+        Thread.ofVirtual().name("fornax-studio-check").start(exchange);
+        Answer answer;
+        try {
+            answer = exchange.get(CHECK_TIMEOUT.multipliedBy(2).toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {   // a server that answers too slowly: hung up on, as one that can't be reached
+            exchange.cancel(true);
+            return result("unreachable", false, null, "the server didn't answer in time", warning);
         } catch (InterruptedException e) {
+            exchange.cancel(true);
             Thread.currentThread().interrupt();
             return result("unreachable", false, null, "the check was interrupted", warning);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof IOException)
+                return result("unreachable", false, null, "can't reach the server", warning);
+            if (e.getCause() instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+                return result("unreachable", false, null, "the check was interrupted", warning);
+            }
+            if (e.getCause() instanceof RuntimeException re) throw re;
+            if (e.getCause() instanceof Error err) throw err;
+            throw new IllegalStateException(e.getCause());
         }
+        int status = answer.status();
         if (status == 401 || status == 403)
             return result("key-refused", true, null, key == null ? "the server needs a key" : "the server refused the key", warning);
         if (status / 100 != 2) return result("failed", true, null, "the server answered with HTTP " + status, warning);
         Object models;
-        try { models = Json.object(new String(body, StandardCharsets.UTF_8)).get("data"); }
+        try { models = Json.object(new String(answer.body(), StandardCharsets.UTF_8)).get("data"); }
         catch (IllegalArgumentException notJson) { models = null; }
         if (!(models instanceof List<?> list))
             return result("failed", true, null, "the server answered, but not with a list of models", warning);
         return result("ok", true, (long) list.size(), "the server answered", warning);
     }
+
+    /** The check's answer: its status code, and its body for a 2xx (at most {@link #MAX_CHECK_BYTES}), else null. */
+    private record Answer(int status, byte[] body) {}
 
     private static Map<String, Object> result(String status, boolean reachable, Long models, String message, String warning) {
         return Json.obj("status", status, "reachable", reachable, "ok", status.equals("ok"), "models", models,

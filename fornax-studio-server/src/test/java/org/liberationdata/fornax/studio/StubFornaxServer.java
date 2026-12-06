@@ -38,6 +38,9 @@ final class StubFornaxServer implements AutoCloseable {
     volatile boolean hangList;
     /** The model list's body (a 200) in place of {@link #served}'s, for a server that answers with something else. */
     volatile String listBody;
+    /** The model list's status with {@link #listBody} (or no body), and its {@code Location}, or null for none. */
+    volatile int listStatus = 200;
+    volatile String listLocation;
     private final CountDownLatch closing = new CountDownLatch(1);
     /** The next chat loads its model first, taking this long, as the server's comments say. */
     volatile Duration coldLoad;
@@ -73,8 +76,9 @@ final class StubFornaxServer implements AutoCloseable {
             if (path.equals("/v1/models") && hangList) {
                 try { closing.await(30, TimeUnit.SECONDS); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            } else if (path.equals("/v1/models") && listBody != null) {
-                send(ex, 200, listBody);
+            } else if (path.equals("/v1/models") && (listBody != null || listStatus != 200)) {
+                if (listLocation != null) ex.getResponseHeaders().set("Location", listLocation);
+                send(ex, listStatus, listBody == null ? "" : listBody);
             } else if (path.equals("/v1/models")) {
                 List<Object> data = new ArrayList<>();
                 served.forEach((id, caps) -> data.add(Json.obj("id", id, "object", "model", "capabilities", caps)));

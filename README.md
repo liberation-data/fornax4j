@@ -566,10 +566,12 @@ demo and Inspect run a model on the server when it serves it (by the catalogue's
 reply says where it ran (`ranOn`), and a load on the server streams the same status as a load here. It is never a
 fallback: a server that can't be reached, or that refuses the key, is the request's error, naming the server, and
 nothing runs here instead. `FORNAX_LOCAL=off` refuses every model that would run on this computer. Images, songs,
-video and transcription run on this computer for now. `POST /api/placement/check` (`{"url", "key"}`) asks a server
-for its models before the app restarts the backend with it, and says whether it answered, refused the key, or how
-many models it serves, warning of plain http to another computer; it never repeats the key or the server's words. The
-key isn't given to ffmpeg, nor to Fornax's worker processes.
+video and transcription run on this computer for now. `POST /api/placement/check` (`{"url", "key"}`) asks the server
+being saved in Settings for its models (`<url>/v1/models`, and nothing else) before the app restarts the backend with
+it, and says whether it answered, refused the key, or how many models it serves, warning of plain http to another
+computer; it never repeats the key or the server's words. It doesn't follow redirects, so the key goes only to that
+server, refuses a URL with user info, a query or a fragment (a 400), and isn't available when the server is provided
+(a 409), as Settings can't change it then. The key isn't given to ffmpeg, nor to Fornax's worker processes.
 
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's
 error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server's environment.

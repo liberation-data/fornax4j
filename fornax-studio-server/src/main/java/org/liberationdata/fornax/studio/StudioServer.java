@@ -63,7 +63,7 @@ import java.util.regex.Pattern;
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
  * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off"} ({@link Placement#status})
- * POST /api/placement/check {url, key?}  asks a Fornax4j Server for its models: status, reachable, ok, models, message, warning ({@link Placement#check})
+ * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 when provided
  * </pre>
  *
  * Where models run ({@link Placement}): chat, the tool-calling demo and inspect run a model on the Fornax4j Server
@@ -113,8 +113,13 @@ public final class StudioServer {
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
     /** Where each model runs: here, or on a Fornax4j Server. */
     private final Placement placement;
-    /** What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else. */
-    private final HttpClient checks = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    /**
+     * What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else, and no
+     * longer than {@link Placement#CHECK_TIMEOUT} to connect, so a server that isn't there is said quickly.
+     */
+    private final HttpClient checks = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)   // the JDK's default, set so that no change of it goes unseen
+            .connectTimeout(Placement.CHECK_TIMEOUT).build();
 
     StudioServer(Studio studio, int port) throws IOException {
         this(studio, port, Mp4.find(setting("fornax.studio.ffmpeg", "FORNAX_STUDIO_FFMPEG", "")));
@@ -181,6 +186,9 @@ public final class StudioServer {
         route("/api/models/pull/cancel", "POST", ex -> json(ex, 200, Json.obj("cancelled", pulls.cancel(Json.str(body(ex), "id", null)))));
         route("/api/placement", "GET", ex -> json(ex, 200, placement.status()));
         route("/api/placement/check", "POST", ex -> {
+            // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
+            // the body is read, and before anything is asked of any server.
+            if (placement.provided()) throw new Placement.InvalidServer(Placement.CHECK_PROVIDED);
             var b = body(ex);
             if (b.get("url") != null && !(b.get("url") instanceof String) || b.get("key") != null && !(b.get("key") instanceof String))
                 throw new IllegalArgumentException("url and key are strings");
