@@ -61,14 +61,14 @@ public final class ModelCatalog {
     private static final At GEMMA4_26B = new At("unsloth/gemma-4-26B-A4B-it-GGUF", "c099eb48e663fd284577b04978a94ffccb261841");
     private static final At INKLING_2_MINI = new At("ggml-org/Inkling-2-Mini-GGUF", "0bdc580634ceac4c4d921f452777bf44228de9af");
     private static final At GROUNDING_DINO_TINY = new At("onnx-community/grounding-dino-tiny-ONNX", "ff690b0a8050566c290287545bd059350f3e9096");
-    private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "814a066640debee5a91e70aa401fb8e17e030503");
-    private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "a7df49d8de14b9d2e4504d1687b0d568f905fd8d");
+    private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "b9034919d2d898944252ac8984061e0efa48ed21");
+    private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "e0218acf80c8609ba2c7e53ef9666927653193fa");
 
     /**
-     * The ONNX vision models' license: onnx-community's conversions state none of their own, so it is the original
-     * models' (IDEA-Research's Grounding DINO, Meta's SAM 2.1), and the conversion's repo and commit are the source.
+     * The ONNX vision models' license: Apache-2.0, as onnx-community's conversions state on their model cards at the
+     * pinned commits, and the original models' too (IDEA-Research's Grounding DINO, Meta's SAM 2.1).
      */
-    public static final String ONNX_COMMUNITY_LICENSE = "Apache-2.0, the original model's (this is onnx-community's ONNX conversion)";
+    public static final String ONNX_COMMUNITY_LICENSE = "Apache-2.0 (onnx-community's ONNX conversion, as its model card states)";
     private static final At FLUX2_KLEIN = new At("black-forest-labs/FLUX.2-klein-base-4b-fp8", "103db268c10d4d3921101b46057671f9ac460da6");
     private static final At FLUX2_DEV = new At("Comfy-Org/flux2-dev", "9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7");
     private static final At Z_IMAGE = new At("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5");
