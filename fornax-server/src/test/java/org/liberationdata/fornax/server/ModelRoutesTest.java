@@ -665,6 +665,15 @@ class ModelRoutesTest {
         assertEquals(List.of(CHAT), saved());
     }
 
+    /** A pin saved under a name that isn't the model's canonical id is pinned at start, and saved again by its id. */
+    @Test void aPinSavedByAnotherNameIsSavedAgainByItsId() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT.toUpperCase(java.util.Locale.ROOT) + "\"]}");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        assertEquals(List.of(CHAT), saved());
+    }
+
     /** An unpin, and an unload of a pinned model, are saved: after a restart the model is neither pinned nor loaded. */
     @Test void unpinAndUnloadingAPinnedModelAreRememberedAcrossARestart() throws Exception {
         for (var undo : List.of(List.of("DELETE", "pin"), List.of("POST", "unload"))) {
