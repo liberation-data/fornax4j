@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
+  token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
+  answers wrongly). The URL itself is kept as given for the requests.
 - A cancel always ends a `DiffusionModel` or `Upscaler` call with `CancellationException`
   ([#422](https://github.com/liberation-data/fornax4j/issues/422)). A cancel arriving just as a run began could make
   stable-diffusion.cpp give up as busy, and the call threw `SdException` ("context is busy") for a call that was being
