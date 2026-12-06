@@ -148,7 +148,8 @@ class GenericToolsIT {
 
     /**
      * {@link LlamaModel#chatJson} on its own takes the generic format too, as Studio's in-process chat calls it: the
-     * tools aren't dropped, and a reply cut off by max_tokens fails rather than returning raw JSON.
+     * tools aren't dropped, a reply cut off by max_tokens fails rather than returning raw JSON, and the call and its
+     * result go back as text on a turn without tools.
      */
     @Test void llamaModelsOwnChatJsonCallsTheToolsToo() {
         try (var m = new LlamaModel(ChatTemplatesIT.cached(REPO, FILE).toString(), -1, 2048)) {
@@ -193,5 +194,17 @@ class GenericToolsIT {
                 "city"));
         var x = assertThrows(IllegalStateException.class, () -> m.chatJson(WEATHER.formatted(3), null));
         assertTrue(x.getMessage().contains("the reply was cut off at max_tokens"), x.getMessage());
+        // the call and its result on a turn without tools: written as text, which the template, insisting that user
+        // and assistant take turns, would refuse as a tool message
+        Object call = Json.get(r, "message", "tool_calls", 0);
+        String history = """
+                {"messages": [{"role": "user", "content": "What's the weather like in Paris right now?"},
+                  {"role": "assistant", "content": "", "tool_calls": [%s]},
+                  {"role": "tool", "tool_call_id": "%s", "content": "{\\"temperature_c\\": 18, \\"sky\\": \\"cloudy\\"}"}],
+                 "temperature": 0, "seed": 1, "max_tokens": 256}""".formatted(Json.write(call), Json.get(call, "id"));
+        Object answer = Json.parse(m.chatJson(history, null));
+        System.out.println("LlamaModel.chatJson, from the result without tools: " + Json.write(answer));
+        assertEquals("stop", Json.get(answer, "finish_reason"), Json.write(answer));
+        assertFalse(((String) Json.get(answer, "message", "content")).isBlank(), Json.write(answer));
     }
 }

@@ -1160,7 +1160,9 @@ public final class LlamaModel implements FailableModel {
      * <p>A model whose template has no tool-call format, which llama.cpp would drop the tools on, calls them through
      * Fornax4j's generic format ({@link GenericTools}): the answer is then streamed whole at the end, one tool is called
      * a turn, a {@code json_schema} with tools is refused, and a reply cut off before its call or answer is complete
-     * fails rather than being returned. Tools to a model whose template can't be read are refused.
+     * fails rather than being returned: an {@code IllegalStateException}, as the engine's failures are, or a
+     * {@code CancellationException} if {@link #cancel()} stopped it, as the JSON so far is no answer. Tools to a model
+     * whose template can't be read are refused.
      */
     public String chatJson(String requestJson, Consumer<String> onContent) {
         return thread.run(c -> chatJsonOn(c, requestJson, List.of(), List.of(), onContent));

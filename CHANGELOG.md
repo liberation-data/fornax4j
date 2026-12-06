@@ -15,7 +15,8 @@
   `tools`, an `IllegalArgumentException` in-process). A reply cut off by `max_tokens` before its call or answer is
   complete is a failure that says so (finish reason `length`; a 400, an `IllegalArgumentException` in-process), not
   the JSON written so far. A model whose template can't be read is still refused tools. `LlamaModel.chatJson` takes
-  the same path, so it no longer drops tools on such a template either.
+  the same path, so it no longer drops tools on such a template either (a reply cut off there is an
+  `IllegalStateException`, as its other engine failures are, and one stopped by `cancel()` a `CancellationException`).
 
 - bge-m3 (BAAI, ggml-org's Q8_0 GGUF, 0.6 GB, MIT) is an embedding model Fornax4j knows by name, for retrieval across
   languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
