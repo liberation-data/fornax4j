@@ -1,7 +1,124 @@
 # Changelog
 
-## Unreleased
+## 0.3.6 (2026-12-07)
 
+A new module, fornax-api, in preview: ask for a capability (chat, embeddings, transcription, images, speech) by model
+name, and get one interface whether the model runs in-process or on a Fornax4j Server. Fornax4j Server loads, unloads
+and pins models on request (pins outlast a restart), takes named API keys, and runs every route on the same in-process
+providers. Fornax Studio's backend can run its chat and Inspect on a Fornax4j Server. Ten models join the catalogue,
+among them gpt-oss-20b, Gemma 4 E4B (images and audio), Qwen3.8 27B, two OCR models and bge-m3.
+
+### Behaviour changes
+
+- **A load that doesn't fit can be refused.** When a model doesn't fit in the memory budget once idle models are
+  unloaded, it now goes over the budget only if the machine's free memory, less the model, stays at or above the
+  free-memory floor (an eighth of its memory, at least 16 GiB, at most a quarter). Otherwise it is refused:
+  `NoRoomException` in-process, and a `409` with code `insufficient_memory` from Fornax4j Server and Studio's backend,
+  naming the models that hold the memory. Before, it went over the budget whatever the machine had left. Pinned models
+  are never unloaded to make room, and `ModelPool.unloadAll()` keeps them (`unloadAll(true)` doesn't). See `ModelPool`
+  below.
+- **Tools are no longer silently dropped.** For a llama.cpp model whose chat template has no tool-call format they go
+  through Fornax4j's generic format; for one whose template can't be read they are refused. See Tools and model
+  traits.
+- **Studio with a Fornax4j Server runs nothing on this computer.** A model the server doesn't serve, and images, songs,
+  video and transcription, are a `409` rather than run here. See Fornax Studio's backend.
+- **`ModelPool.Entry` has three more components** (`pinned`, `loading`, `loadFraction`), so code that constructs one
+  needs them.
+
+### fornax-api (preview)
+
+- A new module, `fornax-api`, in preview (#324): ask for a capability, not an engine. `Fornax.open()` gives `Chat`,
+  `Embedder` and `Transcriber` handles by model name, checked against the model's traits (`Capability`) before any call,
+  with `UnsupportedCapabilityException` for a model that lacks one. Where each model runs comes from `fornax.server` and
+  `fornax.model.<id>.server` (or `FORNAX_SERVER`, ...). A key (`fornax.api.key`, `fornax.model.<id>.api.key`) goes only to
+  its own server, as a bearer token, and never in the clear: https, or http on this machine. It needs only the
+  JDK. It talks to a Fornax4j Server, and runs models in-process through the engine modules (below).
+- `Fornax.open()` runs models in-process (#324): with `fornax-llama` on the classpath, a chat or vision model as a `Chat`
+  (`chatAsync` cancelled through its future) and an embedding model as an `Embedder`; with `fornax-whisper`, a Whisper
+  model as a `Transcriber`. Models are named as on a Fornax4j Server (alias, reference or path), downloaded on their first
+  call as an engine's constructor downloads them, and share one memory budget per `Fornax`, the server's default (24 GB,
+  idle ones unloaded after 15 minutes). A call answers and fails as it does on a server: the same context (8192
+  tokens), a request's fault an `IllegalArgumentException`, the language as a code, and `close()` cutting off calls
+  under way. One contract suite runs against both. The provider SPI changed with it (unreleased, #326):
+  `LocalProvider.Factory.create(config, shared)` gets the `Fornax`'s `LocalProvider.Shared`, state one of each type for
+  all its providers (the pool), which `Fornax.close()` closes after them. New in fornax-core: `InProcessProvider`, which the engine modules'
+  providers extend, and `EngineFailure`, which reads an engine's `(rc=N)` codes for them and the server alike;
+  `ModelPool.DEFAULT_BUDGET_BYTES` and `DEFAULT_IDLE_TIMEOUT`; `WhisperModel.Alignment.ofFile(path)`.
+- fornax-api draws images and speaks text (#324): `Capability.IMAGE` is an `ImageMaker` (`generate(prompt)`,
+  `generate(ImageRequest)` and `generateAsync`; an `ImageRequest` has the size, `n`, `steps`, `cfgScale` and `seed` that
+  `/v1/images/generations` takes, and an `Image` is a PNG's bytes with its width and height), and `Capability.SPEECH` a
+  `Speaker` (`speak(text[, voice[, speed]])`, a `Speech`: mono samples and their rate, as a `Transcriber` takes them, with
+  `wav()`). `Fornax.imageMaker(id)` and `speaker(id)` give them. In-process they run through fornax-sd's
+  `DiffusionProvider` and fornax-tts's `TtsProvider`; remotely through a Fornax4j Server's routes. Both sides give the same
+  PNG bytes for the same request and seed (the contract suite checks it), hand speech back the same way (16-bit, as the
+  server's WAV carries it; the in-process speaker's speech goes through that WAV too; Kokoro's own waveform varies from
+  run to run, its length doesn't), and refuse a request alike, before anything loads: the checks are fornax-api's `Requests`, which the
+  server now uses too, so its messages are the same (the server now also refuses a `cfg_scale` too big to be
+  finite, such as `1e400`, rather than drawing with it). Cancelling `generateAsync` stops the drawing in-process at its next
+  step; on a server it hangs up, but the server draws on, as an images reply isn't streamed and it can't tell the client
+  has gone. An image set that edits a picture (`qwen-image-edit`) has no `IMAGE` trait, in-process as on a server.
+  New for the server and the providers to share: fornax-sd's `ImageGeneration` (loading a set, the requests with the set's
+  own steps and guidance, the PNG) and fornax-tts's `SpeechGeneration`, and fornax-api's `internal.Wav`, which writes
+  every 16-bit WAV (`Audio.wav()` included, unchanged) and reads a server's speech.
+- fornax-api's `Chat` streams, calls tools, follows a JSON schema and reads images (#335), so that a chat application
+  (Fornax4j Studio's chat and Inspect windows first) runs against a local model or a Fornax4j Server through one
+  interface. `chat(ChatRequest, onDelta)` and `chatAsync(ChatRequest, onDelta)` give each piece of the reply to a
+  callback as it is generated (a `ChatDelta`: the answer's, or the reasoning's apart from it), then the whole `Reply`.
+  A `ChatRequest` has the messages, `tools` (`Tool`: a name, a description, parameters as a JSON schema), a response
+  schema, thinking on or off, and `temperature`, `topP`, `minP`, `maxTokens` and `seed`. `Message` grows tool calls
+  (`assistant(text, toolCalls)`), tool results (`tool(callId, result)`) and images for a vision model
+  (`user(text, images)`, PNGs; `Image.of(png)` reads one's size); `Reply` grows `reasoning()`, `toolCalls()`,
+  `load()`, `firstToken()`, `elapsed()`, `tokensPerSecond()` and `message()`. Cancelling the future, or throwing from
+  the callback, stops the reply: in-process the engine stops, and on a server the request is hung up. In-process and
+  remote check a request alike, before anything is sent or loaded, and fail with the same exceptions and messages.
+  `chat(messages)` and `chatAsync(messages)` are unchanged; `Message` and `Reply` keep their old constructors. Two
+  breaks, as fornax-api is a preview: code that takes a `Message` or `Reply` apart with a record pattern
+  (`case Reply(var text, var finish, var prompt, var completion)`) no longer compiles, as they have more components
+  now; and a class of your own that implements `Chat` must implement `chatAsync(ChatRequest, onDelta)` too.
+- A streamed chat says when its model is loading, as Fornax4j Studio does, in-process and from a Fornax4j Server alike.
+  A call that loads its model gives the callback a `ChatDelta` of kind `LOADING` as the load begins and `LOADED`, with
+  how long it took (`load()`), once it is done, both before any piece; a call on a model loaded already gets neither.
+  `ChatDelta` has a `kind()` (`TEXT`, `REASONING`, `LOADING`, `LOADED`) for one `switch`; `text()` and `reasoning()`
+  keep their meaning, and a load's text is empty. `Reply` grows `load()`, the wait for the model, and its
+  `firstToken()` and `tokensPerSecond()` are now measured from when the model is ready, so a cold model's first call
+  no longer shows the load as a slow first token; `elapsed()` is still the whole call.
+- A model that failed part-way, usually on the GPU, is fornax-api's `ModelFailedException` (an `IllegalStateException`,
+  with `deviceLost()`) in-process and from a server alike, with the same message: one of two fixed sentences
+  (`ModelFailedException.FAILED`: the next call loads the model again; `DEVICE_LOST`: restart the application). The
+  message is deliberately short: a failure's detail can name a model's path, a worker's pid or the backend's words, which
+  in-process are in its cause and on a server in its log. fornax-core's `ModelFailedException` now extends it, still an
+  `IllegalStateException`, with the same constructor and `deviceLost()`; `ModelFailedException.of(cause)` gives the
+  short one. Fornax4j Server's 503 (`model_failed`, `x-should-retry: false`) now carries that message rather than the
+  engine's, whose paths it cut to file names; the contract suite pins both sides.
+- fornax-api's client refuses, before sending them, an empty string to embed or one with a NUL in it, and audio at a rate
+  below 8 kHz or above 384 kHz, with the messages the in-process providers give; a server refused them already. It
+  refuses audio with a sample no sound has (NaN, infinite) too, which in-process whisper refuses and the client's WAV
+  would have clipped. The language names a server gives and their codes are one table in fornax-api, which the server
+  uses too.
+- fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
+  token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
+  answers wrongly). The URL itself is kept as given for the requests.
+- A new artifact, `org.fornax4j:fornax`: every engine at once (`fornax-api`, `fornax-core`, `fornax-llama`,
+  `fornax-whisper`, `fornax-tts`, `fornax-sd`, `fornax-acestep`, `fornax-yue2`, `fornax-demucs`), dependencies only. The
+  error for a capability no engine here runs names it beside the engine's own module.
+- Fornax's modules share one JSON reader and writer (fornax-api's, internal), so they all parse alike: Studio's own
+  parser, which also took a few invalid forms (`01`, `1.`, unknown escapes), is gone.
+
+### Tools and model traits
+
+- `GET /v1/models` and `Fornax.models()` say which chat models call tools and think: `"capabilities": ["chat", "tools",
+  "thinking"]`, the same traits in-process and through `Fornax.open()` against a server
+  ([#388](https://github.com/liberation-data/fornax4j/issues/388)). They are read from the GGUF's chat template by
+  llama.cpp, from its header alone (no weights, no backend started), once the model is downloaded: `tools` for a template
+  with a tool-call format, `thinking` for one that can be told to think. Listing models now loads the llama engine
+  library to read them, which on a GPU build runs its GPU device check (it starts no GPU backend). **Behaviour
+  change:** tools are no longer silently dropped. A chat request with tools for a llama.cpp model whose template has
+  no tool-call format (a ChatML or Llama-2 template, for example) goes through the generic format (next entry), and one
+  whose template can't be read is refused (a 400 on `tools` from the server, an `IllegalArgumentException`
+  in-process). A request whose `tool_choice` is `"none"` isn't refused.
+  `thinking` is what llama.cpp says the template accepts (thinking on or off), except where Fornax4j's catalogue knows
+  better: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that takes it but doesn't think, so it doesn't list
+  `thinking`; a GGUF that isn't the catalogue's keeps llama.cpp's answer.
 - A llama.cpp chat model whose template has no tool-call format calls tools through Fornax4j's generic format, in
   `Fornax.open()`, Fornax4j Server and `LlamaModel.chatJson`, rather than being refused or dropped
   ([#389](https://github.com/liberation-data/fornax4j/issues/389)): Gemma 2, Llama 2, TinyLlama and a GGUF with no
@@ -17,9 +134,14 @@
   the JSON written so far. A model whose template can't be read is still refused tools. `LlamaModel.chatJson` takes
   the same path, so it no longer drops tools on such a template either (a reply cut off there is an
   `IllegalStateException`, as its other engine failures are, and one stopped by `cancel()` a `CancellationException`).
-- Studio's backend answers a model the memory budget has no room for with
-  `409 {"error", "code": "insufficient_memory"}`, its words still naming the models that hold the memory, so every 409
-  from its routes carries a `code` ([#430](https://github.com/liberation-data/fornax4j/issues/430)).
+- With `fornax.isolation=process`, GGUF headers are read in a short-lived helper process, not in the application's JVM
+  ([#398](https://github.com/liberation-data/fornax4j/issues/398)): a listing's chat-template reads (`tools`,
+  `thinking`) and the server's KV cache sizing. A template is untrusted input, and a parser crash or hang now takes
+  down the helper; that file is then unreadable until it changes. The helper opens the engine library without the GPU
+  check, so listing models no longer reaches the GPU driver from the application's JVM.
+
+### Fornax4j Server
+
 - Fornax4j Server loads, unloads and pins models on request ([#397](https://github.com/liberation-data/fornax4j/issues/397)):
   `POST /v1/models/{id}/load`, `POST /v1/models/{id}/unload`, `POST /v1/models/{id}/pin` and
   `DELETE /v1/models/{id}/pin`, for models already on disk (never downloaded: one that isn't is a 404, as is a reference on a branch or tag, `@main`,
@@ -63,37 +185,147 @@
   `~/.local/share` elsewhere); `FornaxServer.Builder.dataDir` in Java, which saves nothing without one. For this,
   `LocalRuntime` has `savedPins` and `pinsOnCall`, through which every provider call pins such a model before it
   leases it, downloaded first if need be.
-- fornax-api's messages show a server without its user info, query or fragment, which may hold a password or a
-  token: `FornaxConfig`'s refusals and `toString()`, and the remote client's errors (a server it can't reach, or that
-  answers wrongly). The URL itself is kept as given for the requests.
-- A cancel always ends a `DiffusionModel` or `Upscaler` call with `CancellationException`
-  ([#422](https://github.com/liberation-data/fornax4j/issues/422)). A cancel arriving just as a run began could make
-  stable-diffusion.cpp give up as busy, and the call threw `SdException` ("context is busy") for a call that was being
-  cancelled.
+- Fornax4j Server runs chat and embeddings on the in-process providers too: fornax-llama's `LlamaProvider`, or, when
+  its language engine is jitllm, fornax-jitllm's new `JitLlmProvider` (which only the server makes: jitllm has no
+  `Fornax.open()` plan yet, so it isn't found through `ServiceLoader`). The server now loads no model itself, and every
+  route has one implementation with the in-process side. Chat requests and replies are unchanged: the same JSON, tool
+  calls and reasoning, the same errors (`context_length_exceeded` included), and with `--parallel` each request still
+  has a slot of its own, so a client that hangs up stops only its own request. One change a client can see: an
+  embedding the engine refuses (a text longer than the context) is still a 400 on `input`, but its message no longer
+  starts with the engine's code (`llama embed failed (rc=2): `), as the in-process side has always given it; the
+  server's log keeps the whole message. Stopping the server now stops an embedding under way too, rather than waiting
+  for it.
+- Fornax4j Server runs `/v1/images/generations`, `/v1/audio/speech` and `/v1/audio/transcriptions` on the same
+  in-process providers that `Fornax.open()` gives a Java caller (fornax-sd's, fornax-tts's and fornax-whisper's), over
+  one `LocalRuntime` made from the server's options, so each of those capabilities has one implementation. Requests and replies
+  are unchanged, byte for byte: the same PNGs, the same WAV, the same errors. Stopping the server now stops an image or
+  a transcription under way, as it stops a chat, rather than waiting for it to finish (speech, which the engine
+  decodes in one go, is still waited for).
+- Fornax4j Server's streamed chat says when a request loads its model, in SSE comments before any data:
+  `: fornax loading` as the load begins, and `: fornax loaded 3.214` (its seconds) once it is done. OpenAI's clients
+  skip comments, so they see no change; fornax-api's client reads them as the load's deltas. The stream's status now
+  goes out as the load begins, so a model that fails as it loads is an error event in the stream, as one whose load
+  took longer than the first keep-alive already was; a model the server won't load at all is still refused with a
+  status. Replies that aren't streamed are unchanged.
+- Fornax4j Server streams a reasoning model's thinking as it is generated, as `reasoning_content` deltas before the
+  content, rather than whole after it (jitllm, which doesn't stream it, still sends it whole). The streamed reply's
+  content, tool calls and the rest are unchanged.
+- Fornax4j Server proves to a client that holds an API key that it is the server the client started, not another
+  process that took its port (#382). A client sends `X-Desk-Challenge: <nonce>.<mac>`, a fresh 16-byte nonce and its
+  HMAC-SHA256 under K, the SHA-256 of the key, labelled `fornax-challenge.v1.`; a server holding that key's hash (from
+  `--keys` or `--api-key`) answers on every response to the request, refusals, errors and streams included, with
+  `X-Desk-Attestation`, the nonce's HMAC under K labelled `fornax-attest.v1.`, and `Cache-Control: no-store`. It is
+  Desk's hosted-backend scheme with Fornax4j's labels. The mac is compared with every key's in constant time, with no
+  early exit. A missing, malformed, doubled or wrong challenge gets no answer and the request is served as usual, as
+  does one refused for its `Host` or `Origin`, or sent to a server with no keys or a keys file it can't read, or made
+  with a revoked key. It isn't authentication: a request still needs its bearer token, and a client can check the
+  server before sending its key, as a request with the challenge alone is refused and answered, then send the key on
+  that kept-open connection, which a process that took the port can't be on. Since K is the hash
+  the keys file stores, a leaked keys file still grants no access, but lets its reader impersonate the server to
+  clients that check attestation: keep it private. The guide's "Checking it's your server" has the scheme and test
+  vectors. Every server-sent-events stream, Fornax4j Server's and Fornax Studio's, answered or not, now says
+  `Cache-Control: no-store, no-transform` rather than `no-cache, no-transform`, as no stream is ever reused.
+- Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
+  `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
+  `add` makes a key (`fxk_` and 32 random bytes) and prints it once; the file holds each key's name, SHA-256 and date,
+  never the key, so a leaked file grants no access, but it lets its reader impersonate the server to clients that
+  check attestation (above): keep it private. The server re-reads the file at most once a second, by a hash of its
+  content, so a revoked key is refused without a restart (a request under way runs to its end). An authorised
+  request's log line ends with `key=NAME`, and a refused one logs `refused: invalid API key` with the caller's
+  address; the header, the key and its hash are never logged. It fails closed: an empty file refuses every request, a
+  bad one stops the server at start with the reason, and one that turns bad while it runs makes every request a 503
+  until it is fixed, as does a look at it that hangs for 5 seconds; a file over 1 MiB is malformed. On POSIX, the
+  server refuses to start with a file, or its directory, that its group or others may write, and warns when they may
+  read it. `add` and `revoke` flush the directory after their rename, refuse a keys file that is a symbolic link, open
+  their lock file without following a link, and, on POSIX, work only in a directory the user running them owns and no
+  one else may write (keep the file in one such as `~/.config/fornax`, 0700). A keys file whose directory, or any
+  directory above it up to `/`, can be written by group or others (sticky ones such as `/tmp` aside) stops the server
+  from starting, and `add` and `revoke` refuse it; so does a keys file, or a directory or link on its path, owned by
+  someone other than root or the server's user (for `add` and `revoke`, the user running them), as sshd's StrictModes
+  does. A keys file must be a regular file, owned by root or the server's user. `add` won't make a missing directory
+  inside one its group may write (under a umask of 002, `chmod g-w ~/.config` first), and works in the checked
+  directory by its file descriptor, so a rename on its path can't redirect the write. `--api-key` still works, alone
+  or with `--keys`, as a key named `default`, now held only as its SHA-256. New public type: `ApiKeys`. Not yet:
+  expiry, scopes, throttling of wrong keys, and cutting off a request under way when its key is revoked.
+- `fornax server --progress-file F` writes how far its start has got to `F`, for an app that starts it and shows a bar
+  until the URL is printed ([#395](https://github.com/liberation-data/fornax4j/issues/395)):
+  `{"schema":1,"done":D,"next":N}`, replaced whole (written beside it, then renamed) after each step, with
+  `0 <= D <= N <= 1` and neither going down. The steps (the JVM's start, the server made, each `-m` model downloaded
+  if need be and loaded) are weighted by measured seconds; a download follows its bytes, and a llama.cpp load its own
+  report. The last report, `D = N = 1`, is written just before the URL; a start that fails leaves its last one. The
+  format is Embabel Worlds' startup bar's. `FornaxServer.Builder.preloading` tells a listener which `-m` model loads,
+  and how far it has got. Each model in `GET /v1/models` now has `state`: `{"status": "loaded" | "loading" |
+  "not_loaded"}`, with `progress` from 0 to 1 while llama.cpp loads a language or embedding model, so an app can show
+  a load any client started; `loaded` is kept, `true` exactly when the status is `loaded`. `ModelPool.Entry` has two
+  more components, `loading` and `loadFraction`, so code that constructs one needs them.
+- `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
+  process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed
+  ([#383](https://github.com/liberation-data/fornax4j/issues/383)). What is written to stdin is ignored. At the end of
+  stdin it logs `stdin closed: shutting down`, stops as Ctrl-C does and exits with status 0. On Linux and macOS a stdin
+  that is a terminal, `/dev/null` or a file is refused at start, with the reason; on Windows stdin isn't checked.
+  Without the flag nothing changes.
 
-- bge-m3 (BAAI, ggml-org's Q8_0 GGUF, 0.6 GB, MIT) is an embedding model Fornax4j knows by name, for retrieval across
-  languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
-  `/v1/embeddings`. It is pinned to the commit it was checked at, with its file's sha256, as a catalogue model is
-  ([#347](https://github.com/liberation-data/fornax4j/issues/347)): `Weights` has a `revision` and `sha256` for that,
-  `Weights.BGE_M3.downloadCommand()` gives the `--revision`, a first-use download is checked against the sha256, and
-  the same file under another commit, linked to its blob, counts as downloaded. `LocalRuntime.Settings` and
-  `LocalModels` take the hashes as `embeddingSha256`, beside `embeddings` (`LocalRuntime.EMBEDDING_SHA256` by
-  default). `HfCache` finds and fetches a file by its `ModelSet.Source` (`find(Source)`, `find(Path, Source)`,
-  `require(Source)`, `downloadCommand(Source, Source...)`), and `LocalModels.embeddingFile(name)` is public. An
-  embedding model known by name is now taken for embeddings even when its name doesn't contain "embed", and
-  `LocalRuntime.EMBEDDINGS` keeps its order. An application's refusal of one that isn't downloaded now says
-  `fornax pull` with its reference, which `fornax pull` takes, rather than its name, which it doesn't
-  (`qwen3-embedding-0.6b`'s too). For that, `LocalModels.Wording.howToServe` is now a `BiFunction` of the model's
-  name and the name it is downloaded by, which `fornax pull` takes (its reference, for an embedding model known by
-  name; else the name): a caller with its own `Wording` takes `(name, download) -> ...` where it took `name -> ...`.
-  jitllm has no BERT models, so Fornax4j Server on `--engine jitllm` refuses an embedding model whose GGUF says it is
-  one (bge-m3) as a model it doesn't run, a 400 on `model` naming the llama.cpp engine, at start or on the request,
-  rather than failing to load it with a message about vision models.
-- Two small document OCR models are in the catalogue (#360), about 1.4 GB and 1.1 GB with their mmproj, both from ggml-org:
-  `glm-ocr` (GLM-OCR 0.9B, MIT, `LlamaModel.Weights.GLM_OCR`), which takes a task prompt such as "Text Recognition:",
-  and `lightonocr-2-1b` (LightOnOCR-2 1B, Apache-2.0, `LlamaModel.Weights.LIGHTONOCR_2_1B`), which writes a page as
-  markdown with its tables as HTML. `fornax see` gives GLM-OCR "Text Recognition:" and LightOnOCR the page alone when
-  no question is given.
+### Memory and models in-process (fornax-core)
+
+- `ModelPool` pins models, and refuses a load it can't make room for instead of going over its budget blindly
+  ([#397](https://github.com/liberation-data/fornax4j/issues/397)). `pin(key, sizeBytes, loader)` loads a model if need
+  be and keeps it loaded, idle or not, until `unpin(key)` or `unload(key)` (which unpins it); pinned models may take at
+  most the pin cap, half the budget by default. `acquire` takes an `Admission`: `ON_DEMAND`, as before, `STRICT` (an
+  explicit load: nothing is unloaded for it, and it must fit in the budget and keep the floor) or `EXISTING` (a loaded
+  model only, else `NotLoadedException`). `ModelPool.Entry` has one more component, `pinned`, so code that constructs
+  one needs it. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the floor and the cap. Fornax4j
+  Server answers a load that doesn't fit with a `409`, code `insufficient_memory`, and Studio with a `409` too.
+  **Behaviour change:** pinned models are never unloaded to make room or for being idle, and a load that doesn't fit
+  once idle unpinned models are unloaded now goes over the budget only if the machine's free memory, less the model,
+  stays at or above the free-memory floor: an eighth of its memory and at least 16 GiB, but at most a quarter of it
+  (`ModelPool.defaultFloorBytes()`: 4 GiB on a 16 GiB machine, 8 on 32, 16 on 64 and 128, 32 on 256).
+  Otherwise, or where free memory can't be read, it throws `NoRoomException`, which says what is needed, what is free
+  and which models hold the rest, pinned ones included. Before, it went over the budget whatever the machine had left.
+  **Behaviour change:** `unloadAll()` leaves pinned models loaded and pinned; `unloadAll(true)` unloads and unpins them
+  too, as `unloadAll()` did. Closing a pool still unloads everything. Studio's `POST /api/models/unload` with
+  `{"id": "*"}` keeps pinned models, and takes `"includePinned": true` to unload them too. A pool whose budget is over
+  the machine's memory less the floor logs a warning when it is created, once per process for a budget and floor
+  (Fornax4j Server's at start, for its `--budget-gb`): loads within the budget aren't held to the floor, so they can
+  leave less than it free.
+- The in-process providers share a `LocalRuntime` (fornax-core), on which Fornax4j Server runs its routes (above):
+  one `ModelPool`, one `LocalModels` and the async threads, made from one `Settings` record (hub, budget, idle
+  timeout, context size, `parallel`, the models it starts with, downloads, wording, pulls, log). `Fornax.open()` gives
+  none, and its providers get `Settings.defaults()`, which are the settings they had before (a 24 GB budget, 15 minutes
+  idle, an 8192-token context, one slot, downloads on first use). A server makes its own and puts it in the providers'
+  shared state first (`SharedState.put`). Only the logger has changed: "downloading" and "loading" lines go to
+  `System.Logger` `org.liberationdata.fornax.LocalRuntime` rather than each provider's own. A call whose model the lookup
+  refuses (a name of another kind, a file that isn't a GGUF) throws `ModelRefusedException`, still an
+  `IllegalArgumentException`, so it can be told apart from a fault in the rest of the request. `InProcessProvider` has
+  `slots(found)` and `extraBytes(found)` for the lease, and fornax-llama's provider counts a chat model's slots and their
+  KV cache as the server does: the rule is now one class, fornax-llama's `ChatSlots`.
+- New in fornax-core: `LocalModels`, which finds a model by name (catalogue alias, reference or path), says what it is
+  for, downloads it when allowed and leases it from a `ModelPool`, and `UnknownModelException`, for a name that names
+  nothing here. They were the server's own; the engine modules' local providers for `fornax-api` (#324) use them too.
+  The server's behaviour is unchanged.
+
+### Fornax Studio's backend
+
+- Fornax Studio's backend (`fornax-studio-server`) runs a model on a Fornax4j Server when one is set
+  (liberation-data/fornax-studio#67): `FORNAX_SERVER` and `FORNAX_API_KEY` in its environment, the names
+  `Fornax.open()` reads, with `FORNAX_STUDIO_PLACEMENT=provided|settings` saying who chose them. Provided (the default
+  with `FORNAX_SERVER` alone: an app such as Worlds, or a headless run) is shown as not Studio's to change, and a
+  server that can't be used stops the backend at start. One chosen in Studio's Settings that can't be used (not a URL,
+  or a key for plain http to another computer) leaves the backend running, `GET /api/placement` saying `valid: false`
+  and the problem in fixed words, and chat, tools and Inspect a 409 naming it (`"code": "server_unusable"`), never a
+  run here.
+  Any other marker stops the backend. Chat, the tool-calling demo and Inspect go through fornax-api's
+  `Chat`: a model the server serves (by the catalogue's name, or the Hugging Face reference the server was started
+  with) runs there, each reply saying where (`ranOn`), and any other is refused, never run on this computer (#417,
+  below). The server's load streams the same loading and loaded status as a load here, and the reply is timed from
+  it, as one here is. A server that can't be reached, refuses the key (not tried again), fails, doesn't list its models within 30 seconds or
+  answers with something that isn't a list of them is the request's error, naming it (a 502 before the stream), and
+  nothing runs here instead (fornax-api's `Fornax.models()` now fails on such a list too, rather than taking it for
+  none). Without a server, `FORNAX_LOCAL=off` refuses every model. New routes: `GET /api/placement` (where models
+  run, whether the app that started the backend provided the server, whether it can be used, never the key) and
+  `POST /api/placement/check` (asks a server for `/v1/models` and says whether it answered, refused the key, or how
+  many models it serves, warning of plain http to another computer, in fixed words: never the key or the server's
+  own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription aren't supported
+  with a server yet ([#417](https://github.com/liberation-data/fornax4j/issues/417)).
 - With a Fornax4j Server, Studio's backend runs nothing on this computer, whatever `FORNAX_LOCAL` says
   ([#417](https://github.com/liberation-data/fornax4j/issues/417)). Chat, the tool-calling demo and Inspect with a
   model the server doesn't serve (or doesn't serve with the traits asked for) answer
@@ -121,297 +353,91 @@
   refuses it, rather than used and shown without them: saved in Settings, the backend starts invalid with that problem
   (chat, tools and Inspect a 409); provided, it stops the backend at start. A provided server that can't be used
   stops the backend in fixed words that never repeat the URL, and so never a password in it.
-- Tencent's Hy-MT3 translation models are in the catalogue as `hy-mt3-1.8b` and `hy-mt3-7b`
-  (`LlamaModel.Weights.HY_MT3_1_8B`, `HY_MT3_7B`, #352): 102 languages, Q4_K_M, about 1.3 and 5 GB, Apache-2.0.
-  They are chat models asked to translate in their card's form; the Language models guide shows it.
-- Qwen3-Coder 30B-A3B Instruct is in the catalogue as `qwen3-coder-30b` (`LlamaModel.Weights.QWEN3_CODER_30B`, #349):
-  a coding model that calls tools, Q4_K_M, about 17 GB on the GPU, for 32 GB machines. It answers without reasoning
-  first. `fornax chat` and `fornax server` take it.
-- Gemma 4 E4B is in the catalogue as `gemma4-e4b` (alias `vision:gemma4-e4b`, `LlamaModel.Weights.GEMMA4_E4B`, #346):
-  Q8_0 with a Q8_0 mmproj, about 10 GB of GPU memory (about 12 GB hearing audio). It is the first model in the catalogue that takes images and audio both:
-  `Message.user(text, audio)` asks it about a recording (`supportsAudio()` and `supportsVision()` are both true).
-  `fornax chat`, `fornax see` and Studio's Inspect window take it. See Speech to text.
+- Studio's backend answers a model the memory budget has no room for with
+  `409 {"error", "code": "insufficient_memory"}`, its words still naming the models that hold the memory, so every 409
+  from its routes carries a `code` ([#430](https://github.com/liberation-data/fornax4j/issues/430)).
+
+### Catalogue
+
+- `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
+  chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
+  as long as its reasoning effort says, as gpt-oss-120b does
+  ([#344](https://github.com/liberation-data/fornax4j/issues/344)).
 - Qwen3.8 27B is in the catalogue as `qwen3.8-27b` (alias `vision:qwen3.8-27b`, `LlamaModel.Weights.QWEN3_8_27B`, #345):
   a dense 27B model with images, Q4_K_M with a Q8_0 mmproj, about 20 GB, for 32 GB machines. `fornax chat`,
   `fornax see` and Studio's Inspect window take it. Unlike Qwen3.5, it reasons briefly before it answers, so thinking
   stays on by default.
+- Gemma 4 E4B is in the catalogue as `gemma4-e4b` (alias `vision:gemma4-e4b`, `LlamaModel.Weights.GEMMA4_E4B`, #346):
+  Q8_0 with a Q8_0 mmproj, about 10 GB of GPU memory (about 12 GB hearing audio). It is the first model in the catalogue that takes images and audio both:
+  `Message.user(text, audio)` asks it about a recording (`supportsAudio()` and `supportsVision()` are both true).
+  `fornax chat`, `fornax see` and Studio's Inspect window take it. See Speech to text.
+- Qwen3-Coder 30B-A3B Instruct is in the catalogue as `qwen3-coder-30b` (`LlamaModel.Weights.QWEN3_CODER_30B`, #349):
+  a coding model that calls tools, Q4_K_M, about 17 GB on the GPU, for 32 GB machines. It answers without reasoning
+  first. `fornax chat` and `fornax server` take it.
+- Tencent's Hy-MT3 translation models are in the catalogue as `hy-mt3-1.8b` and `hy-mt3-7b`
+  (`LlamaModel.Weights.HY_MT3_1_8B`, `HY_MT3_7B`, #352): 102 languages, Q4_K_M, about 1.3 and 5 GB, Apache-2.0.
+  They are chat models asked to translate in their card's form; the Language models guide shows it.
+- Two small document OCR models are in the catalogue (#360), about 1.4 GB and 1.1 GB with their mmproj, both from ggml-org:
+  `glm-ocr` (GLM-OCR 0.9B, MIT, `LlamaModel.Weights.GLM_OCR`), which takes a task prompt such as "Text Recognition:",
+  and `lightonocr-2-1b` (LightOnOCR-2 1B, Apache-2.0, `LlamaModel.Weights.LIGHTONOCR_2_1B`), which writes a page as
+  markdown with its tables as HTML. `fornax see` gives GLM-OCR "Text Recognition:" and LightOnOCR the page alone when
+  no question is given.
+- bge-m3 (BAAI, ggml-org's Q8_0 GGUF, 0.6 GB, MIT) is an embedding model Fornax4j knows by name, for retrieval across
+  languages: `LlamaModel.Weights.BGE_M3`, `fornax.embedder("bge-m3")`, and `"model": "bge-m3"` on Fornax4j Server's
+  `/v1/embeddings`. It is pinned to the commit it was checked at, with its file's sha256, as a catalogue model is
+  ([#347](https://github.com/liberation-data/fornax4j/issues/347)): `Weights` has a `revision` and `sha256` for that,
+  `Weights.BGE_M3.downloadCommand()` gives the `--revision`, a first-use download is checked against the sha256, and
+  the same file under another commit, linked to its blob, counts as downloaded. `LocalRuntime.Settings` and
+  `LocalModels` take the hashes as `embeddingSha256`, beside `embeddings` (`LocalRuntime.EMBEDDING_SHA256` by
+  default). `HfCache` finds and fetches a file by its `ModelSet.Source` (`find(Source)`, `find(Path, Source)`,
+  `require(Source)`, `downloadCommand(Source, Source...)`), and `LocalModels.embeddingFile(name)` is public. An
+  embedding model known by name is now taken for embeddings even when its name doesn't contain "embed", and
+  `LocalRuntime.EMBEDDINGS` keeps its order. An application's refusal of one that isn't downloaded now says
+  `fornax pull` with its reference, which `fornax pull` takes, rather than its name, which it doesn't
+  (`qwen3-embedding-0.6b`'s too). For that, `LocalModels.Wording.howToServe` is now a `BiFunction` of the model's
+  name and the name it is downloaded by, which `fornax pull` takes (its reference, for an embedding model known by
+  name; else the name): a caller with its own `Wording` takes `(name, download) -> ...` where it took `name -> ...`.
+  jitllm has no BERT models, so Fornax4j Server on `--engine jitllm` refuses an embedding model whose GGUF says it is
+  one (bge-m3) as a model it doesn't run, a 400 on `model` naming the llama.cpp engine, at start or on the request,
+  rather than failing to load it with a message about vision models.
 - Silero VAD v6.2.0 is in the catalogue as `silero-vad` (ggml-org/whisper-vad, under 1 MB, MIT), a new kind,
   `ModelSet.Kind.VAD` ("voice activity detector"), so `fornax pull silero-vad` fetches it, pinned like the other
   models. `fornax transcribe --vad` has Whisper hear only the speech it finds, pulling it first if need be, so long
   silences are skipped and not heard as words; it is refused with Qwen3-ASR. From Java it is
   `WhisperModel.Options.withVad(VadWeights.SILERO_V6_2_0)`, as before
   ([#353](https://github.com/liberation-data/fornax4j/issues/353)).
-- A `json_schema` request to TinyLlama-1.1B-Chat failed with "Unexpected empty grammar stack after accepting
-  piece: |". llama.cpp's grammar prefill dropped the first token of the generation prompt, which there held the
-  prompt's first `<` with a space its SentencePiece tokenizer adds. A llama.cpp patch keeps that character, so the
-  request answers. Other models whose tokenizer adds a space prefix and whose generation prompt starts with plain text
-  may have failed the same way ([#403](https://github.com/liberation-data/fornax4j/issues/403)).
-- `ModelPool` pins models, and refuses a load it can't make room for instead of going over its budget blindly
-  ([#397](https://github.com/liberation-data/fornax4j/issues/397)). `pin(key, sizeBytes, loader)` loads a model if need
-  be and keeps it loaded, idle or not, until `unpin(key)` or `unload(key)` (which unpins it); pinned models may take at
-  most the pin cap, half the budget by default. `acquire` takes an `Admission`: `ON_DEMAND`, as before, `STRICT` (an
-  explicit load: nothing is unloaded for it, and it must fit in the budget and keep the floor) or `EXISTING` (a loaded
-  model only, else `NotLoadedException`). `ModelPool.Entry` has one more component, `pinned`, so code that constructs
-  one needs it. `new ModelPool(budget, idleTimeout, floorBytes, pinCapBytes)` chooses the floor and the cap. Fornax4j
-  Server answers a load that doesn't fit with a `409`, code `insufficient_memory`, and Studio with a `409` too.
-  **Behaviour change:** pinned models are never unloaded to make room or for being idle, and a load that doesn't fit
-  once idle unpinned models are unloaded now goes over the budget only if the machine's free memory, less the model,
-  stays at or above the free-memory floor: an eighth of its memory and at least 16 GiB, but at most a quarter of it
-  (`ModelPool.defaultFloorBytes()`: 4 GiB on a 16 GiB machine, 8 on 32, 16 on 64 and 128, 32 on 256).
-  Otherwise, or where free memory can't be read, it throws `NoRoomException`, which says what is needed, what is free
-  and which models hold the rest, pinned ones included. Before, it went over the budget whatever the machine had left.
-  **Behaviour change:** `unloadAll()` leaves pinned models loaded and pinned; `unloadAll(true)` unloads and unpins them
-  too, as `unloadAll()` did. Closing a pool still unloads everything. Studio's `POST /api/models/unload` with
-  `{"id": "*"}` keeps pinned models, and takes `"includePinned": true` to unload them too. A pool whose budget is over
-  the machine's memory less the floor logs a warning when it is created, once per process for a budget and floor
-  (Fornax4j Server's at start, for its `--budget-gb`): loads within the budget aren't held to the floor, so they can
-  leave less than it free.
-
 - `sam2.1-tiny` and `sam2.1-small` are pinned at onnx-community's commits that add a model card stating Apache-2.0
   (`b903491` and `e0218ac`); every model file is the same as at the old commits, so nothing downloads again.
   `grounding-dino-tiny`'s pinned commit already stated it. `ModelCatalog.ONNX_COMMUNITY_LICENSE` now says the
   conversions state Apache-2.0 themselves.
-- `gpt-oss-20b` is in the catalogue (`LlamaModel.Weights.GPT_OSS_20B`, ggml-org's MXFP4 GGUF, 12 GB, Apache-2.0): a
-  chat model that calls tools and fits a 16 to 24 GB machine, between Qwen3 4B and gpt-oss-120b. It reasons first, for
-  as long as its reasoning effort says, as gpt-oss-120b does
-  ([#344](https://github.com/liberation-data/fornax4j/issues/344)).
 
+### Engines
+
+- stable-diffusion.cpp is pinned at 6f3aac6 (#315). `DiffusionModel.onProgress` now hears the sampling steps only, one
+  call per step: loading the weights no longer comes through it as hundreds of "steps" with their own count.
 - stable-diffusion.cpp's engine log printed warnings by default, and `FORNAX_VERBOSE` printed its verbose lines too:
   Fornax read its levels as 0 debug, 1 info, 2 warn, 3 error, where they are 0 debug, 1 verbose, 2 info, 3 warn,
   4 error. By default only errors print now, and `FORNAX_VERBOSE` shows info and up. `Sd.SD_LOG_DEBUG` to
   `Sd.SD_LOG_ERROR` name the levels a log sink gets (#376).
-
-- stable-diffusion.cpp is pinned at 6f3aac6 (#315). `DiffusionModel.onProgress` now hears the sampling steps only, one
-  call per step: loading the weights no longer comes through it as hundreds of "steps" with their own count.
-
-- `fornax server --progress-file F` writes how far its start has got to `F`, for an app that starts it and shows a bar
-  until the URL is printed ([#395](https://github.com/liberation-data/fornax4j/issues/395)):
-  `{"schema":1,"done":D,"next":N}`, replaced whole (written beside it, then renamed) after each step, with
-  `0 <= D <= N <= 1` and neither going down. The steps (the JVM's start, the server made, each `-m` model downloaded
-  if need be and loaded) are weighted by measured seconds; a download follows its bytes, and a llama.cpp load its own
-  report. The last report, `D = N = 1`, is written just before the URL; a start that fails leaves its last one. The
-  format is Embabel Worlds' startup bar's. `FornaxServer.Builder.preloading` tells a listener which `-m` model loads,
-  and how far it has got. Each model in `GET /v1/models` now has `state`: `{"status": "loaded" | "loading" |
-  "not_loaded"}`, with `progress` from 0 to 1 while llama.cpp loads a language or embedding model, so an app can show
-  a load any client started; `loaded` is kept, `true` exactly when the status is `loaded`. `ModelPool.Entry` has two
-  more components, `loading` and `loadFraction`, so code that constructs one needs them.
-
-- `GET /v1/models` and `Fornax.models()` say which chat models call tools and think: `"capabilities": ["chat", "tools",
-  "thinking"]`, the same traits in-process and through `Fornax.open()` against a server
-  ([#388](https://github.com/liberation-data/fornax4j/issues/388)). They are read from the GGUF's chat template by
-  llama.cpp, from its header alone (no weights, no backend started), once the model is downloaded: `tools` for a template
-  with a tool-call format, `thinking` for one that can be told to think. Listing models now loads the llama engine
-  library to read them, which on a GPU build runs its GPU device check (it starts no GPU backend). **Behaviour
-  change:** a chat request with tools for a llama.cpp model whose template has no tool-call format (a ChatML or Llama-2
-  template, for example), or whose template can't be read, is refused (a 400 on `tools` from the server, an
-  `IllegalArgumentException` in-process) instead of being answered with the tools silently dropped. A request whose
-  `tool_choice` is `"none"` isn't refused.
-  `thinking` is what llama.cpp says the template accepts (thinking on or off), except where Fornax4j's catalogue knows
-  better: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that takes it but doesn't think, so it doesn't list
-  `thinking`; a GGUF that isn't the catalogue's keeps llama.cpp's answer.
-
-- `fornax server --exit-on-stdin-eof` stops the server when its stdin ends, so that an app that starts it as a child
-  process, with a pipe to its stdin, doesn't leave it running (holding its port and its models) when the app is killed
-  ([#383](https://github.com/liberation-data/fornax4j/issues/383)). What is written to stdin is ignored. At the end of
-  stdin it logs `stdin closed: shutting down`, stops as Ctrl-C does and exits with status 0. On Linux and macOS a stdin
-  that is a terminal, `/dev/null` or a file is refused at start, with the reason; on Windows stdin isn't checked.
-  Without the flag nothing changes.
-
-- Fornax4j Server proves to a client that holds an API key that it is the server the client started, not another
-  process that took its port (#382). A client sends `X-Desk-Challenge: <nonce>.<mac>`, a fresh 16-byte nonce and its
-  HMAC-SHA256 under K, the SHA-256 of the key, labelled `fornax-challenge.v1.`; a server holding that key's hash (from
-  `--keys` or `--api-key`) answers on every response to the request, refusals, errors and streams included, with
-  `X-Desk-Attestation`, the nonce's HMAC under K labelled `fornax-attest.v1.`, and `Cache-Control: no-store`. It is
-  Desk's hosted-backend scheme with Fornax4j's labels. The mac is compared with every key's in constant time, with no
-  early exit. A missing, malformed, doubled or wrong challenge gets no answer and the request is served as usual, as
-  does one refused for its `Host` or `Origin`, or sent to a server with no keys or a keys file it can't read, or made
-  with a revoked key. It isn't authentication: a request still needs its bearer token, and a client can check the
-  server before sending its key, as a request with the challenge alone is refused and answered, then send the key on
-  that kept-open connection, which a process that took the port can't be on. Since K is the hash
-  the keys file stores, a leaked keys file still grants no access, but lets its reader impersonate the server to
-  clients that check attestation: keep it private. The guide's "Checking it's your server" has the scheme and test
-  vectors. Every server-sent-events stream, Fornax4j Server's and Fornax Studio's, answered or not, now says
-  `Cache-Control: no-store, no-transform` rather than `no-cache, no-transform`, as no stream is ever reused.
-
-- Fornax Studio's backend (`fornax-studio-server`) runs a model on a Fornax4j Server when one is set
-  (liberation-data/fornax-studio#67): `FORNAX_SERVER` and `FORNAX_API_KEY` in its environment, the names
-  `Fornax.open()` reads, with `FORNAX_STUDIO_PLACEMENT=provided|settings` saying who chose them. Provided (the default
-  with `FORNAX_SERVER` alone: an app such as Worlds, or a headless run) is shown as not Studio's to change, and a
-  server that can't be used stops the backend at start. One chosen in Studio's Settings that can't be used (not a URL,
-  or a key for plain http to another computer) leaves the backend running, `GET /api/placement` saying `valid: false`
-  and the problem in fixed words, and chat, tools and Inspect a 409 naming it (`"code": "server_unusable"`), never a
-  run here.
-  Any other marker stops the backend. Chat, the tool-calling demo and Inspect go through fornax-api's
-  `Chat`: a model the server serves (by the catalogue's name, or the Hugging Face reference the server was started
-  with) runs there, each reply saying where (`ranOn`), and any other is refused, never run on this computer (#417,
-  above). The server's load streams the same loading and loaded status as a load here, and the reply is timed from
-  it, as one here is. A server that can't be reached, refuses the key (not tried again), fails, doesn't list its models within 30 seconds or
-  answers with something that isn't a list of them is the request's error, naming it (a 502 before the stream), and
-  nothing runs here instead (fornax-api's `Fornax.models()` now fails on such a list too, rather than taking it for
-  none). Without a server, `FORNAX_LOCAL=off` refuses every model. New routes: `GET /api/placement` (where models
-  run, whether the app that started the backend provided the server, whether it can be used, never the key) and
-  `POST /api/placement/check` (asks a server for `/v1/models` and says whether it answered, refused the key, or how
-  many models it serves, warning of plain http to another computer, in fixed words: never the key or the server's
-  own). The key and the studio's secret aren't given to ffmpeg. Images, songs, video and transcription aren't supported
-  with a server yet ([#417](https://github.com/liberation-data/fornax4j/issues/417)).
-
-- Fornax4j Server takes named API keys: `fornax server --keys FILE` (or `FORNAX_KEYS_FILE`, or
-  `FornaxServer.Builder.keysFile(Path)`), a file that `fornax server keys add NAME`, `revoke NAME` and `list` manage.
-  `add` makes a key (`fxk_` and 32 random bytes) and prints it once; the file holds each key's name, SHA-256 and date,
-  never the key, so a leaked file grants no access, but it lets its reader impersonate the server to clients that
-  check attestation (above): keep it private. The server re-reads the file at most once a second, by a hash of its
-  content, so a revoked key is refused without a restart (a request under way runs to its end). An authorised
-  request's log line ends with `key=NAME`, and a refused one logs `refused: invalid API key` with the caller's
-  address; the header, the key and its hash are never logged. It fails closed: an empty file refuses every request, a
-  bad one stops the server at start with the reason, and one that turns bad while it runs makes every request a 503
-  until it is fixed, as does a look at it that hangs for 5 seconds; a file over 1 MiB is malformed. On POSIX, the
-  server refuses to start with a file, or its directory, that its group or others may write, and warns when they may
-  read it. `add` and `revoke` flush the directory after their rename, refuse a keys file that is a symbolic link, open
-  their lock file without following a link, and, on POSIX, work only in a directory the user running them owns and no
-  one else may write (keep the file in one such as `~/.config/fornax`, 0700). A keys file whose directory, or any
-  directory above it up to `/`, can be written by group or others (sticky ones such as `/tmp` aside) stops the server
-  from starting, and `add` and `revoke` refuse it; so does a keys file, or a directory or link on its path, owned by
-  someone other than root or the server's user (for `add` and `revoke`, the user running them), as sshd's StrictModes
-  does. A keys file must be a regular file, owned by root or the server's user. `add` won't make a missing directory
-  inside one its group may write (under a umask of 002, `chmod g-w ~/.config` first), and works in the checked
-  directory by its file descriptor, so a rename on its path can't redirect the write. `--api-key` still works, alone
-  or with `--keys`, as a key named `default`, now held only as its SHA-256. New public type: `ApiKeys`. Not yet:
-  expiry, scopes, throttling of wrong keys, and cutting off a request under way when its key is revoked.
-
-- fornax-api's `Chat` streams, calls tools, follows a JSON schema and reads images (#335), so that a chat application
-  (Fornax4j Studio's chat and Inspect windows first) runs against a local model or a Fornax4j Server through one
-  interface. `chat(ChatRequest, onDelta)` and `chatAsync(ChatRequest, onDelta)` give each piece of the reply to a
-  callback as it is generated (a `ChatDelta`: the answer's, or the reasoning's apart from it), then the whole `Reply`.
-  A `ChatRequest` has the messages, `tools` (`Tool`: a name, a description, parameters as a JSON schema), a response
-  schema, thinking on or off, and `temperature`, `topP`, `minP`, `maxTokens` and `seed`. `Message` grows tool calls
-  (`assistant(text, toolCalls)`), tool results (`tool(callId, result)`) and images for a vision model
-  (`user(text, images)`, PNGs; `Image.of(png)` reads one's size); `Reply` grows `reasoning()`, `toolCalls()`,
-  `load()`, `firstToken()`, `elapsed()`, `tokensPerSecond()` and `message()`. Cancelling the future, or throwing from
-  the callback, stops the reply: in-process the engine stops, and on a server the request is hung up. In-process and
-  remote check a request alike, before anything is sent or loaded, and fail with the same exceptions and messages.
-  `chat(messages)` and `chatAsync(messages)` are unchanged; `Message` and `Reply` keep their old constructors. Two
-  breaks, as fornax-api is a preview: code that takes a `Message` or `Reply` apart with a record pattern
-  (`case Reply(var text, var finish, var prompt, var completion)`) no longer compiles, as they have more components
-  now; and a class of your own that implements `Chat` must implement `chatAsync(ChatRequest, onDelta)` too.
-
-- A streamed chat says when its model is loading, as Fornax4j Studio does, in-process and from a Fornax4j Server alike.
-  A call that loads its model gives the callback a `ChatDelta` of kind `LOADING` as the load begins and `LOADED`, with
-  how long it took (`load()`), once it is done, both before any piece; a call on a model loaded already gets neither.
-  `ChatDelta` has a `kind()` (`TEXT`, `REASONING`, `LOADING`, `LOADED`) for one `switch`; `text()` and `reasoning()`
-  keep their meaning, and a load's text is empty. `Reply` grows `load()`, the wait for the model, and its
-  `firstToken()` and `tokensPerSecond()` are now measured from when the model is ready, so a cold model's first call
-  no longer shows the load as a slow first token; `elapsed()` is still the whole call.
-
-- Fornax4j Server's streamed chat says when a request loads its model, in SSE comments before any data:
-  `: fornax loading` as the load begins, and `: fornax loaded 3.214` (its seconds) once it is done. OpenAI's clients
-  skip comments, so they see no change; fornax-api's client reads them as the load's deltas. The stream's status now
-  goes out as the load begins, so a model that fails as it loads is an error event in the stream, as one whose load
-  took longer than the first keep-alive already was; a model the server won't load at all is still refused with a
-  status. Replies that aren't streamed are unchanged.
-
-- Fornax4j Server streams a reasoning model's thinking as it is generated, as `reasoning_content` deltas before the
-  content, rather than whole after it (jitllm, which doesn't stream it, still sends it whole). The streamed reply's
-  content, tool calls and the rest are unchanged.
-
-- Fornax4j Server runs chat and embeddings on the in-process providers too: fornax-llama's `LlamaProvider`, or, when
-  its language engine is jitllm, fornax-jitllm's new `JitLlmProvider` (which only the server makes: jitllm has no
-  `Fornax.open()` plan yet, so it isn't found through `ServiceLoader`). The server now loads no model itself, and every
-  route has one implementation with the in-process side. Chat requests and replies are unchanged: the same JSON, tool
-  calls and reasoning, the same errors (`context_length_exceeded` included), and with `--parallel` each request still
-  has a slot of its own, so a client that hangs up stops only its own request. One change a client can see: an
-  embedding the engine refuses (a text longer than the context) is still a 400 on `input`, but its message no longer
-  starts with the engine's code (`llama embed failed (rc=2): `), as the in-process side has always given it; the
-  server's log keeps the whole message. Stopping the server now stops an embedding under way too, rather than waiting
-  for it.
-
-- Fornax4j Server runs `/v1/images/generations`, `/v1/audio/speech` and `/v1/audio/transcriptions` on the same
-  in-process providers that `Fornax.open()` gives a Java caller (fornax-sd's, fornax-tts's and fornax-whisper's), over
-  one `LocalRuntime` made from the server's options, so each of those capabilities has one implementation. Requests and replies
-  are unchanged, byte for byte: the same PNGs, the same WAV, the same errors. Stopping the server now stops an image or
-  a transcription under way, as it stops a chat, rather than waiting for it to finish (speech, which the engine
-  decodes in one go, is still waited for).
-
-- The in-process providers share a `LocalRuntime` (fornax-core), so that Fornax4j Server can run its routes on them
-  later: one `ModelPool`, one `LocalModels` and the async threads, made from one `Settings` record (hub, budget, idle
-  timeout, context size, `parallel`, the models it starts with, downloads, wording, pulls, log). `Fornax.open()` gives
-  none, and its providers get `Settings.defaults()`, which are the settings they had before (a 24 GB budget, 15 minutes
-  idle, an 8192-token context, one slot, downloads on first use). A server makes its own and puts it in the providers'
-  shared state first (`SharedState.put`). Only the logger has changed: "downloading" and "loading" lines go to
-  `System.Logger` `org.liberationdata.fornax.LocalRuntime` rather than each provider's own. A call whose model the lookup
-  refuses (a name of another kind, a file that isn't a GGUF) throws `ModelRefusedException`, still an
-  `IllegalArgumentException`, so it can be told apart from a fault in the rest of the request. `InProcessProvider` has
-  `slots(found)` and `extraBytes(found)` for the lease, and fornax-llama's provider counts a chat model's slots and their
-  KV cache as the server does: the rule is now one class, fornax-llama's `ChatSlots`.
-
-- fornax-api draws images and speaks text (#324): `Capability.IMAGE` is an `ImageMaker` (`generate(prompt)`,
-  `generate(ImageRequest)` and `generateAsync`; an `ImageRequest` has the size, `n`, `steps`, `cfgScale` and `seed` that
-  `/v1/images/generations` takes, and an `Image` is a PNG's bytes with its width and height), and `Capability.SPEECH` a
-  `Speaker` (`speak(text[, voice[, speed]])`, a `Speech`: mono samples and their rate, as a `Transcriber` takes them, with
-  `wav()`). `Fornax.imageMaker(id)` and `speaker(id)` give them. In-process they run through fornax-sd's
-  `DiffusionProvider` and fornax-tts's `TtsProvider`; remotely through a Fornax4j Server's routes. Both sides give the same
-  PNG bytes for the same request and seed (the contract suite checks it), hand speech back the same way (16-bit, as the
-  server's WAV carries it; the in-process speaker's speech goes through that WAV too; Kokoro's own waveform varies from
-  run to run, its length doesn't), and refuse a request alike, before anything loads: the checks are fornax-api's `Requests`, which the
-  server now uses too, so its messages are the same (the server now also refuses a `cfg_scale` too big to be
-  finite, such as `1e400`, rather than drawing with it). Cancelling `generateAsync` stops the drawing in-process at its next
-  step; on a server it hangs up, but the server draws on, as an images reply isn't streamed and it can't tell the client
-  has gone. An image set that edits a picture (`qwen-image-edit`) has no `IMAGE` trait, in-process as on a server.
-  New for the server and the providers to share: fornax-sd's `ImageGeneration` (loading a set, the requests with the set's
-  own steps and guidance, the PNG) and fornax-tts's `SpeechGeneration`, and fornax-api's `internal.Wav`, which writes
-  every 16-bit WAV (`Audio.wav()` included, unchanged) and reads a server's speech.
-- `Fornax.open()` runs models in-process (#324): with `fornax-llama` on the classpath, a chat or vision model as a `Chat`
-  (`chatAsync` cancelled through its future) and an embedding model as an `Embedder`; with `fornax-whisper`, a Whisper
-  model as a `Transcriber`. Models are named as on a Fornax4j Server (alias, reference or path), downloaded on their first
-  call as an engine's constructor downloads them, and share one memory budget per `Fornax`, the server's default (24 GB,
-  idle ones unloaded after 15 minutes). A call answers and fails as it does on a server: the same context (8192
-  tokens), a request's fault an `IllegalArgumentException`, the language as a code, and `close()` cutting off calls
-  under way. One contract suite runs against both. The provider SPI changed with it (unreleased, #326):
-  `LocalProvider.Factory.create(config, shared)` gets the `Fornax`'s `LocalProvider.Shared`, state one of each type for
-  all its providers (the pool), which `Fornax.close()` closes after them. New in fornax-core: `InProcessProvider`, which the engine modules'
-  providers extend, and `EngineFailure`, which reads an engine's `(rc=N)` codes for them and the server alike;
-  `ModelPool.DEFAULT_BUDGET_BYTES` and `DEFAULT_IDLE_TIMEOUT`; `WhisperModel.Alignment.ofFile(path)`.
-- A model that failed part-way, usually on the GPU, is fornax-api's `ModelFailedException` (an `IllegalStateException`,
-  with `deviceLost()`) in-process and from a server alike, with the same message: one of two fixed sentences
-  (`ModelFailedException.FAILED`: the next call loads the model again; `DEVICE_LOST`: restart the application). The
-  message is deliberately short: a failure's detail can name a model's path, a worker's pid or the backend's words, which
-  in-process are in its cause and on a server in its log. fornax-core's `ModelFailedException` now extends it, still an
-  `IllegalStateException`, with the same constructor and `deviceLost()`; `ModelFailedException.of(cause)` gives the
-  short one. Fornax4j Server's 503 (`model_failed`, `x-should-retry: false`) now carries that message rather than the
-  engine's, whose paths it cut to file names; the contract suite pins both sides.
-- A new artifact, `org.fornax4j:fornax`: every engine at once (`fornax-api`, `fornax-core`, `fornax-llama`,
-  `fornax-whisper`, `fornax-tts`, `fornax-sd`, `fornax-acestep`, `fornax-yue2`, `fornax-demucs`), dependencies only. The
-  error for a capability no engine here runs names it beside the engine's own module.
-- fornax-api's client refuses, before sending them, an empty string to embed or one with a NUL in it, and audio at a rate
-  below 8 kHz or above 384 kHz, with the messages the in-process providers give; a server refused them already. It
-  refuses audio with a sample no sound has (NaN, infinite) too, which in-process whisper refuses and the client's WAV
-  would have clipped. The language names a server gives and their codes are one table in fornax-api, which the server
-  uses too.
-- Fornax4j Server answers a transcription in a language whisper doesn't know (`param: language`), or of audio too long
-  to resample to 16 kHz (`param: file`), with a 400, where it was a 500: the request's fault, as it is in-process.
-- A new module, `fornax-api`, in preview (#324): ask for a capability, not an engine. `Fornax.open()` gives `Chat`,
-  `Embedder` and `Transcriber` handles by model name, checked against the model's traits (`Capability`) before any call,
-  with `UnsupportedCapabilityException` for a model that lacks one. Where each model runs comes from `fornax.server` and
-  `fornax.model.<id>.server` (or `FORNAX_SERVER`, ...). A key (`fornax.api.key`, `fornax.model.<id>.api.key`) goes only to
-  its own server, as a bearer token, and never in the clear: https, or http on this machine. It needs only the
-  JDK. It talks to a Fornax4j Server, and runs models in-process through the engine modules (below).
-- New in fornax-core: `LocalModels`, which finds a model by name (catalogue alias, reference or path), says what it is
-  for, downloads it when allowed and leases it from a `ModelPool`, and `UnknownModelException`, for a name that names
-  nothing here. They were the server's own; the engine modules' local providers for `fornax-api` (#324) use them too.
-  The server's behaviour is unchanged.
-- Fornax's modules share one JSON reader and writer (fornax-api's, internal), so they all parse alike: Studio's own
-  parser, which also took a few invalid forms (`01`, `1.`, unknown escapes), is gone.
-
 - `Upscaler` stops an upscale part way: `cancel()`, or cancelling `upscaleAsync`'s future, stops it at its next tile,
   and the call throws `CancellationException` ([#377](https://github.com/liberation-data/fornax4j/issues/377)). Before,
   a pass that had started always ran to the end, and `close()` waited for it; now `close()` stops it the same way, then
   waits. Smaller tiles (`new Upscaler(path, tileSize)`) stop sooner. A Fornax
   patch to stable-diffusion.cpp adds `sd_upscaler_cancel`, its `sd_cancel_generation` for an upscaler.
 
-- With `fornax.isolation=process`, GGUF headers are read in a short-lived helper process, not in the application's JVM
-  ([#398](https://github.com/liberation-data/fornax4j/issues/398)): a listing's chat-template reads (`tools`,
-  `thinking`) and the server's KV cache sizing. A template is untrusted input, and a parser crash or hang now takes
-  down the helper; that file is then unreadable until it changes. The helper opens the engine library without the GPU
-  check, so listing models no longer reaches the GPU driver from the application's JVM.
+### Fixes
+
+- A cancel always ends a `DiffusionModel` or `Upscaler` call with `CancellationException`
+  ([#422](https://github.com/liberation-data/fornax4j/issues/422)). A cancel arriving just as a run began could make
+  stable-diffusion.cpp give up as busy, and the call threw `SdException` ("context is busy") for a call that was being
+  cancelled.
+- A `json_schema` request to TinyLlama-1.1B-Chat failed with "Unexpected empty grammar stack after accepting
+  piece: |". llama.cpp's grammar prefill dropped the first token of the generation prompt, which there held the
+  prompt's first `<` with a space its SentencePiece tokenizer adds. A llama.cpp patch keeps that character, so the
+  request answers. Other models whose tokenizer adds a space prefix and whose generation prompt starts with plain text
+  may have failed the same way ([#403](https://github.com/liberation-data/fornax4j/issues/403)).
+- Fornax4j Server answers a transcription in a language whisper doesn't know (`param: language`), or of audio too long
+  to resample to 16 kHz (`param: file`), with a 400, where it was a 500: the request's fault, as it is in-process.
 - The CLI's distribution zip (`fornax-cli-<version>-<platform>.zip`) has the repository's `LICENSE` and `NOTICE` at its
   top, beside `bin/` and `lib/`, so whoever bundles it has them to pass on, as Apache-2.0 asks
   ([#325](https://github.com/liberation-data/fornax4j/issues/325)).
