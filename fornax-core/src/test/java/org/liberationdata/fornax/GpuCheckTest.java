@@ -281,6 +281,31 @@ class GpuCheckTest {
         try {
             Class<? extends Throwable> expected = loads("libvulkan.so.1") ? IllegalArgumentException.class : UnsatisfiedLinkError.class;
             assertThrows(expected, () -> NativeLibrary.load("fornax_broken_test"));
+            assertThrows(expected, () -> NativeLibrary.loadWithoutGpuCheck("fornax_broken_test"), "explained the same");
+        } finally {
+            System.clearProperty(property);
+        }
+    }
+
+    /**
+     * A real library that names CUDA's, on a machine without CUDA: {@link NativeLibrary#load} refuses it as a GPU build
+     * with no GPU, {@link NativeLibrary#loadWithoutGpuCheck} opens it.
+     */
+    @Test
+    void loadWithoutGpuCheckSkipsTheCheck() throws IOException {
+        assumeTrue(System.getProperty("os.name").toLowerCase().startsWith("linux"));
+        assumeTrue(!loads("libcuda.so.1") && !GpuCheck.allowCpu());
+        Path zlib = List.of("/usr/lib64/libz.so.1", "/lib/x86_64-linux-gnu/libz.so.1", "/usr/lib/libz.so.1").stream()
+                .map(Path::of).filter(Files::isRegularFile).findFirst().orElse(null);
+        assumeTrue(zlib != null, "no zlib to copy");
+        Path cuda = lib("libfornax_cuda.so", Files.readAllBytes(zlib), ascii("\0libcuda.so.1\0"));
+        assumeTrue(GpuCheck.linksTo(cuda) == GpuCheck.Gpu.CUDA);
+        String property = "fornax.fornax_cuda_test.lib";
+        System.setProperty(property, cuda.toString());
+        try {
+            UnsatisfiedLinkError e = assertThrows(UnsatisfiedLinkError.class, () -> NativeLibrary.load("fornax_cuda_test"));
+            assertTrue(e.getMessage().contains("Fornax found no GPU for libfornax_cuda.so"), e.getMessage());
+            assertDoesNotThrow(() -> NativeLibrary.loadWithoutGpuCheck("fornax_cuda_test"));
         } finally {
             System.clearProperty(property);
         }
