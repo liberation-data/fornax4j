@@ -170,12 +170,19 @@ class ApiKeysTest {
         assumeTrue(ApiKeys.posix(), "POSIX only");
         Process id = new ProcessBuilder("id", "-Gn").start();
         List<String> mine = List.of(new String(id.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip().split("\\s+"));
-        assumeTrue(!mine.contains("root"), "needs a group the writer isn't in");
+        // root's group: root on Linux, wheel on macOS, which has no group named root
+        var groups = dir.getFileSystem().getUserPrincipalLookupService();
+        java.nio.file.attribute.GroupPrincipal other = null;
+        for (String name : List.of("root", "wheel")) {
+            if (mine.contains(name)) continue;
+            try { other = groups.lookupPrincipalByGroupName(name); break; }
+            catch (java.nio.file.attribute.UserPrincipalNotFoundException e) { /* not on this system: the next */ }
+        }
+        assumeTrue(other != null, "needs a group the writer isn't in");
         Path tmp = Files.writeString(dir.resolve("tmp"), "content");
         Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"));
-        var root = dir.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByGroupName("root");
-        ApiKeys.keepAccess(tmp, old(tmp, root, "rw-r-----"));
-        assertNotEquals(root, Files.readAttributes(tmp, PosixFileAttributes.class).group());
+        ApiKeys.keepAccess(tmp, old(tmp, other, "rw-r-----"));
+        assertNotEquals(other, Files.readAttributes(tmp, PosixFileAttributes.class).group());
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(tmp)));
     }
 
@@ -191,6 +198,26 @@ class ApiKeysTest {
         var group = Files.readAttributes(victim, PosixFileAttributes.class).group();
         assertThrows(java.io.IOException.class, () -> ApiKeys.keepAccess(link, old(victim, group, "rw-rw-rw-")));
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(victim)));
+    }
+
+    /**
+     * By path too, as where there is no {@link java.nio.file.SecureDirectoryStream}: a view by path follows a link for
+     * chmod even when told not to, so the link is refused before it, and what it points to is left as it was.
+     */
+    @Test void keepingAccessByPathNeverFollowsALinkEither() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX links");
+        Path victim = Files.writeString(dir.resolve("victim"), "x");
+        Files.setPosixFilePermissions(victim, PosixFilePermissions.fromString("rw-------"));
+        Path link = Files.createSymbolicLink(dir.resolve("tmp"), victim);
+        var group = Files.readAttributes(victim, PosixFileAttributes.class).group();
+        ApiKeys.secureStreams = false;
+        try {
+            assertThrows(java.io.IOException.class, () -> ApiKeys.keepAccess(link, old(victim, group, "rw-rw-rw-")));
+        } finally {
+            ApiKeys.secureStreams = true;
+        }
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(victim)));
+        assertTrue(Files.isSymbolicLink(link), "the link left as it was");
     }
 
     @Test void aFileSomeoneElseOwnsIsntRewritten() throws Exception {
@@ -375,11 +402,12 @@ class ApiKeysTest {
     /**
      * A directory someone else owns is refused, for an existing directory and for the one add would make a missing
      * one in: so {@code sudo fornax server keys add} can't make a root-owned file a service can't read. As a user,
-     * root's /usr stands in for that directory (as root, the other way round, a user's).
+     * a directory of root's stands in for that directory (as root, the other way round, a user's): /usr, or on macOS
+     * /Library, as macOS's /usr is on its read-only system volume, where nothing can be made by anyone.
      */
     @Test void aDirectorySomeoneElseOwnsIsRefused() throws Exception {
         assumeTrue(ApiKeys.posix(), "POSIX owners");
-        Path usr = Path.of("/usr");
+        Path usr = Path.of(System.getProperty("os.name").startsWith("Mac") ? "/Library" : "/usr");
         assumeTrue(Files.isDirectory(usr) && !Files.isWritable(usr) && !Files.getOwner(usr).equals(Files.getOwner(dir)),
                 "a directory someone else owns that this user can't write");
         String owner = Files.getOwner(usr).getName();

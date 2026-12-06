@@ -759,7 +759,7 @@ public final class ApiKeys {
     /** {@link #keepAccess(PosixFileAttributeView, PosixFileAttributes)} for a file by its path, through its directory. */
     static void keepAccess(Path tmp, PosixFileAttributes old) throws IOException {
         try (DirectoryStream<Path> dir = Files.newDirectoryStream(tmp.toAbsolutePath().getParent())) {
-            keepAccess(dir instanceof SecureDirectoryStream<Path> secure
+            keepAccess(secureStreams && dir instanceof SecureDirectoryStream<Path> secure
                     ? secure.getFileAttributeView(tmp.getFileName(), PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
                     : Files.getFileAttributeView(tmp, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS), old);
         }
@@ -774,10 +774,15 @@ public final class ApiKeys {
      *
      * <p>Through the directory ({@link SecureDirectoryStream}, where the platform has one) and never following a link:
      * whoever may write the directory could swap the temporary file for a link to another file, and a path's chgrp and
-     * chmod would follow it. A link is then refused, and the write with it.
+     * chmod would follow it. A link is then refused, and the write with it. It is refused here, from the view's own
+     * attributes (read without following it), rather than left to chgrp and chmod to fail on: they don't everywhere.
+     * macOS changes a link's own mode, so a chmod through the directory succeeds there, and a view by path, where there
+     * is no {@link SecureDirectoryStream}, follows the link even when told not to.
      */
     static void keepAccess(PosixFileAttributeView view, PosixFileAttributes old) throws IOException {
         PosixFileAttributes now = view.readAttributes();
+        if (now.isSymbolicLink())
+            throw new FileSystemException(null, null, "the temporary file was replaced by a symbolic link, so nothing was written");
         boolean group = now.group().equals(old.group());
         try { if (!group) { view.setGroup(old.group()); group = true; } }
         catch (IOException e) { /* not permitted: the writer's own, which gets no access */ }
