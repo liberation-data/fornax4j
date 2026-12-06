@@ -15,9 +15,13 @@
   is separated at a time. It loads, pins and is refused like any model: `model_not_loaded` under `--load explicit`,
   `insufficient_memory` when it doesn't fit; any other kind of model is a 400 on `model`, as a stems model is on every
   other route. fornax-demucs has an in-process provider, `DemucsProvider`, so `Fornax.open()` lists and pools stems
-  models too; fornax-cli depends on fornax-demucs, and `fornax info` lists its library. `/v1/images/generations` now
-  streams its base64 PNGs the same way (chunked, with no `Content-Length`); a reply of either that fails once it has
+  models too; fornax-cli depends on fornax-demucs, and `fornax info` lists its library. A reply that fails once it has
   begun ends with the connection closed before the reply's end, so a client sees an error, not JSON cut short.
+- Change: `/v1/images/generations` now streams its reply as the stems route does: chunked, with no `Content-Length`
+  header ([#442](https://github.com/liberation-data/fornax4j/issues/442)). The JSON is the same. A client that reads
+  `Content-Length` to size its buffer must read to the end of the reply instead (HTTP clients that handle chunked
+  replies, as Java's, OpenAI's and curl do, need no change). A reply that fails once it has begun ends with the
+  connection closed before its end, so a client sees an error, not JSON cut short.
 - Fix: a stem-separation model (a stems.cpp GGUF, such as HTDemucs) was listed as a chat model, though
   `Capability.STEMS` was there to say what it is ([#442](https://github.com/liberation-data/fornax4j/issues/442)). It
   is now its own use: `GET /v1/models` and `Fornax.models()` list it with `stems` (its `kind` `stems`), the other
