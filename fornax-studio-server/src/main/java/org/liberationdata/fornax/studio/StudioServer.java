@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
+import org.liberationdata.fornax.ExifOrientation;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.NoRoomException;
@@ -1028,7 +1029,7 @@ public final class StudioServer {
         } catch (IOException e) {   // in memory, so a decoder's: IIOException, or an EOFException from one
             throw new IllegalArgumentException("the image could not be read: it is cut short or damaged, or a kind of PNG or JPEG not supported");
         }
-        return Keyframe.upright(img, Keyframe.orientation(bytes));
+        return ExifOrientation.upright(img, ExifOrientation.of(bytes));
     }
 
     private void output(HttpExchange ex) throws IOException {

@@ -264,7 +264,8 @@ curl http://127.0.0.1:54154/v1/images/edits -F model=qwen-image-edit -F prompt="
   header before it is decoded, as a small file can be a vast image). A model that takes several references takes
   several images, each sent as `image` again or as `image[]` (OpenAI's clients send either): `qwen-image-edit` takes
   up to 3, `flux2-klein` up to 4, and more is a `400` on `image`. Each one larger than 4 megapixels is scaled down to
-  that, keeping its shape, before the model reads it. WebP isn't read yet (the JDK has no WebP decoder): convert it first
+  that, keeping its shape, before the model reads it. A JPEG stored on its side with an EXIF orientation (a phone's
+  photo) is turned upright first, so its size and the edit are the way it is seen. WebP isn't read yet (the JDK has no WebP decoder): convert it first
   (`ffmpeg -i in.webp in.png`); it is a `400` on `image` that says so, as is any other type.
 - `prompt`: what to change, as `/v1/images/generations` takes it: at most 4000 characters, a longer one a `400` on
   `prompt` before any image is read or any model looked up.

@@ -1043,6 +1043,36 @@ class FornaxServerTest {
     }
 
     /**
+     * A phone's picture, stored on its side with an EXIF orientation, is edited the way it is seen, as Studio takes it:
+     * 128x64 stored and turned a quarter (6), its size and its default edit's are 64x128, and it decodes upright.
+     */
+    @Test void aPhonesPictureIsEditedTheWayItIsSeen() throws Exception {
+        var stored = new java.awt.image.BufferedImage(128, 64, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        stored.setRGB(0, 0, 0xFFFFFF);   // top left stored: top right seen, once turned clockwise
+        var out = new java.io.ByteArrayOutputStream();
+        ImageIO.write(stored, "jpeg", out);
+        byte[] plain = out.toByteArray();
+        // its EXIF segment: big-endian, one entry, the orientation (0x0112), a short, 6
+        byte[] exif = {(byte) 0xFF, (byte) 0xE1, 0, 2 + 6 + 8 + 2 + 12, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0,
+                8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0};
+        var turned = new java.io.ByteArrayOutputStream();
+        turned.write(plain, 0, 2);
+        turned.write(exif);
+        turned.write(plain, 2, plain.length - 2);
+        byte[] phone = turned.toByteArray();
+
+        var r = edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "make it night"),
+                FormPart.file("image", phone), FormPart.field("seed", "5"));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("64x128", get(json(r), "size"));
+        assertTrue(engines.edited.getLast().endsWith("|jpeg 64x128|no mask"), engines.edited.getLast());
+        var seen = ImageFile.of("image", new Multipart.Part("image", "phone.jpg", phone)).decode();
+        assertEquals(64, seen.getWidth());
+        assertEquals(128, seen.getHeight());
+        assertTrue((seen.getRGB(63, 0) & 0xFF) > 200, "the stored top left is at the top right");
+    }
+
+    /**
      * Several images, sent as image and as image[] (OpenAI's clients send either), in the order sent, PNG and JPEG; and
      * n, size and cfg_scale as /v1/images/generations takes them.
      */

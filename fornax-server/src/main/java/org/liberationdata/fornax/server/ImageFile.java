@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.ExifOrientation;
+
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import java.awt.image.BufferedImage;
@@ -13,10 +15,13 @@ import java.util.Iterator;
  * An image file sent to {@code POST /v1/images/edits} ({@code image}, or its {@code mask}), checked before anything is
  * decoded or loaded: its type from its first bytes, its size in bytes ({@link FornaxServer#MAX_EDIT_IMAGE_BYTES}), and
  * its size in pixels from its header ({@link FornaxServer#MAX_EDIT_IMAGE_PIXELS}), as a small file can be a vast
- * image. Each refusal is a 400 on the part's field, which names it.
+ * image. Each refusal is a 400 on the part's field, which names it. A JPEG whose EXIF header says it is stored turned (a
+ * phone's picture) is taken the way it is seen ({@link ExifOrientation}): its width and height, and its image decoded.
  *
  * @param param  the form field it came in: {@code image} or {@code mask}, which a refusal names
  * @param format {@code png} or {@code jpeg}, as {@link ImageIO} names its reader
+ * @param width  as it is seen, upright
+ * @param height as it is seen, upright
  */
 record ImageFile(String param, byte[] bytes, String format, int width, int height) {
 
@@ -44,7 +49,8 @@ record ImageFile(String param, byte[] bytes, String format, int width, int heigh
                 throw ApiError.badRequest(param + " is " + w + "x" + h + "; an image to edit can have at most "
                         + FornaxServer.MAX_EDIT_IMAGE_PIXELS / 1_000_000 + " megapixels (4096x4096): scale it down first",
                         param);
-            return new ImageFile(param, b, format, w, h);
+            return ExifOrientation.turned(ExifOrientation.of(b)) ? new ImageFile(param, b, format, h, w)
+                    : new ImageFile(param, b, format, w, h);
         } catch (IOException | RuntimeException e) {
             if (e instanceof ApiError a) throw a;
             throw unreadable(param, format, e);
@@ -52,8 +58,8 @@ record ImageFile(String param, byte[] bytes, String format, int width, int heigh
     }
 
     /**
-     * The image, decoded: up to 8 bytes a pixel (a 16-bit PNG with alpha), so the route decodes one request's images at
-     * a time.
+     * The image, decoded and put upright ({@link ExifOrientation}): up to 8 bytes a pixel (a 16-bit PNG with alpha), so
+     * the route decodes one request's images at a time.
      *
      * @throws ApiError a 400 on {@link #param} for a file whose header read but whose image doesn't
      */
@@ -61,7 +67,7 @@ record ImageFile(String param, byte[] bytes, String format, int width, int heigh
         ImageReader reader = reader(format);
         try (var in = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             reader.setInput(in, true, true);
-            return reader.read(0);
+            return ExifOrientation.upright(reader.read(0), ExifOrientation.of(bytes));
         } catch (IOException | RuntimeException e) {
             throw unreadable(param, format, e);
         } finally { reader.dispose(); }

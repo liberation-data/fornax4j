@@ -942,9 +942,7 @@ public final class FornaxServer implements AutoCloseable {
     private void edits(HttpExchange ex) throws IOException {
         var parts = Multipart.all(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex));
         EditJob job = editJob(parts);
-        Map<String, Multipart.Part> named = new LinkedHashMap<>();
-        for (var p : parts) named.put(p.name(), p);
-        String model = Multipart.model(named, engines.defaultModel(Capability.IMAGE_EDIT));
+        String model = Multipart.model(Multipart.byName(parts), engines.defaultModel(Capability.IMAGE_EDIT));
         engines.checkEdit(model, job);   // refused before it waits for another edit, or its set downloads
         List<Image> images;
         enter(editing);

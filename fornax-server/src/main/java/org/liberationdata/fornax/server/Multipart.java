@@ -35,9 +35,12 @@ final class Multipart {
     private static final Pattern FILE_NAME = Pattern.compile("(?i)(?:^|;)\\s*filename=\"([^\"]*)\"");
 
     /** The parts of body, by name (a name given twice keeps the last; {@code name[]} fields keep their brackets). */
-    static Map<String, Part> parse(String contentType, byte[] body) {
+    static Map<String, Part> parse(String contentType, byte[] body) { return byName(all(contentType, body)); }
+
+    /** The parts by name, as {@link #parse} gives them: a name given twice keeps the last. */
+    static Map<String, Part> byName(List<Part> all) {
         Map<String, Part> parts = new LinkedHashMap<>();
-        for (Part p : all(contentType, body)) parts.put(p.name(), p);
+        for (Part p : all) parts.put(p.name(), p);
         return parts;
     }
 
