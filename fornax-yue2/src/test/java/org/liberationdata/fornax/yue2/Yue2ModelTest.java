@@ -132,6 +132,12 @@ class Yue2ModelTest {
                 {"{\"source_start\": -1e39}", floats},
                 {"{\"source_end\": 1e39}", floats},
                 {"{\"source_end\": -3.5e38}", floats},
+                {"{\"cfg_scale\": 3.4028236e38}", floats},   // past halfway from the largest float to 2^128
+                // a request past several bounds is refused for the one the shim checks first, whatever the key order
+                {"{\"cfg_scale\": 1e39, \"duration\": 1e39, \"semantic_sampling\": {\"max_tokens\": 24577}, \"source_tokens\": \""
+                        + tokens(MAX + 1) + "\"}", tokens},
+                {"{\"cfg_scale\": 1e39, \"duration\": 1e39, \"semantic_sampling\": {\"max_tokens\": 24577}}", maxTokens},
+                {"{\"cfg_scale\": 1e39, \"duration\": 1e39}", duration},
         };
         for (String[] c : refused)
             assertEquals(c[1], assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked(c[0]), c[0]).getMessage(), c[0]);
@@ -141,7 +147,7 @@ class Yue2ModelTest {
                 "{\"duration\": 1000000}", "{\"duration\": 1000000.01}",   // 1000000 as a float
                 "{\"duration\": -1e30}", "{\"duration\": 0}",
                 "{\"cfg_scale\": 3.4e38}", "{\"cfg_scale\": -3.4e38}", "{\"source_start\": 3.4e38}", "{\"source_end\": -3.4e38}",
-                "{\"source_end\": 18446744073709551615}",
+                "{\"source_end\": 18446744073709551615}", "{\"cfg_scale\": 3.4028235e38}", "{\"source_start\": -0.0}",
                 // a value of a type yue2.cpp ignores, the check ignores too
                 "{\"duration\": \"1e39\", \"cfg_scale\": \"1e39\", \"source_start\": [1e39], \"source_end\": {\"x\": 1e39}}",
                 "{\"duration\": null, \"cfg_scale\": true}",
@@ -149,8 +155,8 @@ class Yue2ModelTest {
                 "{\"adapters\": [{\"name\": \"a\", \"scale\": 1e39}], \"semantic_sampling\": {\"temperature\": 1e39}}",
         };
         for (String t : taken) assertDoesNotThrow(() -> Yue2Model.checked(t), t);
-        // a request yyjson can't read: not JSON, not an object, a number past a double, half a surrogate pair
-        for (String bad : List.of("{\"style\": ", "[]", "{\"duration\": 1e999}", "{\"lyrics\": \"la\\ud800\"}"))
+        // a request yyjson can't read: not JSON (NaN among it), not an object, a number past a double, half a surrogate pair
+        for (String bad : List.of("{\"style\": ", "{\"cfg_scale\": NaN}", "[]", "{\"duration\": 1e999}", "{\"lyrics\": \"la\\ud800\"}"))
             assertTrue(assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked(bad), bad).getMessage().startsWith("malformed request JSON: "), bad);
     }
 
