@@ -99,15 +99,10 @@ final class GgufWeights {
         if (KV_OF_EVERY_LAYER.contains(String.valueOf(h.metadata().get("general.architecture")))) layers[2] = 1;
         for (String key : h.arrays())
             if (ofModel(key, ".attention.head_count") || ofModel(key, ".attention.head_count_kv")) layers[3] = 1;
-        long data = h.dataStart();
-        long[] sorted = h.tensors().stream().mapToLong(GgufHeader.Tensor::offset).sorted().toArray();
-        for (GgufHeader.Tensor t : h.tensors()) {
-            long from = t.offset();
-            int next = java.util.Arrays.binarySearch(sorted, from) + 1;
-            long to = next < sorted.length ? sorted[next] : size - data;
-            if (to < from || to > size - data) throw new IOException("a tensor past the end of the file");
-            boolean alone = (next < 2 || sorted[next - 2] < from) && (next >= sorted.length || to > from);   // no other starts here
-            out.add(new Tensor(t.name(), alone && ON_GPU.contains(t.type()) ? to - from : 0));
+        long[] bytes = h.tensorBytes(size);
+        for (int i = 0; i < bytes.length; i++) {
+            GgufHeader.Tensor t = h.tensors().get(i);
+            out.add(new Tensor(t.name(), ON_GPU.contains(t.type()) ? bytes[i] : 0));
         }
     }
 

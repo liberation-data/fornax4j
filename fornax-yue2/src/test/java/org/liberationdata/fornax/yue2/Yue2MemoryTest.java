@@ -11,7 +11,6 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
-import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.internal.MeasuredSongs;
 import org.liberationdata.fornax.internal.SongMemory.Lm;
 import org.liberationdata.fornax.internal.Songs;
@@ -19,10 +18,8 @@ import org.liberationdata.fornax.internal.Songs;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -51,36 +48,17 @@ class Yue2MemoryTest {
 
     /**
      * Every measured YuE2 set's size (its files and its working memory for the song measured, 30 seconds) is at least
-     * every peak measured for it, and at most {@link #MARGIN} times the largest. The provider sizes it for the
-     * server's longest song ({@link Songs#MAX_SECONDS}), which no run measured: that adds the NAR's chunk and the
-     * samples of 10 minutes, and is at least the measured song's figure.
+     * every peak measured for it, and at most {@link #MARGIN} times the largest ({@link MeasuredSongs#check}). The
+     * provider sizes it for the server's longest song ({@link Songs#MAX_SECONDS}), which no run measured: that adds the
+     * NAR's chunk and the samples of 10 minutes, and is at least the measured song's figure.
      */
     @Test void theSetsSizeIsWithinTheMarginOfItsMeasuredPeak() throws Exception {
-        List<MeasuredSongs.Measured> sets = MeasuredSongs.of(Yue2Provider.ENGINE);
-        assertEquals(ModelCatalog.all().stream().filter(s -> s.kind() == ModelSet.Kind.SONG && s.engine().equals(Yue2Provider.ENGINE))
-                .map(ModelSet::id).collect(Collectors.toSet()), sets.stream().map(MeasuredSongs.Measured::id).collect(Collectors.toSet()),
-                "every catalogue YuE2 set measured");
-        for (var m : sets) {
-            Lm shape = SHAPES.get(m.id());
-            assertNotNull(shape, m.id() + ": its header's figures");
-            int longest = 0;
-            for (var run : m.runs()) {
-                long size = m.fileBytes() + Yue2Memory.bytes(shape, run.seconds());
-                System.out.printf(Locale.ROOT, "%s %s/%s: files %.2f GiB, %s %.2f GiB, size %.2f GiB (%.3f)%n", m.id(),
-                        run.profile(), run.backend(), gib(m.fileBytes()), run.metric(), gib(run.peakBytes()), gib(size),
-                        (double) size / run.peakBytes());
-                assertTrue(size >= run.peakBytes(), m.id() + " on " + run.backend() + ": " + gib(size) + " GiB under its peak");
-                longest = Math.max(longest, run.seconds());
-            }
-            long size = m.fileBytes() + Yue2Memory.bytes(shape, longest);
-            assertTrue(size <= MARGIN * m.peakBytes(), m.id() + ": " + gib(size) + " GiB, over " + MARGIN + " times its peak");
-            long served = m.fileBytes() + Yue2Memory.bytes(shape, Songs.MAX_SECONDS);
-            System.out.printf(Locale.ROOT, "%s: %.2f GiB for %d s, as the provider sizes it%n", m.id(), gib(served), Songs.MAX_SECONDS);
-            assertTrue(served >= size, m.id());
-        }
+        MeasuredSongs.check(Yue2Provider.ENGINE, MARGIN, (id, seconds) -> {
+            Lm shape = SHAPES.get(id);
+            assertNotNull(shape, id + ": its header's figures");
+            return Yue2Memory.bytes(shape, seconds);
+        });
     }
-
-    static double gib(long bytes) { return bytes / (double) (1L << 30); }
 
     /** Each term, by hand, for a 30-second song (750 frames) and a 10-minute one, whose chunk is half the context. */
     @Test void addsTheCacheBothHalvesTheVaeAndTheSamples() {

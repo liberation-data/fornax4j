@@ -3,12 +3,12 @@ package org.liberationdata.fornax.acestep;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.internal.SongMemory;
 import org.liberationdata.fornax.internal.SongMemory.Lm;
+import org.liberationdata.fornax.internal.Songs;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.Map;
 
 import static org.liberationdata.fornax.internal.SongMemory.activations;
@@ -25,6 +25,8 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
  *       embeddings' rows from {@code <|im_end|>} (151645, {@code prompt.h}) on, the audio codes' head it samples from
  *       ({@code qw3lm_build_partial_head}); and a prefill of as long a prompt as its cache takes, 8192 tokens: the
  *       caption and lyrics may be that long;</li>
+ *   <li><b>the lyric encoder</b> (in the DiT's file): its activations and its attention mask over the lyrics' tokens,
+ *       {@link #LYRIC_TOKENS}, as many as the longest lyrics the server takes ({@link Songs#MAX_LYRICS}) can be;</li>
  *   <li><b>the DiT</b>: its activations over the song's latent frames, 25 a second, in patches of
  *       {@code acestep.patch_size}, and its sliding-window self-attention mask over them, for one sequence: the
  *       provider asks for no guidance ({@code guidance_scale} 1.0), so there is no unconditioned batch;</li>
@@ -32,14 +34,13 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
  *       up-sampling block has 128 channels ({@code vae.h});</li>
  *   <li><b>the song's samples</b>.</li>
  * </ul>
- * Left out: the text encoder's and the lyric encoder's activations over the caption and lyrics (1024 and 2048 wide):
- * under 0.1 GiB for a song's few hundred tokens of lyrics, though lyrics as long as the server takes (8192
- * characters) could take some 0.6 GiB, which no context bounds as the LM's is; and the GPU runtime's own memory, which
- * every engine has and no provider counts.
+ * Left out: the text encoder's activations over the caption (1024 wide; a caption's few dozen tokens take a few MiB,
+ * and the server bounds no caption's length), and the GPU runtime's own memory, which every engine has and no provider
+ * counts.
  *
  * <p>Checked against the measured peaks of {@code website/src/data/catalogue-benchmarks.json} by
- * {@code AceStepMemoryTest}: 1.02–1.09 times the largest rise in GPU memory (HIP's) on the Strix Halo for 30 seconds
- * of song.
+ * {@code AceStepMemoryTest}: 1.27–1.53 times the largest rise in GPU memory (HIP's) on the Strix Halo for 30 seconds
+ * of song, most of the gap the lyrics' 3 GiB, which the runs' few hundred tokens of lyrics didn't use.
  */
 final class AceStepMemory {
     private AceStepMemory() {}
@@ -57,6 +58,18 @@ final class AceStepMemory {
     static final int IM_END = 151645;
     /** The channels of the VAE's last up-sampling block ({@code vae.h}'s {@code out_ch}). */
     static final int VAE_CHANNELS = 128;
+    /**
+     * The lyric encoder's width and feed-forward width: {@code cond-enc.h}'s {@code qwen3_lyric_config}, every set's
+     * (the XL's too: the engine fixes them, and no header gives them).
+     */
+    static final int LYRIC_HIDDEN = 2048, LYRIC_FFN = 6144;
+    /**
+     * The most tokens the lyric encoder sees: the lyrics' own, at most one a byte of their UTF-8 (the tokenizer is
+     * byte-level BPE), and a {@link Songs#MAX_LYRICS}-character string is at most 3 bytes a character; and the prompt
+     * around them ({@code # Languages}, the language, {@code # Lyric}, {@code <|endoftext|>} and the tokenizer's end of
+     * text: {@code build_prompt_strings}), under 64. Lyrics a set's LM writes are fewer: its context is 8192 tokens.
+     */
+    static final int LYRIC_TOKENS = 3 * Songs.MAX_LYRICS + 64;
 
     /**
      * What sizes an ACE-Step set's working memory, from its files' headers.
@@ -104,8 +117,11 @@ final class AceStepMemory {
         long frames = SongMemory.frames(seconds), tokens = Math.ceilDiv(frames, s.patch());
         long dit = activations(tokens, s.ditHidden(), s.ditFfn()) + mask(tokens, tokens);
         long vae = SongMemory.vaeTile(Math.min(frames, s.vaeChunk()), VAE_CHANNELS);
-        return lmBytes(s) + dit + vae + SongMemory.samples(seconds);
+        return lmBytes(s) + lyricBytes() + dit + vae + SongMemory.samples(seconds);
     }
+
+    /** The lyric encoder's part: its activations and its sliding-window mask over {@link #LYRIC_TOKENS}. */
+    static long lyricBytes() { return activations(LYRIC_TOKENS, LYRIC_HIDDEN, LYRIC_FFN) + mask(LYRIC_TOKENS, LYRIC_TOKENS); }
 
     /** The lyric LM's part: its KV cache, its partial head and a prefill of its whole context; 0 without one. */
     static long lmBytes(Shape s) {
@@ -116,18 +132,10 @@ final class AceStepMemory {
                 + mask(LM_CONTEXT, LM_CONTEXT);
     }
 
-    /** A tensor's bytes in the file: from its offset to the next tensor's, or to the end of the file. */
+    /** A tensor's bytes in the file ({@link GgufHeader.Contents#tensorBytes}). */
     private static long tensorBytes(Path file, GgufHeader.Contents h, String name) throws IOException {
-        long[] offsets = h.tensors().stream().mapToLong(GgufHeader.Tensor::offset).sorted().toArray();
-        long end = Files.size(file) - h.dataStart();
-        for (GgufHeader.Tensor t : h.tensors()) {
-            if (!t.name().equals(name)) continue;
-            int at = Arrays.binarySearch(offsets, t.offset());
-            while (at + 1 < offsets.length && offsets[at + 1] == t.offset()) at++;   // another starting here takes nothing
-            long to = at + 1 < offsets.length ? offsets[at + 1] : end;
-            if (to < t.offset()) throw new IOException(name + " is past the end of the file");
-            return to - t.offset();
-        }
+        long[] bytes = h.tensorBytes(Files.size(file));
+        for (int i = 0; i < bytes.length; i++) if (h.tensors().get(i).name().equals(name)) return bytes[i];
         throw new IOException("no " + name + " in it");
     }
 

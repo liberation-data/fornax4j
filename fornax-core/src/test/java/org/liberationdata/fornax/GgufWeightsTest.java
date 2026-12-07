@@ -12,7 +12,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class GgufWeightsTest {
     @TempDir Path dir;
@@ -142,6 +144,18 @@ class GgufWeightsTest {
             t[together] = new T("blk.0.b", 96);
             assertEquals(32, GgufWeights.onGpu(file("m.gguf", 32, 128, t)));
         }
+    }
+
+    /**
+     * The header's sizes of the tensors (GgufHeader.Contents.tensorBytes, which this class and the song engines' sizing
+     * read): to the next tensor's offset in the file, whatever order the table lists them in; to the end of the file
+     * for the last; none for tensors that share an offset; refused past the end.
+     */
+    @Test void eachTensorsBytesAreToTheNextOrTheEnd() throws IOException {
+        Path p = file("m.gguf", 32, 1000, new T("c", 900), new T("a", 0), new T("b", 64), new T("b2", 64), new T("d", 96));
+        var h = org.liberationdata.fornax.hub.GgufHeader.contents(p);
+        assertArrayEquals(new long[] {100, 64, 0, 0, 804}, h.tensorBytes(Files.size(p)));
+        assertThrows(IOException.class, () -> h.tensorBytes(Files.size(p) - 101), "c ends past the end");
     }
 
     @Test void everyFileOfASplitModelIsCounted() throws IOException {

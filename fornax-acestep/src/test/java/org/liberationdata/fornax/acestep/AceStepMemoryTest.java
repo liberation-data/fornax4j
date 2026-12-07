@@ -11,7 +11,6 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
-import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.internal.MeasuredSongs;
 import org.liberationdata.fornax.internal.SongMemory.Lm;
 import org.liberationdata.fornax.internal.Songs;
@@ -24,10 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -44,13 +40,15 @@ class AceStepMemoryTest {
     void closeShared() { shared.close(); }
 
     /**
-     * How far above its measured peak a set's size may be. The figure counts what the benchmark's runs didn't use: a
-     * prompt as long as the lyric LM's context takes (1.1 GiB of an LM set's figure; the runs' prompts were a caption
-     * and the lyrics the LM wrote), and HIP's pooled half-precision temporaries, which Vulkan's runs don't have
-     * (Vulkan measured up to 1.1 GiB less). Over 30 seconds of song, the sets come to 1.02–1.09 times their largest
-     * peak; 1.5 leaves room for that and fails a figure that has lost touch with what generating takes.
+     * How far above its measured peak a set's size may be. The figure counts what the benchmark's runs didn't use:
+     * lyrics as long as the server takes, at the most tokens a character can be (3 GiB of every set's figure; the runs'
+     * lyrics were a few hundred tokens), a prompt as long as the lyric LM's context takes (1.1 GiB of an LM set's; the
+     * runs' prompts were a caption and the lyrics the LM wrote), and HIP's pooled half-precision temporaries, which
+     * Vulkan's runs don't have (Vulkan measured up to 1.1 GiB less). Over 30 seconds of song, the sets come to
+     * 1.27–1.53 times their largest peak, the smallest set the most, as the lyrics' 3 GiB is half its peak; 1.6 leaves
+     * room for that and fails a figure that has lost touch with what generating takes.
      */
-    static final double MARGIN = 1.5;
+    static final double MARGIN = 1.6;
 
     static final Lm LM_4B = new Lm(36, 8, 128, 2560, 9728, 217204);   // acestep-5Hz-lm-4B-Q8_0.gguf's acestep.config_json
     static final long LM_4B_EMBEDDINGS = 590_794_880;                  // its model.embed_tokens.weight, Q8_0
@@ -70,51 +68,32 @@ class AceStepMemoryTest {
 
     /**
      * Every measured ACE-Step set's size (its files and its working memory for the song measured, 30 seconds) is at
-     * least every peak measured for it, and at most {@link #MARGIN} times the largest. The provider sizes a set for
-     * the server's longest song ({@link Songs#MAX_SECONDS}), which no run measured: that adds the DiT's activations and
-     * the samples of 10 minutes, and is at least the measured song's figure.
+     * least every peak measured for it, and at most {@link #MARGIN} times the largest ({@link MeasuredSongs#check}). The
+     * provider sizes a set for the server's longest song ({@link Songs#MAX_SECONDS}), which no run measured: that adds
+     * the DiT's activations and the samples of 10 minutes, and is at least the measured song's figure.
      */
     @Test void aSetsSizeIsWithinTheMarginOfItsMeasuredPeak() throws Exception {
-        List<MeasuredSongs.Measured> sets = MeasuredSongs.of(AceStepProvider.ENGINE);
-        assertEquals(catalogueSets(), sets.stream().map(MeasuredSongs.Measured::id).collect(Collectors.toSet()),
-                "every catalogue ACE-Step set measured");
-        for (var m : sets) {
-            AceStepMemory.Shape shape = SHAPES.get(m.id());
-            assertNotNull(shape, m.id() + ": its headers' figures");
-            int longest = 0;
-            for (var run : m.runs()) {
-                long size = m.fileBytes() + AceStepMemory.bytes(shape, run.seconds());
-                System.out.printf(Locale.ROOT, "%s %s/%s: files %.2f GiB, %s %.2f GiB, size %.2f GiB (%.3f)%n", m.id(),
-                        run.profile(), run.backend(), gib(m.fileBytes()), run.metric(), gib(run.peakBytes()), gib(size),
-                        (double) size / run.peakBytes());
-                assertTrue(size >= run.peakBytes(), m.id() + " on " + run.backend() + ": " + gib(size) + " GiB under its peak");
-                longest = Math.max(longest, run.seconds());
-            }
-            long size = m.fileBytes() + AceStepMemory.bytes(shape, longest);
-            assertTrue(size <= MARGIN * m.peakBytes(), m.id() + ": " + gib(size) + " GiB, over " + MARGIN + " times its peak");
-            long served = m.fileBytes() + AceStepMemory.bytes(shape, Songs.MAX_SECONDS);
-            System.out.printf(Locale.ROOT, "%s: %.2f GiB for %d s, as the provider sizes it%n", m.id(), gib(served), Songs.MAX_SECONDS);
-            assertTrue(served >= size, m.id());
-        }
+        MeasuredSongs.check(AceStepProvider.ENGINE, MARGIN, (id, seconds) -> {
+            AceStepMemory.Shape shape = SHAPES.get(id);
+            assertNotNull(shape, id + ": its headers' figures");
+            return AceStepMemory.bytes(shape, seconds);
+        });
     }
 
-    static Set<String> catalogueSets() {
-        return ModelCatalog.all().stream().filter(s -> s.kind() == ModelSet.Kind.SONG && s.engine().equals(AceStepProvider.ENGINE))
-                .map(ModelSet::id).collect(Collectors.toSet());
-    }
-
-    static double gib(long bytes) { return bytes / (double) (1L << 30); }
-
-    /** Each term, by hand, for the set with the LM and a 30-second song: 750 latent frames, 375 DiT tokens. */
+    /**
+     * Each term, by hand, for the set with the LM and a 30-second song: 750 latent frames, 375 DiT tokens; the lyric
+     * encoder's for the longest lyrics, whatever the song.
+     */
     @Test void addsTheLmTheDitTheVaeAndTheSamples() {
         long lm = 2L * 36 * 2 * 128 * 8192 * 8 * 2 + LM_4B_EMBEDDINGS * (217204 - 151645) / 217204
                 + 8192L * 4 * (2560 + 3 * 9728) + 8192L * 8192 * 2;
         long dit = 375L * 4 * (2048 + 3 * 6144) + 375L * 375 * 2;
         long vae = 11L * 512 * 1920 * 128 * 4 / 2;
         long samples = 3L * 30 * 48_000 * 2 * 4;
-        assertEquals(lm + dit + vae + samples, AceStepMemory.bytes(withLm(TURBO), 30));
-        assertEquals(dit + vae + samples, AceStepMemory.bytes(TURBO, 30), "no LM: none of its part");
-        long short4 = 50L * 4 * (2048 + 3 * 6144) + 50L * 50 * 2 + 11L * 100 * 1920 * 128 * 4 / 2 + 3L * 4 * 48_000 * 2 * 4;
+        long lyrics = 24_640L * 4 * (2048 + 3 * 6144) + 24_640L * 24_640 * 2;   // 3 bytes a character of 8192, and 64
+        assertEquals(lm + lyrics + dit + vae + samples, AceStepMemory.bytes(withLm(TURBO), 30));
+        assertEquals(lyrics + dit + vae + samples, AceStepMemory.bytes(TURBO, 30), "no LM: none of its part");
+        long short4 = lyrics + 50L * 4 * (2048 + 3 * 6144) + 50L * 50 * 2 + 11L * 100 * 1920 * 128 * 4 / 2 + 3L * 4 * 48_000 * 2 * 4;
         assertEquals(short4, AceStepMemory.bytes(TURBO, 4), "a song shorter than a tile: a tile of its own 100 frames");
     }
 
@@ -164,6 +143,14 @@ class AceStepMemoryTest {
             assertEquals(LocalRuntime.Sizes.UNKNOWN, runtime.sizes("ace-step", Capability.SONG), "a header without its figures");
             var why = assertThrows(IllegalStateException.class, () -> AceStepMemory.shape(f.files()));
             assertEquals("no acestep-dit.feed_forward_length in acestep-v15-turbo-Q8_0.gguf", why.getMessage());
+
+            Files.write(models.resolve("acestep-v15-turbo-Q8_0.gguf"), GgufHeaderTest.gguf("acestep-dit.embedding_length", 2048L,
+                    "acestep-dit.feed_forward_length", 6144L, "acestep.patch_size", 2L));
+            Files.writeString(models.resolve("acestep-5Hz-lm-4B-Q8_0.gguf"), "not a GGUF");
+            assertEquals(LocalRuntime.Sizes.UNKNOWN, runtime.sizes("ace-step", Capability.SONG), "an LM whose header can't be read");
+            var unread = assertThrows(java.io.UncheckedIOException.class, () -> AceStepMemory.shape(f.files()));
+            assertTrue(unread.getMessage().startsWith("acestep-5Hz-lm-4B-Q8_0.gguf: "), unread.getMessage());
+            assertNotEquals(LocalRuntime.Sizes.UNKNOWN, runtime.sizes("ace-step-turbo", Capability.SONG), "a set without the LM");
         }
     }
 

@@ -25,6 +25,13 @@ public interface Songs {
     int MAX_SECONDS = 600;
 
     /**
+     * The most lyrics a request takes, in characters ({@link String#length}: UTF-16 units): a long song's words several
+     * times over. Fornax4j Server refuses longer {@code lyrics}, and the ACE-Step provider sizes its lyric encoder's
+     * working memory for lyrics this long.
+     */
+    int MAX_LYRICS = 8192;
+
+    /**
      * What a song is asked for, checked by the server.
      *
      * @param prompt  the song's style: its genre, mood, instruments, voice (ACE-Step's caption, YuE2's style)

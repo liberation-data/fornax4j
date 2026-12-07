@@ -9,7 +9,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.function.ToLongBiFunction;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The catalogue's song sets as the repository records them, for the song engines' memory tests: each set's file
@@ -62,6 +68,37 @@ public final class MeasuredSongs {
             out.add(new Measured(set.id(), fileBytes(catalog, set.id()), runs));
         }
         return out;
+    }
+
+    /**
+     * Checks this engine's sets against what was measured: every catalogue set of it was; each one's size (its files and
+     * {@code working} for the song a run measured) is at least every peak measured for it, and at most {@code margin}
+     * times the largest; and its size as its provider sizes it, for the longest song ({@link Songs#MAX_SECONDS}), is at
+     * least that. Prints each figure, so a change's effect on them can be read off the test's output.
+     *
+     * @param working a set's working memory by its id and the song's seconds
+     */
+    public static void check(String engine, double margin, ToLongBiFunction<String, Integer> working) throws IOException {
+        List<Measured> sets = of(engine);
+        assertEquals(ModelCatalog.all().stream().filter(s -> s.kind() == ModelSet.Kind.SONG && s.engine().equals(engine))
+                .map(ModelSet::id).collect(Collectors.toSet()), sets.stream().map(Measured::id).collect(Collectors.toSet()),
+                "every catalogue " + engine + " set measured");
+        for (Measured m : sets) {
+            int longest = 0;
+            for (Run run : m.runs()) {
+                long size = m.fileBytes() + working.applyAsLong(m.id(), run.seconds());
+                System.out.printf(Locale.ROOT, "%s %s/%s: files %.2f GiB, %s %.2f GiB, size %.2f GiB (%.3f)%n", m.id(),
+                        run.profile(), run.backend(), m.fileBytes() / GIB, run.metric(), run.peakBytes() / GIB, size / GIB,
+                        (double) size / run.peakBytes());
+                assertTrue(size >= run.peakBytes(), m.id() + " on " + run.backend() + ": " + size / GIB + " GiB under its peak");
+                longest = Math.max(longest, run.seconds());
+            }
+            long size = m.fileBytes() + working.applyAsLong(m.id(), longest);
+            assertTrue(size <= margin * m.peakBytes(), m.id() + ": " + size / GIB + " GiB, over " + margin + " times its peak");
+            long served = m.fileBytes() + working.applyAsLong(m.id(), Songs.MAX_SECONDS);
+            System.out.printf(Locale.ROOT, "%s: %.2f GiB for %d s, as the provider sizes it%n", m.id(), served / GIB, Songs.MAX_SECONDS);
+            assertTrue(served >= size, m.id());
+        }
     }
 
     private static long fileBytes(Map<?, ?> catalog, String id) {
