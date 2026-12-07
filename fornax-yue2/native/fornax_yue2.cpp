@@ -87,6 +87,8 @@ int fornax_yue2_run(void * handle, const char * request_json, const fornax_engin
     try {
     Yue2Request r;
     request_init(&r);
+    // Each refusal from here to the run is mirrored, with its message, in Yue2Model.checked, which every caller runs
+    // first; Yue2ModelTest.everyRefusalTheShimMakesIsMirrored pins the two together, so a new one here needs its Java twin
     if (!request_parse_json(&r, request_json)) return fail("malformed request JSON", 1);
     // A stream replayed or continued, and each stage's budget, fit the LM's context, as every stream it writes does
     const int context = h->pipeline.kv.cfg.max_seq_len;

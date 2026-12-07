@@ -116,8 +116,9 @@ The resolved request names the song's semantic tokens (`semantic_tokens`), so se
 without writing it anew. A request's `semantic_tokens` or `source_tokens` lists at most 24,576 frames
 (`Yue2Model.MAX_FRAMES`, the model's context: over 16 minutes), and the `max_tokens` of its `abc_sampling` or
 `semantic_sampling` is from 1 to the same; a request past them is refused with an `IllegalArgumentException` before
-anything runs. A model loaded with a smaller `maxSeq` refuses one past that the same way. Every stream YuE2 writes is
-within them.
+anything runs. So is a `duration` over 1,000,000 seconds, or a `cfg_scale`, `source_start` or `source_end` too large
+for a float (1e39), with the engine's own messages. A model loaded with a smaller `maxSeq` refuses one past that the
+same way. Every stream YuE2 writes is within them.
 
 ## Over HTTP
 

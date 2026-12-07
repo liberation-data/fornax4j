@@ -518,14 +518,14 @@ class StudioServerTest {
         for (String key : List.of("semantic_tokens", "source_tokens")) {
             var r = call("POST", "/api/song", body.formatted("\"" + key + "\": \"" + over + "\""));
             assertEquals(400, r.statusCode(), r.body());
-            assertTrue(r.body().contains(key + " can list at most " + max + " frames, not " + (max + 1)), r.body());
+            assertTrue(r.body().contains("semantic_tokens and source_tokens can list at most " + max + " frames"), r.body());
             var ok = call("POST", "/api/song", body.formatted("\"" + key + "\": \"" + longest + "\""));
             assertEquals(200, ok.statusCode(), ok.body());
         }
         for (String key : List.of("abc_sampling", "semantic_sampling")) {
             var r = call("POST", "/api/song", body.formatted("\"" + key + "\": {\"max_tokens\": " + (max + 1) + "}"));
             assertEquals(400, r.statusCode(), r.body());
-            assertTrue(r.body().contains(key + ".max_tokens must be from 1 to " + max), r.body());
+            assertTrue(r.body().contains("abc_sampling.max_tokens and semantic_sampling.max_tokens can be at most " + max), r.body());
             assertEquals(200, call("POST", "/api/song", body.formatted("\"" + key + "\": {\"max_tokens\": " + max + "}")).statusCode());
         }
     }
@@ -544,14 +544,15 @@ class StudioServerTest {
      * A YuE2 request that Yue2Model.checked refuses is a 400 with checked's own message before any byte of the stream,
      * whichever refusal it is and whether given whole or built from fields: Studio runs that one check on the request it
      * sends rather than knowing its rules. Too many frames, a max_tokens out of range, half a surrogate pair, a key
-     * written with an escape or given twice (the one Studio sends is the last).
+     * written with an escape or given twice (the one Studio sends is the last), a float field a float can't hold.
      */
     @Test void aYue2RequestYue2ModelRefusesIsA400BeforeTheStream() throws Exception {
         String over = "\"" + String.join(",", java.util.Collections.nCopies(Yue2Model.MAX_FRAMES + 1, "7")) + "\"";
         List<String> given = List.of("\"semantic_tokens\": " + over, "\"source_tokens\": " + over,
                 "\"semantic_tok\\u0065ns\": " + over, "\"source_tokens\": \"1\", \"source_tokens\": " + over,
                 "\"abc_sampling\": {\"max_tokens\": " + (Yue2Model.MAX_FRAMES + 1) + "}", "\"semantic_sampling\": {\"max_tokens\": 0}",
-                "\"semantic_sampling\": {\"max_tokens\": 4294967396}", "\"lyrics\": \"la\\ud800\"", "\"lyrics\": \"\\udd1e\\ud834\"");
+                "\"semantic_sampling\": {\"max_tokens\": 4294967396}", "\"lyrics\": \"la\\ud800\"", "\"lyrics\": \"\\udd1e\\ud834\"",
+                "\"cfg_scale\": 1e39", "\"source_end\": -1e39");
         Map<String, String> bodies = new java.util.LinkedHashMap<>();   // the body sent, and the request checked refuses
         for (String fields : given) {
             String request = "{\"style\": \"s\", \"duration\": 2, " + fields + "}";
