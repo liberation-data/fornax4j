@@ -244,8 +244,14 @@ final class RemoteServer {
             case "not_loaded" -> ModelInfo.State.NOT_LOADED;
             default -> Boolean.TRUE.equals(m.get("loaded")) ? ModelInfo.State.LOADED : ModelInfo.State.NOT_LOADED;
         };
+        // STAND-IN for fornax4j#489: the listing's state.error, and a download under way
+        Map<String, Object> error = Json.map(Json.get(m, "state", "error"));
+        DownloadState download = error != null
+                ? new DownloadState(DownloadState.Status.FAILED, error.get("code") instanceof String c ? c : null,
+                        error.get("message") instanceof String msg ? msg : null)
+                : state == ModelInfo.State.DOWNLOADING ? new DownloadState(DownloadState.Status.DOWNLOADING, null, null) : null;
         return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), size(m.get("size_bytes")),
-                size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")));
+                size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), download);
     }
 
     /** A count of bytes the server gave, or 0 for none (or for something that isn't one). */
