@@ -87,7 +87,7 @@ class LoadStateIT {
             List<Map<?, ?>> states = new ArrayList<>(List.of(before));
             while (!answered.isDone()) {
                 Map<?, ?> s = state(base);
-                if (states.isEmpty() || !states.getLast().equals(s)) states.add(s);
+                if (!states.getLast().equals(s)) states.add(s);
                 Thread.sleep(5);
             }
             assertEquals(200, answered.get().statusCode(), answered.get().body());

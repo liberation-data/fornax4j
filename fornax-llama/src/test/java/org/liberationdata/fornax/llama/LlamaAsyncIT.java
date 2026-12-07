@@ -160,8 +160,8 @@ class LlamaAsyncIT {
         Result r = model.chatAsync(COUNT, GREEDY.withMaxTokens(96), slow).get(60, TimeUnit.SECONDS);
         long streamedMs = (System.nanoTime() - t0) / 1_000_000;
         int consumedAtEnd = slow.items.size();
-        System.out.printf("plain %d ms, with a subscriber taking %d ms a piece %d ms; %d of %d pieces consumed when it finished%n",
-                plainMs, sleepMs, streamedMs, consumedAtEnd, r.generatedTokens());
+        System.out.printf("plain %d ms; %d ms with a subscriber taking %d ms a piece, %d of %d pieces consumed when it finished%n",
+                plainMs, streamedMs, sleepMs, consumedAtEnd, r.generatedTokens());
         assertEquals(plain.text(), r.text());
         // paced by the subscriber it would take the subscriber's time for every piece; well under half of that, it wasn't
         // (relative to the subscriber's pace, not the plain run's time, so other load on a shared CPU doesn't fail it)
