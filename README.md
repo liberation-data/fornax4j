@@ -148,7 +148,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.3.5</version>
+            <version>0.3.6</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -176,7 +176,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.5"))
+    implementation(platform("org.fornax4j:fornax-bom:0.3.6"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -239,7 +239,8 @@ Early. Everything below runs from Java on Linux with an AMD Radeon 8060S (Ryzen 
 | Qwen-Image 2512 (fp8) | 1024×1024, 20 steps in ~13 min |
 
 [Benchmarks](https://fornax4j.org/docs/benchmarks/) sets these against each engine's own tool and against ComfyUI, with
-the command behind every figure.
+the command behind every figure. [Catalogue measurements](https://fornax4j.org/docs/catalogue-benchmarks/) gives
+each catalogue model's peak memory and speed on an AMD Strix Halo (Vulkan and HIP) and an Apple M2 Max (Metal).
 
 The build script also knows the **ROCm (HIP)**, **CUDA** and **Metal** backends of the underlying engines. HIP passes
 the test suite on the same machine every night and has run LTX-2.5 video there (about 2.7× faster per
@@ -373,11 +374,18 @@ fornax pull flux2-klein     # an image model: diffusion model, VAE and text enco
 fornax list                 # every alias, what is downloaded, and other GGUF models in the cache
 ```
 
-The aliases are Fornax's model catalogue (`ModelCatalog`): `qwen3-0.6b`, `qwen3-4b`, `qwen3-vl-4b`, `paddleocr-vl`,
-`glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`, `gpt-oss-20b`, `qwen3-coder-30b`, `gpt-oss-120b`, `hy-mt3-1.8b`, `hy-mt3-7b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
-`qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
-`ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`,
-`grounding-dino-tiny`, `sam2.1-tiny`, `sam2.1-small` and `silero-vad`.
+<!-- catalogue:aliases -->
+
+The aliases are Fornax's model catalogue (`ModelCatalog`), with their sizes and licenses on the [Models
+page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b`, `qwen3-coder-30b`, `hy-mt3-1.8b`,
+`hy-mt3-7b`, `gpt-oss-120b`, `qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`,
+`qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`, `kokoro`, `zonos3-mini`,
+`voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`,
+`qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`,
+`ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`, `sam2.1-small` and
+`silero-vad`.
+
+<!-- /catalogue:aliases -->
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
 
 Files go to the Hugging Face cache (`HF_HUB_CACHE`, `HF_HOME/hub` or `~/.cache/huggingface/hub`), in the layout
@@ -452,13 +460,13 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.5, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.6, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.3.5` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
+`-Pfornax.cli.nativesVersion=0.3.6` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
 at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
@@ -500,8 +508,9 @@ try (var server = FornaxServer.builder().model("qwen3-4b").build().start()) {
 It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `response_format` JSON schemas, `stop`,
 images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/rerank` (a reranker GGUF's scores, best
 first), `POST /v1/images/generations` (base64 PNGs),
-`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file) and `POST /v1/audio/stems` (a WAV file
-split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV), and loads, unloads and pins models on
+`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file), `POST /v1/audio/stems` (a WAV file
+split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV) and `POST /v1/audio/songs` (a song from a
+style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), and loads, unloads and pins models on
 disk for a host that manages memory (`POST /v1/models/{id}/load`, `/unload`, `/pin`, `DELETE /v1/models/{id}/pin`;
 pins are saved in `--data-dir` and outlast a restart), and downloads one to its cache when a client asks
 (`POST /v1/models/{id}/download`, with its progress in `GET /v1/models`; off with `--no-download-route`). A request may name the `-m`

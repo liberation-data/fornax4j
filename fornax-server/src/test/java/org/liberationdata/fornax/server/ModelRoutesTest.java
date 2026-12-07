@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -42,7 +43,8 @@ import static org.liberationdata.fornax.Json.get;
 class ModelRoutesTest {
     static final String KEY = "the-key";
     static final long MB = 1L << 20;
-    static final String CHAT = "qwen3-0.6b", IMAGE = "flux2-klein", SPEECH = "kokoro", TRANSCRIPTION = "whisper-base.en";
+    static final String CHAT = "qwen3-0.6b", IMAGE = "flux2-klein", SPEECH = "kokoro", TRANSCRIPTION = "whisper-base.en",
+            SONG = "ace-step-turbo";
 
     @TempDir Path dir;
     private ProviderEnginesTest.Fake fake;
@@ -67,7 +69,7 @@ class ModelRoutesTest {
     @BeforeEach void start() throws Exception {
         data = dir.resolve("data");
         free(6L << 30);
-        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION))
+        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, SONG))
             for (var p : ModelCatalog.require(id).parts()) {
                 Path f = dir.resolve("models").resolve(p.primary().file());
                 Files.createDirectories(f.getParent());
@@ -682,6 +684,56 @@ class ModelRoutesTest {
         assertEquals(200, post("/v1/models/" + demucs + "/load").statusCode());
         assertEquals(200, stems(demucs.toString()).statusCode());
         assertEquals(List.of("STEMS:" + demucs), fake.loaded, "loaded once, by the route");
+    }
+
+    /** A second of a song in a style, sent to /v1/audio/songs with the key. */
+    private HttpResponse<String> song(String model) throws Exception {
+        return post("/v1/audio/songs", "{\"model\": " + org.liberationdata.fornax.Json.quote(model) + ", \"prompt\": \"folk\", "
+                + "\"duration\": 1, \"seed\": 7}");
+    }
+
+    /**
+     * /v1/audio/songs goes through the one seam every route's request does: found, admitted and leased from the pool as
+     * a song model (its own pool key), loaded on request, listed as one once loaded, and loaded, pinned and unloaded by
+     * the model routes; the key is checked first.
+     */
+    @Test void aSongRequestLoadsItsModelAsEveryRequestDoes() throws Exception {
+        var r = song(SONG);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(7L, get(json(r), "seed"));
+        assertEquals(0.07f, Audio.readWav(java.util.Base64.getDecoder().decode((String) get(json(r), "audio"))).left()[0], 1e-3f,
+                "the provider's song");
+        assertEquals(List.of("SONG:" + SONG), fake.loaded);
+        assertTrue(logged.contains("loading " + SONG + " for song generation"), logged.toString());
+        Object listed = listed(SONG);
+        assertEquals(List.of("song"), get(listed, "capabilities"));
+        assertEquals("song", get(listed, "kind"));
+        assertEquals(true, get(listed, "loaded"));
+
+        assertEquals(200, post("/v1/models/" + SONG + "/pin").statusCode());
+        assertEquals(true, engines.pinned(SONG));
+        assertEquals(200, post("/v1/models/" + SONG + "/unload").statusCode());
+        assertEquals(Set.of(), loaded());
+
+        var noKey = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/songs"))
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, noKey.statusCode(), noKey.body());
+    }
+
+    /**
+     * With models loaded only when told to, a song request for a model not loaded is the 409 every request gets, and
+     * loads nothing; once /load has loaded it, the request is served.
+     */
+    @Test void explicitRefusesASongRequestForAModelNotLoaded() throws Exception {
+        explicit();
+        var r = song(SONG);
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("model_not_loaded", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+        assertEquals(200, post("/v1/models/" + SONG + "/load").statusCode());
+        assertEquals(200, song(SONG).statusCode());
+        assertEquals(List.of("SONG:" + SONG), fake.loaded, "loaded once, by the route");
     }
 
     /**

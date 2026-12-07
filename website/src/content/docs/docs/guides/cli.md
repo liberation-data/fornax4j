@@ -23,7 +23,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
   `jbang app install fornax@fornax4j` puts it on your `PATH` as `fornax`. The aliases are in
   [jbang-catalog.json](https://github.com/liberation-data/fornax4j/blob/main/jbang-catalog.json), and run
-  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.5 chat qwen3-4b`
+  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.3.6 chat qwen3-4b`
   (add `--java 22+ -R--enable-native-access=ALL-UNNAMED`, as the aliases do).
 - **With install.sh**, on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
   as a server. It downloads the `fornax-cli` zip for your platform from the
@@ -48,7 +48,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   [SDKMAN](https://sdkman.io), `jbang jdk install 25`, or your package manager). On Linux the engines need the Vulkan
   loader and your GPU's Vulkan driver ([Installing GPU drivers](/docs/gpu-drivers/)): the script says which GPU it sees and whether either
   looks to be missing, and installs neither. Run it again to update;
-  `FORNAX_VERSION=0.3.5` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
+  `FORNAX_VERSION=0.3.6` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`). To uninstall, delete those two:
   `~/.local/share/fornax` and `~/.local/bin/fornax` (on macOS, also `~/Library/Application Support/fornax`, where
   `fornax server` saves its pins).
@@ -60,13 +60,13 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
 
   ```sh
   git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
-  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.3.5 below
+  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.3.6 below
   ./gradlew :fornax-cli:installDist      # -> fornax-cli/build/install/fornax-cli/bin/fornax and lib/
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
   ```
 
   The distribution's `lib/` holds the Fornax4j jars and the natives jar for each platform built in `build/native/`.
-  `-Pfornax.cli.nativesVersion=0.3.5` takes this platform's natives jar from Maven Central instead. Copy the
+  `-Pfornax.cli.nativesVersion=0.3.6` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 
 `fornax info` shows which Java, engines and cache it uses.
@@ -237,7 +237,7 @@ fornax server --host 0.0.0.0 --keys ~/.config/fornax/keys  # reachable from othe
 ```
 
 `fornax server` serves models over an OpenAI-compatible HTTP API: chat completions (streaming, tool calls, JSON
-schemas, images for a vision model), models, embeddings, images, speech and transcription. Point an OpenAI client's
+schemas, images for a vision model), models, embeddings, images, speech, transcription, stem separation and songs. Point an OpenAI client's
 base URL at it. The `-m` models are downloaded if need be and loaded first; a request may also name a catalogue
 model already downloaded, which is loaded on first use and kept loaded within `--budget-gb`. Any other is refused
 (404) unless `--allow-downloads` lets requests name any model, downloaded on first use. A client may also download a model to the server's cache with `POST /v1/models/ID/download` ([downloading a model](/docs/guides/openai-server/#downloading-a-model)), unless `--no-download-route` turns that off. It listens on 127.0.0.1 only, and refuses web

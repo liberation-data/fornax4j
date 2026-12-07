@@ -8,6 +8,7 @@ import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
+import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
@@ -130,6 +131,12 @@ interface Engines extends AutoCloseable {
      * that isn't a stem-separation model is a 400 on {@code model}.
      */
     Stems separate(String model, Audio audio);
+
+    /**
+     * The song the model makes for the request, as its engine gives it (48 kHz stereo). A model that isn't a song model
+     * is a 400 on {@code model}.
+     */
+    Audio song(String model, Songs.Request request);
 
     /** The models this server would serve: those it was started with, those loaded or loading, and what is downloaded. */
     List<Listed> models();

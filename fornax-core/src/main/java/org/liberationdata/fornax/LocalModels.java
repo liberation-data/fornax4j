@@ -61,14 +61,16 @@ public final class LocalModels {
             Capability.IMAGE, "image generation",
             Capability.SPEECH, "speech",
             Capability.TRANSCRIPTION, "transcription",
-            Capability.STEMS, "stem separation"));
+            Capability.STEMS, "stem separation",
+            Capability.SONG, "song generation"));
     /** The catalogue kind whose models each use takes (chat's with vision's); embeddings name theirs by file. */
     private static final Map<Capability, Kind> KIND = new EnumMap<>(Map.of(
             Capability.CHAT, Kind.CHAT,
             Capability.EMBEDDING, Kind.CHAT,
             Capability.IMAGE, Kind.IMAGE,
             Capability.SPEECH, Kind.SPEECH,
-            Capability.TRANSCRIPTION, Kind.TRANSCRIPTION));
+            Capability.TRANSCRIPTION, Kind.TRANSCRIPTION,
+            Capability.SONG, Kind.SONG));
     /** The uses a model is found for: {@link #find} refuses the other capabilities, which are traits, not uses. */
     public static final Set<Capability> USES = Collections.unmodifiableSet(WHAT.keySet());
     /**
@@ -222,6 +224,7 @@ public final class LocalModels {
             case IMAGE -> Capability.IMAGE;
             case SPEECH -> Capability.SPEECH;
             case TRANSCRIPTION -> Capability.TRANSCRIPTION;
+            case SONG -> Capability.SONG;
             default -> Capability.CHAT;
         };
         var header = gguf.map(GgufHeader::read);   // read once, for both questions
@@ -354,7 +357,8 @@ public final class LocalModels {
 
     private Found locate(String name, Capability use, boolean fetch) {
         String transcriptionRole = "model";
-        boolean needsSet = use == Capability.IMAGE || use == Capability.SPEECH;   // needs a catalogue set, not one file
+        // needs a catalogue set, not one file
+        boolean needsSet = use == Capability.IMAGE || use == Capability.SPEECH || use == Capability.SONG;
         if (ModelReferences.isPath(name)) {
             if (needsSet)
                 throw new IllegalArgumentException(name + ": " + what(use) + " needs several files; name one by its alias: "

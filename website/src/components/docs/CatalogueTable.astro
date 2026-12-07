@@ -1,0 +1,75 @@
+---
+/**
+ * The catalogue measurements page's tables, from src/data/catalogue-benchmarks.json: one row per model, hardware profile
+ * and backend, in the units of the model's kind (chat and vision, images, or audio). A row's caveats are named in its
+ * last column and spelled out under the tables (show="caveats"); show="notMeasured" lists the models with no row.
+ */
+import data from '../../data/catalogue-benchmarks.json';
+
+type Group = 'chat' | 'image' | 'audio';
+interface Props { show: Group | 'caveats' | 'notMeasured' }
+const { show } = Astro.props;
+
+type Result = {
+    peakRssGiB: number; peakGpuGiB: number | null; loadSeconds: number; cpuLoad: Record<string, number>; caveats: string[];
+    chat?: { shortTokPerSec: number; longTokPerSec: number; prefill8kTokPerSec: number };
+    image?: { secondsPerStep: number; secondsPerImage: number; width: number; height: number; steps: number };
+    audio?: { rtf: number; audioSeconds: number };
+};
+const profiles = data.profiles as Record<string, { name: string; backends: string[] }>;
+const caveats = data.caveats as Record<string, string>;
+const names: Record<string, string> = { vulkan: 'Vulkan', hip: 'HIP', metal: 'Metal' };
+
+const rows = Object.entries(data.models).flatMap(([id, m]) =>
+    Object.keys(profiles).flatMap((p) => {
+        const byBackend = (m.results as Record<string, Record<string, Result>>)[p] ?? {};
+        return profiles[p].backends.filter((b) => byBackend[b]).map((b) => ({ id, kind: m.kind, profile: profiles[p].name, backend: names[b] ?? b, r: byBackend[b] }));
+    }))
+    .filter((row) => show === 'chat' ? row.r.chat : show === 'image' ? row.r.image : row.r.audio);
+
+const gib = (v: number | null) => v == null ? '–' : v.toFixed(2);
+const load = (r: Result) => [...new Set(Object.values(r.cpuLoad).map((v) => v.toFixed(1)))].join(', ');
+const kindName = (k: string) => k === 'VAD' ? k : k.charAt(0) + k.slice(1).toLowerCase();
+---
+{show === 'caveats' ? (
+    <dl>
+        {Object.entries(caveats).map(([code, text]) => <><dt id={`caveat-${code}`}><code>{code}</code></dt><dd>{text}</dd></>)}
+    </dl>
+) : show === 'notMeasured' ? (
+    <ul>
+        {Object.entries(data.notMeasured).map(([id, why]) => <li><code>{id}</code>: {why}</li>)}
+    </ul>
+) : (
+    <table>
+        <thead>
+            <tr>
+                <th>Model</th>{show === 'audio' && <th>Kind</th>}<th>Machine</th><th>Backend</th>
+                <th>Peak RSS GiB</th><th>Peak GPU GiB</th>
+                {show === 'chat' && <><th>Load s</th><th>tok/s, short</th><th>tok/s, ~8k</th><th>8k prefill tok/s</th></>}
+                {show === 'image' && <><th>s/step</th><th>s/image</th><th>Size, steps</th></>}
+                {show === 'audio' && <><th>Load s</th><th>RTF</th><th>Audio s</th></>}
+                <th>CPU load</th><th>Caveats</th>
+            </tr>
+        </thead>
+        <tbody>
+            {rows.map(({ id, kind, profile, backend, r }) => (
+                <tr>
+                    <td><code>{id}</code></td>{show === 'audio' && <td>{kindName(kind)}</td>}<td>{profile}</td><td>{backend}</td>
+                    <td class="figure">{gib(r.peakRssGiB)}</td><td class="figure">{gib(r.peakGpuGiB)}</td>
+                    {r.chat && <><td class="figure">{r.loadSeconds.toFixed(1)}</td><td class="figure">{r.chat.shortTokPerSec.toFixed(1)}</td>
+                        <td class="figure">{r.chat.longTokPerSec.toFixed(1)}</td><td class="figure">{r.chat.prefill8kTokPerSec}</td></>}
+                    {r.image && <><td class="figure">{r.image.secondsPerStep.toFixed(2)}</td><td class="figure">{r.image.secondsPerImage.toFixed(0)}</td>
+                        <td class="figure">{r.image.width}×{r.image.height}, {r.image.steps}</td></>}
+                    {r.audio && <><td class="figure">{r.loadSeconds.toFixed(1)}</td><td class="figure">{r.audio.rtf.toFixed(3)}</td>
+                        <td class="figure">{r.audio.audioSeconds.toFixed(1)}</td></>}
+                    <td class="figure">{load(r)}</td>
+                    <td>{r.caveats.map((c, i) => <>{i > 0 && ', '}<a href={`#caveat-${c}`}>{c}</a></>)}</td>
+                </tr>
+            ))}
+        </tbody>
+    </table>
+)}
+
+<style>
+    .figure { white-space: nowrap; text-align: right; }
+</style>

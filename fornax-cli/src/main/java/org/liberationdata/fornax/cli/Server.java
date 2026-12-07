@@ -42,6 +42,8 @@ final class Server {
               POST /v1/audio/transcriptions (a WAV file)
               POST /v1/audio/stems         (a WAV file split into stems by a stems.cpp GGUF such as HTDemucs,
                                            each a base64 WAV; at most 15 minutes)
+              POST /v1/audio/songs         (a song from a style and lyrics by a catalogue song set, ACE-Step or
+                                           YuE2, as a base64 WAV)
 
             The -m models are downloaded if need be, and loaded, before it starts; the first chat one answers
             requests that name no model. A request may also name a catalogue model already downloaded, which is
@@ -197,7 +199,7 @@ final class Server {
             var set = ModelCatalog.byName(spec);
             if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
                 throw new Main.Failure(set.get().id() + " is " + set.get().kind().aNoun() + "; fornax server serves chat, "
-                        + "vision-language, embedding, reranker, image, speech, speech-to-text and stem-separation models");
+                        + "vision-language, embedding, reranker, image, speech, speech-to-text, stem-separation and song models");
             // else it would be downloaded first, and only then refused as the server warms it
             if (set.isPresent() && set.get().kind() == Kind.VISION && engine == FornaxServer.LanguageEngine.JITLLM)
                 throw new Main.Failure(set.get().id() + " is " + Kind.VISION.aNoun() + ", which --engine jitllm doesn't run; vision-language "
