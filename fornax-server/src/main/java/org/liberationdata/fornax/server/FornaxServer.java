@@ -809,17 +809,19 @@ public final class FornaxServer implements AutoCloseable {
     static final int MAX_STEPS = Requests.MAX_STEPS;
     /** The most pixels an image may have ({@link Requests#MAX_IMAGE_PIXELS}). */
     static final int MAX_IMAGE_PIXELS = Requests.MAX_IMAGE_PIXELS;
+    /** The longest image prompt, in characters ({@link Requests#MAX_IMAGE_PROMPT}). */
+    static final int MAX_IMAGE_PROMPT = Requests.MAX_IMAGE_PROMPT;
     /** An image size: digits only (no sign, no trailing x), at most 5 a side so it parses as an int. */
     private static final java.util.regex.Pattern SIZE = java.util.regex.Pattern.compile("([0-9]{1,5})x([0-9]{1,5})");
 
     /**
-     * The image request, checked: a prompt, n from 1 to 8, a size in multiples of 16 of at most {@link #MAX_IMAGE_PIXELS},
+     * The image request, checked: a prompt of at most {@link Requests#MAX_IMAGE_PROMPT} characters, n from 1 to 8, a size in multiples of 16 of at most {@link #MAX_IMAGE_PIXELS},
      * and Fornax's own steps (at most {@link #MAX_STEPS}) and cfg_scale. The values are checked as fornax-api's clients
      * and in-process providers check them ({@link Requests}), so the three refuse a request alike.
      */
     static ImageJob imageJob(Map<String, Object> body) {
         if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
-        ProviderEngines.checkField("prompt", () -> Requests.prompt(prompt));
+        ProviderEngines.checkField("prompt", () -> Requests.imagePrompt(prompt));
         Object format = body.get("response_format");
         if (format != null && !"b64_json".equals(format))
             throw ApiError.badRequest("response_format must be b64_json: the server keeps no files to link to", "response_format");

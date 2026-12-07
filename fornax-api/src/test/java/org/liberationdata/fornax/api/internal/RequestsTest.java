@@ -58,6 +58,12 @@ class RequestsTest {
         Requests.image(ok.withSize(2048, 2048));
         assertEquals("prompt is required", refused(() -> Requests.image(ImageRequest.of(" "))));
         assertEquals("prompt has a NUL character in it", refused(() -> Requests.image(ImageRequest.of("a\0b"))));
+        Requests.image(ImageRequest.of("\u00e9".repeat(Requests.MAX_IMAGE_PROMPT)));   // characters, not bytes
+        assertEquals("prompt can be at most 4000 characters",
+                refused(() -> Requests.image(ImageRequest.of("a".repeat(Requests.MAX_IMAGE_PROMPT + 1)))));
+        // a supplementary character is 2 of the cap's characters: at most 4 UTF-8 bytes for 2, under 3 tokens each
+        assertEquals("prompt can be at most 4000 characters",
+                refused(() -> Requests.image(ImageRequest.of("\ud83d\ude00".repeat(Requests.MAX_IMAGE_PROMPT / 2 + 1)))));
         for (int[] size : new int[][] {{48, 64}, {64, 4112}, {100, 64}, {64, 0}})
             assertEquals("size must be from 64 to 4096 a side, in multiples of 16",
                     refused(() -> Requests.image(ok.withSize(size[0], size[1]))));

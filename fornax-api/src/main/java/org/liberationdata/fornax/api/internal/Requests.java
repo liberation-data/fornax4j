@@ -269,6 +269,13 @@ public final class Requests {
     public static final int MAX_STEPS = 100;
     /** The most pixels an image may have (4 megapixels: 2048 x 2048, or 4096 x 1024), the most the image models make well. */
     public static final int MAX_IMAGE_PIXELS = 2048 * 2048;
+    /**
+     * The longest image prompt, in characters (UTF-16 units), as OpenAI's for its image models. The image models encode
+     * a prompt with a language model that takes it whole, and the engine builds an attention mask on the host whose size
+     * grows with the square of the prompt's tokens: at no more than 3 tokens a character (one a UTF-8 byte), this keeps
+     * that mask under about 550 MiB, where an unbounded prompt could ask for tens of gigabytes.
+     */
+    public static final int MAX_IMAGE_PROMPT = 4000;
 
     /**
      * An image request, checked as a server checks it: every check below.
@@ -276,7 +283,7 @@ public final class Requests {
      * @throws IllegalArgumentException for the first value refused
      */
     public static ImageRequest image(ImageRequest r) {
-        prompt(r.prompt());
+        imagePrompt(r.prompt());
         imageSize(r.width(), r.height());
         imageCount(r.n());
         if (r.steps() != null) steps(r.steps());
@@ -293,6 +300,18 @@ public final class Requests {
     public static String prompt(String prompt) {
         if (prompt == null || prompt.isBlank()) throw new IllegalArgumentException("prompt is required");
         noNul(prompt, "prompt");
+        return prompt;
+    }
+
+    /**
+     * A prompt to draw: a {@link #prompt}, at most {@link #MAX_IMAGE_PROMPT} characters long.
+     *
+     * @throws IllegalArgumentException for a blank prompt, one with a NUL in it, or one too long
+     */
+    public static String imagePrompt(String prompt) {
+        prompt(prompt);
+        if (prompt.length() > MAX_IMAGE_PROMPT)
+            throw new IllegalArgumentException("prompt can be at most " + MAX_IMAGE_PROMPT + " characters");
         return prompt;
     }
 

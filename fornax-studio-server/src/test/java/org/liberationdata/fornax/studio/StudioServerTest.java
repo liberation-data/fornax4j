@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.llama.LlamaModel;
 
@@ -340,6 +341,10 @@ class StudioServerTest {
         var many = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": [" + five + "]}");
         assertEquals(400, many.statusCode());
         assertTrue(many.body().contains("at most 4 reference images"), many.body());
+        var long_ = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \""
+                + "a".repeat(Requests.MAX_IMAGE_PROMPT + 1) + "\"}");
+        assertEquals(400, long_.statusCode());
+        assertTrue(long_.body().contains("prompt can be at most 4000 characters"), long_.body());
         var emptyItem = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": [\"\"]}");
         assertEquals(400, emptyItem.statusCode());
         assertTrue(emptyItem.body().contains("add a reference image"), "an empty item is none: " + emptyItem.body());
