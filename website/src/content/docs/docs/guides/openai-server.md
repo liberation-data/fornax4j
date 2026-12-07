@@ -251,13 +251,20 @@ unloads it. A request that comes meanwhile waits for the unload, then loads the 
 unpins it; the server doesn't ask, so a UI that wants to (Studio: "qwen3-4b is pinned. Unload it anyway?") asks first.
 
 Each answer is the model as `GET /v1/models` lists it, so a `200` and every error say `id` and `pinned`; an error has
-them beside OpenAI's `error`:
+them beside OpenAI's `error`. An `insufficient_memory` 409, from these routes or any request, also has its figures
+there, so a client needn't read them from the message: `needed_bytes`, `available_bytes` (of the budget, or of the pin
+cap for a pin refused by that) and the `holders`, largest first, each with its `id`, `resident_bytes`, `pinned` and
+`in_use`:
 
 ```json
 {"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",
   "type": "invalid_request_error", "param": "model", "code": "insufficient_memory"},
- "id": "flux2-klein", "pinned": false}
+ "id": "flux2-klein", "pinned": false, "needed_bytes": 8160437862, "available_bytes": 3758096384,
+ "holders": [{"id": "qwen3-4b", "resident_bytes": 9126805504, "pinned": true, "in_use": false}]}
 ```
+
+fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
+the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)).
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/pin

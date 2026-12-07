@@ -6,6 +6,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.whisper.Transcript;
@@ -23,7 +24,7 @@ interface Engines extends AutoCloseable {
     /**
      * One served model, for {@code GET /v1/models}. Its capabilities are what this server does with it.
      * {@code residentBytes} is what it holds of the memory budget while loading or loaded (its pool size: its files,
-     * and a language model's KV cache), else 0; {@code pinned} whether it is kept loaded until unpinned or unloaded ({@link Action#PIN}).
+     * and a language model's KV cache), else 0; {@code pinned} whether it is kept loaded until unpinned or unloaded ({@link LocalProvider.Action#PIN}).
      */
     record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
                   boolean pinned) {
@@ -84,29 +85,16 @@ interface Engines extends AutoCloseable {
     List<Listed> models();
 
     /**
-     * What the model routes do to a model already on disk: {@code POST /v1/models/{id}/load}, {@code /unload} and
-     * {@code /pin}, and {@code DELETE /v1/models/{id}/pin}.
-     */
-    enum Action {
-        /** Loads it unless it is loaded, with nothing unloaded to make room. */
-        LOAD,
-        /** Unloads it once the requests running on it are done, and unpins it. */
-        UNLOAD,
-        /** Loads it as {@link #LOAD} does unless it is loaded, and keeps it loaded: never unloaded to make room or idle. */
-        PIN,
-        /** Lets a pinned model go: it stays loaded, and is unloaded as any other is. */
-        UNPIN
-    }
-
-    /**
-     * Does {@code action} to the model, and gives it as {@link #models} lists it after. Nothing is downloaded.
+     * Does {@code action} to the model, and gives it as {@link #models} lists it after. Nothing is downloaded. The
+     * actions are fornax-api's ({@link LocalProvider.Action}), so a server's model routes and {@code Fornax.load} and
+     * the rest in-process name the same four.
      *
      * @throws ApiError a 404 for a name that names nothing here, or a model not on disk (nor, to unload or unpin, in
      *                  memory); a 400 for one the server can't run
      * @throws org.liberationdata.fornax.NoRoomException for a load or pin that doesn't fit as things are, or a pin over
      *                  the pin cap (a 409)
      */
-    Listed manage(String model, Action action);
+    Listed manage(String model, LocalProvider.Action action);
 
     /** Whether the model is pinned now; false for a name that names nothing. For a model route's error, and the pins saved ({@link SavedPins}). */
     boolean pinned(String model);

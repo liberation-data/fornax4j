@@ -366,14 +366,14 @@ class ModelRoutesTest {
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
         try (var e = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of("qwen3-4b"), 0, 1, PullListener.NONE,
                 s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory))) {
-            for (var action : List.of(Engines.Action.LOAD, Engines.Action.PIN)) {
+            for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {
                 var x = assertThrows(ApiError.class, () -> e.manage("qwen3-4b", action));
                 assertEquals(404, x.status);
                 assertEquals("model_not_found", x.code);
                 assertTrue(x.getMessage().startsWith("no model qwen3-4b on disk here: it isn't downloaded"), x.getMessage());
                 assertTrue(x.getMessage().contains("fornax pull qwen3-4b"), x.getMessage());
             }
-            for (var action : List.of(Engines.Action.UNLOAD, Engines.Action.UNPIN))
+            for (var action : List.of(LocalProvider.Action.UNLOAD, LocalProvider.Action.UNPIN))
                 assertEquals(404, assertThrows(ApiError.class, () -> e.manage("qwen3-4b", action)).status);
             assertFalse(e.runtime().models().downloaded("qwen3-4b", org.liberationdata.fornax.api.Capability.CHAT));
             assertTrue(e.runtime().pool().entries().isEmpty(), "nothing loaded");
@@ -784,6 +784,28 @@ class ModelRoutesTest {
     }
 
     /**
+     * fornax-api's client reads that 200 (an id, unpinned and not loaded, without capabilities) as the model not loaded
+     * and unpinned: {@code Fornax.unpin} and {@code unload} of a saved pin not on disk let it go, as the routes do.
+     */
+    @Test void fornaxApiReadsTheLetGoOfASavedPinNotOnDiskAsNotLoadedAndUnpinned() throws Exception {
+        for (var p : ModelCatalog.require(TRANSCRIPTION).parts())
+            Files.delete(dir.resolve("models").resolve(p.primary().file()));
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + TRANSCRIPTION + "\", \"no-such-model\"]}");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        try (var fornax = org.liberationdata.fornax.api.Fornax.open(org.liberationdata.fornax.api.FornaxConfig.builder()
+                .server(URI.create("http://127.0.0.1:" + server.port()), KEY).build())) {
+            var unpinned = fornax.unpin("no-such-model");
+            assertEquals(new org.liberationdata.fornax.api.ModelInfo("no-such-model", Set.of()), unpinned);
+            var unloaded = fornax.unload(TRANSCRIPTION);
+            assertEquals(new org.liberationdata.fornax.api.ModelInfo(TRANSCRIPTION, Set.of()), unloaded);
+            assertEquals(List.of(), saved());
+            assertThrows(org.liberationdata.fornax.api.UnknownModelException.class, () -> fornax.unpin("no-such-model"),
+                    "let go already");
+        }
+    }
+
+    /**
      * A pin kept from a start that couldn't honour it, its model gone from disk (a disk not mounted), is honoured at a
      * later start once the model is back: loaded and pinned.
      */
@@ -949,7 +971,7 @@ class ModelRoutesTest {
         Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"a\", \"b\"]}");
         FornaxServer[] closing = new FornaxServer[1];
         var stub = new StubEngines() {
-            @Override public Listed manage(String model, Action action) {
+            @Override public Listed manage(String model, LocalProvider.Action action) {
                 if (closed) throw new IllegalStateException("pool is closed");
                 closing[0].close();   // as the first saved pin loads
                 return super.manage(model, action);

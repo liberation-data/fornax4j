@@ -34,6 +34,9 @@ final class StubFornaxServer implements AutoCloseable {
     /** Whether a chat, or the model list, fails (a 500), with this message. */
     volatile boolean failChats, failList;
     static final String FAILURE = "the server ran out of memory";
+    /** A chat's answer in place of the model's, with {@link #chatBody}: its status, or 0 for the model's answer. */
+    volatile int chatStatus;
+    volatile String chatBody;
     /** Whether the model list hangs, until the stub is closed: a server that took the connection and answers nothing. */
     volatile boolean hangList;
     /**
@@ -76,6 +79,10 @@ final class StubFornaxServer implements AutoCloseable {
             boolean chat = path.equals("/v1/chat/completions");
             if (key != null && !("Bearer " + key).equals(auth) || chat && refuseChats) {
                 send(ex, 401, "{\"error\": {\"message\": \"" + REFUSAL + "\", \"type\": \"invalid_request_error\"}}");
+                return;
+            }
+            if (chat && chatStatus != 0) {
+                send(ex, chatStatus, chatBody);
                 return;
             }
             if (chat && failChats || path.equals("/v1/models") && failList) {

@@ -494,7 +494,7 @@ class ProviderEnginesTest {
     @Test void jitllmRefusesToLoadOrPinABertEmbeddingModel() throws Exception {
         String bert = gguf("multi.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
         try (var e = jitllm(false, bert)) {
-            for (var action : List.of(Engines.Action.LOAD, Engines.Action.PIN)) {
+            for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {
                 ApiError refused = assertThrows(ApiError.class, () -> e.manage(bert, action), action.toString());
                 assertEquals(400, refused.status);
                 assertEquals("model", refused.param);

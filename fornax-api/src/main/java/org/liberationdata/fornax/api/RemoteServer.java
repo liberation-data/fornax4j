@@ -5,6 +5,7 @@ import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Wav;
+import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -38,11 +39,14 @@ import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 /**
- * A Fornax4j Server, through its OpenAI-compatible routes: the remote side of each capability interface. Its errors
- * become the local side's exceptions: a 400 or 404 is {@link IllegalArgumentException}, a model that failed (a 503 or
- * an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is the
- * in-process one, anything else {@link IllegalStateException}, and a server that can't be reached
- * {@link UncheckedIOException}. Once the {@link Fornax} is closed, its models' calls are {@link IllegalStateException}.
+ * A Fornax4j Server, through its OpenAI-compatible routes: the remote side of each capability interface, and of
+ * {@link Fornax#load} and the other model routes. Its errors become the local side's exceptions, by their status and
+ * code, never by their words: a 404 {@code model_not_found} is {@link UnknownModelException}, a 400 on {@code model}
+ * {@link ModelRefusedException}, any other 400 or 404 {@link IllegalArgumentException}, a 409
+ * {@code insufficient_memory} {@link NoRoomException} and a 409 {@code model_not_loaded} {@link NotLoadedException}, a
+ * model that failed (a 503 or an error event with code {@code model_failed}) {@link ModelFailedException} with the
+ * server's message, which is the in-process one, anything else {@link IllegalStateException}, and a server that can't
+ * be reached {@link UncheckedIOException}. Once the {@link Fornax} is closed, its models' calls are {@link IllegalStateException}.
  * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process. An async
  * image isn't (OpenAI's images route has no stream), so cancelling it hangs up but leaves the server drawing.
  */
@@ -53,6 +57,10 @@ final class RemoteServer {
      * the server's message as it is, which is the in-process one ({@link ModelFailedException#of}).
      */
     private static final String MODEL_FAILED = "model_failed";
+
+    /** The error codes of a 404 for a model that isn't there, and the 409s for want of memory and of a load. */
+    private static final String MODEL_NOT_FOUND = "model_not_found", INSUFFICIENT_MEMORY = "insufficient_memory",
+            MODEL_NOT_LOADED = "model_not_loaded";
 
     private final URI base;   // ends in /v1
     /** {@link #base} as messages show it: never its user info, query or fragment ({@link FornaxConfig#shown}). */
@@ -83,8 +91,35 @@ final class RemoteServer {
 
     /** The model by this name on the server, its traits asked for now: a name it doesn't have fails here. */
     Model open(String id) {
-        Map<String, Object> m = Json.map(json(get("models/" + URLEncoder.encode(id, StandardCharsets.UTF_8).replace("+", "%20"))));
+        Map<String, Object> m = Json.map(json(get(modelPath(id))));
         return new RemoteModel(id, traits(m));
+    }
+
+    /**
+     * {@code models/{id}}, the id encoded whole, its slashes too ({@code org%2Fname%3ATAG}): the server decodes the
+     * path before it reads the id, as everything after {@code /v1/models/} (and, for a model route, before its last
+     * segment), so a reference's slashes and colons, and anything else, come through as they were.
+     */
+    static String modelPath(String id) {
+        return "models/" + URLEncoder.encode(id, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    /**
+     * {@code action} on the model, through the server's model routes ({@code POST /v1/models/{id}/load}, {@code /unload}
+     * and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}), with this server's key: the model as the route's 200
+     * gives it, which is as {@code GET /v1/models} lists it.
+     */
+    ModelInfo manage(String id, LocalProvider.Action action) {
+        String path = modelPath(id) + switch (action) {
+            case LOAD -> "/load";
+            case UNLOAD -> "/unload";
+            case PIN, UNPIN -> "/pin";
+        };
+        var req = request(path).method(action == LocalProvider.Action.UNPIN ? "DELETE" : "POST",
+                HttpRequest.BodyPublishers.noBody()).build();
+        ModelInfo m = info(Json.map(json(req)));
+        if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a model");
+        return m;
     }
 
     /**
@@ -97,13 +132,32 @@ final class RemoteServer {
         List<Object> data = Json.list(Json.get(json(get("models")), "data"));
         if (data == null) throw new IllegalStateException(shown + " answered with something that isn't a list of models");
         for (Object o : data) {
-            Map<String, Object> m = Json.map(o);
-            if (m == null || !(m.get("id") instanceof String id))
-                throw new IllegalStateException(shown + " answered with something that isn't a list of models");
-            out.add(new ModelInfo(id, traits(m)));
+            ModelInfo m = info(Json.map(o));
+            if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a list of models");
+            out.add(m);
         }
         return out;
     }
+
+    /**
+     * A model as the server lists it, or null for something that isn't one (no id): its traits, its state
+     * ({@code state.status}, else the older {@code loaded}), its {@code resident_bytes} and whether it is
+     * {@code pinned}. What a server doesn't say is the not-loaded model's: an older server, without the model routes,
+     * holds nothing it can say.
+     */
+    private static ModelInfo info(Map<String, Object> m) {
+        if (m == null || !(m.get("id") instanceof String id)) return null;
+        ModelInfo.State state = switch (Json.get(m, "state", "status") instanceof String s ? s : "") {
+            case "loaded" -> ModelInfo.State.LOADED;
+            case "loading" -> ModelInfo.State.LOADING;
+            case "not_loaded" -> ModelInfo.State.NOT_LOADED;
+            default -> Boolean.TRUE.equals(m.get("loaded")) ? ModelInfo.State.LOADED : ModelInfo.State.NOT_LOADED;
+        };
+        return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), Boolean.TRUE.equals(m.get("pinned")));
+    }
+
+    /** A count of bytes the server gave, or 0 for none (or for something that isn't one). */
+    private static long bytes(Object n) { return n instanceof Number b ? Math.max(0, b.longValue()) : 0; }
 
     private static Set<Capability> traits(Map<String, Object> model) {
         Set<Capability> out = EnumSet.noneOf(Capability.class);
@@ -286,17 +340,42 @@ final class RemoteServer {
             catch (IllegalArgumentException e) { throw new IllegalStateException(shown + " answered with something that isn't JSON: " + e.getMessage()); }
         }
         String message = "HTTP " + status;
-        Object code = null;
+        Map<String, Object> reply = null, error = null;
         try {
-            Map<String, Object> error = Json.map(Json.map(Json.parse(body)).get("error"));
+            reply = Json.map(Json.parse(body));
+            error = reply == null ? null : Json.map(reply.get("error"));
             if (error != null && error.get("message") instanceof String m) message = m;
-            if (error != null) code = error.get("code");
         } catch (RuntimeException notJson) { /* the status says it */ }
+        Object code = error == null ? null : error.get("code");
         if (status == 503 && MODEL_FAILED.equals(code)) throw new ModelFailedException(message);
+        if (status == 404 && MODEL_NOT_FOUND.equals(code)) throw new UnknownModelException(message);
+        if (status == 400 && error != null && "model".equals(error.get("param"))) throw new ModelRefusedException(message);
+        if (status == 409 && INSUFFICIENT_MEMORY.equals(code)) throw noRoom(message, reply);
+        if (status == 409 && MODEL_NOT_LOADED.equals(code))
+            throw new NotLoadedException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("size_bytes")));
         if (status == 400 || status == 404) throw new IllegalArgumentException(message);
         if (status == 401 || status == 403) throw new IllegalStateException(shown + " refused the request (" + message + "): check its key "
                 + "(fornax.api.key for fornax.server, fornax.model.<id>.api.key for a model's own server)");
         throw new IllegalStateException(shown + ": " + message);
+    }
+
+    /**
+     * A 409 {@code insufficient_memory} as {@link NoRoomException}: the model ({@code id}), what it needs and what is
+     * free ({@code needed_bytes}, {@code available_bytes}) and the models holding the memory ({@code holders}, each
+     * with its {@code id}, {@code resident_bytes}, {@code pinned} and {@code in_use}) from the body beside the error,
+     * where the server gives them; never read from the message.
+     */
+    private static NoRoomException noRoom(String message, Map<String, Object> reply) {
+        List<NoRoomException.Holder> holders = new ArrayList<>();
+        List<Object> listed = Json.list(reply.get("holders"));
+        if (listed != null) for (Object o : listed) {
+            Map<String, Object> h = Json.map(o);
+            if (h != null && h.get("id") instanceof String id)
+                holders.add(new NoRoomException.Holder(id, bytes(h.get("resident_bytes")), Boolean.TRUE.equals(h.get("pinned")),
+                        Boolean.TRUE.equals(h.get("in_use"))));
+        }
+        return new NoRoomException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("needed_bytes")),
+                bytes(reply.get("available_bytes")), holders);
     }
 
     // ---- the capabilities ----
