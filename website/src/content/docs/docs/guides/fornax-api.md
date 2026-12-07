@@ -141,7 +141,8 @@ skips that check, so your JVM doesn't load the library to list models ([isolatio
 
 `THINKING` among them says its chat template accepts thinking on or off (`withThinking`), as llama.cpp reads the
 template, except where Fornax4j's catalogue knows better: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that takes
-it, but the model never thinks, so it isn't listed. Any other GGUF has what llama.cpp says.
+it, but the model never thinks, so it isn't listed. The DeepSeek-R1 distills (`deepseek-r1-8b` and the rest) list it,
+as llama.cpp reads their templates, but reason whatever `withThinking` says. Any other GGUF has what llama.cpp says.
 
 ## A reply that follows a JSON schema
 

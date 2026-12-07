@@ -110,6 +110,11 @@ class ModelCatalogTest {
         assertFalse(ModelCatalog.thinksTooLong("gpt-oss-20b"));     // its effort, not thinking, says how long
         assertEquals(Kind.CHAT, ModelCatalog.require("qwen3-coder-30b").kind());
         assertNull(ModelCatalog.require("qwen3-coder-30b").license());   // Apache-2.0: nothing to flag
+        for (String r1 : List.of("deepseek-r1-8b", "deepseek-r1-14b", "deepseek-r1-32b")) {
+            assertEquals(Kind.CHAT, ModelCatalog.require(r1).kind(), r1);
+            assertNull(ModelCatalog.require(r1).license(), r1);   // MIT, from Apache-2.0 Qwen bases: nothing to flag
+            assertFalse(ModelCatalog.thinksTooLong(r1), r1);       // its reasoning can't be turned off, so nothing to default
+        }
         for (String mt : List.of("hy-mt3-1.8b", "hy-mt3-7b")) {   // translation models are chat models asked to translate
             assertEquals(Kind.CHAT, ModelCatalog.require(mt).kind(), mt);
             assertNull(ModelCatalog.require(mt).license(), mt);   // plain Apache-2.0 (the repos' LICENSE.txt): nothing to flag

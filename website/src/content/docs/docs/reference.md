@@ -65,6 +65,9 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 | `qwen3-coder-30b` | `CHAT` |  |
 | `hy-mt3-1.8b` | `CHAT` |  |
 | `hy-mt3-7b` | `CHAT` |  |
+| `deepseek-r1-8b` | `CHAT` |  |
+| `deepseek-r1-14b` | `CHAT` |  |
+| `deepseek-r1-32b` | `CHAT` |  |
 | `gpt-oss-120b` | `CHAT` |  |
 | `qwen3-vl-4b` | `VISION` | `vision:qwen3-vl-4b` |
 | `paddleocr-vl` | `VISION` | `vision:paddleocr-vl` |
@@ -128,7 +131,7 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 | `LlamaModel.EmbedOptions` | `prefix`, `normalize`; `DEFAULT`, `query(task)` (Qwen3-Embedding's instruction format), `gemmaQuery(task)` and `gemmaDocument()` (EmbeddingGemma's prefixes), `withPrefix`, `withNormalize` |
 | `LlamaModel.Message` | `role`, `content`, `images` and `audio`; `system(...)`, `user(...)`, `user(text, images...)`, `user(text, audio...)`, `assistant(...)` |
 | `LlamaModel.Image` | packed RGB: `of(BufferedImage)`, `read(Path)`, `decode(bytes)` |
-| `LlamaModel.Weights` | the models Fornax4j knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `GLM_OCR`, `LIGHTONOCR_2_1B`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_5_4B`, `QWEN3_5_9B`, `GEMMA4_E4B`, `GEMMA4_26B`, `QWEN3_8_27B`, `INKLING_2_MINI`, `GPT_OSS_20B`, `QWEN3_CODER_30B`, `GPT_OSS_120B`, `HY_MT3_1_8B`, `HY_MT3_7B`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `BGE_M3`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()`; `revision` and `sha256`, the commit and model-file hash for weights pinned to a commit (`BGE_M3`), else null |
+| `LlamaModel.Weights` | the models Fornax4j knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `GLM_OCR`, `LIGHTONOCR_2_1B`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_5_4B`, `QWEN3_5_9B`, `GEMMA4_E4B`, `GEMMA4_26B`, `QWEN3_8_27B`, `INKLING_2_MINI`, `GPT_OSS_20B`, `QWEN3_CODER_30B`, `DEEPSEEK_R1_8B`, `DEEPSEEK_R1_14B`, `DEEPSEEK_R1_32B`, `GPT_OSS_120B`, `HY_MT3_1_8B`, `HY_MT3_7B`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `BGE_M3`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()`; `revision` and `sha256`, the commit and model-file hash for weights pinned to a commit (`BGE_M3`), else null |
 | `Json` | just enough JSON to read `chatJson` replies: `parse`, `get(doc, path...)`, `quote` |
 | `LlamaModel.Options` | `maxTokens`, `temperature`, `topP`, `minP`, `seed`, `thinking`, `reasoningEffort`; `DEFAULT`, `withSeed`, `withMaxTokens`, `withTemperature`, `withThinking`, `withReasoningEffort` |
 | `LlamaModel.Result` | `text` (the answer alone), `promptTokens`, `generatedTokens`, `reasoning` (the model's reasoning, apart from the answer; empty when none) |
