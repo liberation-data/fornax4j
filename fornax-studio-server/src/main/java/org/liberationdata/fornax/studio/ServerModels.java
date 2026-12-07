@@ -107,7 +107,7 @@ final class ServerModels implements ModelListing {
         // a failure also as a download's error event says it (reason and words, naming the server), from the listing's
         // code mapped as fornax-api maps it (failure(model)): what Added by you shows for a reference
         Object download = failed ? Json.obj("state", "failed", "code", d.code(), "message", d.message(),
-                        "failure", downloads.failure(m.id(), d.failure(m.id())))
+                        "failure", downloads.listed(m.id(), d))
                 : downloading ? Json.obj("state", "downloading", "progress", downloads.progress(m.id())) : null;
         return Json.obj("id", model.id(), "kind", kind.name(), "name", model.name(), "engine", model.engine(),
                 "available", !failed && !downloading, "sizeBytes", downloading ? -1 : m.diskBytes(), "parts", List.of(),

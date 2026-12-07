@@ -227,6 +227,10 @@ class ServerModelsTest {
         remote.downloadErrors.put("acme/odd-GGUF:Q4_K_M", Json.obj("code", "hub_rate_limited", "message", "slow down"));
         assertEquals("DISK_SPACE", failureOf("chat:acme/disk-GGUF:Q4_K_M").get("reason"));
         assertEquals("SERVER", failureOf("chat:acme/odd-GGUF:Q4_K_M").get("reason"), "a code with no type of its own");
+        // the server's words are said as its, even when they name it themselves
+        remote.downloadErrors.put("acme/named-GGUF:Q4_K_M", Json.obj("code", "hub_error", "message", "see " + remote.url() + " for help"));
+        assertEquals("The server (" + remote.url() + "): see " + remote.url() + " for help (hub_error)",
+                failureOf("chat:acme/named-GGUF:Q4_K_M").get("message"));
     }
 
     /** One id listed failed and downloading is the downloading one: the failure was of the download before. */

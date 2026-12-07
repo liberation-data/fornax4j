@@ -102,7 +102,7 @@ final class ServerDownloads implements ModelDownloads {
             boolean downloading = f != null || m != null && m.state() == ModelInfo.State.DOWNLOADING;
             String state = m != null && Placement.ready(m) ? "PRESENT" : "MISSING";
             Map<String, Object> failure = !downloading && m != null && Placement.failed(m)
-                    ? failure(s.id(), m.downloadError().failure(s.id())) : null;
+                    ? listed(s.id(), m.downloadError()) : null;
             List<Object> parts = new ArrayList<>();
             for (var p : s.parts())
                 parts.add(Json.obj("role", p.role(), "repo", p.primary().repo(), "file", p.primary().file(),
@@ -257,6 +257,19 @@ final class ServerDownloads implements ModelDownloads {
      * {@link #SERVER_ACCESS}, {@code INVALID} or {@code SERVER}), and a {@code message} that names the server.
      */
     Map<String, Object> failure(String id, Throwable t) {
+        return failure(id, t, false);
+    }
+
+    /**
+     * The failure the server lists for {@code id}'s last download ({@link ModelInfo#downloadError}), as {@link #failure}
+     * says one: its reason from its code alone ({@link ModelInfo.DownloadError#failure}), and its words always under the
+     * server's name, its own text however it reads.
+     */
+    Map<String, Object> listed(String id, ModelInfo.DownloadError error) {
+        return failure(id, error.failure(id), true);
+    }
+
+    private Map<String, Object> failure(String id, Throwable t, boolean serversText) {
         String reason = switch (t) {
             case NoDiskSpaceException e -> "DISK_SPACE";
             case HubAccessDeniedException e -> SERVER_ACCESS;
@@ -269,7 +282,7 @@ final class ServerDownloads implements ModelDownloads {
         };
         String said = t.getMessage() != null ? t.getMessage() : t.toString();
         String server = placement.server();
-        String message = server == null || said.contains(server) ? said : "The server (" + server + "): " + said;
+        String message = server == null || !serversText && said.contains(server) ? said : "The server (" + server + "): " + said;
         return Json.obj("id", id, "message", message, "reason", reason, "server", server);
     }
 }
