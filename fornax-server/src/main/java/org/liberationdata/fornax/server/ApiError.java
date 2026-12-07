@@ -70,6 +70,14 @@ final class ApiError extends RuntimeException {
         return new ApiError(400, "invalid_request_error", message, param, null);
     }
 
+    /**
+     * A prompt longer than the model's context, chat's or a song's LM's: a 400 with OpenAI's
+     * {@code context_length_exceeded}, which clients check to trim what they send.
+     */
+    static ApiError contextLengthExceeded(String message, String param) {
+        return new ApiError(400, "invalid_request_error", message, param, "context_length_exceeded");
+    }
+
     static ApiError noSuchModel(String message) {
         return new ApiError(404, "invalid_request_error", message, "model", "model_not_found");
     }

@@ -172,7 +172,6 @@ final class AceStepMemory {
      */
     static long largest(Shape s) { return bytes(s, Songs.MAX_SECONDS, lyricTokens(s), TEXT_TOKENS); }
 
-
     /**
      * The most tokens the lyric encoder of a set of this shape sees: {@link #LYRIC_TOKENS}; or, with the LM, as many as
      * its context and {@link #LYRIC_PROMPT}, if fewer. With the LM, every song's lyrics, the caller's or its own, are

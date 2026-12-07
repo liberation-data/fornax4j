@@ -295,7 +295,7 @@ final class ProviderEngines implements Engines {
         if (!EngineFailure.byRequest(e)) return e;
         String msg = EngineFailure.withoutCode(e);
         return EngineFailure.code(e).getAsInt() == EngineFailure.CONTEXT_EXCEEDED
-                ? new ApiError(400, "invalid_request_error", msg, "messages", "context_length_exceeded")
+                ? ApiError.contextLengthExceeded(msg, "messages")
                 : ApiError.badRequest(msg, null);
     }
 
@@ -451,8 +451,7 @@ final class ProviderEngines implements Engines {
      */
     static RuntimeException songError(RuntimeException e) {
         if (e instanceof ContextFullException full)
-            return new ApiError(400, "invalid_request_error", "the prompt and lyrics don't fit the model's context: "
-                    + full.getMessage(), null, "context_length_exceeded");
+            return ApiError.contextLengthExceeded("the prompt and lyrics don't fit the model's context: " + full.getMessage(), null);
         return e instanceof IllegalArgumentException ? ApiError.badRequest(e.getMessage(), null) : e;
     }
 
