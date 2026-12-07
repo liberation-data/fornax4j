@@ -51,6 +51,9 @@ class CatalogPageTest {
         assertEquals("qwen3-4b", n.path("id").asText());
         assertEquals("chat:qwen3-4b", n.path("aliases").get(0).asText());
         assertEquals("chat", n.path("kind").asText());
+        assertEquals("llama.cpp", n.path("engine").path("id").asText());
+        assertEquals("llama.cpp", n.path("engine").path("name").asText());
+        assertEquals("fornax-llama", n.path("engine").path("module").asText());
         // Capability's order, lower case, as GET /v1/models spells them
         assertEquals(List.of("chat", "tools", "generic_tools", "ocr"), strings(n.path("capabilities")));
         assertEquals(List.of("chat", "tools", "vision"), strings(n.path("segments")));
@@ -77,6 +80,21 @@ class CatalogPageTest {
         assertEquals(1_500_000_000L, n.path("downloadBytes").asLong());
         assertFalse(n.path("featured").asBoolean());
         assertEquals("A vision-language model, on llama.cpp.", n.path("line").asText(), "no line of its own: its kind and engine");
+    }
+
+    @Test
+    void anEngineNamesItsModuleAndAnUnknownOneFails() {
+        Part gguf = Part.of("gguf", "org/x", "x.gguf");
+        assertEquals(new CatalogPage.Engine("llama.cpp", "llama.cpp", "fornax-tts"),
+                CatalogPage.engine(ModelSet.of("talker", Kind.SPEECH, "Talker", "llama.cpp", gguf)), "speech has its own llama.cpp");
+        assertEquals(new CatalogPage.Engine("onnxruntime", "ONNX Runtime", "fornax-onnx"),
+                CatalogPage.engine(ModelSet.of("finder", Kind.DETECTION, "Finder", "onnxruntime", gguf)));
+        var e = assertThrows(IllegalStateException.class,
+                () -> CatalogPage.engine(ModelSet.of("odd", Kind.CHAT, "Odd", "odd.cpp", gguf)));
+        assertTrue(e.getMessage().contains("odd.cpp") && e.getMessage().contains("engines.ts"), e.getMessage());
+        // every catalogue model has one, and catalog.json says which version of the file this is
+        ModelCatalog.all().forEach(CatalogPage::engine);
+        assertEquals(2, CatalogPage.build(List.of(chat("a")), hub(new ArrayList<>()), null).path("schemaVersion").asInt());
     }
 
     @Test

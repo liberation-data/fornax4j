@@ -1,8 +1,8 @@
 ---
 /**
- * The landing page: the splash, then what Fornax is, the code, the engines, what it measured, the all-in-one demo, Fornax
- * Studio and its downloads, and how to build it. Every number here comes from the repository's README, from
- * out/bench/results.md, or (the Studio's) from its screenshot.
+ * The landing page: the splash, then what Fornax is, the code, the models and their engines, what it measured, the
+ * all-in-one demo, Fornax Studio and its downloads, and how to build it. Every number here comes from the repository's
+ * README, from out/bench/results.md, or (the Studio's) from its screenshot.
  */
 import '@fontsource/ubuntu/latin-400.css';
 import '@fontsource/ubuntu/latin-500.css';
@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { STUDIO, cliRelease, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
 import Share from '../components/Share.astro';
 import ModelShowcase from '../components/ModelShowcase.astro';
+import { ENGINES, engineAnchor } from '../lib/engines';
 
 const REPO = 'https://github.com/liberation-data/fornax4j';
 
@@ -408,16 +409,17 @@ const theme = 'vitesse-dark';
             .panel pre.astro-code { margin: 0; padding: 22px 24px; font-size: 14px; line-height: 1.65; overflow-x: auto; background: transparent !important; }
             .panel .note { margin: 0; padding: 12px 24px 16px; font-size: 14px; color: #b39c8c; border-top: 1px solid #2a1a10; }
 
-            .engines { padding: 96px 32px; }
-            .engines header { max-width: 820px; display: flex; flex-direction: column; gap: 16px; margin-bottom: 40px; }
-            .engines header p:not(.eyebrow) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
-            .engines .row { grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 24px; }
-            .engines .card { padding: 30px 26px; }
-            .engine h3 { font-family: 'JetBrains Mono', monospace; font-size: 22px; }
-            .engine .via { font-size: 15px; color: var(--muted); }
-            .engine .models { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
-            .engine .models li { padding: 4px 10px; border-radius: 999px; background: var(--tint); color: #5a3420; font-size: 14px; font-weight: 500; }
-            .callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; text-align: center; margin-top: 28px; padding: 22px 28px; border-radius: 14px; background: var(--tint); color: #4a2a18; font-size: 17px; line-height: 1.5; }
+            .engines { padding: 56px 32px 72px; }
+            .engines h2 { font-size: clamp(22px, 2.2vw, 28px); margin-bottom: 20px; }
+            .engine-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 10px; }
+            .engine-list li { display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: 15px; color: var(--muted); scroll-margin-top: 96px; }
+            .engine-list .kind { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #5a3420; }
+            .engine-list code { font-family: 'JetBrains Mono', monospace; font-size: 15px; font-weight: 500; color: var(--ink); background: none; padding: 0; }
+            /* A model card's engine badge lands here: the tile it names is marked. */
+            .engine-list li:target { border-color: var(--ember); outline: 2px solid var(--ember); outline-offset: 0; }
+            .engine-list li:focus-visible { outline: 2px solid var(--ember); }
+            @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+            .engine-notes { margin: 16px 0 0; max-width: 820px; font-size: 15px; line-height: 1.6; color: var(--muted); }
 
             .results { padding: 96px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
             .results .text > p:not(.eyebrow) { margin: 0; font-size: 18px; line-height: 1.65; color: var(--muted); }
@@ -667,7 +669,7 @@ const theme = 'vitesse-dark';
                 </div>
                 <div class="nav-links">
                     <a href="#code" class="wide">Code</a>
-                    <a href="#engines">Models</a>
+                    <a href="#models">Models</a>
                     <a href="#results" class="wide">Results</a>
                     <a href="#studio">Studio</a>
                     <a href="#command">CLI</a>
@@ -802,76 +804,22 @@ const theme = 'vitesse-dark';
                 </div>
             </section>
 
-            <section class="engines" id="engines">
+            <ModelShowcase />
+
+            <section class="engines" id="engines" aria-labelledby="engines-title">
                 <div class="wrap">
-                    <header>
-                        <p class="eyebrow">Engines and models</p>
-                        <h2>A world of models, one JVM.</h2>
-                        <p>Each module binds one engine. Use one, or put several in the same JVM.</p>
-                    </header>
-                    <div class="row">
-                        <article class="card engine">
-                            <p class="eyebrow">Text</p>
-                            <h3>fornax-llama</h3>
-                            <p class="via">on <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a></p>
-                            <p>Any GGUF language model, vision models that read images, and embeddings and reranking for search.</p>
-                            <ul class="models"><li>Qwen</li><li>Llama</li><li>Gemma</li><li>Mistral</li><li>Qwen3-VL</li><li>PaddleOCR-VL</li><li>MedGemma</li><li>…</li></ul>
-                        </article>
-                        <article class="card engine">
-                            <p class="eyebrow">Speech</p>
-                            <h3>fornax-tts</h3>
-                            <p class="via">on <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a></p>
-                            <p>Text to speech, with built-in voices or a reference clip.</p>
-                            <ul class="models"><li>Kokoro</li><li>ZONOS3</li><li>LFM3-Audio</li><li>VoxCPM2</li><li>Qwen3-TTS</li><li>…</li></ul>
-                        </article>
-                        <article class="card engine">
-                            <p class="eyebrow">Images</p>
-                            <h3>fornax-sd</h3>
-                            <p class="via">on <a href="https://github.com/leejet/stable-diffusion.cpp">stable-diffusion.cpp</a></p>
-                            <p>Diffusion models, including image editing.</p>
-                            <ul class="models"><li>FLUX.1</li><li>FLUX.2</li><li>Qwen-Image</li><li>Qwen-Image-Edit</li><li>SD 1.x/2.x/XL/3</li><li>Wan</li><li>LTX</li></ul>
-                        </article>
-                        <article class="card engine">
-                            <p class="eyebrow">Songs</p>
-                            <h3>fornax-acestep</h3>
-                            <p class="via">on <a href="https://github.com/ServeurpersoCom/acestep.cpp">acestep.cpp</a></p>
-                            <p>Songs with vocals and lyrics, up to several minutes long.</p>
-                            <ul class="models"><li>ACE-Step 1.5</li></ul>
-                        </article>
-                        <article class="card engine">
-                            <p class="eyebrow">Songs</p>
-                            <h3>fornax-yue2</h3>
-                            <p class="via">on <a href="https://github.com/ServeurpersoCom/yue2.cpp">yue2.cpp</a></p>
-                            <p>Songs, from the engine’s own JSON request.</p>
-                            <ul class="models"><li>YuE2</li></ul>
-                        </article>
-                        <article class="card engine">
-                            <p class="eyebrow">Transcripts</p>
-                            <h3>fornax-whisper</h3>
-                            <p class="via">on <a href="https://github.com/ggml-org/whisper.cpp">whisper.cpp</a></p>
-                            <p>Speech to text, with a start and end for every word.</p>
-                            <ul class="models"><li>Whisper large-v3-turbo</li><li>base.en</li><li>…</li></ul>
-                        </article>
-                        <article class="card engine">
-                            <p class="eyebrow">Stems</p>
-                            <h3>fornax-demucs</h3>
-                            <p class="via">on <a href="https://github.com/betweentwomidnights/stems.cpp">stems.cpp</a></p>
-                            <p>A song split into vocals and backing, or drums, bass, other and vocals.</p>
-                            <ul class="models"><li>HTDemucs v4</li><li>6-stem</li><li>fine-tuned</li></ul>
-                        </article>
-                        <article class="card engine">
-                            <p class="eyebrow">Detection</p>
-                            <h3>fornax-onnx</h3>
-                            <p class="via">on <a href="https://onnxruntime.ai/">ONNX Runtime</a></p>
-                            <p>Find what you name in a photo, outline it and measure it in square metres. <a href="/docs/guides/detection/">Roofs, pools, solar panels</a>, and more. On the CPU for now.</p>
-                            <ul class="models"><li>Grounding DINO</li><li>SAM 2.1</li></ul>
-                        </article>
-                    </div>
-                    <p class="callout">Check each model’s license before you use what it makes. Some are non-commercial: YuE2’s weights are CC BY-NC 4.0, for example.</p>
+                    <h2 id="engines-title">Engines: one module each, several in one JVM.</h2>
+                    <ul class="engine-list">
+                        {ENGINES.map((e) => (
+                            <li id={engineAnchor(e.module)} tabindex="-1">
+                                <span class="kind">{e.kind}</span>
+                                <span><code>{e.module}</code> on <a href={e.url}>{e.engine}</a></span>
+                            </li>
+                        ))}
+                    </ul>
+                    <p class="engine-notes">Check each model’s license before you use what it makes. Some are non-commercial: YuE2’s weights are CC BY-NC 4.0, for example. fornax-onnx runs on the CPU for now; it finds and measures <a href="/docs/guides/detection/">roofs, pools, solar panels</a> and more in a photo.</p>
                 </div>
             </section>
-
-            <ModelShowcase />
 
             <section class="results" id="results">
                 <div class="wrap">

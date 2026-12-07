@@ -27,7 +27,9 @@ npm test          # src/lib's tests (node:test)
   `src/components/docs/ModelList.astro`) and the landing page's "What runs on Fornax4j"
   (`src/components/ModelShowcase.astro`) are built from it, and share the trait control
   (`src/components/TraitControl.astro`) and `src/lib/catalog.ts`, which `npm test` covers. Which models the landing page
-  features, and each model's one line, are in `CatalogPage` (fornax-bench).
+  features, and each model's one line, are in `CatalogPage` (fornax-bench). Each model's engine and module come from
+  `CatalogPage` too; its card's engine badge links to that module's tile in the landing page's Engines strip, which
+  `src/lib/engines.ts` lists (`npm test` fails while a module in catalog.json has no tile).
 - `src/assets/splash.jpg` and `src/assets/logo.png` were generated with OpenAI's image API (gpt-image-2.6-sunburst).
   The favicons in `public/` are the logo, resized. Alternates live in `art-candidates/` (not committed).
 - `src/lib/github.ts` reads Fornax Studio's latest release and the repos' stars from GitHub's API while the site builds
