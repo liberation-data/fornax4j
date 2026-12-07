@@ -1538,6 +1538,16 @@ class ProviderEnginesTest {
         }
     }
 
+    /** A pool key names its use after the model ("CHAT:id" as "id (chat)"), a key with no use is the model; in use is not loading. */
+    @Test void aStuckModelIsNamedByItsIdAndUse() {
+        var at = java.time.Instant.EPOCH;
+        var timeout = Duration.ofSeconds(5);
+        assertEquals("stopped waiting after 5 s for qwen3-0.6b (chat), still in use: leaving it to the process's end",
+                FornaxServer.stuckWords(new ModelPool.Entry("CHAT:qwen3-0.6b", 1, true, true, at, false, Double.NaN, false), timeout));
+        assertEquals("stopped waiting after 5 s for plain to finish loading: leaving it to the process's end",
+                FornaxServer.stuckWords(new ModelPool.Entry("plain", 1, false, true, at, true, 0.5, false), timeout));
+    }
+
     /**
      * A server's bounded close (its process's shutdown) doesn't wait past its time for a load stuck under way: it
      * returns, naming the model in the log, with the runtime closed. A close with nothing under way names nothing, and
