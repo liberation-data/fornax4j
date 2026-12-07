@@ -29,6 +29,7 @@ class ServerLoadTest {
     static final String DOWNLOADING = "acme/downloading-GGUF:Q4_K_M";
     static final String FAILED = "acme/failed-GGUF:Q4_K_M";
     static final String OTHER = "acme/other-GGUF:Q4_K_M";
+    static final String EMBEDDER = "qwen3-embedding-0.6b";
 
     @TempDir Path dir;
     private StubFornaxServer remote;
@@ -39,7 +40,8 @@ class ServerLoadTest {
     @BeforeEach void start() throws Exception {
         remote = new StubFornaxServer();
         // the catalogue's set as a server may spell it, and a reference
-        remote.served = Map.of("Qwen3-0.6B", List.of("chat"), OTHER, List.of("chat"), "Qwen3-VL-4B", List.of("chat", "vision"));
+        remote.served = Map.of("Qwen3-0.6B", List.of("chat"), OTHER, List.of("chat"), "Qwen3-VL-4B", List.of("chat", "vision"),
+                EMBEDDER, List.of("embedding"));
         remote.downloading.put(DOWNLOADING, new long[] {250, 1000});
         remote.downloadErrors.put(FAILED, Json.obj("code", "hub_access_denied", "message", "no access"));
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
@@ -112,6 +114,64 @@ class ServerLoadTest {
         ok("/api/models/load", "chat:" + OTHER);
         assertEquals(List.of("load Qwen3-VL-4B", "load " + OTHER), remote.manages);
         assertEquals(true, listed("chat:qwen3-vl-4b").get("loaded"), "one model on the server, listed as both kinds");
+    }
+
+    /** fornax-studio#102: an embedder is loaded on the server for its other clients, as a chat model is. */
+    @Test void anEmbeddingModelLoadsUnloadsAndPinsOnTheServer() throws Exception {
+        String id = "embedding:" + EMBEDDER;
+        assertEquals("embedding", listed(id).get("kind"));
+        var r = ok("/api/models/load", id);
+        assertEquals(Json.obj("id", id, "loaded", true, "loadSeconds", null, "pinned", false, "underway", false,
+                "server", remote.url()), r);
+        assertEquals(true, listed(id).get("loaded"));
+        assertEquals(true, ok("/api/models/unload", id).get("unloaded"));
+        assertEquals(false, listed(id).get("loaded"));
+
+        var p = ok("/api/models/pin", id);
+        assertEquals(true, p.get("pinned"));
+        assertEquals(true, p.get("loaded"), "a pin loads it first");
+        assertEquals(true, listed(id).get("pinned"));
+        assertEquals(false, ok("/api/models/unpin", id).get("pinned"));
+        assertEquals(true, listed(id).get("loaded"), "an unpinned embedder stays loaded");
+        assertEquals(List.of("load " + EMBEDDER, "unload " + EMBEDDER, "pin " + EMBEDDER, "unpin " + EMBEDDER), remote.manages,
+                "by the server's own name");
+        assertFalse(studio.isLoaded(id), "nothing loaded on this computer");
+    }
+
+    @Test void anEmbedderIsLoadedOnlyAsOneAndOnlyByOneThatEmbeds() throws Exception {
+        // a chat model the server has, named as an embedder: the server serves no embedder by that name
+        var r = post("/api/models/load", "{\"id\": \"embedding:qwen3-0.6b\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        // the embedder named as a chat model: the listing gives no chat model of that id
+        r = post("/api/models/load", "{\"id\": \"chat:" + EMBEDDER + "\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        assertEquals(400, post("/api/models/pin", "{\"id\": \"embedding:\"}").statusCode(), "no name");
+        assertEquals(List.of(), remote.manages);
+    }
+
+    /** A model the server lists, but not as the id's kind, isn't unloaded or unpinned by its name as one not listed is. */
+    @Test void anUnloadOrUnpinByTheWrongKindDoesntReachTheModel() throws Exception {
+        for (String path : List.of("/api/models/unload", "/api/models/unpin")) {
+            for (String id : List.of("chat:" + EMBEDDER, "embedding:qwen3-0.6b")) {
+                var r = post(path, Json.write(Json.obj("id", id)));
+                assertEquals(409, r.statusCode(), path + " " + id + ": " + r.body());
+                assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+            }
+        }
+        assertEquals(List.of(), remote.manages);
+    }
+
+    /** One model the server serves both to chat and to embed: listed as each, and either id reaches it by its name. */
+    @Test void aModelThatChatsAndEmbedsIsListedAndLoadedAsEither() throws Exception {
+        remote.served = new java.util.HashMap<>(remote.served);
+        remote.served.put(OTHER, List.of("chat", "embedding"));
+        assertEquals("chat", listed("chat:" + OTHER).get("kind"));
+        assertEquals("embedding", listed("embedding:" + OTHER).get("kind"));
+        ok("/api/models/load", "chat:" + OTHER);
+        ok("/api/models/unload", "embedding:" + OTHER);
+        assertEquals(List.of("load " + OTHER, "unload " + OTHER), remote.manages);
     }
 
     @Test void aPinLoadsAndKeepsItAndAnUnpinLetsItGo() throws Exception {

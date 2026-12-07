@@ -148,7 +148,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.3.6</version>
+            <version>0.3.7</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -176,7 +176,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.6"))
+    implementation(platform("org.fornax4j:fornax-bom:0.3.7"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -460,13 +460,13 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.6, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.7, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.3.6` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
+`-Pfornax.cli.nativesVersion=0.3.7` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
 at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
@@ -485,7 +485,7 @@ claude plugin marketplace add liberation-data/fornax4j --sparse .claude-plugin p
 claude plugin install fornax4j@fornax4j
 ```
 
-It needs either `fornax` (0.3.1 or newer) on your `PATH` or JBang, and has been tested on Linux. See
+It needs either `fornax` (0.3.7 or newer) on your `PATH` or JBang, and has been tested on Linux. See
 [Skills for Claude Code](https://fornax4j.org/docs/guides/claude-code/).
 
 ## The OpenAI-compatible server
@@ -583,11 +583,12 @@ tool-calling demo and Inspect run a model on the server when it serves it (by th
 or `qwen3-vl-4b`, or the Hugging Face reference the server was started with); each reply says where it ran (`ranOn`),
 and a load on the server streams the same status as a load here. With a server, `GET /api/models` lists the server's
 models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): each it serves for chat as `chat:<name>`,
-and each that also sees, as `vision:<name>` too, where `<name>` is the catalogue's id for a set or vision preset it
-serves (`qwen3-4b`, `qwen3-vl-4b`, whatever its spelling) and else the server's own name; `"server"` is set and
-`cacheRoot` null. Each listing asks the server, waiting at most five seconds; Load and Unload aren't supported with a
-server, so its models are loaded there. A model downloading there is
-listed with `"download": {"state": "downloading", "progress"}` (the progress while Studio follows the download, else
+and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`, which Studio
+runs nothing with but loads, unloads and pins there for the server's other clients (fornax-studio#102), where `<name>`
+is the catalogue's id for a set or vision preset it serves (`qwen3-4b`, `qwen3-vl-4b`, whatever its spelling) and else
+the server's own name; `"server"` is set and `cacheRoot` null. Each listing asks the server, waiting at most five
+seconds; Load, Unload, Pin and Unpin act on the server's models there (`/api/models/load`, `unload`, `pin`,
+`unpin`). A model downloading there is listed with `"download": {"state": "downloading", "progress"}` (the progress while Studio follows the download, else
 null), one whose last download failed with `{"state": "failed", "code", "message"}`, the server's, and neither is
 `available`; chat and Inspect refuse them (`409`, `model_not_served`, saying which). A model the server has and this
 computer doesn't is listed, picked and run there. A server that can't be asked lists nothing, with the `problem` in
