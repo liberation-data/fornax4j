@@ -749,13 +749,13 @@ public final class FornaxServer implements AutoCloseable {
     static final int MAX_RERANK_DOCUMENTS = 1000;
 
     /**
-     * The longest {@code query} {@code /v1/rerank} takes, in characters (UTF-16 units, as Java counts them). The query
-     * is read with every document, so it is a question or a passage, not a document of its own; this refuses a
-     * body-sized one before the engine tokenizes it. A byte-level BPE vocab (Qwen3-Reranker's) makes at most 3 tokens
+     * The longest {@code query} {@code /v1/rerank} takes, in characters (UTF-16 units, as Java counts them). It bounds
+     * the work done before the engine's own check against the context, which needs the query tokenized first: a
+     * body-sized query is refused here without that. A byte-level BPE vocab (Qwen3-Reranker's) makes at most 3 tokens
      * of a UTF-16 unit (one a UTF-8 byte, and a unit is at most 3 bytes), so whatever its text the engine tokenizes at
-     * most about 98k tokens of query. English is about 4 characters a token, so this is about 8k tokens of it, the
-     * server's default context ({@code --ctx} 8192): with a context raised past that, a longer query that would fit
-     * is refused here, and is to be shortened.
+     * most about 98k tokens of query. It isn't tied to the context ({@code --ctx}): a query is a question or a passage,
+     * read with every document, and this is about 8k tokens of English, so with a context raised far past that a
+     * longer query that would fit is still refused here, and is to be shortened.
      */
     static final int MAX_RERANK_QUERY = 32768;
 

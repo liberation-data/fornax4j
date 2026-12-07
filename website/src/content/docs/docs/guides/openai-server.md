@@ -199,9 +199,10 @@ than there are documents, every document is in the results. It must be 1 or more
   `--allow-downloads`. A request that names none gets the first reranker the server was started with; with none, the
   request must name one, as no reranker is downloaded by default. A chat, vision or embedding model is a `400` on
   `model`, as a reranker is on the chat and embeddings routes. The llama.cpp engine reranks; `--engine jitllm` doesn't.
-- `query` is a non-empty string of up to 32768 characters (about 8k tokens of English; a `400` on `query` past it). A
-  query too long for the context (`--ctx`) with the reranker's prompt template around it, whatever the document, is a
-  `400` on `query` too, refused without tokenizing each document.
+- `query` is a non-empty string of up to 32768 characters (a `400` on `query` past it), a cap on the work of reading
+  it that doesn't change with the context (`--ctx`): it is about 8k tokens of English. A query too long for the
+  context with the reranker's prompt template around it, whatever the document, is a `400` on `query` too, refused
+  without tokenizing each document.
 - `documents` is a list of up to 1000 (Cohere's limit), each a string or an object with a `text` string (Cohere's and
   Jina's form; its other fields are ignored). A document may be empty: its pair with the query is still scored. A
   query and document longer than the context (`--ctx`) together is a `400` on `documents`.
