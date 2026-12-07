@@ -337,8 +337,11 @@ public final class FornaxServer implements AutoCloseable {
 
     private Route route(String method, String path) {
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
+        // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
+        // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes)
         if (path.equals("/health"))
-            return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading), "downloads", downloadRoute)) : null;
+            return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
+                    "downloads", downloadRoute, "context_sizes", true)) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());

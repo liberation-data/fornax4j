@@ -154,6 +154,9 @@ public final class Fornax implements AutoCloseable {
      *                                  ({@link ModelInfo#maxContextLength}), or a model that takes no context size
      * @throws ContextMismatchException if the model is loaded, or being loaded, with another size: unload it first
      * @throws NoRoomException          if it doesn't fit with that size as things are
+     * @throws UnsupportedByServerException from a server that doesn't say it takes a size
+     *                                  ({@link #takesContextSizes}), which would load the model at its own and not
+     *                                  say so: nothing is sent
      * @throws IllegalArgumentException for a size below 1
      * @throws UnknownModelException    as {@link #load(String)} throws it, and the rest likewise
      */
@@ -193,6 +196,7 @@ public final class Fornax implements AutoCloseable {
      * @throws ContextLengthException   as {@link #load(String, int)} throws it
      * @throws ContextMismatchException as {@link #load(String, int)} throws it
      * @throws NoRoomException          as {@link #pin(String)} throws it
+     * @throws UnsupportedByServerException as {@link #load(String, int)} throws it
      * @throws IllegalArgumentException for a size below 1
      */
     public ModelInfo pin(String id, int contextLength) {
@@ -209,6 +213,7 @@ public final class Fornax implements AutoCloseable {
      * @param contextLengths at least one size, at most {@value Requests#MAX_CONTEXT_ESTIMATES}, each 1 or more
      * @throws UnknownModelException    for a name that names nothing there, or a model not on disk
      * @throws ContextLengthException   for a model that takes no context size
+     * @throws UnsupportedByServerException as {@link #load(String, int)} throws it
      * @throws IllegalArgumentException for no sizes, too many, or one below 1
      * @throws ServerRefusedException   as {@link #load(String)} throws it
      * @throws IllegalStateException    as {@link #load(String)} throws it
@@ -224,6 +229,24 @@ public final class Fornax implements AutoCloseable {
         }
         if (providers().isEmpty()) throw noProvider(null);
         throw noModel(id);
+    }
+
+    /**
+     * Whether {@link #load(String, int)}, {@link #pin(String, int)} and {@link #estimate} can be asked for the model
+     * where the config puts it: so that a client offers a context size only where one is taken, rather than finding out
+     * from {@link UnsupportedByServerException}. Always in-process; on a Fornax4j Server, as its {@code GET /health}
+     * says ({@code "context_sizes": true}), asked once for each server and key and kept, as what a server takes doesn't
+     * change while it runs. Whether the model itself takes a size is its own: a language model does
+     * ({@link ModelInfo#maxContextLength}), others refuse one ({@link ContextLengthException}).
+     *
+     * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
+     * @throws IllegalStateException  from a server that fails
+     * @throws java.io.UncheckedIOException for a server that can't be reached; asked again next time
+     */
+    public boolean takesContextSizes(String id) {
+        Objects.requireNonNull(id, "id");
+        FornaxConfig.Target target = config.target(id);
+        return target.server() == null || server(target).takesContextSizes();
     }
 
     /**

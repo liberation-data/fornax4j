@@ -233,12 +233,19 @@ and `pin(id, contextLength)` load it with another, its KV cache counted in what 
 (`budgetBytes()`) and what is free of it (`availableBytes()`, the model's own memory counted as free if it is loaded),
 and whether it `fits()`, with the `reason()` where it doesn't (`CONTEXT_TOO_LARGE`, `INSUFFICIENT_MEMORY`), each by
 the code a load would be refused with. A size past the trained window, or one for a model that takes none (an
-embedding model, a reranker, or one that isn't a language model), is a `ContextLengthException`
-(`maxContextLength()`); a size for a model loaded with another is a `ContextMismatchException` (its
+embedding model, a reranker, or one that isn't a language model), is a `ContextLengthException`, its `reason()`
+saying which (`CONTEXT_TOO_LARGE`, `CONTEXT_LENGTH_UNSUPPORTED`) and `maxContextLength()` the window where it is known;
+a size for a model loaded with another is a `ContextMismatchException` (its
 `contextLength()`), the model kept: unload it first, as it is for the second of two loads under way at once asking
 for different sizes. A size that doesn't fit is a `NoRoomException` whose `budgetBytes()` and `maxContextLength()`
 say the budget and the window, for an app to offer a smaller size. In-process and through a server they behave alike, as the
 [server's routes](/docs/guides/openai-server/#context-size) do.
+
+A Fornax4j Server from before context sizes would drop a size and load the model at its own, so a sized load, pin or
+estimate on a server first asks its `/health` whether it takes sizes (once for each server), and throws
+`UnsupportedByServerException` (its `server()`, and the `feature()` it lacks, `context_sizes`) without sending
+anything if it doesn't say so. `takesContextSizes(id)` asks the same, for an app to offer a size only where one is
+taken: always in-process, and as the server says for a model the config puts on one.
 
 ### Downloading a model
 

@@ -819,9 +819,13 @@ class ModelRoutesTest {
         assertEquals(List.of("STEMS:" + demucs), fake.loaded, "the request used the pinned one");
     }
 
-    /** By default a request loads the model it names, and /health says models load on request. */
+    /**
+     * By default a request loads the model it names, and /health says models load on request; it says too that a load
+     * or pin takes a context size, which a server from before sizes doesn't say (fornax-api asks it first).
+     */
     @Test void onRequestARequestLoadsItsModel() throws Exception {
         assertEquals("on-request", get(json(send("GET", "/health")), "load"));
+        assertEquals(true, get(json(send("GET", "/health")), "context_sizes"));
         var r = chat(CHAT, false);
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded);

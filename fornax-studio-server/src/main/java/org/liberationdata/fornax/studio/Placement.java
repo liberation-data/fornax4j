@@ -440,15 +440,21 @@ final class Placement implements AutoCloseable {
      */
     Boolean loads() { return health().loads(); }
 
-    /** What the server's health says of its routes: each null where it isn't known now ({@link #health}). */
-    record Health(Boolean downloads, Boolean loads) {
-        static final Health UNKNOWN = new Health(null, null);
+    /**
+     * What the server's health says of its routes: each null where it isn't known now ({@link #health}).
+     *
+     * @param contextSizes whether a load or pin takes a context size, and the estimate route answers
+     *                     ({@code "context_sizes": true}): false for a server from before sizes, which drops one it is
+     *                     sent, so that the context picker isn't offered against it
+     */
+    record Health(Boolean downloads, Boolean loads, Boolean contextSizes) {
+        static final Health UNKNOWN = new Health(null, null, null);
     }
 
     /**
      * The server's {@code GET /health}, as {@link #downloads} and {@link #loads} read it. Asked each time, for at most
      * {@link #askTimeout}, with the server's key (its health needs one when the server has keys), sent to that server
-     * alone, as no redirect is followed. Only the two fields' types are read: nothing the server says is shown.
+     * alone, as no redirect is followed. Only the fields' types are read: nothing the server says is shown.
      */
     Health health() {
         if (fornax == null) return Health.UNKNOWN;
@@ -457,10 +463,11 @@ final class Placement implements AutoCloseable {
         try {
             HttpResponse<String> r = health.send(req.build(), HttpResponse.BodyHandlers.ofString());
             // a server without a health route has neither the download route nor the model routes
-            if (r.statusCode() == 404) return new Health(false, false);
+            if (r.statusCode() == 404) return new Health(false, false, false);
             if (r.statusCode() != 200) return Health.UNKNOWN;
             Map<String, Object> said = Json.object(r.body());
-            return new Health(said.get("downloads") instanceof Boolean b ? b : Boolean.FALSE, said.get("load") instanceof String);
+            return new Health(said.get("downloads") instanceof Boolean b ? b : Boolean.FALSE,
+                    said.get("load") instanceof String, Boolean.TRUE.equals(said.get("context_sizes")));
         } catch (IOException | IllegalArgumentException e) {   // can't be reached, or answered with something else
             return Health.UNKNOWN;
         } catch (InterruptedException e) {

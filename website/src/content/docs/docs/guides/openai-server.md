@@ -116,9 +116,10 @@ check, so the server's own JVM doesn't load the library to list models ([isolati
 request on: a vision model with `--engine jitllm`. An image set that edits has `image_edit` (`/v1/images/edits`):
 `flux2-klein` with `image`, as it draws from a prompt alone too, and `qwen-image-edit` alone, as it needs a picture.
 
-`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true}`: `load` is how models load
-([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, and `downloads` whether a client
-may [download a model](#downloading-a-model). Errors are OpenAI's: the HTTP status and
+`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true}`: `load` is
+how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
+whether a client may [download a model](#downloading-a-model), and `context_sizes` that a load or pin takes a
+[context size](#context-size) and the estimate route answers. A server from before each leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
@@ -554,6 +555,11 @@ to keep: a load with one loads it anew with that size. Of two loads under way at
 different sizes, or a load with a size while one without (a request's, say) is loading the model with another, the
 second is that `409` too, as it would be once the first had loaded. The same size again, or a load without one,
 answers the model as it is.
+
+A server from before context sizes ignores the body: it loads the model at its `--ctx` and answers `200`, the size
+dropped without a word. So a client checks first that `GET /health` says `"context_sizes": true`, and offers a size
+only then; fornax-api does, and refuses a sized load, pin or estimate against a server that doesn't say it
+([`UnsupportedByServerException`](/docs/guides/fornax-api/#loading-unloading-and-pinning)) rather than send it.
 
 Before a load, a client can ask what each size would take:
 

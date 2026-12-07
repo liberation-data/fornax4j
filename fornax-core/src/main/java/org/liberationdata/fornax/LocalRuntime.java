@@ -562,7 +562,8 @@ public final class LocalRuntime implements AutoCloseable {
     private Context asked(Found f, int contextSize) {
         if (contextSize > 0 && !leases(f.id(), f.use()).takesContextSize(f))
             throw new ContextLengthException(f.id() + " takes no context size: only a language model is loaded with a "
-                    + "context of the caller's choosing. Load it without one", -1);
+                    + "context of the caller's choosing. Load it without one",
+                    ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED, -1);
         return context(f, contextSize);
     }
 
@@ -587,7 +588,7 @@ public final class LocalRuntime implements AutoCloseable {
         if (contextSize > 0) {
             if (window > 0 && contextSize > window)
                 throw new ContextLengthException(f.id() + " was trained for a context of at most " + window + " tokens, not "
-                        + contextSize, window);
+                        + contextSize, ContextLengthException.Reason.CONTEXT_TOO_LARGE, window);
             return new Context(contextSize);
         }
         // pinned, and failed since: loaded again as it was pinned, whether or not its host saved that size
@@ -675,7 +676,7 @@ public final class LocalRuntime implements AutoCloseable {
         Leases leases = leases(f.id(), use);
         if (!leases.takesContextSize(f))
             throw new ContextLengthException(f.id() + " takes no context size: only a language model's memory depends on "
-                    + "one", -1);
+                    + "one", ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED, -1);
         int window = window(f);
         List<ContextEstimate> out = new ArrayList<>();
         for (int n : contextSizes) {

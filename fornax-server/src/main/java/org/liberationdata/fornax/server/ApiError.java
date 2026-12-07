@@ -84,13 +84,13 @@ final class ApiError extends RuntimeException {
      * A 400 on {@code context_length}: a load or pin asked for a context the model can't have
      * ({@link ContextLengthException}). Past its trained window, {@code context_too_large}, with the window beside the
      * error as {@code max_context_length}, for a client to offer instead; for a model that takes no context size at all,
-     * {@code context_length_unsupported}. fornax-api's client reads either back as the exception.
+     * {@code context_length_unsupported}. The code is the exception's {@link ContextLengthException#reason}, not
+     * worked out from whether the window is known, so a size too large for a model whose window isn't known is still
+     * {@code context_too_large}, without the field. fornax-api's client reads either back as the exception, by its code.
      */
     static ApiError contextLength(ContextLengthException e) {
-        boolean tooLarge = e.maxContextLength() > 0;
-        return new ApiError(400, "invalid_request_error", e.getMessage(), "context_length",
-                tooLarge ? "context_too_large" : "context_length_unsupported", null, null, null,
-                tooLarge ? Json.obj("max_context_length", e.maxContextLength()) : null);
+        return new ApiError(400, "invalid_request_error", e.getMessage(), "context_length", e.reason().code(), null,
+                null, null, e.maxContextLength() > 0 ? Json.obj("max_context_length", e.maxContextLength()) : null);
     }
 
     /**
