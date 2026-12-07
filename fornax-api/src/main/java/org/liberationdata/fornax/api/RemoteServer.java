@@ -159,10 +159,19 @@ final class RemoteServer {
 
     /** What a model's listing says its last download failed with ({@code state.error}), else null. */
     private static RuntimeException failure(Map<String, Object> listed, String id) {
+        ModelInfo.DownloadError error = downloadError(listed, id);
+        return error == null ? null : error.failure(id);
+    }
+
+    /**
+     * Why a model's last download failed, as its listing says ({@code state.error}: {@code code} and {@code message}),
+     * else null. A code the server leaves out is {@code download_failed}, and a message, that the download failed.
+     */
+    private static ModelInfo.DownloadError downloadError(Map<String, Object> listed, String id) {
         Map<String, Object> error = Json.map(Json.get(listed, "state", "error"));
         if (error == null) return null;
-        return DownloadFailures.of(error.get("code") instanceof String c ? c : null,
-                error.get("message") instanceof String msg ? msg : id + "'s download failed", id);
+        return new ModelInfo.DownloadError(error.get("code") instanceof String c ? c : "download_failed",
+                error.get("message") instanceof String msg ? msg : id + "'s download failed");
     }
 
     /** Asks after a download under way until it is done, failed or cancelled, or this is closed. */
@@ -231,7 +240,7 @@ final class RemoteServer {
     /**
      * A model as the server lists it, or null for something that isn't one (no id): its traits, its state
      * ({@code state.status}, else the older {@code loaded}), its {@code resident_bytes}, {@code size_bytes} and
-     * {@code disk_bytes}, and whether it is {@code pinned}. What a server doesn't say is the not-loaded model's: an older
+     * {@code disk_bytes}, whether it is {@code pinned}, and why its last download failed ({@code state.error}). What a server doesn't say is the not-loaded model's: an older
      * server, without the model routes, holds nothing it can say; a size it leaves out (a model not wholly on disk, or a
      * server from before sizes were listed) is -1, not known.
      */
@@ -244,13 +253,8 @@ final class RemoteServer {
             case "not_loaded" -> ModelInfo.State.NOT_LOADED;
             default -> Boolean.TRUE.equals(m.get("loaded")) ? ModelInfo.State.LOADED : ModelInfo.State.NOT_LOADED;
         };
-        // STAND-IN for fornax4j#489: the listing's state.error
-        Map<String, Object> error = Json.map(Json.get(m, "state", "error"));
-        ModelInfo.DownloadError download = error == null ? null : new ModelInfo.DownloadError(
-                error.get("code") instanceof String c ? c : "download_failed",
-                error.get("message") instanceof String msg ? msg : id + "'s download failed");
         return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), size(m.get("size_bytes")),
-                size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), download);
+                size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), downloadError(m, id));
     }
 
     /** A count of bytes the server gave, or 0 for none (or for something that isn't one). */

@@ -651,7 +651,7 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * {"status": "loaded" | "loading" | "downloading" | "not_loaded"}, with "progress" while loading or downloading
      * where it is known how far, a download's "downloaded_bytes" and "total_bytes" where known, and, after a download
-     * failed, "error": {"code", "message"} until the model's next download.
+     * failed, "error": {"code", "message"} until the model's next download, or until it is on disk some other way.
      */
     static Map<String, Object> stateJson(Engines.State s) {
         Map<String, Object> out = new LinkedHashMap<>();

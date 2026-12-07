@@ -30,20 +30,14 @@ import java.util.Set;
  *                      couldn't honour yet (its model wasn't on disk when it started) as pinned, so from a server a
  *                      model may be pinned and {@link State#NOT_LOADED}: it loads as a pin once it can. In-process,
  *                      pins last as long as the {@code Fornax}, so a pinned model is always loading or loaded.
- * @param downloadError STAND-IN for fornax4j#489, in the shape it confirmed: its last download's failure
- *                      ({@code state.error}), else null
+ * @param downloadError why its last download ({@link Fornax#download}) failed, by whichever client started it, while
+ *                      the model isn't wholly on disk: kept until its next download starts, or the model is on disk.
+ *                      A server says it as {@code state.error}. Null where none failed, and for a download cancelled
+ *                      ({@link Download#cancel}), which leaves the model as it was. A model whose download failed is
+ *                      {@link State#NOT_LOADED}: there is no state of its own for it, as a server has none
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                         long diskBytes, boolean pinned, DownloadError downloadError) {
-
-    /**
-     * STAND-IN for fornax4j#489: why a model's last download failed, as a Fornax4j Server lists it: its stable
-     * {@code code} ({@code insufficient_disk}, {@code hub_access_denied}, ...) and its words.
-     */
-    public record DownloadError(String code, String message) {
-        /** The failure as the exception a download of {@code model} fails with ({@link DownloadFailures#of}). */
-        public RuntimeException failure(String model) { return DownloadFailures.of(code, message, model); }
-    }
 
     /**
      * Whether a model is loaded now, being loaded (by a call, or by {@link Fornax#load}), being downloaded
@@ -51,13 +45,34 @@ public record ModelInfo(String id, Set<Capability> capabilities, State state, lo
      */
     public enum State { NOT_LOADED, DOWNLOADING, LOADING, LOADED }
 
+    /**
+     * Why a model's download failed: {@code code}, a stable machine code to switch on, never the message, the same
+     * in-process and from a server ({@code insufficient_disk}, {@code model_not_found}, {@code hub_access_denied},
+     * {@code hub_rate_limited}, {@code hub_offline}, {@code hub_unreachable}, {@code checksum_mismatch},
+     * {@code cache_not_writable}, {@code hub_error}, {@code download_failed}; more may come), and {@code message}, a
+     * human-readable account of it.
+     */
+    public record DownloadError(String code, String message) {
+        public DownloadError {
+            Objects.requireNonNull(code, "code");
+            Objects.requireNonNull(message, "message");
+        }
+
+        /**
+         * What {@link Fornax#download} fails with for it: a {@link NoDiskSpaceException}, an
+         * {@link UnknownModelException}, a {@link HubAccessDeniedException}, or else an {@link IllegalStateException}
+         * that names the code, for {@code model}.
+         */
+        public RuntimeException failure(String model) { return DownloadFailures.of(code, message, model); }
+    }
+
     public ModelInfo {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(state, "state");
         capabilities = Set.copyOf(capabilities);
     }
 
-    /** A model with no download to say: as the server lists one on disk. */
+    /** A model whose last download didn't fail (or that was never downloaded here). */
     public ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                      long diskBytes, boolean pinned) {
         this(id, capabilities, state, residentBytes, sizeBytes, diskBytes, pinned, null);

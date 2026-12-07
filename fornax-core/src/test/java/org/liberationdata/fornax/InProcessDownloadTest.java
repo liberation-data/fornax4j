@@ -13,6 +13,8 @@ import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.hub.FakeHub;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelRef;
+import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelFolders;
 
@@ -172,7 +174,55 @@ class InProcessDownloadTest {
             var e = assertThrows(ExecutionException.class, () -> p.download(REF, NONE).result().get(30, TimeUnit.SECONDS));
             assertInstanceOf(IllegalStateException.class, e.getCause());
             assertTrue(e.getCause().getMessage().contains("checksum_mismatch"), e.getCause().getMessage());
-            assertTrue(listed(p, REF).isEmpty(), "not on disk, so not served");
+            // not on disk, so not served, but listed with why, for whoever lists, as a server's state.error (#489)
+            ModelInfo failed = listed(p, REF).orElseThrow();
+            assertEquals(ModelInfo.State.NOT_LOADED, failed.state());
+            assertEquals("checksum_mismatch", failed.downloadError().code());
+            assertEquals(e.getCause().getMessage(), failed.downloadError().failure(REF).getMessage(), "what it failed with");
+            assertThrows(Exception.class, () -> p.open(REF), "and not served");
+        }
+    }
+
+    /** A failed download's error is gone once the next download of its model starts, and stays gone when it is done. */
+    @Test void aFailuresErrorClearsWhenTheNextDownloadStarts() throws Exception {
+        fake.corrupt(fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(600_000), true));
+        try (var p = provider(hub().build())) {
+            assertThrows(ExecutionException.class, () -> p.download(REF, NONE).result().get(30, TimeUnit.SECONDS));
+            assertNotNull(listed(p, REF).orElseThrow().downloadError());
+            fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(600_001), true);   // the Hub's file now as it should be (a new etag)
+            fake.pauseMillis = 5;
+            Download again = p.download(REF, NONE);
+            ModelInfo downloading = listed(p, REF).orElseThrow();
+            assertEquals(ModelInfo.State.DOWNLOADING, downloading.state());
+            assertNull(downloading.downloadError(), "a new download: the last one's failure no longer stands");
+            assertNull(again.result().get(30, TimeUnit.SECONDS).downloadError());
+            assertNull(listed(p, REF).orElseThrow().downloadError());
+        }
+    }
+
+    /** A failed download's error is gone once its model is on disk some other way: it no longer says anything of it. */
+    @Test void aFailuresErrorClearsOnceItsModelIsOnDisk() throws Exception {
+        fake.corrupt(fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(2000), true));
+        try (var p = provider(hub().build())) {
+            assertThrows(ExecutionException.class, () -> p.download(REF, NONE).result().get(30, TimeUnit.SECONDS));
+            assertNotNull(listed(p, REF).orElseThrow().downloadError());
+            fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(2001), true);   // the Hub's file now as it should be (a new etag)
+            FornaxHub other = hub().build();   // another route to the same cache: fornax pull, say
+            other.pull(other.resolve(ModelRef.parse(REF)), PullListener.NONE);
+            // a reference this runtime doesn't serve isn't listed once it is on disk: its failure went with it
+            assertTrue(listed(p, REF).isEmpty(), "on disk, so no failure to list: " + p.models());
+        }
+    }
+
+    /** A cancelled download isn't a failure: its model is listed as it was before, with no error. */
+    @Test void aCancelledDownloadLeavesNoError() throws Exception {
+        fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(2_000_000), true);
+        fake.pauseMillis = 20;
+        try (var p = provider(hub().build())) {
+            Download d = p.download(REF, NONE);
+            d.cancel();
+            assertThrows(CancellationException.class, () -> d.result().get(30, TimeUnit.SECONDS));
+            assertTrue(listed(p, REF).isEmpty(), "absent, as before it started");
         }
     }
 

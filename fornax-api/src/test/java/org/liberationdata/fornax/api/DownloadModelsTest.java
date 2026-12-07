@@ -272,6 +272,36 @@ class DownloadModelsTest {
         }
     }
 
+    /**
+     * A download that failed, whoever started it, is listed not loaded with why ({@code state.error}), which says what a
+     * follower of it would have failed with; a model whose download didn't fail has none (#489).
+     */
+    @Test void theListingSaysWhyADownloadFailed() {
+        String failed = model("{\"status\":\"not_loaded\",\"error\":{\"code\":\"hub_access_denied\","
+                + "\"message\":\"access denied to org/name\"}}");
+        reply("GET /v1/models", 200, "{\"object\":\"list\",\"data\":[" + failed + ","
+                + model("{\"status\":\"not_loaded\"}").replace(ID, "org/other:TAG") + "]}");
+        try (Fornax f = remote()) {
+            List<ModelInfo> listed = f.models();
+            ModelInfo m = listed.getFirst();
+            assertEquals(ModelInfo.State.NOT_LOADED, m.state());
+            assertEquals(new ModelInfo.DownloadError("hub_access_denied", "access denied to org/name"), m.downloadError());
+            var e = assertInstanceOf(HubAccessDeniedException.class, m.downloadError().failure(m.id()));
+            assertEquals(ID, e.model());
+            assertNull(listed.get(1).downloadError(), "its download didn't fail");
+        }
+    }
+
+    /** An error a server gives without a code or message is still one: download_failed, saying the download failed. */
+    @Test void anErrorWithoutItsCodeIsADownloadThatFailed() {
+        reply("GET /v1/models", 200, "{\"object\":\"list\",\"data\":[" + model("{\"status\":\"not_loaded\",\"error\":{}}") + "]}");
+        try (Fornax f = remote()) {
+            ModelInfo.DownloadError error = f.models().getFirst().downloadError();
+            assertEquals(new ModelInfo.DownloadError("download_failed", ID + "'s download failed"), error);
+            assertInstanceOf(IllegalStateException.class, error.failure(ID));
+        }
+    }
+
     @Test void progressOfAnUnknownSizeIsNaN() {
         assertTrue(Double.isNaN(new DownloadProgress(ID, 5, -1).fraction()));
         assertEquals(1.0, new DownloadProgress(ID, 0, 0).fraction());
