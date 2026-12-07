@@ -2,6 +2,7 @@ package org.liberationdata.fornax.studio;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
 import org.liberationdata.fornax.ModelPool;
@@ -489,6 +490,8 @@ public final class StudioServer {
         var d = m.defaults();
         String prompt = Json.str(req, "prompt", "").trim();
         if (prompt.isEmpty()) throw new IllegalArgumentException("no prompt");
+        // as fornax-server caps it: the prompt's encoding takes memory that grows with the square of its tokens
+        Requests.imagePrompt(prompt);
         List<BufferedImage> refs = refImages(req, m);
         // without a size, an edit is the first reference's, as fornax image --ref has it
         BufferedImage first = refs.isEmpty() || req.containsKey("width") || req.containsKey("height") ? null : refs.get(0);

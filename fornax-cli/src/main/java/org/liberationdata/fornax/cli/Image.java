@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -86,6 +87,9 @@ final class Image {
 
     /** The options, checked, with the defaults for m (null: a name {@link Models#fetch} will refuse) and the reference. */
     static Job job(Args a, ModelSet m, String prompt, BufferedImage ref) {
+        // the engine refuses a longer one too (DiffusionModel.Request): this says so before a download or a load
+        if (prompt.length() > Requests.MAX_IMAGE_PROMPT)
+            throw new UsageException("the prompt can be at most " + Requests.MAX_IMAGE_PROMPT + " characters");
         int width = side(a, "width", ref == null ? 1024 : ref.getWidth() / 16 * 16);
         int height = side(a, "height", ref == null ? 1024 : ref.getHeight() / 16 * 16);
         int steps = a.intOption("steps", m == null ? 20 : steps(m));

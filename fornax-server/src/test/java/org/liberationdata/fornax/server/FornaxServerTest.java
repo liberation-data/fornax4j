@@ -1004,6 +1004,14 @@ class FornaxServerTest {
         var blank = post("/v1/images/generations", "{\"model\": \"m\", \"prompt\": \" \"}");
         assertEquals(400, blank.statusCode());
         assertEquals("prompt", get(json(blank), "error", "param"));
+        // the prompt's length is capped, as its encoding's memory grows with the square of its tokens
+        var tooLong = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \""
+                + "a".repeat(FornaxServer.MAX_IMAGE_PROMPT + 1) + "\"}");
+        assertEquals(400, tooLong.statusCode());
+        assertEquals("prompt", get(json(tooLong), "error", "param"));
+        assertEquals("prompt can be at most 4000 characters", get(json(tooLong), "error", "message"));
+        assertEquals(200, post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"size\": \"64x64\", \"prompt\": \""
+                + "\u00e9".repeat(FornaxServer.MAX_IMAGE_PROMPT) + "\"}").statusCode());
         assertEquals("prompt is required", get(json(blank), "error", "message"));
     }
 

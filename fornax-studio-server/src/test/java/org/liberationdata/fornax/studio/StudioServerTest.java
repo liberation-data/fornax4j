@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.llama.LlamaModel;
@@ -355,6 +356,10 @@ class StudioServerTest {
         var many = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": [" + five + "]}");
         assertEquals(400, many.statusCode());
         assertTrue(many.body().contains("at most 4 reference images"), many.body());
+        var long_ = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \""
+                + "a".repeat(Requests.MAX_IMAGE_PROMPT + 1) + "\"}");
+        assertEquals(400, long_.statusCode());
+        assertTrue(long_.body().contains("prompt can be at most 4000 characters"), long_.body());
         var emptyItem = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": [\"\"]}");
         assertEquals(400, emptyItem.statusCode());
         assertTrue(emptyItem.body().contains("add a reference image"), "an empty item is none: " + emptyItem.body());
@@ -1252,6 +1257,11 @@ class StudioServerTest {
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"width\": 100}").statusCode());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \"bm90IGFuIGltYWdl\"}").statusCode());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-dev\", \"prompt\": \"x\"}").statusCode());
+        // LTX's text encoder takes the prompt whole, as the image models' do: fornax-sd caps it for both
+        var longVideo = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \""
+                + "a".repeat(Requests.MAX_IMAGE_PROMPT + 1) + "\"}");
+        assertEquals(400, longVideo.statusCode());
+        assertTrue(longVideo.body().contains("prompt can be at most 4000 characters"), longVideo.body());
         assertEquals(400, call("POST", "/api/inspect", "{\"model\": \"vision:qwen3-vl-4b\", \"prompt\": \"x\"}").statusCode());
         assertEquals(400, call("POST", "/api/inspect", "{\"model\": \"vision:qwen3-vl-4b\", \"image\": \"" + pngDataUrl(8, 8) + "\"}").statusCode());
         assertEquals(400, call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"x\"}").statusCode());

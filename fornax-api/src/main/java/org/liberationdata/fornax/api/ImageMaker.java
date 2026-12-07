@@ -15,11 +15,11 @@ public interface ImageMaker extends Model {
     /**
      * The images asked for, in order of their seeds.
      *
-     * @throws IllegalArgumentException before anything is sent or loaded, for a blank prompt or one with a NUL in it, a
-     *         size that isn't in multiples of 16 from 64 to 4096 a side or is past 4 megapixels, {@code n} outside 1 to 8,
-     *         steps outside 1 to 100, a negative, NaN or infinite cfg scale, or a negative seed; and, before the model
-     *         loads (by a server, once sent), for a prompt that names a file ({@code <image:PATH>},
-     *         {@code <embedding:PATH>}), which the engine would open
+     * @throws IllegalArgumentException before anything is sent or loaded, for a blank prompt, one with a NUL in it or
+     *         one of more than 4000 characters (as OpenAI's), a size that isn't in multiples of 16 from 64 to 4096 a
+     *         side or is past 4 megapixels, {@code n} outside 1 to 8, steps outside 1 to 100, a negative, NaN or
+     *         infinite cfg scale, or a negative seed; and, before the model loads (by a server, once sent), for a
+     *         prompt that names a file ({@code <image:PATH>}, {@code <embedding:PATH>}), which the engine would open
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
      *         be sent again as it is; the same message in-process and from a server. The next call loads the model
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})

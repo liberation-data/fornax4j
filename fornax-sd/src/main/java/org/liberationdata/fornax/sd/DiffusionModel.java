@@ -5,6 +5,7 @@ import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.Call;
 import org.liberationdata.fornax.GreyLevels;
 import org.liberationdata.fornax.ModelThread;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -171,7 +172,8 @@ public final class DiffusionModel implements AutoCloseable {
      *
      * <p>A prompt may not name a file: stable-diffusion.cpp's {@code <image:PATH>} and {@code <embedding:PATH>} are
      * refused (with an {@code IllegalArgumentException}), as a prompt may come from anywhere. Give images as images. The
-     * engine may open only the model's own files, and the LoRAs and upscaler of the request.
+     * engine may open only the model's own files, and the LoRAs and upscaler of the request. A prompt, and a
+     * {@code negative_prompt} in {@code extra}, may be at most {@link Requests#MAX_IMAGE_PROMPT} characters long.
      */
     public record Request(String prompt, int width, int height, int steps, double cfg, long seed,
                           List<BufferedImage> refImages, Map<String, Object> extra,
@@ -179,6 +181,7 @@ public final class DiffusionModel implements AutoCloseable {
                           BufferedImage controlImage, Double controlStrength, List<Lora> loras) {
         public Request {
             FileAccess.checkText("prompt", prompt);
+            checkPrompt("prompt", prompt);
             refImages = refImages == null ? List.of() : List.copyOf(refImages);
             extra = extra == null ? Map.of() : Map.copyOf(extra);
             loras = loras == null ? List.of() : List.copyOf(loras);
@@ -247,6 +250,7 @@ public final class DiffusionModel implements AutoCloseable {
             if (controlStrength != null) o.put("control_strength", controlStrength);
             o.putAll(extra);
             FileAccess.checkTexts(o);   // extra may set the prompts too
+            checkPrompts(o);
             checkHires(o);
             return o;
         }
@@ -257,12 +261,13 @@ public final class DiffusionModel implements AutoCloseable {
      * drives speech-to-video models (Wan2.2 S2V, MiniMax-H3); with LTX it is the soundtrack itself (audio to video):
      * it is encoded with LTX's audio VAE and held fixed while the picture is generated to it, so a singer's mouth
      * follows the song. LTX needs it at least as long as the clip ({@link #withAudio} cuts it to fit). extra takes any
-     * other sd.cpp video option key. A prompt may not name a file, as in {@link Request}.
+     * other sd.cpp video option key. A prompt may not name a file, and is as long at most, as in {@link Request}.
      */
     public record VideoRequest(String prompt, int width, int height, int frames, int fps, int steps, double cfg, long seed,
                                BufferedImage initImage, BufferedImage endImage, Audio refAudio, Map<String, Object> extra) {
         public VideoRequest {
             FileAccess.checkText("prompt", prompt);
+            checkPrompt("prompt", prompt);
         }
 
         public VideoRequest(String prompt, int width, int height, int frames, int fps, int steps, double cfg, long seed) {
@@ -473,14 +478,15 @@ public final class DiffusionModel implements AutoCloseable {
     public Video generateVideo(VideoRequest r) { return thread.run(c -> generateVideoOn(c, r)); }
 
     private Video generateVideoOn(Call call, VideoRequest r) {
+        Map<String, Object> o = videoOptions(r);   // once: extra is the caller's map, and the files allowed are these
         Sd.LOST.check();   // nothing starts on a device that was lost
         Sd.CALL.set(call);
         try (Arena tmp = Arena.ofConfined()) {
-            files.request(r.extra(), List.of());
+            files.request(o, List.of());
             MemorySegment opt = (MemorySegment) Sd.vid_gen_opt_create.invokeExact();
             List<MemorySegment> owned = new ArrayList<>();
             try {
-                applyAll(opt, videoOptions(r), tmp);
+                applyAll(opt, o, tmp);
                 if (r.initImage() != null) setTensor(opt, "init_image", owned, toTensor(r.initImage(), tmp), tmp);
                 if (r.endImage() != null) setTensor(opt, "end_image", owned, toTensor(r.endImage(), tmp), tmp);
                 if (r.refAudio() != null) {
@@ -526,6 +532,7 @@ public final class DiffusionModel implements AutoCloseable {
         o.put("seed", r.seed());
         o.putAll(r.extra());
         FileAccess.checkTexts(o);
+        checkPrompts(o);
         checkHires(o);
         return o;
     }
@@ -584,6 +591,24 @@ public final class DiffusionModel implements AutoCloseable {
         else if (!"model".equals(upscaler))
             throw new IllegalArgumentException("hires.model_path is set but hires.upscaler is '" + upscaler
                     + "', which ignores the model; use \"model\" or drop hires.model_path");
+    }
+
+    /** The options sd.cpp's text encoders take whole: the prompt, and the negative prompt when the guidance uses one. */
+    static final List<String> PROMPT_KEYS = List.of("prompt", "negative_prompt");
+
+    /**
+     * Refuses a prompt longer than {@link Requests#MAX_IMAGE_PROMPT} characters, as Fornax4j Server does: sd.cpp's
+     * language-model text encoders (the image sets', LTX's) take the prompt whole, and build an attention mask on the
+     * host whose size grows with the square of its tokens. Anything but a string passes, as {@link FileAccess#checkText}
+     * lets it.
+     */
+    static void checkPrompt(String key, Object value) {
+        if (value instanceof String s) Requests.imagePromptLength(s, key);
+    }
+
+    /** {@link #checkPrompt} on each of {@link #PROMPT_KEYS} in the options the engine is given: extra may set them. */
+    static void checkPrompts(Map<String, Object> options) {
+        for (String k : PROMPT_KEYS) checkPrompt(k, options.get(k));
     }
 
     static void applyAll(MemorySegment opt, Map<String, Object> options, Arena a) throws Throwable {
