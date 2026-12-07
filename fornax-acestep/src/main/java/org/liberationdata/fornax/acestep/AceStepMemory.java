@@ -10,6 +10,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static org.liberationdata.fornax.internal.SongMemory.activations;
 import static org.liberationdata.fornax.internal.SongMemory.mask;
@@ -27,20 +28,28 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
  *       caption and lyrics may be that long;</li>
  *   <li><b>the lyric encoder</b> (in the DiT's file): its activations and its attention mask over the lyrics' tokens
  *       ({@link #lyricTokens}): as many as the longest lyrics the server takes ({@link Songs#MAX_LYRICS}) can be, or,
- *       in a set with the LM, as many as fit in its context;</li>
- *   <li><b>the DiT</b>: its activations over the song's latent frames, 25 a second, in patches of
- *       {@code acestep.patch_size}, and its sliding-window self-attention mask over them, for one sequence: the
- *       provider asks for no guidance ({@code guidance_scale} 1.0), so there is no unconditioned batch;</li>
+ *       in a set with the LM, as many as fit in its context (its outputs, the lyrics' and the caption's states, are made
+ *       once its layers' activations are freed, and take less);</li>
+ *   <li><b>the DiT</b>, for one sequence (the provider asks for no guidance, {@code guidance_scale} 1.0, so there is no
+ *       unconditioned batch), over the song's latent frames, 25 a second, in patches of {@code acestep.patch_size}
+ *       ({@link #ditTokens}), and the encoder's states it attends to ({@link #encoderTokens}: the lyrics' tokens, the
+ *       timbre's and the caption's): its activations; its sliding-window self-attention mask, and its cross-attention
+ *       mask, of the encoder's states by its tokens ({@code dit-graph.h}'s {@code sa_mask_sw} and {@code ca_mask}); and
+ *       what its graph keeps to the end ({@link #ditKept}): the encoder's states projected to its width and the tensors
+ *       it marks as outputs for debugging. A layer's cross-attention, which projects the encoder's states to its keys
+ *       and values ({@code dit_ggml_build_cross_attn}: the product, the keys' copy and their norm, 4 widths of the keys
+ *       over them, F32), holds less than its feed-forward block for the longest song, even from the longest lyrics;</li>
  *   <li><b>the VAE</b>: one tile's decode, of {@link #VAE_CHUNK} latent frames (or the song's, if fewer), whose last
  *       up-sampling block has 128 channels ({@code vae.h});</li>
  *   <li><b>the song's samples</b>.</li>
  * </ul>
- * Left out: the text encoder's activations over the caption (1024 wide; a caption's few dozen tokens take a few MiB,
- * and the server bounds no caption's length), and the GPU runtime's own memory, which every engine has and no provider
- * counts.
+ * Left out: the caption's own tokens, in the text encoder's activations (1024 wide) and in the DiT's encoder states:
+ * the server bounds no caption's length yet, so they are counted at the template around it alone ({@link #TEXT_PROMPT});
+ * a bound on the caption, and its term, are left to the issue that adds it. Also the GPU runtime's own memory, which
+ * every engine has and no provider counts.
  *
  * <p>Checked against the measured peaks of {@code website/src/data/catalogue-benchmarks.json} by
- * {@code AceStepMemoryTest}, each run sized at the song and the lyrics it made: 1.02–1.09 times the largest rise in GPU
+ * {@code AceStepMemoryTest}, each run sized at the song and the lyrics it made: 1.03–1.09 times the largest rise in GPU
  * memory (HIP's) on the Strix Halo for 30 seconds of song.
  */
 final class AceStepMemory {
@@ -70,6 +79,19 @@ final class AceStepMemory {
      */
     static final int LYRIC_PROMPT = 64;
     /**
+     * The timbre's tokens in the encoder's states: one ({@code cond-enc.h}'s {@code S_timbre_out}). With no reference
+     * audio, as the provider sends none, the timbre is a single frame of silence ({@code pipeline-synth-ops.cpp}'s
+     * {@code ops_encode_timbre}), and with one, still one token, its first.
+     */
+    static final int TIMBRE_TOKENS = 1;
+    /**
+     * The text encoder's prompt around the caption ({@code build_prompt_strings}: {@code # Instruction}, the
+     * text-to-music instruction, {@code # Caption}, {@code # Metas} with the longest bpm, key, time signature and
+     * duration the LM writes or the server takes, and {@code <|endoftext|>}), 188 bytes, at most one token a byte, and
+     * the tokenizer's end of text, in tokens: under 192. The caption's own aren't counted (above).
+     */
+    static final int TEXT_PROMPT = 192;
+    /**
      * The most tokens the lyric encoder sees in a set without the LM: the lyrics' own, at most one a byte of their
      * UTF-8 (the tokenizer is byte-level BPE), and a {@link Songs#MAX_LYRICS}-character string is at most 3 bytes a
      * character; and {@link #LYRIC_PROMPT}.
@@ -83,10 +105,16 @@ final class AceStepMemory {
      * @param lmHeadBytes the bytes of the LM's token embeddings ({@code model.embed_tokens.weight}), 0 without an LM
      * @param ditHidden   the DiT's {@code acestep-dit.embedding_length}
      * @param ditFfn      its {@code acestep-dit.feed_forward_length}
+     * @param ditLayers   its {@code acestep-dit.block_count}
+     * @param ditQ        its queries' width: {@code acestep-dit.attention.head_count} heads of
+     *                    {@code acestep-dit.attention.key_length}, as {@code dit.h} reads them
+     * @param ditKv       its keys' (and values') width: {@code acestep-dit.attention.head_count_kv} heads of
+     *                    {@code acestep-dit.attention.key_length}
      * @param patch       its {@code acestep.patch_size}: latent frames a DiT token covers
      * @param vaeChunk    {@link #VAE_CHUNK}
      */
-    record Shape(Lm lm, long lmHeadBytes, int ditHidden, int ditFfn, int patch, int vaeChunk) {}
+    record Shape(Lm lm, long lmHeadBytes, int ditHidden, int ditFfn, int ditLayers, int ditQ, int ditKv, int patch,
+                 int vaeChunk) {}
 
     /**
      * The shape of the set with these files (by role: {@code lm}, if it has one, and {@code dit}), read from their
@@ -99,15 +127,20 @@ final class AceStepMemory {
         Path dit = files.get("dit");
         if (dit == null) throw new IllegalStateException("an ACE-Step set has a dit");
         Map<String, Object> d = GgufHeader.read(dit);
-        int hidden = SongMemory.positive(d, dit.getFileName().toString(), "acestep-dit.embedding_length");
-        int ffn = SongMemory.positive(d, dit.getFileName().toString(), "acestep-dit.feed_forward_length");
-        int patch = SongMemory.positive(d, dit.getFileName().toString(), "acestep.patch_size");
+        String name = dit.getFileName().toString();
+        int hidden = SongMemory.positive(d, name, "acestep-dit.embedding_length");
+        int ffn = SongMemory.positive(d, name, "acestep-dit.feed_forward_length");
+        int layers = SongMemory.positive(d, name, "acestep-dit.block_count");
+        long head = SongMemory.positive(d, name, "acestep-dit.attention.key_length");
+        int q = Math.toIntExact(SongMemory.positive(d, name, "acestep-dit.attention.head_count") * head);
+        int kv = Math.toIntExact(SongMemory.positive(d, name, "acestep-dit.attention.head_count_kv") * head);
+        int patch = SongMemory.positive(d, name, "acestep.patch_size");
         Path lmFile = files.get("lm");
-        if (lmFile == null) return new Shape(null, 0, hidden, ffn, patch, VAE_CHUNK);
+        if (lmFile == null) return new Shape(null, 0, hidden, ffn, layers, q, kv, patch, VAE_CHUNK);
         try {
             GgufHeader.Contents h = GgufHeader.contents(lmFile);
             return new Shape(Lm.of(h.metadata(), "acestep.config_json"), tensorBytes(lmFile, h, "model.embed_tokens.weight"),
-                    hidden, ffn, patch, VAE_CHUNK);
+                    hidden, ffn, layers, q, kv, patch, VAE_CHUNK);
         } catch (IOException e) {
             throw new UncheckedIOException(lmFile.getFileName() + ": " + e.getMessage(), e);
         } catch (IllegalStateException e) {
@@ -120,8 +153,8 @@ final class AceStepMemory {
      * (the lyric encoder's whole prompt: {@link #lyricTokens} for the longest the set takes): the sum of the terms above.
      */
     static long bytes(Shape s, int seconds, long lyricTokens) {
-        long frames = SongMemory.frames(seconds), tokens = Math.ceilDiv(frames, s.patch());
-        long dit = activations(tokens, s.ditHidden(), s.ditFfn()) + mask(tokens, tokens);
+        long frames = SongMemory.frames(seconds), tokens = ditTokens(s, seconds), enc = encoderTokens(lyricTokens);
+        long dit = activations(tokens, s.ditHidden(), s.ditFfn()) + mask(tokens, tokens) + mask(enc, tokens) + ditKept(s, tokens, enc);
         long vae = SongMemory.vaeTile(Math.min(frames, s.vaeChunk()), VAE_CHANNELS);
         return lmBytes(s) + lyricBytes(lyricTokens) + dit + vae + SongMemory.samples(seconds);
     }
@@ -141,6 +174,30 @@ final class AceStepMemory {
      * text encoder's ({@code AceStepMemoryIT}), which tokenizes the lyrics for the lyric encoder.
      */
     static long lyricTokens(Shape s) { return s.lm() == null ? LYRIC_TOKENS : Math.min(LYRIC_TOKENS, LM_CONTEXT + LYRIC_PROMPT); }
+
+    /** The DiT's tokens for a song of {@code seconds}: its latent frames in patches ({@code S = T / patch_size}). */
+    static long ditTokens(Shape s, int seconds) { return Math.ceilDiv(SongMemory.frames(seconds), s.patch()); }
+
+    /**
+     * The encoder's states the DiT attends to, for lyrics of {@code lyricTokens}: the lyrics', the timbre's and the
+     * text's tokens ({@code cond-enc.h}'s {@code S_total = S_lyric + S_timbre_out + S_text}, its {@code enc_S}):
+     * {@link #TIMBRE_TOKENS} and {@link #TEXT_PROMPT}.
+     */
+    static long encoderTokens(long lyricTokens) { return lyricTokens + TIMBRE_TOKENS + TEXT_PROMPT; }
+
+    /**
+     * What the DiT's graph keeps to its end, F32: the tensors it marks as outputs, which ggml's allocator never frees
+     * ({@code ggml_gallocr_free_node}). The {@code enc} encoder states projected to the DiT's width
+     * ({@code enc_after_cond_emb}); and, over its tokens, the first layer's queries and keys after RoPE, its attention's output,
+     * the input and the output of its self-attention, the stream after it and after the cross-attention, the stream
+     * after the input projection ({@code hidden_after_proj_in}), and after layers 0, 6, 12, 18 and the last
+     * ({@code hidden_after_layer}, those the DiT has).
+     */
+    static long ditKept(Shape s, long tokens, long enc) {
+        long layers = IntStream.of(0, 6, 12, 18, s.ditLayers() - 1).filter(i -> i < s.ditLayers())
+                .distinct().count();
+        return 4 * (enc * s.ditHidden() + tokens * (2L * s.ditQ() + s.ditKv() + (5 + layers) * s.ditHidden()));
+    }
 
     /** The lyric encoder's part: its activations and its sliding-window mask over {@code tokens}. */
     static long lyricBytes(long tokens) { return activations(tokens, LYRIC_HIDDEN, LYRIC_FFN) + mask(tokens, tokens); }
