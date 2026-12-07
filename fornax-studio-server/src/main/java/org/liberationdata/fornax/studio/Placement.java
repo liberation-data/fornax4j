@@ -4,6 +4,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
+import org.liberationdata.fornax.api.DownloadState;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ModelFailedException;
@@ -317,10 +318,25 @@ final class Placement implements AutoCloseable {
             return HERE;
         }
         String name = serverName(m, served, needs);
-        if (name != null) return new Where(name, shown);
-        throw new InvalidServer(m.name() + " is not served by " + shown + "; nothing ran on this computer instead",
-                MODEL_NOT_SERVED);
+        if (name == null)
+            throw new InvalidServer(m.name() + " is not served by " + shown + "; nothing ran on this computer instead",
+                    MODEL_NOT_SERVED);
+        ModelInfo info = served.stream().filter(s -> s.id().equals(name)).findFirst().orElseThrow();
+        if (failed(info))
+            throw new InvalidServer(m.name() + "'s download on " + shown + " failed"
+                    + (info.download().message() == null ? "" : ": " + info.download().message())
+                    + "; nothing ran on this computer instead", MODEL_NOT_SERVED);
+        if (!ready(info))
+            throw new InvalidServer(m.name() + " is still downloading on " + shown + "; nothing ran on this computer instead",
+                    MODEL_NOT_SERVED);
+        return new Where(name, shown);
     }
+
+    /** Whether the server has the model ready to run: not downloading, and its last download didn't fail. */
+    static boolean ready(ModelInfo m) { return m.state() != ModelInfo.State.DOWNLOADING && !failed(m); }
+
+    /** Whether the server says the model's last download failed ({@code state.error}). */
+    static boolean failed(ModelInfo m) { return m.download() != null && m.download().status() == DownloadState.Status.FAILED; }
 
     /**
      * What the server serves, asked once, for {@link #place} and {@link #firstServed}; null with no server.
@@ -349,11 +365,12 @@ final class Placement implements AutoCloseable {
 
     /**
      * The first of {@code candidates} the server serves with {@code needs}, as {@link #served} listed them, and where,
-     * or null when it serves none of them: what the server can run, not what is downloaded here.
+     * or null when it serves none of them ready to run: what the server can run, not what is downloaded here.
      */
     Placed firstServed(List<Catalog.Model> candidates, Set<Capability> needs, List<ModelInfo> served) {
+        List<ModelInfo> readyOnes = served.stream().filter(Placement::ready).toList();
         for (Catalog.Model m : candidates) {
-            String name = serverName(m, served, needs);
+            String name = serverName(m, readyOnes, needs);
             if (name != null) return new Placed(m, new Where(name, shown));
         }
         return null;
@@ -524,13 +541,17 @@ final class Placement implements AutoCloseable {
 
     /**
      * The server's name for {@code m}, among those it serves with every trait in {@code needs}, or null when it serves
-     * none of them. In order: one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
+     * none of them. In order: the server's own name, as {@link ServerModels} lists it after the kind ({@code chat:},
+     * {@code vision:}); one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
      * Hugging Face reference the server was started with ({@code owner/repo[:tag]}) for the repo of {@code m}'s GGUF,
      * whose tag picks its file as the server's own lookup does: no tag (the repo's only GGUF), the file's name or path,
      * or a part of its path (a quant such as {@code Q4_K_M}, which may be a folder's name).
      */
     static String serverName(Catalog.Model m, List<ModelInfo> served, Set<Capability> needs) {
         List<ModelInfo> usable = served.stream().filter(s -> s.capabilities().containsAll(needs)).toList();
+        // the server's own name, as its listing gave it (ServerModels: chat:<name>, vision:<name>)
+        String own = m.id().substring(m.id().indexOf(':') + 1);
+        for (ModelInfo s : usable) if (s.id().equals(own)) return s.id();
         for (String name : names(m))
             for (ModelInfo s : usable) if (s.id().equalsIgnoreCase(name)) return s.id();
         Catalog.Part gguf = m.parts().stream().filter(p -> p.role().equals("gguf")).findFirst().orElse(null);

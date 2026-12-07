@@ -22,6 +22,7 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -104,7 +105,8 @@ class PlacementRoutesTest {
         var page = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/image"))
                 .header("Origin", "https://evil.example").POST(HttpRequest.BodyPublishers.ofString("{}")).build();
         assertEquals(403, client.send(page, HttpResponse.BodyHandlers.ofString()).statusCode(), "a caller refused is still that");
-        assertEquals(List.of("/health"), remote.paths, "nor was the server asked, but whether it downloads (for the placement)");
+        assertEquals(Set.of("/health", "/v1/models"), Set.copyOf(remote.paths),
+                "nor was the server asked, but whether it downloads (for the placement) and its models (the Models window's list)");
     }
 
     private String chat(String model) throws Exception {

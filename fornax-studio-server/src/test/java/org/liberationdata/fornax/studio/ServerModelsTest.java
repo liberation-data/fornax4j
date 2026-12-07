@@ -1,0 +1,201 @@
+package org.liberationdata.fornax.studio;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The models Studio lists and runs with a Fornax4j Server (fornax-studio#90): the server's, as its {@code /v1/models}
+ * lists them, with their state (downloading, with its progress; failed, with the server's words; ready), not this
+ * computer's cache; and a model only the server has is chatted with there. Against {@link StubFornaxServer}: no
+ * network, no engine, no real model.
+ */
+class ServerModelsTest {
+    static final String SERVER_ONLY = "acme/server-only-GGUF:Q4_K_M";
+    static final String DOWNLOADING = "acme/downloading-GGUF:Q4_K_M";
+    static final String FAILED = "acme/failed-GGUF:Q4_K_M";
+
+    @TempDir Path dir;
+    private StubFornaxServer remote;
+    private Studio studio;
+    private StudioServer server;
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @BeforeEach void start() throws Exception {
+        remote = new StubFornaxServer();
+        remote.served = Map.of("qwen3-0.6b", List.of("chat"), SERVER_ONLY, List.of("chat"), "qwen3-vl-4b", List.of("chat", "vision"),
+                "some-embedder", List.of("embedding"));
+        remote.downloading.put(DOWNLOADING, new long[] {250, 1000});
+        remote.downloadErrors.put(FAILED, Json.obj("code", "hub_access_denied", "message", "the server's token can't read acme/failed-GGUF"));
+        studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        serve(new Placement(remote.url(), null, true, true));
+    }
+
+    private void serve(Placement placement) throws Exception {
+        if (server != null) server.stop();
+        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, placement);
+        server.start(() -> null);
+    }
+
+    @AfterEach void stop() {
+        server.stop();
+        studio.close();
+        remote.close();
+    }
+
+    private HttpResponse<String> call(String method, String path, String body) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(20));
+        b = body == null ? b.method(method, HttpRequest.BodyPublishers.noBody()) : b.method(method, HttpRequest.BodyPublishers.ofString(body));
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private Map<String, Object> status() throws Exception {
+        var r = call("GET", "/api/models", null);
+        assertEquals(200, r.statusCode(), r.body());
+        return Json.object(r.body());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> listed(String id) throws Exception {
+        for (Object o : Json.list(status(), "models")) if (id.equals(((Map<String, Object>) o).get("id"))) return (Map<String, Object>) o;
+        return null;
+    }
+
+    private String chat(String model) throws Exception {
+        return call("POST", "/api/chat", Json.write(Json.obj("model", model, "messages", List.of(Json.obj("role", "user", "content", "Hi"))))).body();
+    }
+
+    private static void await(BooleanSupplier done, String what) throws InterruptedException {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!done.getAsBoolean()) {
+            if (System.nanoTime() > end) fail("timed out waiting for " + what);
+            Thread.sleep(20);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void theListIsTheServersModelsNotThisComputersCache() throws Exception {
+        var s = status();
+        assertEquals(remote.url(), s.get("server"));
+        assertNull(s.get("cacheRoot"), "nothing is listed from this computer's cache");
+        assertTrue(s.containsKey("budgetBytes") && s.containsKey("gpu"), "this computer's memory, as Memory shows it: " + s);
+        List<Object> ids = Json.list(s, "models").stream().map(o -> ((Map<String, Object>) o).get("id")).toList();
+        assertEquals(List.of("chat:" + DOWNLOADING, "chat:" + FAILED, "chat:" + SERVER_ONLY, "chat:qwen3-0.6b",
+                "chat:qwen3-vl-4b", "vision:qwen3-vl-4b"), ids.stream().map(String::valueOf).sorted().toList(),
+                "a model the server serves for chat, and one that also sees as a vision model too; not its embedder");
+
+        var qwen = listed("chat:qwen3-0.6b");
+        assertEquals("chat", qwen.get("kind"));
+        assertEquals("Qwen3 0.6B", qwen.get("name"), "a catalogue set by its title");
+        assertEquals(true, qwen.get("available"));
+        assertEquals(List.of(), qwen.get("parts"), "its files are the server's");
+        assertNull(qwen.get("download"));
+        assertEquals(0.7, ((Number) ((Map<String, Object>) qwen.get("defaults")).get("temperature")).doubleValue());
+        assertEquals(SERVER_ONLY, listed("chat:" + SERVER_ONLY).get("name"), "a reference by its name");
+        var vision = listed("vision:qwen3-vl-4b");
+        assertEquals("Qwen3-VL 4B", vision.get("name"), "a vision preset's name and settings");
+        assertEquals(0.0, ((Number) ((Map<String, Object>) vision.get("defaults")).get("temperature")).doubleValue());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void aDownloadUnderWayOrFailedIsListedButNotAvailable() throws Exception {
+        var downloading = listed("chat:" + DOWNLOADING);
+        assertEquals(false, downloading.get("available"));
+        var d = (Map<String, Object>) downloading.get("download");
+        assertEquals("downloading", d.get("state"));
+        assertNull(d.get("progress"), "the studio doesn't follow a download another client started until it is watched");
+
+        var failed = listed("chat:" + FAILED);
+        assertEquals(false, failed.get("available"));
+        assertEquals(Json.obj("state", "failed", "code", "hub_access_denied", "message", "the server's token can't read acme/failed-GGUF"),
+                failed.get("download"));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void aDownloadThisStudioFollowsIsListedWithItsProgress() throws Exception {
+        var pull = CompletableFuture.supplyAsync(() -> {
+            try { return call("POST", "/api/models/pull", Json.write(Json.obj("id", DOWNLOADING))).body(); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+        });
+        await(() -> {
+            try {
+                var d = (Map<String, Object>) listed("chat:" + DOWNLOADING).get("download");
+                return d.get("progress") != null;
+            } catch (Exception e) { throw new IllegalStateException(e); }
+        }, "the listing's progress");
+        var progress = (Map<String, Object>) ((Map<String, Object>) listed("chat:" + DOWNLOADING).get("download")).get("progress");
+        assertEquals(0.25, ((Number) progress.get("fraction")).doubleValue(), 1e-9);
+        assertEquals(1000L, ((Number) progress.get("bytesTotal")).longValue());
+
+        remote.finish(DOWNLOADING, null, null);
+        assertTrue(pull.get(15, TimeUnit.SECONDS).contains("event: done"));
+        var done = listed("chat:" + DOWNLOADING);
+        assertEquals(true, done.get("available"), "listed ready once the server has it");
+        assertNull(done.get("download"));
+    }
+
+    @Test void aModelOnlyTheServerHasIsChattedWithThere() throws Exception {
+        String s = chat("chat:" + SERVER_ONLY);
+        assertTrue(s.contains("event: done"), s);
+        assertTrue(s.contains("\"ranOn\":\"" + remote.url() + "\""), s);
+        assertEquals(SERVER_ONLY, remote.chats.getLast().get("model"), "the server's own name");
+        assertTrue(chat("chat:qwen3-0.6b").contains("event: done"));
+        assertEquals("qwen3-0.6b", remote.chats.getLast().get("model"));
+    }
+
+    @Test void aModelDownloadingOrFailedOnTheServerIsRefusedAndNothingRuns() throws Exception {
+        for (String id : List.of(DOWNLOADING, FAILED)) {
+            var r = call("POST", "/api/chat", Json.write(Json.obj("model", "chat:" + id, "messages", List.of(Json.obj("role", "user", "content", "Hi")))));
+            assertEquals(409, r.statusCode(), r.body());
+            String error = Json.object(r.body()).get("error").toString();
+            assertTrue(error.contains(remote.url()) && error.contains("nothing ran on this computer instead"), error);
+            assertTrue(id.equals(DOWNLOADING) ? error.contains("still downloading") : error.contains("can't read acme/failed-GGUF"), error);
+        }
+        assertTrue(remote.chats.isEmpty(), "nothing asked of the server");
+    }
+
+    @Test void aModelNotListedOrOfAnotherKindIsRefused() throws Exception {
+        for (String model : List.of("chat:nobody/nothing-GGUF:Q4_K_M", "vision:" + SERVER_ONLY, "qwen3-0.6b", "chat:")) {
+            var r = call("POST", "/api/chat", Json.write(Json.obj("model", model, "messages", List.of(Json.obj("role", "user", "content", "Hi")))));
+            assertTrue(r.statusCode() == 400 || r.statusCode() == 409, model + ": " + r.statusCode() + " " + r.body());
+        }
+        assertTrue(remote.chats.isEmpty());
+    }
+
+    @Test void aServerThatCantBeAskedListsNothingWithWhy() throws Exception {
+        String gone;
+        try (var s = new ServerSocket(0)) { gone = "http://127.0.0.1:" + s.getLocalPort(); }
+        serve(new Placement(gone, null, true, true));
+        var s = status();
+        assertEquals(List.of(), s.get("models"));
+        assertTrue(String.valueOf(s.get("problem")).contains(gone), s.toString());
+    }
+
+    @Test void withNoServerTheListIsThisComputersCacheAsBefore() throws Exception {
+        serve(new Placement(null, null, false, true));
+        var s = status();
+        assertEquals(dir.resolve("hub").toString(), s.get("cacheRoot"));
+        assertNull(s.get("server"));
+        assertFalse(s.containsKey("problem"));
+        assertTrue(Json.list(s, "models").stream().noneMatch(m -> String.valueOf(((Map<?, ?>) m).get("id")).equals("chat:qwen3-0.6b")),
+                "nothing of the server's");
+        assertTrue(remote.paths.isEmpty(), "the server isn't asked: " + remote.paths);
+    }
+}

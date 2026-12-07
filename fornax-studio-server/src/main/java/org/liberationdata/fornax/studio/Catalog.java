@@ -183,12 +183,18 @@ final class Catalog {
                     }
                     String name = base.replaceAll("(?i)(-\\d{5}-of-\\d{5})?\\.gguf$", "");
                     out.add(new Model("chat:" + repo + "/" + file, Kind.chat, name, "llama.cpp", parts,
-                            Json.obj("maxTokens", 1024L, "temperature", 0.7, "contextSize", 8192L), null));
+                            chatDefaults(), null));
                 }
             }
         } catch (IOException e) { throw new UncheckedIOException(e); }
         return out;
     }
+
+    /** A chat model's generation settings, which the page fills its form with: a fresh map, for the caller to keep. */
+    static Map<String, Object> chatDefaults() { return Json.obj("maxTokens", 1024L, "temperature", 0.7, "contextSize", 8192L); }
+
+    /** A vision model's, greedy as reading a document wants, before a preset's own: a fresh map, for the caller to change. */
+    static Map<String, Object> visionDefaults() { return Json.obj("maxTokens", 1024L, "temperature", 0.0, "contextSize", 8192L); }
 
     // ---- image, song and video: presets, as the Fornax examples have them ----
 
@@ -289,7 +295,7 @@ final class Catalog {
         List<Model> out = new ArrayList<>();
         for (var w : VISION) {
             boolean ocr = w == LlamaModel.Weights.PADDLEOCR_VL;
-            var defaults = Json.obj("maxTokens", 1024L, "temperature", 0.0, "contextSize", 8192L);
+            var defaults = visionDefaults();
             if (ocr) defaults.put("ocr", true);
             // OCRia-1 writes the page twice with thinking on (inside its think block, then again); a page takes more context
             if (w == LlamaModel.Weights.OCRIA_1) {

@@ -579,7 +579,14 @@ and a `problem`), and chat, the tool-calling demo and Inspect are then an error 
 was; any other marker stops the backend. `GET /api/placement` says where models run, and never the key. Chat, the
 tool-calling demo and Inspect run a model on the server when it serves it (by the catalogue's name, such as `qwen3-4b`
 or `qwen3-vl-4b`, or the Hugging Face reference the server was started with); each reply says where it ran (`ranOn`),
-and a load on the server streams the same status as a load here. With a server, nothing runs on this computer,
+and a load on the server streams the same status as a load here. With a server, `GET /api/models` lists the server's
+models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): each it serves for chat as `chat:<name>`,
+and each that also sees as `vision:<name>` too, with `"server"` set and `cacheRoot` null. A model downloading there is
+listed with `"download": {"state": "downloading", "progress"}` (the progress while Studio follows the download, else
+null), one whose last download failed with `{"state": "failed", "code", "message"}`, the server's, and neither is
+`available`; chat and Inspect refuse them (`409`, `model_not_served`, saying which). A model the server has and this
+computer doesn't is listed, picked and run there. A server that can't be asked lists nothing, with the `problem` in
+words. With a server, nothing runs on this computer,
 whatever `FORNAX_LOCAL` says: a model the server doesn't serve is refused, naming it and the server
 (`409 {"error", "code": "model_not_served"}`), and Inspect's reading model must be served there; the model that fills
 its JSON schema is the first vision model the server serves, downloaded here or not (with no server, the first one

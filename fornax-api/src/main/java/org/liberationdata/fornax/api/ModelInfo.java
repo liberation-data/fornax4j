@@ -28,8 +28,7 @@ import java.util.Set;
  *                      couldn't honour yet (its model wasn't on disk when it started) as pinned, so from a server a
  *                      model may be pinned and {@link State#NOT_LOADED}: it loads as a pin once it can. In-process,
  *                      pins last as long as the {@code Fornax}, so a pinned model is always loading or loaded.
- * @param download      STAND-IN for fornax4j#489: its download under way, or its last download's failure
- *                      ({@code state.error}), else null
+ * @param download      STAND-IN for fornax4j#489: its last download's failure ({@code state.error}), else null
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                         long diskBytes, boolean pinned, DownloadState download) {

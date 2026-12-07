@@ -175,6 +175,17 @@ final class ServerDownloads implements ModelDownloads {
         return active.keySet().stream().filter(id -> set(id) == null).sorted().toList();
     }
 
+    /**
+     * How far the download of the server's model {@code served} has got, in the events' shape, while this studio follows
+     * it ({@link #pull}: a catalogue set by its id, a reference as written); null when it doesn't, or nothing has come.
+     */
+    Map<String, Object> progress(String served) {
+        Follow f = active.get(served);
+        ModelSet s = f == null ? set(served) : null;
+        if (s != null) f = active.get(s.id());
+        return f == null ? null : f.last;
+    }
+
     /** Tells the watchers how far the server has got, in the events' shape, with the rate since the first bytes seen. */
     private static void progress(String id, Follow f, DownloadProgress p) {
         long done = p.downloadedBytes(), total = p.totalBytes(), now = System.nanoTime();
