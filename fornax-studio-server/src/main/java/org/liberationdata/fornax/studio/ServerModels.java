@@ -62,10 +62,17 @@ final class ServerModels implements ModelListing {
         return status;
     }
 
-    /** {@code entry} by its id, unless an entry of that id is there already and available while this one isn't. */
+    /** {@code entry} by its id, unless an entry of that id is there already that ranks before it ({@link #rank}). */
     private static void add(Map<String, Map<String, Object>> models, Map<String, Object> entry) {
-        models.merge((String) entry.get("id"), entry,
-                (was, now) -> Boolean.TRUE.equals(was.get("available")) || !Boolean.TRUE.equals(now.get("available")) ? was : now);
+        models.merge((String) entry.get("id"), entry, (was, now) -> rank(now) < rank(was) ? now : was);
+    }
+
+    /** How an entry ranks among copies listed by one id: ready, then downloading, then failed, as ServerDownloads'. */
+    @SuppressWarnings("unchecked")
+    private static int rank(Map<String, Object> entry) {
+        if (Boolean.TRUE.equals(entry.get("available"))) return 0;
+        var d = (Map<String, Object>) entry.get("download");
+        return d != null && "downloading".equals(d.get("state")) ? 1 : 2;
     }
 
     /** A request's refusal said of the list: nothing was asked to run, so it doesn't say nothing ran. */
@@ -97,7 +104,10 @@ final class ServerModels implements ModelListing {
         ModelInfo.DownloadError d = m.downloadError();
         boolean failed = Placement.failed(m);
         boolean downloading = !failed && !Placement.ready(m);
-        Object download = failed ? Json.obj("state", "failed", "code", d.code(), "message", d.message())
+        // a failure also as a download's error event says it (reason and words, naming the server), from the listing's
+        // code mapped as fornax-api maps it (failure(model)): what Added by you shows for a reference
+        Object download = failed ? Json.obj("state", "failed", "code", d.code(), "message", d.message(),
+                        "failure", downloads.failure(m.id(), d.failure(m.id())))
                 : downloading ? Json.obj("state", "downloading", "progress", downloads.progress(m.id())) : null;
         return Json.obj("id", model.id(), "kind", kind.name(), "name", model.name(), "engine", model.engine(),
                 "available", !failed && !downloading, "sizeBytes", downloading ? -1 : m.diskBytes(), "parts", List.of(),

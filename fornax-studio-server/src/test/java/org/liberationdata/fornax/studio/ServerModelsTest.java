@@ -128,8 +128,16 @@ class ServerModelsTest {
 
         var failed = listed("chat:" + FAILED);
         assertEquals(false, failed.get("available"));
-        assertEquals(Json.obj("state", "failed", "code", "hub_access_denied", "message", "the server's token can't read acme/failed-GGUF"),
-                failed.get("download"));
+        var f = (Map<String, Object>) failed.get("download");
+        assertEquals("failed", f.get("state"));
+        assertEquals("hub_access_denied", f.get("code"));
+        assertEquals("the server's token can't read acme/failed-GGUF", f.get("message"));
+        // and as a download's error event says it, for Added by you: the code's reason, the words naming the server
+        var event = (Map<String, Object>) f.get("failure");
+        assertEquals(ServerDownloads.SERVER_ACCESS, event.get("reason"));
+        assertEquals(FAILED, event.get("id"));
+        assertEquals(remote.url(), event.get("server"));
+        assertTrue(((String) event.get("message")).contains("the server's token can't read acme/failed-GGUF"), event.toString());
     }
 
     @SuppressWarnings("unchecked")
@@ -211,6 +219,29 @@ class ServerModelsTest {
             assertTrue(id.equals(DOWNLOADING) ? error.contains("still downloading") : error.contains("can't read acme/failed-GGUF"), error);
         }
         assertTrue(remote.chats.isEmpty(), "nothing asked of the server");
+    }
+
+    /** A reference whose download failed, whoever started it, is listed with why: its code's reason, as Added by you shows it. */
+    @Test void aReferenceListedFailedSaysWhyByItsReason() throws Exception {
+        remote.downloadErrors.put("acme/disk-GGUF:Q4_K_M", Json.obj("code", "insufficient_disk", "message", "no room on the server"));
+        remote.downloadErrors.put("acme/odd-GGUF:Q4_K_M", Json.obj("code", "hub_rate_limited", "message", "slow down"));
+        assertEquals("DISK_SPACE", failureOf("chat:acme/disk-GGUF:Q4_K_M").get("reason"));
+        assertEquals("SERVER", failureOf("chat:acme/odd-GGUF:Q4_K_M").get("reason"), "a code with no type of its own");
+    }
+
+    /** One id listed failed and downloading is the downloading one: the failure was of the download before. */
+    @Test void anIdListedFailedAndDownloadingIsDownloading() throws Exception {
+        remote.listBody = Json.write(Json.obj("object", "list", "data", List.of(
+                Json.obj("id", "acme/x-GGUF:Q4_K_M", "object", "model", "capabilities", List.of("chat"),
+                        "state", Json.obj("status", "not_loaded", "error", Json.obj("code", "hub_error", "message", "x"))),
+                Json.obj("id", "acme/x-GGUF:Q4_K_M", "object", "model", "capabilities", List.of("chat"),
+                        "state", Json.obj("status", "downloading", "progress", 0.5, "downloaded_bytes", 5, "total_bytes", 10)))));
+        assertEquals("downloading", ((Map<?, ?>) listed("chat:acme/x-GGUF:Q4_K_M").get("download")).get("state"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> failureOf(String id) throws Exception {
+        return (Map<String, Object>) ((Map<String, Object>) listed(id).get("download")).get("failure");
     }
 
     /** One model the server lists by two names is one row, the ready copy's, as a request runs that copy. */
