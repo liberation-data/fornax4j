@@ -57,7 +57,8 @@ interface Engines extends AutoCloseable {
     /**
      * A model's {@link Status}, and how far its load or download has got (0 to 1) where that is known, else NaN; NaN
      * unless loading or downloading. A download's bytes so far and of all it needs, each -1 where not known (and unless
-     * downloading); and why the model's last download failed ({@link Failure}), kept until its next, else null.
+     * downloading); and why the model's last download failed ({@link Failure}), kept until its next, or until the model
+     * is on disk, else null.
      */
     record State(Status status, double progress, long downloadedBytes, long totalBytes, Failure error) {
         static final State LOADED = new State(Status.LOADED, Double.NaN);
