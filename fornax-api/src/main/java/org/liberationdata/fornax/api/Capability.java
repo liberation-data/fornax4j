@@ -33,8 +33,9 @@ public enum Capability {
      */
     GENERIC_TOOLS(null, "fornax-llama"),
     /**
-     * Reasons before answering, and can be told not to: its chat template takes thinking on or off, read from the GGUF
-     * once it is downloaded, less where Fornax4j's catalogue knows its model never thinks.
+     * Reasons before answering, read from the GGUF's chat template once it is downloaded, less where Fornax4j's
+     * catalogue knows its model never thinks. Most such templates take thinking on or off, so the model can be told not
+     * to; some can't be, such as DeepSeek-R1's distills, whose templates have no switch.
      */
     THINKING(null, "fornax-llama"),
     /** Turns text into vectors: {@link Embedder}. */

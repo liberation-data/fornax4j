@@ -391,6 +391,24 @@ public final class LlamaModel implements FailableModel {
          */
         QWEN3_CODER_30B("ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", null),
         /**
+         * DeepSeek-R1-0528-Qwen3-8B (Q4_K_M, 5.0 GB): DeepSeek-R1-0528's reasoning distilled into Qwen3 8B, text only,
+         * for 16 GB machines. It reasons before every answer, and {@code withThinking(false)} and a reasoning effort
+         * don't stop it (its template has no switch for either); the reasoning comes back in {@link Result#reasoning()}.
+         * MIT (Qwen3 8B is Apache-2.0).
+         */
+        DEEPSEEK_R1_8B("unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF", "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf", null),
+        /**
+         * DeepSeek-R1-Distill-Qwen-14B (Q4_K_M, 9.0 GB): DeepSeek-R1's reasoning distilled into Qwen2.5 14B, text only,
+         * for 16 GB machines. It reasons before every answer, as {@link #DEEPSEEK_R1_8B} does. MIT (Qwen2.5 14B is
+         * Apache-2.0).
+         */
+        DEEPSEEK_R1_14B("unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF", "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf", null),
+        /**
+         * DeepSeek-R1-Distill-Qwen-32B (Q4_K_M, 20 GB): the 14B's larger sibling, distilled into Qwen2.5 32B, for 32 GB
+         * machines. MIT (Qwen2.5 32B is Apache-2.0).
+         */
+        DEEPSEEK_R1_32B("unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF", "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf", null),
+        /**
          * Tencent Hy-MT3 1.8B (Q4_K_M, 1.3 GB): translation between 102 languages, as a chat model with no system
          * prompt. Ask in its card's form, the language by its full name: {@code "Translate the following text into
          * French. Note that you should only output the translated result without any additional explanation:\n\n"}

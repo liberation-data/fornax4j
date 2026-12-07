@@ -1,0 +1,2 @@
+What is the capital of France? Answer in one word.	\nOkay, the user is asking for the capital of France and wants the answer in one word. Let me start by recalling the basic geography. France's capital is Paris, right? That's straightforward. But maybe the user is testing	
+Name the largest planet in the solar system.	\nOkay, the user is asking for the largest planet in our solar system. Let me start by recalling the basic facts. I know that Jupiter is the largest, but I should double-check that to be sure. The solar system has	

@@ -1363,6 +1363,55 @@
         }
       }
     },
+    "deepseek-r1-8b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.87,
+            "peakGpuGiB": 6.44,
+            "loadSeconds": 0.8,
+            "chat": {
+              "shortTokPerSec": 38.3,
+              "shortGenTokens": 256,
+              "longTokPerSec": 30.3,
+              "longGenTokens": 256,
+              "longPromptTokens": 7949,
+              "longFirstTokenSeconds": 10.1,
+              "prefill8kTokPerSec": 787
+            },
+            "cpuLoad": {
+              "short": 9.72,
+              "long": 9.5
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.27,
+            "peakGpuGiB": 6.51,
+            "loadSeconds": 1.1,
+            "chat": {
+              "shortTokPerSec": 39.9,
+              "shortGenTokens": 140,
+              "longTokPerSec": 32.7,
+              "longGenTokens": 256,
+              "longPromptTokens": 7949,
+              "longFirstTokenSeconds": 9.8,
+              "prefill8kTokPerSec": 811
+            },
+            "cpuLoad": {
+              "short": 9.83,
+              "long": 10.04
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
     "ace-step": {
       "kind": "SONG",
       "results": {
@@ -1566,6 +1615,55 @@
             "cpuLoad": {
               "short": 3.59,
               "long": 4.09
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
+    "deepseek-r1-14b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.96,
+            "peakGpuGiB": 10.68,
+            "loadSeconds": 2.3,
+            "chat": {
+              "shortTokPerSec": 20.9,
+              "shortGenTokens": 256,
+              "longTokPerSec": 15.5,
+              "longGenTokens": 256,
+              "longPromptTokens": 7949,
+              "longFirstTokenSeconds": 20.7,
+              "prefill8kTokPerSec": 384
+            },
+            "cpuLoad": {
+              "short": 11.21,
+              "long": 11.86
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.26,
+            "peakGpuGiB": 10.68,
+            "loadSeconds": 1.7,
+            "chat": {
+              "shortTokPerSec": 22.3,
+              "shortGenTokens": 256,
+              "longTokPerSec": 19.4,
+              "longGenTokens": 256,
+              "longPromptTokens": 7949,
+              "longFirstTokenSeconds": 17.2,
+              "prefill8kTokPerSec": 462
+            },
+            "cpuLoad": {
+              "short": 10.82,
+              "long": 11.17
             },
             "caveats": []
           }
@@ -1841,6 +1939,55 @@
             "caveats": [
               "vision-text-only"
             ]
+          }
+        }
+      }
+    },
+    "deepseek-r1-32b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.96,
+            "peakGpuGiB": 21.54,
+            "loadSeconds": 2.6,
+            "chat": {
+              "shortTokPerSec": 9.9,
+              "shortGenTokens": 256,
+              "longTokPerSec": 8.1,
+              "longGenTokens": 256,
+              "longPromptTokens": 7949,
+              "longFirstTokenSeconds": 39.2,
+              "prefill8kTokPerSec": 203
+            },
+            "cpuLoad": {
+              "short": 10.23,
+              "long": 10.84
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.26,
+            "peakGpuGiB": 21.54,
+            "loadSeconds": 4.2,
+            "chat": {
+              "shortTokPerSec": 10.4,
+              "shortGenTokens": 256,
+              "longTokPerSec": 9.3,
+              "longGenTokens": 256,
+              "longPromptTokens": 7949,
+              "longFirstTokenSeconds": 38.1,
+              "prefill8kTokPerSec": 209
+            },
+            "cpuLoad": {
+              "short": 11.07,
+              "long": 11.09
+            },
+            "caveats": []
           }
         }
       }
