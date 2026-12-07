@@ -20,9 +20,11 @@ import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speaker;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.demucs.internal.Separations;
+import org.liberationdata.fornax.sd.internal.ImageEdits;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -562,6 +564,90 @@ class ProviderEnginesTest {
         }
     }
 
+    /** An image file to edit, as the route checked it: a PNG of this size. */
+    static ImageFile png(int width, int height) throws Exception {
+        return ImageFile.of("image", new Multipart.Part("image", "a.png", FornaxServerTest.picture("png", width, height)));
+    }
+
+    /**
+     * An edit runs on the image provider's {@link ImageEdits}, leased under IMAGE; it is refused before anything is
+     * downloaded or loaded for a set that edits nothing (on model), more images than the set takes (on image), and a
+     * mask (on mask), which no catalogue set takes. The first edit model started with is the default for an edit, and
+     * not for drawing when it needs a picture; flux2-klein is both.
+     */
+    @Test void anEditRunsOnTheImageProviderAndIsRefusedBeforeItLoads() throws Exception {
+        downloaded("qwen-image-edit", "z-image-turbo");
+        try (var e = faked(List.of("qwen-image-edit", "flux2-klein"), s -> {})) {
+            var job = new Engines.EditJob(JOB, List.of(png(64, 48), png(32, 32)), null);
+            assertEquals(1, e.edit("qwen-image-edit", job).size());
+            assertEquals(List.of("qwen-image-edit|2|64x48,32x32"), fake.edited);
+            assertEquals(List.of("IMAGE:qwen-image-edit"), fake.loaded);
+            fake.loaded.clear();
+            record Refused(String model, Engines.EditJob job, String param, String says) {}
+            for (var r : List.of(
+                    new Refused("z-image-turbo", job, "model", "z-image-turbo draws from a prompt alone and edits no image"),
+                    new Refused("qwen-image-edit", new Engines.EditJob(JOB, java.util.Collections.nCopies(4, png(64, 64)), null),
+                            "image", "qwen-image-edit takes at most 3 reference images, not 4"),
+                    new Refused("flux2-klein", new Engines.EditJob(JOB, List.of(png(64, 64)), png(64, 64)), "mask",
+                            "flux2-klein takes no mask"))) {
+                for (var call : List.<org.junit.jupiter.api.function.Executable>of(() -> e.edit(r.model(), r.job()),
+                        () -> e.checkEdit(r.model(), r.job()))) {
+                    ApiError x = assertThrows(ApiError.class, call, r.says());
+                    assertEquals(400, x.status, r.says());
+                    assertEquals(r.param(), x.param, r.says());
+                    assertTrue(x.getMessage().startsWith(r.says()), x.getMessage());
+                }
+            }
+            e.checkEdit("qwen-image-edit", job);   // taken, with nothing loaded or edited for it
+            assertEquals(List.of(), fake.loaded, "nothing loaded for a refused edit");
+            assertEquals(1, fake.edited.size());
+            assertEquals("qwen-image-edit", e.defaultModel(Capability.IMAGE_EDIT));
+            assertEquals("flux2-klein", e.defaultModel(Capability.IMAGE), "qwen-image-edit draws nothing from a prompt");
+        }
+    }
+
+    /**
+     * An image whose header reads but whose image doesn't decode is a 400 on image, as Engines.edit says, before its
+     * set is downloaded (qwen-image-edit isn't on disk here, though requests may name any model, and the Hub is
+     * offline) or loaded (flux2-klein is on disk).
+     */
+    @Test void anImageThatDoesntDecodeIsRefusedBeforeTheSetIsFetched() throws Exception {
+        byte[] cut = java.util.Arrays.copyOf(FornaxServerTest.picture("png", 64, 64), 40);   // its header, not its image
+        var broken = ImageFile.of("image", new Multipart.Part("image", "a.png", cut));
+        try (var e = faked(List.of(), s -> {}, true)) {
+            for (String model : List.of("flux2-klein", "qwen-image-edit")) {
+                ApiError x = assertThrows(ApiError.class, () -> e.edit(model, new Engines.EditJob(JOB, List.of(broken), null)));
+                assertEquals(400, x.status, model + ": " + x.getMessage());
+                assertEquals("image", x.param, model);
+            }
+            assertEquals(List.of(), fake.loaded, "nothing loaded");
+            assertEquals(List.of(), fake.edited, "nothing edited");
+        }
+    }
+
+    /**
+     * An edit's prompt is held to a draw's length (Requests.imagePrompt): a 400 on prompt before any model is looked up
+     * or loaded, whatever the model, one not served or not there included, and whatever its images.
+     */
+    @Test void anEditPromptTooLongIsRefusedBeforeAnyModelIsLookedUp() throws Exception {
+        downloaded("qwen-image-edit");
+        try (var e = faked(List.of("qwen-image-edit"), s -> {})) {
+            var tooLong = new Engines.ImageJob("a".repeat(Requests.MAX_IMAGE_PROMPT + 1), 64, 64, null, null, 0, 1);
+            var job = new Engines.EditJob(tooLong, java.util.Collections.nCopies(4, png(64, 64)), png(64, 64));
+            for (String model : List.of("qwen-image-edit", "z-image-turbo", "no-such-model", "someone/absent-GGUF:Q4_K_M")) {
+                ApiError x = assertThrows(ApiError.class, () -> e.edit(model, job), model);
+                assertEquals(400, x.status, model);
+                assertEquals("prompt", x.param, model);
+                assertEquals("prompt can be at most 4000 characters", x.getMessage(), model);
+            }
+            assertEquals(List.of(), fake.loaded, "nothing loaded");
+            assertEquals(List.of(), fake.edited, "nothing edited");
+            var longest = new Engines.ImageJob("\u00e9".repeat(Requests.MAX_IMAGE_PROMPT), 64, 64, null, null, 0, 1);
+            assertEquals(1, e.edit("qwen-image-edit", new Engines.EditJob(longest, List.of(png(64, 64)), null)).size(),
+                    "the longest prompt is taken");
+        }
+    }
+
     /** A reference not in the cache has no facts, and listing it fetches nothing. */
     @Test void aReferenceNotInTheCacheHasNoFacts() {
         String ref = "someone/absent-embed-GGUF:Q4_K_M";
@@ -662,7 +748,10 @@ class ProviderEnginesTest {
         }
     }
 
-    /** Every served kind's, over HTTP; qwen-image-edit is an image model this API has no request for. */
+    /**
+     * Every served kind's, over HTTP; the image sets that edit, from the catalogue's edit sets: flux2-klein draws and
+     * edits, and qwen-image-edit only edits.
+     */
     @Test void aModelsCapabilitiesAreWhatARequestCanAskOfIt() throws Exception {
         downloaded("qwen3-0.6b", "qwen3-vl-4b", "flux2-klein", "qwen-image-edit", "kokoro", "whisper-base.en", "ace-step-turbo", "yue2");
         Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), header(1024));
@@ -677,7 +766,7 @@ class ProviderEnginesTest {
             // as the catalogue declares: their files (headers alone here) aren't read
             assertEquals(List.of("chat", "tools", "thinking"), byId.get("qwen3-0.6b").get("capabilities"));
             assertEquals(List.of("chat", "vision", "tools"), byId.get("qwen3-vl-4b").get("capabilities"));
-            assertEquals(List.of("image"), byId.get("flux2-klein").get("capabilities"));
+            assertEquals(List.of("image", "image_edit"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
             assertEquals(List.of("transcription"), byId.get("whisper-base.en").get("capabilities"));
             for (String song : List.of("ace-step-turbo", "yue2")) {   // each listed once, by its own engine's provider
@@ -695,7 +784,8 @@ class ProviderEnginesTest {
             assertEquals(1024, ((Number) bge.get("dimensions")).intValue(), "its file's facts, before it is loaded");
             for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en"))
                 assertFalse(byId.get(id).containsKey("context_length"), id);
-            assertEquals(List.of(), byId.get("qwen-image-edit").get("capabilities"));
+            assertEquals(List.of("image_edit"), byId.get("qwen-image-edit").get("capabilities"));
+            assertEquals("image", byId.get("qwen-image-edit").get("kind"));
         }
     }
 
@@ -849,7 +939,7 @@ class ProviderEnginesTest {
      * and fornax-whisper's are four: an engine that loads nothing, and that blocks, when asked to, until close() or the
      * request's Stopper stops it. No native library.
      */
-    static final class Fake extends InProcessProvider implements Transcripts, JsonChat, Separations, Songs {
+    static final class Fake extends InProcessProvider implements Transcripts, JsonChat, Separations, Songs, ImageEdits {
         static final String REPLY = "{\"message\": {\"role\": \"assistant\", \"content\": \"Hi.\"}, \"finish_reason\": \"stop\"}";
         final List<String> loaded = new CopyOnWriteArrayList<>();
         final CountDownLatch started = new CountDownLatch(1);
@@ -942,6 +1032,18 @@ class ProviderEnginesTest {
             });
         }
 
+        /** What edit was asked: "model|the number of images|their sizes". */
+        final List<String> edited = new CopyOnWriteArrayList<>();
+
+        /** The n images asked for, each 1x1, as generate gives them. */
+        @Override public List<Image> edit(String model, ImageRequest request, List<java.awt.image.BufferedImage> images) {
+            return call(model, Capability.IMAGE, (Engine e) -> {
+                edited.add(model + "|" + images.size() + "|" + String.join(",", images.stream()
+                        .map(i -> i.getWidth() + "x" + i.getHeight()).toList()));
+                return run(e, java.util.Collections.nCopies(request.n(), new Image(new byte[] {1}, 1, 1)));
+            });
+        }
+
         @Override public void check(Found f, boolean images) { if (refusal != null) throw refusal; }
 
         @Override public void checkTools(Found f) { if (toolsRefusal != null) throw toolsRefusal; }
@@ -1019,13 +1121,16 @@ class ProviderEnginesTest {
      * Engines over the fake provider, with a model for each route "downloaded" (files of a header), and started with
      * {@link #embedding} after these models.
      */
-    ProviderEngines faked(List<String> models, Consumer<String> log) throws Exception {
+    ProviderEngines faked(List<String> models, Consumer<String> log) throws Exception { return faked(models, log, false); }
+
+    /** {@link #faked(List, Consumer)}, letting requests name any model (downloaded on first use) when allowDownloads. */
+    ProviderEngines faked(List<String> models, Consumer<String> log, boolean allowDownloads) throws Exception {
         downloaded("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en");
         gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
         gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L);
         models = java.util.stream.Stream.concat(models.stream(), java.util.stream.Stream.of(embedding(), reranker())).toList();
         LocalProvider.Factory factory = (config, shared) -> fake = new Fake(shared);
-        return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, false),
+        return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, allowDownloads),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
     }
 
@@ -1934,8 +2039,12 @@ class ProviderEnginesTest {
             var none = assertThrows(ApiError.class, () -> e.download("nothing-by-this-name"));
             assertEquals(404, none.status, "as GET /v1/models/{id} and the load route answer");
             assertEquals("model_not_found", none.code);
+            String video = ModelCatalog.of(ModelSet.Kind.VIDEO).getFirst().id();
+            var noRoute = assertThrows(ApiError.class, () -> e.download(video));
+            assertEquals(400, noRoute.status, "no route here runs it");
+            assertEquals("model", noRoute.param);
             var edit = assertThrows(ApiError.class, () -> e.download("qwen-image-edit"));
-            assertEquals(400, edit.status, "no route here runs it");
+            assertEquals("hub_offline", edit.code, "/v1/images/edits runs it: asked of the Hub, which is offline here");
             var offline = assertThrows(ApiError.class, () -> e.download(REF));
             assertEquals(503, offline.status, offline.getMessage());
             assertEquals("hub_offline", offline.code);

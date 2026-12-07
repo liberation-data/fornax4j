@@ -132,7 +132,7 @@ public final class Fornax implements AutoCloseable {
      * alike; idempotent.
      *
      * @throws UnknownModelException  for a name that names nothing there, or a model not on disk
-     * @throws ModelRefusedException  for a model there that nothing there runs (an image set that edits a picture)
+     * @throws ModelRefusedException  for a model there that nothing there runs (a reranker where nothing reranks)
      * @throws NoRoomException        if it doesn't fit as things are: it names the models holding the memory
      * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      * @throws IllegalStateException  if it would run in-process and no engine module is here, from a server that

@@ -140,8 +140,8 @@ class ManageModelsTest {
     void theServersErrorsAreTypedByTheirCodes() {
         reply("POST /v1/models/gone/load", 404, "{\"error\":{\"message\":\"gone isn't downloaded\",\"type\":\"invalid_request_error\","
                 + "\"param\":\"model\",\"code\":\"model_not_found\"},\"id\":\"gone\",\"pinned\":false}");
-        reply("POST /v1/models/qwen-image-edit/pin", 400, "{\"error\":{\"message\":\"qwen-image-edit edits an image\","
-                + "\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":null},\"id\":\"qwen-image-edit\",\"pinned\":false}");
+        reply("POST /v1/models/scorer/pin", 400, "{\"error\":{\"message\":\"scorer is a reranker, and this server doesn't rerank\","
+                + "\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":null},\"id\":\"scorer\",\"pinned\":false}");
         reply("POST /v1/models/big/load", 409, "{\"error\":{\"message\":\"big needs 9 GB; 1 GB of the 24 GB budget is free: a "
                 + "(pinned, 20 GB), b (in use, 3 GB) hold it\",\"type\":\"invalid_request_error\",\"param\":\"model\","
                 + "\"code\":\"insufficient_memory\"},\"id\":\"big\",\"pinned\":false,\"needed_bytes\":9663676416,"
@@ -155,8 +155,8 @@ class ManageModelsTest {
         reply("GET /v1/models/qwen3-4b", 200, "{\"id\":\"qwen3-4b\",\"capabilities\":[\"chat\"]}");
         try (Fornax fornax = remote()) {
             assertEquals("gone isn't downloaded", assertThrows(UnknownModelException.class, () -> fornax.load("gone")).getMessage());
-            var refused = assertThrows(ModelRefusedException.class, () -> fornax.pin("qwen-image-edit"));
-            assertEquals("qwen-image-edit edits an image", refused.getMessage());
+            var refused = assertThrows(ModelRefusedException.class, () -> fornax.pin("scorer"));
+            assertEquals("scorer is a reranker, and this server doesn't rerank", refused.getMessage());
 
             var noRoom = assertThrows(NoRoomException.class, () -> fornax.load("big"));
             assertTrue(noRoom.getMessage().startsWith("big needs 9 GB"), noRoom.getMessage());

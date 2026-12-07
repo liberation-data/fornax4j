@@ -211,7 +211,21 @@ public final class ModelCatalog {
      * Whether an image set takes reference images ({@code DiffusionModel.Request.withRefImages}): one it edits or composes
      * from. Qwen-Image-Edit needs one ({@link #needsRefImage}); FLUX.2 [klein] may have them. Others draw from the prompt alone.
      */
-    public static boolean takesRefImages(ModelSet m) { return needsRefImage(m) || m.id().equals("flux2-klein"); }
+    public static boolean takesRefImages(ModelSet m) { return maxRefImages(m) > 0; }
+
+    /**
+     * The most reference images an image set takes in one request; 0 for a set that draws from the prompt alone. Each
+     * is as its model was trained to take them: Qwen-Image-Edit 2511 edits from 1 to 3 images (its model card's
+     * multi-image editing), and FLUX.2 [klein] composes from up to 4 (Black Forest Labs' limit for it). Each one is
+     * encoded and attended to at every step, so more cost time and memory the model wasn't made to repay.
+     */
+    public static int maxRefImages(ModelSet m) {
+        return switch (m.id()) {
+            case "qwen-image-edit" -> 3;
+            case "flux2-klein" -> 4;
+            default -> 0;
+        };
+    }
 
     /**
      * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,

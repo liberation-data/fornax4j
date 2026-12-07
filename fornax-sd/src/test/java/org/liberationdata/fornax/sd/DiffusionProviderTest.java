@@ -10,6 +10,7 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ImageMaker;
 import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
@@ -47,15 +48,15 @@ class DiffusionProviderTest {
     void isFoundThroughServiceLoader() {
         assertTrue(ServiceLoader.load(LocalProvider.Factory.class).stream().anyMatch(p -> p.type() == DiffusionProvider.Factory.class));
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
-            assertEquals(Set.of(Capability.IMAGE), fornax.imageMaker("flux2-klein").capabilities());
+            assertEquals(Set.of(Capability.IMAGE, Capability.IMAGE_EDIT), fornax.imageMaker("flux2-klein").capabilities());
         }
     }
 
     @Test
     void opensImageSetsOnly() throws Exception {
         try (var p = provider()) {
-            assertEquals(Set.of(Capability.IMAGE), p.capabilities());
-            assertEquals(Set.of(Capability.IMAGE), p.open("FLUX2-KLEIN").capabilities());
+            assertEquals(Set.of(Capability.IMAGE, Capability.IMAGE_EDIT), p.capabilities());
+            assertEquals(Set.of(Capability.IMAGE, Capability.IMAGE_EDIT), p.open("FLUX2-KLEIN").capabilities(), "it edits too");
             assertEquals(Set.of(Capability.IMAGE), p.open("image:z-image-turbo").capabilities());
             assertNull(p.open("kokoro"));
             assertNull(p.open("qwen3-4b"));
@@ -64,14 +65,14 @@ class DiffusionProviderTest {
         }
     }
 
-    /** As on a server, which lists it with no capabilities: drawing from a prompt alone is all an image model is asked. */
+    /** As on a server, which lists it with image_edit alone: it needs an image to edit, so draws nothing from a prompt. */
     @Test
     void aSetThatEditsAnImageHasNoTraitToDrawWith() {
         try (var p = provider()) {
             var edit = p.open("qwen-image-edit");
-            assertEquals(Set.of(), edit.capabilities());
+            assertEquals(Set.of(Capability.IMAGE_EDIT), edit.capabilities());
             var e = assertThrows(UnsupportedCapabilityException.class, () -> edit.as(ImageMaker.class));
-            assertEquals("qwen-image-edit has no IMAGE; it has none", e.getMessage());
+            assertEquals("qwen-image-edit has no IMAGE; it has IMAGE_EDIT", e.getMessage());
             assertThrows(UnsupportedCapabilityException.class, () -> ((ImageMaker) edit).generate("a kiln"));
         }
     }
@@ -89,6 +90,108 @@ class DiffusionProviderTest {
             var file = assertThrows(IllegalArgumentException.class, () -> m.generate("a <image:/etc/passwd>"));
             assertTrue(file.getMessage().startsWith("prompt may not name a file"), file.getMessage());
         }
+    }
+
+    /**
+     * An edit is refused before anything loads (no native library here: one that got as far would fail with
+     * UnsatisfiedLinkError) for a set that edits nothing, no images or more than the set takes, and a request a draw
+     * refuses; and once the provider is closed.
+     */
+    @Test
+    void refusesAnEditBeforeLoadingAnything() {
+        var image = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+        var request = ImageRequest.of("make it night").withSize(64, 64).withSeed(1);
+        var p = provider();
+        try (p) {
+            var none = assertThrows(IllegalArgumentException.class, () -> p.edit("z-image-turbo", request, List.of(image)));
+            assertEquals("z-image-turbo draws from a prompt alone and edits no image; the image sets that edit are flux2-klein, "
+                    + "qwen-image-edit", none.getMessage());
+            assertEquals("qwen-image-edit edits an image: give it at least one",
+                    assertThrows(IllegalArgumentException.class, () -> p.edit("qwen-image-edit", request, List.of())).getMessage());
+            assertEquals("qwen-image-edit takes at most 3 reference images, not 4", assertThrows(IllegalArgumentException.class,
+                    () -> p.edit("qwen-image-edit", request, List.of(image, image, image, image))).getMessage());
+            assertEquals("flux2-klein takes at most 4 reference images, not 5", assertThrows(IllegalArgumentException.class,
+                    () -> p.edit("flux2-klein", request, List.of(image, image, image, image, image))).getMessage());
+            var unknown = assertThrows(IllegalArgumentException.class, () -> p.edit("no-such-model", request, List.of(image)));
+            assertTrue(unknown.getMessage().startsWith("No model set named no-such-model"), unknown.getMessage());
+            // at each set's most, taken (ModelCatalog.maxRefImages)
+            ImageGeneration.checkRefImages(ModelCatalog.require("qwen-image-edit"), 3);
+            ImageGeneration.checkRefImages(ModelCatalog.require("flux2-klein"), 4);
+            assertEquals("steps can be at most 100", assertThrows(IllegalArgumentException.class,
+                    () -> p.edit("qwen-image-edit", request.withSteps(101), List.of(image))).getMessage());
+            var file = assertThrows(IllegalArgumentException.class,
+                    () -> p.edit("qwen-image-edit", ImageRequest.of("a <image:/etc/passwd>"), List.of(image)));
+            assertTrue(file.getMessage().startsWith("prompt may not name a file"), file.getMessage());
+            // the prompt's length is a draw's (Requests.imagePrompt), checked before the set is looked at: even one that
+            // edits nothing, or none, is refused for it
+            var tooLong = ImageRequest.of("a".repeat(Requests.MAX_IMAGE_PROMPT + 1)).withSize(64, 64);
+            for (String model : List.of("qwen-image-edit", "z-image-turbo", "no-such-model"))
+                assertEquals("prompt can be at most 4000 characters", assertThrows(IllegalArgumentException.class,
+                        () -> p.edit(model, tooLong, List.of(image)), model).getMessage());
+        }
+        assertEquals("this Fornax is closed",
+                assertThrows(IllegalStateException.class, () -> p.edit("qwen-image-edit", request, List.of(image))).getMessage());
+    }
+
+    /** An edit that names no size is the first image's, fitted to a size a request may have; a reference too large is scaled down. */
+    @Test
+    void sizesAnEditByItsImageAndScalesALargeReferenceDown() {
+        assertEquals(new java.awt.Dimension(1024, 768), ImageGeneration.sizeFor(1024, 768), "as it is");
+        assertEquals(new java.awt.Dimension(992, 592), ImageGeneration.sizeFor(1000, 600), "multiples of 16");
+        var big = ImageGeneration.sizeFor(4000, 3000);   // 12 megapixels: scaled to at most 4, its shape kept
+        assertTrue((long) big.width * big.height <= org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PIXELS, big.toString());
+        assertEquals(4.0 / 3, (double) big.width / big.height, 0.02);
+        assertEquals(new java.awt.Dimension(4096, 64), ImageGeneration.sizeFor(100_000, 10), "each side within 64 to 4096");
+        for (var d : List.of(ImageGeneration.sizeFor(1, 1), ImageGeneration.sizeFor(5000, 5000), ImageGeneration.sizeFor(17, 9000)))
+            org.liberationdata.fornax.api.internal.Requests.imageSize(d.width, d.height);   // a size a request may have
+
+        var small = new BufferedImage(640, 480, BufferedImage.TYPE_INT_RGB);
+        assertSame(small, ImageGeneration.reference(small), "kept as it is");
+        var scaled = ImageGeneration.reference(new BufferedImage(4000, 3000, BufferedImage.TYPE_INT_ARGB));
+        assertTrue((long) scaled.getWidth() * scaled.getHeight() <= org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PIXELS);
+        assertEquals(4.0 / 3, (double) scaled.getWidth() / scaled.getHeight(), 0.01);
+        // 1 x 5 million: its width can't shrink below 1, so its height alone keeps it within the limit
+        var thin = ImageGeneration.reference(new BufferedImage(1, 5_000_000, BufferedImage.TYPE_BYTE_BINARY));
+        assertEquals(1, thin.getWidth());
+        assertTrue(thin.getHeight() <= org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PIXELS, "" + thin.getHeight());
+        var flat = ImageGeneration.reference(new BufferedImage(5_000_000, 1, BufferedImage.TYPE_BYTE_BINARY));
+        assertEquals(1, flat.getHeight());
+        assertTrue(flat.getWidth() <= org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PIXELS, "" + flat.getWidth());
+    }
+
+    /**
+     * A reference scaled down reaches the engine as one under the limit does (GreyLevels.rgb): a grey image's levels as
+     * stored, not brightened to sRGB (100 stays 100, not 168), and a transparent pixel's colour, its alpha dropped,
+     * not blackened.
+     */
+    @Test
+    void aScaledReferenceKeepsGreyLevelsAndDropsAlphaAsAnUnscaledOne() {
+        int side = 2100;   // 4.4 megapixels: scaled down
+        for (int type : List.of(BufferedImage.TYPE_BYTE_GRAY, BufferedImage.TYPE_USHORT_GRAY)) {
+            var grey = new BufferedImage(side, side, type);
+            int level = type == BufferedImage.TYPE_BYTE_GRAY ? 100 : 100 << 8;
+            for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) grey.getRaster().setSample(x, y, 0, level);
+            byte[] small = org.liberationdata.fornax.GreyLevels.rgb(grey.getSubimage(0, 0, 64, 64));
+            byte[] scaled = org.liberationdata.fornax.GreyLevels.rgb(ImageGeneration.reference(grey));
+            assertEquals(100, small[0] & 0xff);
+            assertEquals(small[0] & 0xff, scaled[scaled.length / 2] & 0xff, 1, "grey type " + type);
+        }
+        var clear = new BufferedImage(side, side, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) clear.setRGB(x, y, 0x00_c0_40_20);
+        byte[] small = org.liberationdata.fornax.GreyLevels.rgb(clear.getSubimage(0, 0, 64, 64));
+        byte[] scaled = org.liberationdata.fornax.GreyLevels.rgb(ImageGeneration.reference(clear));
+        int mid = scaled.length / 2 / 3 * 3;
+        assertArrayEquals(new byte[] {small[0], small[1], small[2]}, new byte[] {scaled[mid], scaled[mid + 1], scaled[mid + 2]});
+        assertEquals(0xc0, small[0] & 0xff);
+
+        // grey with alpha, as ImageIO reads such a PNG: its levels as stored, alpha dropped
+        var cm = new java.awt.image.ComponentColorModel(java.awt.color.ColorSpace.getInstance(java.awt.color.ColorSpace.CS_GRAY),
+                true, false, java.awt.Transparency.TRANSLUCENT, java.awt.image.DataBuffer.TYPE_BYTE);
+        var greyAlpha = new BufferedImage(cm, cm.createCompatibleWritableRaster(side, side), false, null);
+        for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) greyAlpha.getRaster().setPixel(x, y, new int[] {100, 0});
+        byte[] scaledGrey = org.liberationdata.fornax.GreyLevels.rgb(ImageGeneration.reference(greyAlpha));
+        assertEquals(org.liberationdata.fornax.GreyLevels.rgb(greyAlpha.getSubimage(0, 0, 64, 64))[0] & 0xff,
+                scaledGrey[scaledGrey.length / 2] & 0xff, 1, "grey with alpha");
     }
 
     @Test

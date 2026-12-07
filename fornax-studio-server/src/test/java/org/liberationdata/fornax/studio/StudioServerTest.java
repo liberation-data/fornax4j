@@ -796,11 +796,21 @@ class StudioServerTest {
         assertTrue(same < 128, same + " of 256 pixels are as they were");
     }
 
+    /** A JPEG's start and its EXIF segment, of this byte order and orientation (as ExifOrientationTest makes one). */
+    private static byte[] exifHeader(boolean le, int orientation) {
+        var b = new java.io.ByteArrayOutputStream();
+        b.writeBytes(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 4, 1, 2});   // another segment first
+        b.writeBytes(new byte[]{(byte) 0xFF, (byte) 0xE1, 0, 2 + 6 + 8 + 2 + 12, 'E', 'x', 'i', 'f', 0, 0});
+        b.writeBytes(le ? new byte[]{'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, (byte) orientation, 0, 0, 0}
+                : new byte[]{'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte) orientation, 0, 0});
+        return b.toByteArray();
+    }
+
     /** A phone's picture is turned before its size is looked at: 500x60 stored, 60x500 as it is seen. */
     @Test void aPicturesExifOrientationIsApplied() throws Exception {
         var out = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(500, 60, java.awt.image.BufferedImage.TYPE_INT_RGB), "jpg", out);
-        byte[] plain = out.toByteArray(), exif = KeyframeTest.jpeg(false, 6);
+        byte[] plain = out.toByteArray(), exif = exifHeader(false, 6);
         var turned = new java.io.ByteArrayOutputStream();
         turned.write(plain, 0, 2);
         turned.write(exif, 8, exif.length - 8);   // its EXIF segment alone

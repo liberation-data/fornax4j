@@ -1015,6 +1015,249 @@ class FornaxServerTest {
         assertEquals("prompt is required", get(json(blank), "error", "message"));
     }
 
+    // ---- /v1/images/edits ----
+
+    /** A multipart request to /v1/images/edits of these parts. */
+    HttpResponse<String> edit(FormPart... parts) throws Exception {
+        return http.send(multipartRequest("http://127.0.0.1:" + server.port() + "/v1/images/edits", List.of(parts)),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * One image to edit, as OpenAI's clients send it: the numbers as text, the size the image's (to multiples of 16)
+     * where the request names none, and the reply in /v1/images/generations' shape.
+     */
+    @Test void anEditOfOneImage() throws Exception {
+        var r = edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "make it night"),
+                FormPart.file("image", picture("png", 200, 120)), FormPart.field("seed", "5"), FormPart.field("steps", " 4 "));
+        assertEquals(200, r.statusCode(), r.body());
+        Object j = json(r);
+        assertEquals(List.of("created", "data", "output_format", "size"), List.copyOf(((Map<?, ?>) j).keySet()));
+        assertEquals("png", get(j, "output_format"));
+        assertEquals("192x112", get(j, "size"), "the image's, in multiples of 16");
+        assertEquals(1, ((List<?>) get(j, "data")).size());
+        var img = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) get(j, "data", 0, "b64_json"))));
+        assertEquals(192, img.getWidth());
+        assertEquals("qwen-image-edit|ImageJob[prompt=make it night, width=192, height=112, steps=4, cfg=null, seed=5, n=1]"
+                + "|png 200x120|no mask", engines.edited.getLast());
+    }
+
+    /**
+     * A phone's picture, stored on its side with an EXIF orientation, is edited the way it is seen, as Studio takes it:
+     * 128x64 stored and turned a quarter (6), its size and its default edit's are 64x128, and it decodes upright.
+     */
+    @Test void aPhonesPictureIsEditedTheWayItIsSeen() throws Exception {
+        var stored = new java.awt.image.BufferedImage(128, 64, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        stored.setRGB(0, 0, 0xFFFFFF);   // top left stored: top right seen, once turned clockwise
+        var out = new java.io.ByteArrayOutputStream();
+        ImageIO.write(stored, "jpeg", out);
+        byte[] plain = out.toByteArray();
+        // its EXIF segment: big-endian, one entry, the orientation (0x0112), a short, 6
+        byte[] exif = {(byte) 0xFF, (byte) 0xE1, 0, 2 + 6 + 8 + 2 + 12, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0,
+                8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0};
+        var turned = new java.io.ByteArrayOutputStream();
+        turned.write(plain, 0, 2);
+        turned.write(exif);
+        turned.write(plain, 2, plain.length - 2);
+        byte[] phone = turned.toByteArray();
+
+        var r = edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "make it night"),
+                FormPart.file("image", phone), FormPart.field("seed", "5"));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("64x128", get(json(r), "size"));
+        assertTrue(engines.edited.getLast().endsWith("|jpeg 64x128|no mask"), engines.edited.getLast());
+        var seen = ImageFile.of("image", new Multipart.Part("image", "phone.jpg", phone)).decode();
+        assertEquals(64, seen.getWidth());
+        assertEquals(128, seen.getHeight());
+        assertTrue((seen.getRGB(63, 0) & 0xFF) > 200, "the stored top left is at the top right");
+        for (int o = 1; o <= 8; o++) {   // 5 to 8 are seen a quarter turned; 1 to 4 keep their width and height
+            phone[2 + 29] = (byte) o;
+            var file = ImageFile.of("image", new Multipart.Part("image", "phone.jpg", phone));
+            boolean turnedQuarter = o >= 5;
+            assertEquals(turnedQuarter ? "64x128" : "128x64", file.width() + "x" + file.height(), "orientation " + o);
+            var decoded = file.decode();
+            assertEquals(file.width() + "x" + file.height(), decoded.getWidth() + "x" + decoded.getHeight(), "orientation " + o);
+        }
+    }
+
+    /**
+     * Several images, sent as image and as image[] (OpenAI's clients send either), in the order sent, PNG and JPEG; and
+     * n, size and cfg_scale as /v1/images/generations takes them.
+     */
+    @Test void anEditOfSeveralImages() throws Exception {
+        var r = edit(FormPart.field("model", "flux2-klein"), FormPart.field("prompt", "the cat on the sofa"),
+                FormPart.file("image", picture("png", 100, 60)), FormPart.file("image[]", picture("jpeg", 32, 32)),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.field("n", "2"), FormPart.field("size", "128x64"),
+                FormPart.field("cfg_scale", "1.5"), FormPart.field("seed", "9"));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(2, ((List<?>) get(json(r), "data")).size());
+        assertEquals("128x64", get(json(r), "size"));
+        assertEquals("flux2-klein|ImageJob[prompt=the cat on the sofa, width=128, height=64, steps=null, cfg=1.5, seed=9, n=2]"
+                + "|png 100x60,jpeg 32x32,png 64x64|no mask", engines.edited.getLast());
+        var auto = edit(FormPart.field("model", "flux2-klein"), FormPart.field("prompt", "p"), FormPart.field("size", "auto"),
+                FormPart.file("image[]", picture("jpeg", 32, 32)), FormPart.file("image[]", picture("png", 100, 60)));
+        assertEquals("64x64", get(json(auto), "size"), "the first image's, at least 64 a side");
+    }
+
+    /** A mask is passed on to a model that takes one, and is a 400 on mask for one that takes none. */
+    @Test void aMaskIsTakenWhereTheModelTakesOne() throws Exception {
+        var taken = edit(FormPart.field("model", "inpaint"), FormPart.field("prompt", "p"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.file("mask", picture("png", 64, 64)));
+        assertEquals(200, taken.statusCode(), taken.body());
+        assertTrue(engines.edited.getLast().endsWith("|mask png 64x64"), engines.edited.toString());
+        var refused = edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.file("mask", picture("png", 64, 64)));
+        assertEquals(400, refused.statusCode(), refused.body());
+        assertEquals("mask", get(json(refused), "error", "param"));
+        var bad = edit(FormPart.field("model", "inpaint"), FormPart.field("prompt", "p"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.file("mask", "GIF89a".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(400, bad.statusCode(), bad.body());
+        assertEquals("mask", get(json(bad), "error", "param"), "a mask's own file is checked as an image's");
+    }
+
+    /** Each refusal is a 400 on the field at fault, with what to do, before the engines are asked. */
+    @Test void anEditIsRefusedOnTheFieldAtFault() throws Exception {
+        byte[] png = picture("png", 64, 64);
+        FormPart model = FormPart.field("model", "qwen-image-edit"), prompt = FormPart.field("prompt", "p"), image = FormPart.file("image", png);
+        record Bad(String why, String param, String says, FormPart... parts) {}
+        byte[] webp = "RIFF\u0004\0\0\0WEBPVP8 ".getBytes(StandardCharsets.ISO_8859_1);
+        byte[] cut = java.util.Arrays.copyOf(png, 40);   // its signature and header, but not its image
+        var big = new java.io.ByteArrayOutputStream();   // 4097 x 4097, more than 16 megapixels, in a few KB
+        ImageIO.write(new java.awt.image.BufferedImage(4097, 4097, java.awt.image.BufferedImage.TYPE_BYTE_BINARY), "png", big);
+        byte[] vast = big.toByteArray();
+        engines.edited.clear();
+        for (Bad b : List.of(
+                new Bad("no image", "image", "image is required", model, prompt),
+                new Bad("no prompt", "prompt", "prompt is required", model, image),
+                new Bad("a blank prompt", "prompt", "prompt is required", model, FormPart.field("prompt", " "), image),
+                new Bad("a prompt too long", "prompt", "prompt can be at most 4000 characters", model,
+                        FormPart.field("prompt", "a".repeat(FornaxServer.MAX_IMAGE_PROMPT + 1)), image),
+                new Bad("no model, and no default", "model", "model is required", prompt, image),
+                new Bad("a GIF", "image", "image must be a PNG or JPEG file", model, prompt,
+                        FormPart.file("image", "GIF89a....".getBytes(StandardCharsets.UTF_8))),
+                new Bad("a WebP", "image", "image must be a PNG or JPEG file, not WebP", model, prompt, FormPart.file("image", webp)),
+                new Bad("a PNG cut short", "image", "image isn't a PNG that can be read", model, prompt, FormPart.file("image", cut)),
+                new Bad("too many pixels", "image", "image is 4097x4097; an image to edit can have at most 16 megapixels", model, prompt,
+                        FormPart.file("image", vast)),
+                new Bad("more images than it takes", "image", "qwen-image-edit takes at most 3 reference images, not 4", model, prompt,
+                        image, image, image, image),
+                new Bad("a model that edits nothing", "model", "z-image-turbo draws from a prompt alone and edits no image",
+                        FormPart.field("model", "z-image-turbo"), prompt, image),
+                new Bad("steps not a number", "steps", "steps must be a whole number", model, prompt, image, FormPart.field("steps", "many")),
+                new Bad("too many steps", "steps", "steps can be at most 100", model, prompt, image, FormPart.field("steps", "101")),
+                new Bad("n too large", "n", "n can be at most 8", model, prompt, image, FormPart.field("n", "9")),
+                new Bad("a size off the grid", "size", "size must be from 64 to 4096 a side", model, prompt, image, FormPart.field("size", "500x500")),
+                new Bad("cfg_scale not a number", "cfg_scale", "cfg_scale must be 0 or more", model, prompt, image, FormPart.field("cfg_scale", "high")),
+                new Bad("a URL reply", "response_format", "response_format must be b64_json", model, prompt, image,
+                        FormPart.field("response_format", "url")))) {
+            var r = edit(b.parts());
+            assertEquals(400, r.statusCode(), b.why() + ": " + r.body());
+            assertEquals(b.param(), get(json(r), "error", "param"), b.why());
+            assertTrue(((String) get(json(r), "error", "message")).startsWith(b.says()), b.why() + ": " + r.body());
+        }
+        assertEquals(List.of(), engines.edited, "nothing edited");
+        var notMultipart = post("/v1/images/edits", "{\"model\": \"qwen-image-edit\", \"prompt\": \"p\"}");
+        assertEquals(400, notMultipart.statusCode());
+        assertTrue(get(json(notMultipart), "error", "message").toString().contains("multipart/form-data"), notMultipart.body());
+        assertEquals(405, http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/images/edits")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+
+    /**
+     * A prompt too long is a 400 on prompt, as /v1/images/generations' is, before any image is read (a GIF here, which
+     * reading would refuse) and before any model is looked up (none named, and no default here) or the engines asked.
+     */
+    @Test void anEditPromptTooLongIsRefusedBeforeItsImagesOrModel() throws Exception {
+        engines.edited.clear();
+        String tooLong = "a".repeat(FornaxServer.MAX_IMAGE_PROMPT + 1);
+        for (var parts : List.of(
+                List.of(FormPart.field("prompt", tooLong), FormPart.file("image", "GIF89a....".getBytes(StandardCharsets.UTF_8))),
+                List.of(FormPart.file("image", picture("png", 64, 64)), FormPart.file("mask", "GIF89a".getBytes(StandardCharsets.UTF_8)),
+                        FormPart.field("model", "no-such-model"), FormPart.field("prompt", tooLong)),
+                List.of(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", tooLong)))) {
+            var r = edit(parts.toArray(FormPart[]::new));
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("prompt", get(json(r), "error", "param"));
+            assertEquals("prompt can be at most 4000 characters", get(json(r), "error", "message"));
+        }
+        assertEquals(List.of(), engines.edited, "the engines weren't asked");
+        var longest = edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "\u00e9".repeat(FornaxServer.MAX_IMAGE_PROMPT)),
+                FormPart.file("image", picture("png", 64, 64)));
+        assertEquals(200, longest.statusCode(), longest.body());
+    }
+
+    /**
+     * An edit the engines refuse (a model that edits nothing, more images than it takes, a mask) is a 400 at once: it
+     * doesn't wait for the edit being run, and no engine is asked to edit it.
+     */
+    @Test void anEditTheEnginesRefuseDoesntWaitItsTurn() throws Exception {
+        engines.editHeld = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        byte[] png = picture("png", 64, 64);
+        try {
+            var first = pool.submit(() -> edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                    FormPart.file("image", png)));
+            assertTrue(engines.editStarted.await(10, TimeUnit.SECONDS), "the first edit is running");
+            record Refused(String param, FormPart... parts) {}
+            for (var refused : List.of(
+                    new Refused("image", FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                            FormPart.file("image", png), FormPart.file("image", png), FormPart.file("image", png),
+                            FormPart.file("image", png)),
+                    new Refused("model", FormPart.field("model", "z-image-turbo"), FormPart.field("prompt", "p"),
+                            FormPart.file("image", png)),
+                    new Refused("mask", FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                            FormPart.file("image", png), FormPart.file("mask", png)))) {
+                // held until the first is let go: one that waited its turn would time out here
+                var r = pool.submit(() -> edit(refused.parts())).get(10, TimeUnit.SECONDS);
+                assertEquals(400, r.statusCode(), r.body());
+                assertEquals(refused.param(), get(json(r), "error", "param"), r.body());
+            }
+            engines.editHeld.countDown();
+            assertEquals(200, first.get(10, TimeUnit.SECONDS).statusCode());
+            assertEquals(1, engines.edited.size(), "only the first was edited");
+        } finally { engines.editHeld.countDown(); pool.shutdownNow(); }
+    }
+
+    /**
+     * An image over the byte limit (OpenAI's 50 MB) is a 400 on image, on a server whose body limit lets it in; on this
+     * test's, the body limit's 413 comes first.
+     */
+    @Test void anImageOverTheByteLimitIsA400() throws Exception {
+        byte[] huge = java.util.Arrays.copyOf(picture("png", 64, 64), FornaxServer.MAX_EDIT_IMAGE_BYTES + 1);
+        try (var roomy = FornaxServer.builder().port(0).engines(engines).log(s -> {}).maxBodyBytes(64L << 20).build().start()) {
+            var r = http.send(multipartRequest("http://127.0.0.1:" + roomy.port() + "/v1/images/edits", List.of(
+                    FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"), FormPart.file("image", huge))),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("image", get(json(r), "error", "param"));
+            assertEquals("image is " + huge.length + " bytes; an image to edit can be at most 50 MB", get(json(r), "error", "message"));
+        }
+        assertEquals(413, edit(FormPart.field("prompt", "p"), FormPart.file("image", java.util.Arrays.copyOf(huge, 2 << 20))).statusCode());
+    }
+
+    /**
+     * Each edit limit takes a request exactly at it: as many images as the model takes (3, 4), a file of exactly
+     * MAX_EDIT_IMAGE_BYTES, and one of exactly MAX_EDIT_IMAGE_PIXELS (4096 x 4096); a column more is refused.
+     */
+    @Test void anEditExactlyAtEachLimitIsTaken() throws Exception {
+        byte[] png = picture("png", 64, 64);
+        for (var most : List.of(java.util.Map.entry("qwen-image-edit", 3), java.util.Map.entry("flux2-klein", 4))) {
+            List<FormPart> parts = new ArrayList<>(List.of(FormPart.field("model", most.getKey()), FormPart.field("prompt", "p")));
+            for (int i = 0; i < most.getValue(); i++) parts.add(FormPart.file("image", png));
+            var r = edit(parts.toArray(FormPart[]::new));
+            assertEquals(200, r.statusCode(), most.getKey() + ": " + r.body());
+        }
+        byte[] largest = java.util.Arrays.copyOf(png, FornaxServer.MAX_EDIT_IMAGE_BYTES);   // its header, then zeros
+        assertEquals(64, ImageFile.of("image", new Multipart.Part("image", "a.png", largest)).width());
+        for (int width : List.of(4096, 4097)) {
+            var out = new java.io.ByteArrayOutputStream();
+            ImageIO.write(new java.awt.image.BufferedImage(width, 4096, java.awt.image.BufferedImage.TYPE_BYTE_BINARY), "png", out);
+            var part = new Multipart.Part("image", "a.png", out.toByteArray());
+            if (width == 4096) assertEquals(FornaxServer.MAX_EDIT_IMAGE_PIXELS, (long) ImageFile.of("image", part).width() * 4096);
+            else assertEquals("image", assertThrows(ApiError.class, () -> ImageFile.of("image", part)).param);
+        }
+    }
+
     /**
      * The speech a request gets is the WAV the engine's audio made, byte for byte, as when the server wrote that audio
      * itself (Audio.wav()): the speaker gives it as the samples that WAV holds (TtsProvider: Wav.speech), and the route
@@ -1547,17 +1790,40 @@ class FornaxServerTest {
 
     /** A multipart request with these fields and the file, to a URL. */
     static HttpRequest multipartRequest(String url, Map<String, String> fields, byte[] file) throws Exception {
+        List<FormPart> parts = new ArrayList<>();
+        fields.forEach((k, v) -> parts.add(FormPart.field(k, v)));
+        parts.add(new FormPart("file", "a.wav", "audio/wav", file));
+        return multipartRequest(url, parts);
+    }
+
+    /** A part of a multipart form: a field, or a file, with its name and type. */
+    record FormPart(String name, String fileName, String type, byte[] bytes) {
+        static FormPart field(String name, String value) { return new FormPart(name, null, null, value.getBytes(StandardCharsets.UTF_8)); }
+
+        static FormPart file(String name, byte[] bytes) { return new FormPart(name, "f", "application/octet-stream", bytes); }
+    }
+
+    /** A multipart request of these parts, in order, as OpenAI's clients send one. */
+    static HttpRequest multipartRequest(String url, List<FormPart> parts) throws Exception {
         String boundary = "----fornax" + System.nanoTime();
         var out = new java.io.ByteArrayOutputStream();
-        for (var f : fields.entrySet())
-            out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f.getKey() + "\"\r\n\r\n" + f.getValue() + "\r\n")
-                    .getBytes(StandardCharsets.UTF_8));
-        out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
-                .getBytes(StandardCharsets.UTF_8));
-        out.write(file);
-        out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        for (var p : parts) {
+            out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + p.name() + "\""
+                    + (p.fileName() == null ? "" : "; filename=\"" + p.fileName() + "\"\r\nContent-Type: " + p.type())
+                    + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(p.bytes());
+            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+        }
+        out.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         return HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "multipart/form-data; boundary=" + boundary)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray())).build();
+    }
+
+    /** An image of this size in this format ({@code png} or {@code jpeg}), as a client sends one to edit. */
+    static byte[] picture(String format, int width, int height) throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB), format, out);
+        return out.toByteArray();
     }
 
     @Test void closingStopsAGenerationInFlight() throws Exception {

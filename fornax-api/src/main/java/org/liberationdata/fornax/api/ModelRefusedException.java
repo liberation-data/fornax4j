@@ -2,10 +2,10 @@ package org.liberationdata.fornax.api;
 
 /**
  * A model that is there but can't be used as asked: a name of another kind (a speech model named for chat), a file
- * that isn't a GGUF, a model the engine won't run (an image set that edits a picture, which nothing here loads). Its
- * message names the model and what to use instead. In-process, or a Fornax4j Server's 400 on {@code model}. An
- * {@link IllegalArgumentException}, so a caller that only wants "bad input" still catches it as one, and one that maps
- * failures to fields can tell it from a fault in the request's other fields, which is a plain
+ * that isn't a GGUF, a model the engine won't run (an architecture it doesn't know, or a reranker where nothing
+ * reranks). Its message names the model and what to use instead. In-process, or a Fornax4j Server's 400 on
+ * {@code model}. An {@link IllegalArgumentException}, so a caller that only wants "bad input" still catches it as one,
+ * and one that maps failures to fields can tell it from a fault in the request's other fields, which is a plain
  * {@code IllegalArgumentException}. Not final: fornax-core's own
  * {@code org.liberationdata.fornax.ModelRefusedException}, which the in-process lookup throws, is one.
  */

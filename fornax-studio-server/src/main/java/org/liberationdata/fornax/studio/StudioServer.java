@@ -14,6 +14,7 @@ import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.internal.ExifOrientation;
 import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
@@ -1028,7 +1029,7 @@ public final class StudioServer {
         } catch (IOException e) {   // in memory, so a decoder's: IIOException, or an EOFException from one
             throw new IllegalArgumentException("the image could not be read: it is cut short or damaged, or a kind of PNG or JPEG not supported");
         }
-        return Keyframe.upright(img, Keyframe.orientation(bytes));
+        return ExifOrientation.upright(img, ExifOrientation.of(bytes));
     }
 
     private void output(HttpExchange ex) throws IOException {

@@ -26,6 +26,32 @@ class MultipartTest {
         assertArrayEquals(file, Multipart.parse("multipart/form-data; boundary=\"XyZ\"", body).get("file").bytes(), "a quoted boundary");
     }
 
+    /** A name sent again is kept each time, in order, by all(); parse() keeps the last, by name. */
+    @Test void aRepeatedNameIsKeptEachTimeInOrder() {
+        String body = "--b\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\n\r\nA\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"b.png\"\r\n\r\nB\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"image\"; filename=\"c.png\"\r\n\r\nC\r\n--b--\r\n";
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        var all = Multipart.all("multipart/form-data; boundary=b", bytes);
+        assertEquals(java.util.List.of("image", "image[]", "image"), all.stream().map(Multipart.Part::name).toList());
+        assertEquals(java.util.List.of("A", "B", "C"), all.stream().map(Multipart.Part::text).toList());
+        assertEquals("C", Multipart.parse("multipart/form-data; boundary=b", bytes).get("image").text());
+        assertEquals("m", Multipart.model(java.util.Map.of("model", new Multipart.Part("model", null, " m ".getBytes(StandardCharsets.UTF_8))), null));
+        assertEquals("d", Multipart.model(java.util.Map.of(), "d"), "the default for none");
+        assertEquals("model", assertThrows(ApiError.class, () -> Multipart.model(java.util.Map.of(), null)).param);
+    }
+
+    /** A body of more parts than any form here has is refused before its parts are copied out of it. */
+    @Test void tooManyPartsAreRefused() {
+        String part = "--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n\r\n";
+        byte[] most = (part.repeat(Multipart.MAX_PARTS) + "--b--\r\n").getBytes(StandardCharsets.UTF_8);
+        assertEquals(Multipart.MAX_PARTS, Multipart.all("multipart/form-data; boundary=b", most).size());
+        byte[] more = (part.repeat(Multipart.MAX_PARTS + 1) + "--b--\r\n").getBytes(StandardCharsets.UTF_8);
+        var e = assertThrows(ApiError.class, () -> Multipart.all("multipart/form-data; boundary=b", more));
+        assertEquals(400, e.status);
+        assertEquals("a multipart body can have at most " + Multipart.MAX_PARTS + " parts", e.getMessage());
+    }
+
     @Test void mistakes() {
         byte[] b = "x".getBytes(StandardCharsets.UTF_8);
         assertThrows(ApiError.class, () -> Multipart.parse("application/json", b));

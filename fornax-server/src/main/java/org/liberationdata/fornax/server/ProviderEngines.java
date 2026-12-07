@@ -42,12 +42,15 @@ import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.LlamaProvider;
 import org.liberationdata.fornax.sd.DiffusionProvider;
+import org.liberationdata.fornax.sd.ImageGeneration;
+import org.liberationdata.fornax.sd.internal.ImageEdits;
 import org.liberationdata.fornax.tts.TtsProvider;
 import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.WhisperProvider;
 import org.liberationdata.fornax.whisper.internal.Transcripts;
 import org.liberationdata.fornax.yue2.Yue2Provider;
 
+import java.awt.image.BufferedImage;
 import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -64,8 +67,8 @@ import java.util.stream.Stream;
 /**
  * The server's engines, on the in-process providers a Java caller gets through fornax-api ({@code Fornax.open()}), so
  * each capability has one implementation: chat and embeddings run on fornax-llama's provider (or fornax-jitllm's, when
- * jitllm is the language engine), reranking on fornax-llama's (jitllm doesn't rerank), images, speech, transcription
- * and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs', and songs on fornax-acestep's
+ * jitllm is the language engine), reranking on fornax-llama's (jitllm doesn't rerank), images and their edits, speech,
+ * transcription and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs', and songs on fornax-acestep's
  * and fornax-yue2's (each its own engine's sets), all made here over one
  * {@link LocalRuntime} with the server's settings. Nothing is loaded here: the providers load
  * their own models. What stays is the server's: each request's model looked up first (a name that names nothing is a
@@ -113,6 +116,8 @@ final class ProviderEngines implements Engines {
     /** In the order made, closed first ({@link #close}): that stops the calls under way before the pool unloads. */
     private final List<LocalProvider> providers;
     private final LocalProvider imageProvider, speechProvider;
+    /** The image provider, which edits images too ({@link ImageEdits}), in the pool it draws them in. */
+    private final ImageEdits edits;
     private final Transcripts transcripts;
     private final Separations separations;
     /** The providers that make songs, each for its own engines' sets ({@link Songs#engines}): ACE-Step's and YuE2's. */
@@ -205,6 +210,9 @@ final class ProviderEngines implements Engines {
             this.songs = providers.stream().filter(p -> p.capabilities().contains(Capability.SONG))
                     .map(p -> p instanceof Songs g ? g : null).toList();
             if (songs.contains(null)) throw new IllegalStateException("a song provider gives no songs (Songs)");
+            if (!(imageProvider instanceof ImageEdits e))
+                throw new IllegalStateException("the image provider edits no images (ImageEdits)");
+            this.edits = e;
         } catch (RuntimeException e) {   // nobody else could close what was made: the runtime's pool has a reaper thread
             RuntimeException c = state.closeAfter(made);
             if (c != null) e.addSuppressed(c);
@@ -373,13 +381,59 @@ final class ProviderEngines implements Engines {
         catch (RuntimeException e) { throw provided(e, "prompt"); }
     }
 
-    /** The image model, unless it is a set that edits an image, which no route here takes: a 400 on {@code model}. */
+    /**
+     * The image model, unless it is a set that needs an image to edit, which {@code /v1/images/edits} takes: a 400 on
+     * {@code model} that names the sets that draw from a prompt.
+     */
     private static Found checkImage(Found f) {
         if (f.set() != null && ModelCatalog.needsRefImage(f.set()))
-            throw ApiError.badRequest(f.set().id() + " edits an image, which /v1/images/generations doesn't take; use "
-                    + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream().filter(m -> !ModelCatalog.needsRefImage(m))
-                            .map(ModelSet::id).toList()), "model");
+            throw ApiError.badRequest(f.set().id() + " edits an image, which /v1/images/generations doesn't take (POST "
+                    + "/v1/images/edits does); use " + String.join(", ", ModelCatalog.of(Kind.IMAGE).stream()
+                    .filter(m -> !ModelCatalog.needsRefImage(m)).map(ModelSet::id).toList()), "model");
         return f;
+    }
+
+    // ---- image edits ----
+
+    /**
+     * fornax-sd's provider, through {@link ImageEdits}: the set found and leased under {@link Capability#IMAGE} as a
+     * draw's is ({@link #find}), so one loaded set draws and edits alike, and a model not loaded where models load only
+     * when told to is a 409. A prompt too long ({@link Requests#imagePrompt}) is a 400 on {@code prompt} before any
+     * model is looked up; the rest is refused before anything is downloaded or loaded ({@link #checkEdit}); the images
+     * are decoded only then, but before the set is downloaded, so a file that doesn't decode fetches nothing; and a
+     * request the provider refuses is a 400 on {@code prompt}, as a draw's is.
+     */
+    @Override public List<Image> edit(String model, EditJob job) {
+        checkEdit(model, job);
+        List<BufferedImage> images = new ArrayList<>();
+        for (ImageFile i : job.images()) images.add(i.decode());   // before the set is fetched: a 400 needs no download
+        Found f = find(model, Capability.IMAGE, true);
+        ImageJob j = job.image();
+        var request = new ImageRequest(j.prompt(), j.width(), j.height(), j.n(), j.steps(), j.cfg(), j.seed());
+        try { return edits.edit(f.id(), request, images); }
+        catch (RuntimeException e) { throw provided(e, "prompt"); }
+    }
+
+    /** The prompt, then the model's name checked as {@link #edit} finds it, but with nothing downloaded; then the job. */
+    @Override public void checkEdit(String model, EditJob job) {
+        checkField("prompt", () -> Requests.imagePrompt(job.image().prompt()));
+        checkEdit(find(model, Capability.IMAGE, false), job);
+    }
+
+    /**
+     * A set that edits nothing is a 400 on {@code model}; more images than it takes ({@link ModelCatalog#maxRefImages})
+     * on {@code image}; and a mask on {@code mask}, as none of the catalogue's sets takes one: they edit from reference
+     * images, as their prompt says, and stable-diffusion.cpp's mask marks what to repaint of an init image, which they
+     * don't start from, so it would be dropped unread.
+     */
+    private static void checkEdit(Found f, EditJob job) {
+        if (f.set() == null)
+            throw ApiError.badRequest(f.id() + " isn't a catalogue image set: none other edits", "model");
+        checkField("model", () -> ImageGeneration.checkEdits(f.set()));
+        checkField("image", () -> ImageGeneration.checkRefImages(f.set(), job.images().size()));
+        if (job.mask() != null)
+            throw ApiError.badRequest(f.set().id() + " takes no mask: it edits the whole image as the prompt says, so say "
+                    + "there what to change", "mask");
     }
 
     // ---- speech ----
@@ -551,8 +605,9 @@ final class ProviderEngines implements Engines {
 
     /**
      * Through the runtime ({@link LocalRuntime#download}), by {@code fornax pull}'s rules, but only a model a route
-     * here serves: a catalogue set of a kind no endpoint takes, an image set that edits a picture, or a reference to a
-     * reranker (by its name, as {@link #rerank} refuses one) where nothing reranks, is a 400 before anything is downloaded. What the lookup refuses is a 404 or a 400 ({@link #apiError}); the Hub's and the disk's
+     * here serves: a catalogue set of a kind no endpoint takes, or a reference to a reranker (by its name, as
+     * {@link #rerank} refuses one) where nothing reranks, is a 400 before anything is downloaded. What the lookup refuses
+     * is a 404 or a 400 ({@link #apiError}); the Hub's and the disk's
      * refusals as {@link ApiError#download} says.
      */
     @Override public Download download(String model) {
@@ -574,7 +629,7 @@ final class ProviderEngines implements Engines {
 
     /** A catalogue set a route here serves; else a 400 on {@code model}, as nothing here could run it once downloaded. */
     private void served(ModelSet set) {
-        if (!ModelCatalog.hasServerEndpoint(set.kind()) || !LocalModels.served(set) || ModelCatalog.needsRefImage(set))
+        if (!ModelCatalog.hasServerEndpoint(set.kind()) || !LocalModels.served(set))
             throw ApiError.badRequest(set.id() + " is a " + set.kind().name().toLowerCase(Locale.ROOT) + " model, "
                     + "which no route of this server runs: it isn't downloaded", "model");
     }
@@ -653,8 +708,8 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * The model, if a route here runs it: a chat or embedding model the language engine refuses, a reranker where none
-     * reranks, or an image set that edits an image ({@link #checkImage}), is a 400 on {@code model}.
+     * The model, if a route here runs it: a chat or embedding model the language engine refuses, or a reranker where none
+     * reranks, is a 400 on {@code model}. Every catalogue image set is run: one that edits by {@code /v1/images/edits}.
      */
     private void runnable(Found f) {
         if (f.use() == Capability.CHAT) {
@@ -662,16 +717,15 @@ final class ProviderEngines implements Engines {
             catch (RuntimeException e) { throw provided(e, "model"); }
         } else if (f.use() == Capability.EMBEDDING) checkEmbedding(f);
         else if (f.use() == Capability.RERANK) checkReranker(f.id());
-        else if (f.use() == Capability.IMAGE) checkImage(f);
     }
 
     /**
      * What a request can ask of the model here: its traits ({@link LocalModels#traits}), as fornax-api's in-process
-     * providers give them (none for an image set that edits, which images() refuses), with what a catalogue chat model
-     * declares, or what any other chat model's template can do once its GGUF is on disk ({@link JsonChat#templateTraits}:
-     * {@code tools}, {@code thinking}), where the language engine reads templates ({@link JsonChat#readsTemplates}),
-     * but nothing of a vision model when jitllm, which check() refuses it for, runs the language models, nor of a
-     * reranker where nothing reranks.
+     * providers give them ({@code image_edit} for an image set that edits, which {@link #edit} runs), with what a
+     * catalogue chat model declares, or what any other chat model's template can do once its GGUF is on disk
+     * ({@link JsonChat#templateTraits}: {@code tools}, {@code thinking}), where the language engine reads templates
+     * ({@link JsonChat#readsTemplates}), but nothing of a vision model when jitllm, which check() refuses it for, runs
+     * the language models, nor of a reranker where nothing reranks.
      */
     private List<String> capabilities(String id, Capability use) {
         ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
@@ -692,16 +746,24 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * The first model the server was started with for that use, else Fornax's usual one (none for chat, images,
-     * reranking, stem separation or songs: no reranker, stems or song model is downloaded by default).
+     * The first model the server was started with for that use, else Fornax's usual one (none for chat, images, image
+     * edits, reranking, stem separation or songs: no reranker, stems or song model is downloaded by default). An image
+     * set is the default for what it does: drawing unless it needs an image to edit, editing if it takes one.
      */
     @Override public String defaultModel(Capability use) {
-        return configured.stream().filter(n -> models.use(n) == use).findFirst().orElse(switch (use) {
+        return configured.stream().filter(n -> serves(n, use)).findFirst().orElse(switch (use) {
             case EMBEDDING -> EMBEDDING;
             case SPEECH -> "kokoro";
             case TRANSCRIPTION -> "whisper-base.en";
             default -> null;
         });
+    }
+
+    /** Whether the model by this name, as started with, does {@code use}: an image set by its catalogue traits. */
+    private boolean serves(String name, Capability use) {
+        Capability found = models.use(name);
+        if (found != Capability.IMAGE) return found == use;
+        return LocalModels.traits(found, ModelCatalog.byName(name).orElse(null)).contains(use);
     }
 
     private static String kind(String name, Capability use) {

@@ -151,11 +151,54 @@ class StubEngines implements Engines {
     @Override public List<Image> images(String model, ImageJob job) {
         models.add(model);
         requests.add(job.toString());
+        return black(job);
+    }
+
+    private static List<Image> black(ImageJob job) {
         List<Image> out = new ArrayList<>();
         for (int i = 0; i < job.n(); i++)
             out.add(new Image(ImageGeneration.png(new BufferedImage(job.width(), job.height(), BufferedImage.TYPE_INT_RGB)),
                     job.width(), job.height()));
         return out;
+    }
+
+    /** What edit was asked: "model|job|png 64x48,jpeg 32x32|mask png 64x48" (or "|no mask"). */
+    final List<String> edited = new CopyOnWriteArrayList<>();
+    /** The model's and the job's refusals, as edit's (which runs this first), with nothing decoded. */
+    @Override public void checkEdit(String model, EditJob job) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        if (!model.equals("inpaint")) {
+            var set = org.liberationdata.fornax.hub.ModelCatalog.require(model);
+            ProviderEngines.checkField("model", () -> ImageGeneration.checkEdits(set));
+            ProviderEngines.checkField("image", () -> ImageGeneration.checkRefImages(set, job.images().size()));
+            if (job.mask() != null) throw ApiError.badRequest(model + " takes no mask", "mask");
+        } else if (job.images().size() > 4) throw ApiError.badRequest("inpaint takes at most 4 images", "image");
+    }
+
+    /** Counted down as an edit starts; an edit waits for editHeld, when it is set, before it is done. */
+    final CountDownLatch editStarted = new CountDownLatch(1);
+    volatile CountDownLatch editHeld;
+
+    /**
+     * As {@link #images}, of the job's size, once each file decodes. "missing" names nothing; "inpaint", a model only
+     * here, takes up to 4 images and a mask; a catalogue set is checked as fornax-sd's provider checks it, and takes no
+     * mask, as the server's engines refuse one.
+     */
+    @Override public List<Image> edit(String model, EditJob job) {
+        checkEdit(model, job);
+        for (ImageFile f : job.images()) f.decode();
+        if (job.mask() != null) job.mask().decode();
+        editStarted.countDown();
+        CountDownLatch held = editHeld;
+        if (held != null) {
+            try { held.await(); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        models.add(model);
+        edited.add(model + "|" + job.image() + "|" + String.join(",", job.images().stream()
+                .map(f -> f.format() + " " + f.width() + "x" + f.height()).toList()) + "|"
+                + (job.mask() == null ? "no mask" : "mask " + job.mask().format() + " " + job.mask().width() + "x" + job.mask().height()));
+        return black(job.image());
     }
 
     /** What speak gives: a tenth of a second of silence at Kokoro's rate unless a test sets it. */

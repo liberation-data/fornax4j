@@ -1,10 +1,15 @@
 package org.liberationdata.fornax.sd;
 
+import org.liberationdata.fornax.GreyLevels;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.ModelSet.Kind;
 
 import javax.imageio.ImageIO;
+import java.awt.Dimension;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -17,7 +22,9 @@ import java.util.concurrent.ThreadLocalRandom;
  * Drawing an image from a prompt with a catalogue image set, as Fornax4j Server's {@code /v1/images/generations} and
  * fornax-api's in-process {@link org.liberationdata.fornax.api.ImageMaker} ({@link DiffusionProvider}) both do it: the
  * same files loaded, the same settings where a request leaves them out, the same seeds and the same PNG bytes, so an
- * image made in-process is the one a server sends for the same request.
+ * image made in-process is the one a server sends for the same request. Editing images ({@code /v1/images/edits},
+ * through {@link org.liberationdata.fornax.sd.internal.ImageEdits}) too: which sets edit, how many images each takes,
+ * and the size of an edit that names none.
  *
  * <p>Internal to Fornax's own modules (the server and this one's provider); it may change in any release.
  */
@@ -43,6 +50,87 @@ public final class ImageGeneration {
         int s = steps != null ? steps : ModelCatalog.imageSteps(set);
         List<DiffusionModel.Request> out = new ArrayList<>();
         for (int i = 0; i < n; i++) out.add(new DiffusionModel.Request(prompt, width, height, s, c, seed + i));
+        return out;
+    }
+
+    // ---- edits ----
+
+    /**
+     * Refuses a set that edits no image ({@link ModelCatalog#takesRefImages}): it draws from the prompt alone, and would
+     * silently drop the images. The message names the sets that do edit.
+     *
+     * @throws IllegalArgumentException for such a set
+     */
+    public static void checkEdits(ModelSet set) {
+        if (ModelCatalog.takesRefImages(set)) return;
+        List<String> editing = ModelCatalog.of(Kind.IMAGE).stream().filter(ModelCatalog::takesRefImages).map(ModelSet::id)
+                .toList();
+        throw new IllegalArgumentException(set.id() + " draws from a prompt alone and edits no image; the image sets that "
+                + "edit are " + String.join(", ", editing));
+    }
+
+    /**
+     * Refuses no reference images, or more than the set takes ({@link ModelCatalog#maxRefImages}).
+     *
+     * @throws IllegalArgumentException for {@code count} outside 1 to the set's most
+     */
+    public static void checkRefImages(ModelSet set, int count) {
+        if (count < 1) throw new IllegalArgumentException(set.id() + " edits an image: give it at least one");
+        int most = ModelCatalog.maxRefImages(set);
+        if (count > most)
+            throw new IllegalArgumentException(set.id() + " takes at most " + most + " reference image"
+                    + (most == 1 ? "" : "s") + ", not " + count);
+    }
+
+    /**
+     * The size of an edit that names none: the first reference image's, scaled down (keeping its shape) to at most
+     * {@link Requests#MAX_IMAGE_PIXELS}, each side rounded down to a multiple of 16 (the models' patch) and kept within
+     * 64 to 4096, so that it is a size {@link Requests#imageSize} takes.
+     */
+    public static Dimension sizeFor(int width, int height) {
+        double scale = Math.min(1, Math.sqrt((double) Requests.MAX_IMAGE_PIXELS / ((double) width * height)));
+        return new Dimension(side(width * scale), side(height * scale));
+    }
+
+    private static int side(double side) { return Math.clamp((long) side / 16 * 16, 64, 4096); }
+
+    /**
+     * A reference image as the engine gets it: scaled down (keeping its shape) to at most
+     * {@link Requests#MAX_IMAGE_PIXELS} when it is larger, as the engine encodes each reference whole, at every step, and
+     * the models make nothing larger. An image with alpha has it dropped first, as the engine's input drops it for one
+     * not scaled ({@code GreyLevels.rgb}): drawn as it is, a transparent pixel would be blended to black.
+     */
+    public static BufferedImage reference(BufferedImage image) {
+        long pixels = (long) image.getWidth() * image.getHeight();
+        if (pixels <= Requests.MAX_IMAGE_PIXELS) return image;
+        double scale = Math.sqrt((double) Requests.MAX_IMAGE_PIXELS / pixels);
+        int w = Math.max(1, (int) (image.getWidth() * scale)), h = Math.max(1, (int) (image.getHeight() * scale));
+        // a side kept at 1 pixel scales by less than the image: the other keeps it within the limit
+        if ((long) w * h > Requests.MAX_IMAGE_PIXELS) {
+            if (w == 1) h = Requests.MAX_IMAGE_PIXELS;
+            else w = Requests.MAX_IMAGE_PIXELS;
+        }
+        BufferedImage source = image.getColorModel().hasAlpha() ? opaque(image) : image;
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        var g = out.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.drawImage(source, 0, 0, w, h, null);
+        } finally { g.dispose(); }
+        return out;
+    }
+
+    /** The image's colours with its alpha dropped, row by row, as {@code GreyLevels.rgb} takes them: grey as stored. */
+    private static BufferedImage opaque(BufferedImage image) {
+        int w = image.getWidth(), h = image.getHeight();
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        byte[] levels = GreyLevels.of(image);
+        int[] row = new int[w];
+        for (int y = 0; y < h; y++) {
+            if (levels == null) image.getRGB(0, y, w, 1, row, 0, w);
+            else for (int x = 0; x < w; x++) row[x] = (levels[y * w + x] & 0xff) * 0x010101;
+            out.setRGB(0, y, w, 1, row, 0, w);
+        }
         return out;
     }
 

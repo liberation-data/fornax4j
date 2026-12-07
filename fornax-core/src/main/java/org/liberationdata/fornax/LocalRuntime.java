@@ -426,9 +426,9 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * Refuses to load a model nothing can be asked of here (an image set that edits a picture, which has no traits:
-     * {@link LocalModels#traits}), as loading it would only hold memory; after {@code check}, whose refusal, if any, is
-     * the caller's own wording of it.
+     * Refuses to load a model nothing can be asked of here (one with no traits for its use: {@link LocalModels#traits}),
+     * as loading it would only hold memory; after {@code check}, whose refusal, if any, is the caller's own wording of
+     * it.
      */
     private static void runnable(Found f, Consumer<Found> check) {
         check.accept(f);

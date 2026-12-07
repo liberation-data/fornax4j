@@ -50,13 +50,14 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/embeddings` | embeddings, as floats or base64 |
 | `POST /v1/rerank` | documents scored against a query by a reranker, best first ([below](#rerank)) |
 | `POST /v1/images/generations` | images, as base64 PNGs (`b64_json`) |
+| `POST /v1/images/edits` | images edited as a prompt says, from PNGs or JPEGs (multipart), as base64 PNGs ([below](#image-edits)) |
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 | `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 
 Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `speech`, `transcription`, `stems`, `song`). A reranker is
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `stems`, `song`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `context_length`, the longest
@@ -106,7 +107,8 @@ build the first listing that reads one runs the library's GPU device check, thou
 With `-Dfornax.isolation=process` the templates are read in a short-lived helper process instead, which skips that
 check, so the server's own JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
 `capabilities` are empty for a model this server lists but can't run a
-request on: `qwen-image-edit`, which needs a picture to edit, and a vision model with `--engine jitllm`.
+request on: a vision model with `--engine jitllm`. An image set that edits has `image_edit` (`/v1/images/edits`):
+`flux2-klein` with `image`, as it draws from a prompt alone too, and `qwen-image-edit` alone, as it needs a picture.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true}`: `load` is how models load
 ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, and `downloads` whether a client
@@ -236,7 +238,51 @@ Beyond OpenAI's: `seed`, `steps` (default 20, 8 for the two Turbos; at most 100)
 and `cfg_scale` (4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for z-image-turbo and ernie-image-turbo). Images come back as `b64_json` PNGs; the
 server keeps no files, so `response_format: "url"` is refused. The reply comes when every image is drawn, so a client
 that hangs up before then doesn't stop the drawing: the server can't tell it has gone until it writes.
-`qwen-image-edit` edits a picture, which this route doesn't take: it is refused, and listed with no capabilities.
+`qwen-image-edit` needs a picture to edit, which this route doesn't take: it is refused here, and runs at
+[`/v1/images/edits`](#image-edits).
+
+### Image edits
+
+`POST /v1/images/edits` edits images as its prompt says, in OpenAI's multipart shape, so its clients' `images.edit`
+works unchanged:
+
+```python
+import base64
+r = client.images.edit(model="qwen-image-edit", image=open("kiln.png", "rb"), prompt="make it night",
+                       extra_body={"seed": 7, "steps": 20})
+open("night.png", "wb").write(base64.b64decode(r.data[0].b64_json))
+```
+
+or with curl:
+
+```sh
+curl http://127.0.0.1:54154/v1/images/edits -F model=qwen-image-edit -F prompt="make it night" \
+  -F image=@kiln.png -F seed=7 | jq -r '.data[0].b64_json' | base64 -d > night.png
+```
+
+- `image`: the picture to edit, a PNG or JPEG of at most 50 MB (OpenAI's own limit) and 16 megapixels (read from its
+  header before it is decoded, as a small file can be a vast image). A model that takes several references takes
+  several images, each sent as `image` again or as `image[]` (OpenAI's clients send either): `qwen-image-edit` takes
+  up to 3, `flux2-klein` up to 4, and more is a `400` on `image`. Each one larger than 4 megapixels is scaled down to
+  that, keeping its shape, before the model reads it. A JPEG stored on its side with an EXIF orientation (a phone's
+  photo) is turned upright first, so its size and the edit are the way it is seen. WebP isn't read yet (the JDK has no WebP decoder): convert it first
+  (`ffmpeg -i in.webp in.png`); it is a `400` on `image` that says so, as is any other type.
+- `prompt`: what to change, as `/v1/images/generations` takes it: at most 4000 characters, a longer one a `400` on
+  `prompt` before any image is read or any model looked up.
+- `model`: an image set that edits, `qwen-image-edit` or `flux2-klein`; there is no default but the first of them the
+  server was started with. Another image model is a `400` on `model` that names these.
+- `mask`: none of these models takes one (they edit the whole picture as the prompt says, and stable-diffusion.cpp's
+  mask marks what to repaint of a starting image, which they don't start from), so a mask is a `400` on `mask` rather
+  than dropped: say in the prompt what to change.
+- `n`, `size`, `seed`, `steps`, `cfg_scale` and `response_format` (`b64_json` only), as `/v1/images/generations`
+  takes them and with its limits, each a `400` on its own name. `size` left out (or `auto`) is the first image's,
+  scaled down to 4 megapixels and to multiples of 16 where it isn't, and within 64 to 4096 a side.
+
+The reply is `/v1/images/generations`' own: `b64_json` PNGs, `output_format` and `size`. One edit at a time decodes its
+images and runs; others wait with just their bytes. Its model loads as an image model does, so one loaded `flux2-klein`
+draws and edits alike: a request for one not loaded is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit), one that doesn't fit is `insufficient_memory`, and
+`/v1/models/{id}/load`, `/pin` and `/unload` take an edit model too.
 
 ### Speech and transcription
 
@@ -400,8 +446,8 @@ route does when one is set. They work only on models already on disk and never d
 here, or a model that isn't downloaded, is a 404 (`model_not_found`), except for an unpin or unload of a saved pin
 (below). A reference on a branch or tag (`@main`) is
 one too, as only the Hub can say which file it names now: name it without the revision, or at a commit.
-A model on disk that no route here runs (an image set that edits a picture, a model the language engine refuses) is a
-400 on `model`, as a request for it is: loading it would only hold memory.
+A model on disk that no route here runs (a model the language engine refuses, a reranker with `--engine jitllm`) is
+a 400 on `model`, as a request for it is: loading it would only hold memory.
 
 A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
 route answers once it has loaded. Nothing is unloaded to make room for a load or a pin: either fits in the budget and
@@ -478,7 +524,7 @@ reference pins too). Like the other model routes, it takes no body and needs the
 the model as `GET /v1/models` lists it, downloading; a model on disk already is a `200`, and nothing is downloaded.
 `--allow-downloads` isn't needed: the route is an explicit, keyed action, not a request quietly fetching the model it
 names, and a model downloaded so is served after, as an `-m` model is (until the server stops). A catalogue model no
-route here serves (an image set that edits a picture), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
+route here serves (a video model), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
 `404` (`model_not_found`), before anything is downloaded.
 
 While it runs, the listing says how far it has got, so one poll of `GET /v1/models` shows every download:
@@ -533,7 +579,7 @@ By default (`--load on-request`) a request that names a model on disk but not lo
 to make room. A host that shares the machine with other work (a desktop app) can start the server with
 `--load explicit` (`.loading(LocalRuntime.Loading.EXPLICIT)`) so that no client quietly loads a 20 GB model: only
 `POST /v1/models/{id}/load` and `/pin` load one then, and the `-m` models still load at start. A request for a model
-that isn't loaded, of any kind (chat, embeddings, reranking, images, speech, transcription, stems, songs), is a `409` and loads nothing:
+that isn't loaded, of any kind (chat, embeddings, reranking, images, image edits, speech, transcription, stems, songs), is a `409` and loads nothing:
 
 ```json
 {"error": {"message": "qwen3-4b is not loaded; load it first (it needs 2.5 GB). This server loads a model only when told to: POST /v1/models/{id}/load or /pin",
@@ -681,12 +727,18 @@ listener told which `-m` model loads next and how far it has got (`preloading`),
 So that one request can't take all the memory, or a model for days, a request beyond these is refused (400, or 413
 for the body):
 
-- the body: 64 MB (`maxBodyBytes`), with JSON nested at most 128 levels deep
+- the body: 64 MB (`maxBodyBytes`), with JSON nested at most 128 levels deep, and a multipart form of at most 100
+  parts
 - chat: images of up to 67 megapixels in all; 4 `stop` sequences of up to 256 characters each; the reply is at most
   the context (`--ctx`), less the prompt
 - embeddings: 2048 inputs, each within the context
 - rerank: a query of 32768 characters; 1000 documents, each within the context together with the query
 - images: 4 megapixels each, 8 a request, 100 steps; a prompt of up to 4000 characters, as OpenAI's
+- image edits: as images, and each file sent a PNG or JPEG of at most 50 MB and 16 megapixels, as many as the model
+  takes (3 or 4); one edit is decoded and run at a time, others wait with just their bytes. An edit refused for its
+  fields, its prompt, its model, its number of images, its mask, or a file's type, bytes or pixels (read from its
+  header) is refused before it waits; a file whose header reads but whose image doesn't decode is refused only in its
+  turn, as it is decoded then
 - speech: 4096 characters
 - transcription: a WAV at 8 to 384 kHz (the body limit is about 35 minutes of 16 kHz 16-bit mono). Decoded, a WAV
   is several times its size, so one is decoded at a time, while it is transcribed; others wait with just their bytes

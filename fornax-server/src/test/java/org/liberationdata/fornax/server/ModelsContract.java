@@ -41,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
 abstract class ModelsContract {
     static final long MB = 1L << 20;
     static final String CHAT = "qwen3-0.6b", IMAGE = "flux2-klein", SPEECH = "kokoro", TRANSCRIPTION = "whisper-base.en";
-    /** An image set that edits a picture, on disk too: nothing can be asked of it here. */
+    /** An image set that needs a picture to edit, on disk too: it has only IMAGE_EDIT. */
     static final String EDIT = "qwen-image-edit";
     /** A song set, on disk too. */
     static final String SONG = "ace-step-turbo";
@@ -198,12 +198,18 @@ abstract class ModelsContract {
         assertEquals(List.of(), fake.loaded);
     }
 
-    /** A model on disk that nothing here can be asked of (an image set that edits a picture) is refused to load or pin. */
-    @Test void aModelNothingHereRunsIsRefused() {
-        assertThrows(ModelRefusedException.class, () -> fornax.load(EDIT));
-        var e = assertThrows(ModelRefusedException.class, () -> fornax.pin(EDIT));
-        assertTrue(e.getMessage().contains(EDIT), e.getMessage());
-        assertEquals(List.of(), fake.loaded);
+    /**
+     * An image set that needs a picture to edit loads and pins as an image model, listed with IMAGE_EDIT alone: a
+     * server's /v1/images/edits runs it (fornax-api has no interface for it yet, as for songs and stems).
+     */
+    @Test void anEditModelLoadsAndPins() {
+        ModelInfo loaded = fornax.load(EDIT);
+        assertEquals(ModelInfo.State.LOADED, loaded.state());
+        assertEquals(Set.of(Capability.IMAGE_EDIT), loaded.capabilities());
+        assertTrue(fornax.pin(EDIT).pinned());
+        assertEquals(loaded.capabilities(), listed().get(EDIT).capabilities());
+        assertTrue(listed().get(EDIT).pinned());
+        assertEquals(List.of("IMAGE:" + EDIT), fake.loaded, "loaded once, as an image model");
     }
 
     /**
@@ -331,7 +337,7 @@ abstract class ModelsContract {
         assertEquals(new ModelInfo(SPEECH, speech.capabilities(), ModelInfo.State.NOT_LOADED, 0, size(SPEECH), disk(SPEECH),
                 false), speech);
         assertEquals(Set.of(Capability.SPEECH), speech.capabilities());
-        assertEquals(Set.of(Capability.IMAGE), image.capabilities());
+        assertEquals(Set.of(Capability.IMAGE, Capability.IMAGE_EDIT), image.capabilities(), "flux2-klein edits too");
     }
 
     /**
