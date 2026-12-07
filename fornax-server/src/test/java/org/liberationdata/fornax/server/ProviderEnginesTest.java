@@ -1428,6 +1428,22 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * AceStepModel's own refusal of a caption past its bound, which the route's prompt check keeps from it, is a plain
+     * 400 if it comes, not context_length_exceeded, though ContextFullException is an IllegalArgumentException too.
+     */
+    @Test void aCaptionAceStepModelRefusesIsAPlain400() throws Exception {
+        try (var e = sung(List.of())) {
+            String over = "a".repeat(org.liberationdata.fornax.acestep.AceStepModel.MAX_CAPTION + 1);
+            ace.refusal = assertThrows(IllegalArgumentException.class,
+                    () -> org.liberationdata.fornax.acestep.AceStepModel.checkCaption(over));
+            ApiError refused = assertThrows(ApiError.class, () -> e.song("ace-step-turbo", SONG));
+            assertEquals(400, refused.status, refused.getMessage());
+            assertNull(refused.code);
+            assertEquals("caption can be at most 2048 characters, not 2049", refused.getMessage());
+        }
+    }
+
     /** A song set whose engine no song provider here runs is a server error naming the set and the engine. */
     @Test void aSongSetNoProviderRunsIsRefused() throws Exception {
         downloaded("ace-step-turbo");

@@ -1,6 +1,5 @@
 package org.liberationdata.fornax.acestep;
 
-import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.FailableModel;
@@ -8,6 +7,7 @@ import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.SingleModelEngine;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.internal.Songs;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -27,12 +27,12 @@ public final class AceStepModel implements FailableModel {
     public record Result(Audio audio, String resolvedRequestJson) {}
 
     /**
-     * The most UTF-16 units a request's {@code caption} may have. The text encoder reads the caption whole, and its
-     * working memory grows with the square of its length in tokens. Byte-level BPE gives at most 3 tokens per UTF-16
-     * unit, so a caption this long is at most 6144 tokens, under 7000 with the prompt around it (whose metadata lines
-     * are cut at 511 bytes), and the encoder's causal mask stays under 100 MB. A song's description is a few hundred.
+     * The most UTF-16 units a request's {@code caption} may have: the longest {@code prompt} Fornax4j Server takes, which
+     * the ACE-Step provider sizes the text encoder's working memory for. The encoder reads the caption whole, its
+     * working memory growing with the square of its length in tokens: at most 6144 here, as byte-level BPE gives at most
+     * 3 tokens per UTF-16 unit. A song's description is a few hundred.
      */
-    public static final int MAX_CAPTION = 2048;
+    public static final int MAX_CAPTION = Songs.MAX_PROMPT;
 
     /**
      * The most UTF-16 units a request's {@code lyrics} may have: a long song's words several times over, as Fornax4j
