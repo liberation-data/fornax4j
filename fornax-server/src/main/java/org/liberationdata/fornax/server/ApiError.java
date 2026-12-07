@@ -26,16 +26,18 @@ final class ApiError extends RuntimeException {
     final Boolean pinned;
     /** For a request's error for a model not loaded ({@link #notLoaded}), the bytes loading it takes; else null. */
     final Long sizeBytes;
+    /** What else its body has beside the error, in order ({@link #insufficientMemory}'s figures); else null. */
+    final transient Map<String, Object> extra;
 
     /** The longest message an error carries: one that quotes what was sent (a model's name, a bad number) is cut short. */
     static final int MAX_MESSAGE = 1000;
 
     ApiError(int status, String type, String message, String param, String code) {
-        this(status, type, message, param, code, null, null, null);
+        this(status, type, message, param, code, null, null, null, null);
     }
 
     private ApiError(int status, String type, String message, String param, String code, String model, Boolean pinned,
-                     Long sizeBytes) {
+                     Long sizeBytes, Map<String, Object> extra) {
         super(shorten(message));
         this.status = status;
         this.type = type;
@@ -44,6 +46,7 @@ final class ApiError extends RuntimeException {
         this.model = model;
         this.pinned = pinned;
         this.sizeBytes = sizeBytes;
+        this.extra = extra;
     }
 
     /**
@@ -52,7 +55,7 @@ final class ApiError extends RuntimeException {
      * whether the model is pinned whatever the answer.
      */
     ApiError about(String id, boolean pinned) {
-        ApiError e = new ApiError(status, type, getMessage(), param, code, id, pinned, sizeBytes);
+        ApiError e = new ApiError(status, type, getMessage(), param, code, id, pinned, sizeBytes, extra);
         e.setStackTrace(getStackTrace());
         return e;
     }
@@ -74,18 +77,29 @@ final class ApiError extends RuntimeException {
     /**
      * A 409: the model won't load in the memory the server has now ({@link NoRoomException}), which names what it needs
      * and the models holding the rest. The request is fine, and goes through once a model is unloaded or unpinned, so it
-     * is a conflict with the server's state, not a 4xx of the request's or a 5xx of the server's. The message names
-     * models by their pool keys ({@code CHAT:qwen3-4b}, {@code CHAT:/models/m.gguf}), which are said as the model's id
-     * instead, a path cut to its file name as a 500's are: the caller has no business knowing the directories.
+     * is a conflict with the server's state, not a 4xx of the request's or a 5xx of the server's. The models are named
+     * by id, as fornax-api's in-process side names them ({@link NoRoomException#told}), not by pool key
+     * ({@code CHAT:qwen3-4b}, {@code CHAT:/models/m.gguf}), a path cut to its file name as a 500's are: the caller has
+     * no business knowing the directories. Its body has the figures beside the error, for a client that shows them its
+     * own way: {@code needed_bytes}, {@code available_bytes} and the {@code holders}, each with its {@code id},
+     * {@code resident_bytes}, {@code pinned} and {@code in_use} (fornax-api's {@code NoRoomException} reads them),
+     * each {@code id} whole, as {@code GET /v1/models} lists it (a path too), so that a client can unload or unpin it.
      */
-    static ApiError insufficientMemory(NoRoomException e) {
-        List<String> keys = new ArrayList<>();
-        keys.add(e.key());
-        for (var h : e.holders()) keys.add(h.key());
-        keys.sort(Comparator.comparingInt(String::length).reversed());   // a key inside a longer one is replaced after it
+    static ApiError insufficientMemory(NoRoomException refused) {
+        var e = refused.told();
+        List<String> ids = new ArrayList<>();
+        ids.add(e.model());
+        for (var h : e.holders()) ids.add(h.id());
+        ids.sort(Comparator.comparingInt(String::length).reversed());   // an id inside a longer one is replaced after it
         String message = e.getMessage();
-        for (String key : keys) message = message.replace(key, withoutPaths(key.substring(key.indexOf(':') + 1)));
-        return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory");
+        for (String id : ids) message = message.replace(id, withoutPaths(id));
+        List<Object> holders = new ArrayList<>();
+        for (var h : e.holders())
+            holders.add(Json.obj("id", h.id(), "resident_bytes", h.bytes(), "pinned", h.pinned(),
+                    "in_use", h.inUse()));
+        Map<String, Object> extra = Json.obj("needed_bytes", e.needed(), "available_bytes", e.available(),
+                "holders", holders);
+        return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra);
     }
 
     /**
@@ -100,7 +114,7 @@ final class ApiError extends RuntimeException {
         String key = e.key(), id = key.substring(key.indexOf(':') + 1);
         String message = e.getMessage().replace(key, withoutPaths(id))
                 + ". This server loads a model only when told to: POST /v1/models/{id}/load or /pin";
-        return new ApiError(409, "invalid_request_error", message, "model", "model_not_loaded", id, false, e.sizeBytes());
+        return new ApiError(409, "invalid_request_error", message, "model", "model_not_loaded", id, false, e.sizeBytes(), null);
     }
 
     /**
@@ -152,6 +166,7 @@ final class ApiError extends RuntimeException {
             body.put("pinned", pinned);
         }
         if (sizeBytes != null) body.put("size_bytes", sizeBytes);
+        if (extra != null) body.putAll(extra);
         return body;
     }
 }

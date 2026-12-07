@@ -12,7 +12,6 @@ import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelFailedException;
-import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.ToolCall;
@@ -226,12 +225,17 @@ abstract class ChatContract {
         assertEquals("messages can't be empty", assertThrows(IllegalArgumentException.class, () -> chat().chat(List.of())).getMessage());
     }
 
-    /** Listed by the name it was opened with, and with the traits it opens with, wherever it runs. */
+    /**
+     * Listed by the name it was opened with, and with the traits it opens with, wherever it runs: a chat model, and
+     * whatever its template adds ({@code tools}, read from the GGUF).
+     */
     @Test
     void isListedAsItOpens() {
-        assertTrue(fornax().models(Capability.CHAT).contains(new ModelInfo(Sides.CHAT, Set.of(Capability.CHAT))),
-                fornax().models().toString());
-        assertEquals(Set.of(Capability.CHAT), fornax().open(Sides.CHAT).capabilities());
+        Set<Capability> opened = fornax().open(Sides.CHAT).capabilities();
+        assertTrue(opened.contains(Capability.CHAT), opened::toString);
+        // by id and traits alone: a ModelInfo says its state too, which a call before may have changed
+        assertTrue(fornax().models(Capability.CHAT).stream().anyMatch(m -> m.id().equals(Sides.CHAT)
+                && m.capabilities().equals(opened)), fornax().models().toString());
     }
 
     @Test

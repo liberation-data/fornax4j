@@ -175,6 +175,43 @@ var request = ChatRequest.of(List.of(Message.user("What is the total?", List.of(
 System.out.println(fornax.chat("qwen3-vl-4b").chat(request, piece -> {}).text());
 ```
 
+## Loading, unloading and pinning
+
+A model loads on its first call, and may be unloaded to make room for another or once it has been idle. A host that
+manages memory itself (a desktop app sharing the machine) does that explicitly: `load(id)` loads a model ahead of its
+first call, `pin(id)` keeps it loaded until `unpin(id)` or `unload(id)`, and `unload(id)` frees it once its running
+calls are done. Each answers with the model as `models()` lists it after: its `state()` (`LOADED`, `LOADING` or
+`NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`) and whether it is `pinned()`. In-process they
+act on the `Fornax`'s own pool; with `fornax.server` they call the server's model routes with your key
+(`POST /v1/models/{id}/load`, and the rest: see the [server guide](/docs/guides/openai-server/#load-unload-and-pin)).
+The two behave alike.
+
+<!-- snippet: FornaxApi#models -->
+```java
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.NoRoomException;
+
+try {
+    fornax.load("qwen3-4b");                 // ahead of the first call; nothing is unloaded to make room
+} catch (NoRoomException e) {
+    System.out.println(e.getMessage());      // what it needs, what is free, and which models hold the rest
+    for (var h : e.holders()) System.out.println("held by " + h.id() + (h.pinned() ? " (pinned)" : ""));
+}
+fornax.pin("qwen3-embedding-0.6b");          // kept loaded until it is unpinned or unloaded
+for (ModelInfo m : fornax.models())
+    System.out.printf("%s: %s, %d MB%s%n", m.id(), m.state(), m.residentBytes() >> 20, m.pinned() ? ", pinned" : "");
+fornax.unload("qwen3-4b");                   // once its running calls are done; unpins it too
+```
+
+Only models already on disk load this way: nothing is downloaded (`fornax pull` fetches one), and a model that isn't
+there is an `UnknownModelException`. A load or a pin unloads nothing to make room. One that doesn't fit in the memory
+budget, or would leave the machine less free memory than the floor kept for the rest of it, is a `NoRoomException`
+whose `holders()` are the models holding the memory, pinned ones included, by id and bytes, so a UI can offer to unload
+them; a pin is refused too once the pinned models would take more than the pin cap (half the budget by default). A
+load of a loaded model, a pin of a pinned one and an unload of one not loaded do nothing. Unloading a pinned model
+unpins it without asking: a UI that wants to ask ("qwen3-4b is pinned. Unload it anyway?") checks `pinned()` first. A
+call that comes while its model is being unloaded waits, and then loads it again.
+
 ## When it fails
 
 The same exceptions in-process and from a server, with the same messages:
@@ -185,6 +222,14 @@ The same exceptions in-process and from a server, with the same messages:
   model whose chat template can't be read, and tools with a response schema for one that calls them through the
   generic format (`GENERIC_TOOLS`).
 - `UnsupportedCapabilityException`: images to a model without `VISION`.
+- `UnknownModelException` (an `IllegalArgumentException`): a model name that names nothing here, or, to load or pin,
+  a model not on disk.
+- `ModelRefusedException` (an `IllegalArgumentException`): a model that is there but can't be used as asked (another
+  kind, a file that isn't a GGUF, or, to load or pin, an image set that edits a picture, which nothing here runs).
+- `NoRoomException` (an `IllegalStateException`): a load or pin that doesn't fit; nothing was unloaded for it. Its
+  `holders()` name the models holding the memory.
+- `NotLoadedException` (an `IllegalStateException`): a call for a model that isn't loaded, on a server started with
+  `--load explicit`, which loads only what it is told to; `sizeBytes()` is what loading it takes.
 - `ModelFailedException`: the model failed part-way, usually on the GPU; not the request's fault.
 - `IllegalStateException`: a server that refuses the key (a 401, which isn't tried again: check `fornax.api.key`), or
   fails otherwise; and calls once the `Fornax` is closed.

@@ -1,0 +1,304 @@
+package org.liberationdata.fornax.server;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.MemoryReader;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.ModelRefusedException;
+import org.liberationdata.fornax.api.NoRoomException;
+import org.liberationdata.fornax.api.UnknownModelException;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.PullListener;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * What fornax-api's {@link Fornax#load}, {@link Fornax#unload}, {@link Fornax#pin}, {@link Fornax#unpin} and
+ * {@link Fornax#models} do wherever the model runs: in-process ({@link InProcessModelsTest}) and on a Fornax4j Server
+ * through fornax-api's client ({@link RemoteModelsTest}). Both run on the real runtime and pool, and on Fornax4j
+ * Server's own routes for the remote side, with a provider that loads nothing ({@link ProviderEnginesTest.Fake}), so
+ * that they run without models or natives. Four catalogue models are "downloaded" (files of a header, in a model folder
+ * in the test's own directory), each counted as 300 MB in a 1 GB budget whose pin cap is half of it: three fit, and one
+ * pinned beside another doesn't. The machine is a made-up one, a 16 GiB one with 6 GiB free, whose floor is 4 GiB, so
+ * that nothing here hangs on the memory free where the test runs.
+ */
+abstract class ModelsContract {
+    static final long MB = 1L << 20;
+    static final String CHAT = "qwen3-0.6b", IMAGE = "flux2-klein", SPEECH = "kokoro", TRANSCRIPTION = "whisper-base.en";
+    /** An image set that edits a picture, on disk too: nothing can be asked of it here. */
+    static final String EDIT = "qwen-image-edit";
+
+    @TempDir Path dir;
+    Fornax fornax;
+    /** The side's provider, made when the side opens: what it loaded. */
+    ProviderEnginesTest.Fake fake;
+
+    /**
+     * The side's {@code Fornax}, its models found and kept with these settings, on this machine; sets {@link #fake} to
+     * its provider, whose models take {@code extra} besides their files.
+     */
+    abstract Fornax open(LocalRuntime.Settings settings, MemoryReader machine) throws Exception;
+
+    /** How the side's refusals read ({@link LocalModels.Wording}). */
+    abstract LocalModels.Wording wording();
+
+    /** Closes what {@link #open} started besides the {@code Fornax}. */
+    void closeSide() {}
+
+    @BeforeEach void start() throws Exception {
+        Path meminfo = dir.resolve("machine/proc/meminfo");
+        Files.createDirectories(meminfo.getParent());
+        Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (6L << 20) + " kB\n");
+        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT))
+            for (var p : ModelCatalog.require(id).parts()) {
+                Path f = dir.resolve("models").resolve(p.primary().file());
+                Files.createDirectories(f.getParent());
+                Files.write(f, ProviderEnginesTest.header(1024));
+            }
+        Path odd = odd();
+        Files.createDirectories(odd.getParent());
+        Files.write(odd, ProviderEnginesTest.header(1024));
+        Files.write(reranker(),
+                org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
+        Files.write(separator(), org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "htdemucs", "stems.model", "htdemucs"));
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
+        var settings = new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 0, 1, List.of(odd.toString(), reranker().toString(), separator().toString()), false,
+                LocalRuntime.Loading.ON_REQUEST, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
+                PullListener.NONE, s -> {});
+        fornax = open(settings, MemoryReader.linux(dir.resolve("machine")));
+    }
+
+    /**
+     * A chat model by a path with a space, {@code #}, {@code ?}, {@code %}, {@code +} and a non-ASCII letter in it, which
+     * the side is started with (a path is served only then).
+     */
+    Path odd() { return dir.resolve("odd dir #1 ?50% +é").resolve("m é.gguf"); }
+
+    /** A reranker (a GGUF whose header's pooling is rank), which the side is started with too. */
+    Path reranker() { return dir.resolve("scorer.gguf"); }
+
+    /** A stems.cpp model (a GGUF whose header has {@code stems.model}), which the side is started with too. */
+    Path separator() { return dir.resolve("separator.gguf"); }
+
+    @AfterEach void stop() {
+        try { if (fornax != null) fornax.close(); }
+        finally { closeSide(); }
+    }
+
+    /** The provider, made on first use (in-process) or with the server, each model counted as 300 MB besides its files. */
+    void made(ProviderEnginesTest.Fake f) {
+        fake = f;
+        f.extra = found -> 300 * MB;
+    }
+
+    /** The listing, by id. */
+    Map<String, ModelInfo> listed() {
+        return fornax.models().stream().collect(Collectors.toMap(ModelInfo::id, Function.identity()));
+    }
+
+    /** A load loads the model through its provider, and answers with it loaded, holding its size, unpinned. */
+    @Test void loadLoadsTheModelAndAnswersWithIt() {
+        ModelInfo m = fornax.load(CHAT);
+        assertEquals(CHAT, m.id());
+        assertEquals(ModelInfo.State.LOADED, m.state());
+        assertTrue(m.residentBytes() >= 300 * MB, m.toString());
+        assertFalse(m.pinned());
+        assertTrue(m.capabilities().contains(Capability.CHAT), m.toString());
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
+    }
+
+    /** A second load loads nothing, and answers the same. */
+    @Test void aSecondLoadLoadsNothingAndAnswersTheSame() {
+        ModelInfo first = fornax.load(CHAT);
+        assertEquals(first, fornax.load(CHAT));
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded again");
+    }
+
+    /** An unload frees the model: it holds nothing after, and an unload of a model not loaded does nothing. */
+    @Test void unloadFreesTheModel() {
+        fornax.load(CHAT);
+        ModelInfo m = fornax.unload(CHAT);
+        assertEquals(new ModelInfo(CHAT, m.capabilities(), ModelInfo.State.NOT_LOADED, 0, false), m);
+        assertEquals(m, listed().get(CHAT));
+        assertEquals(m, fornax.unload(CHAT), "not loaded: nothing to do");
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
+    }
+
+    /** A pin loads the model and keeps it; an unpin lets it go, loaded still. */
+    @Test void pinKeepsTheModelAndUnpinLetsItGo() {
+        ModelInfo pinned = fornax.pin(CHAT);
+        assertEquals(ModelInfo.State.LOADED, pinned.state());
+        assertTrue(pinned.pinned());
+        assertTrue(listed().get(CHAT).pinned());
+        assertEquals(pinned, fornax.pin(CHAT), "pinning a pinned model does nothing");
+        ModelInfo unpinned = fornax.unpin(CHAT);
+        assertEquals(ModelInfo.State.LOADED, unpinned.state(), "still loaded");
+        assertFalse(unpinned.pinned());
+        assertEquals(pinned.residentBytes(), unpinned.residentBytes());
+        assertFalse(listed().get(CHAT).pinned());
+        assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "loaded once");
+    }
+
+    /** Unloading a pinned model is allowed: it unpins it, without asking. */
+    @Test void unloadingAPinnedModelUnpinsIt() {
+        fornax.pin(CHAT);
+        ModelInfo m = fornax.unload(CHAT);
+        assertEquals(ModelInfo.State.NOT_LOADED, m.state());
+        assertFalse(m.pinned());
+        assertFalse(listed().get(CHAT).pinned());
+        assertEquals(ModelInfo.State.LOADED, fornax.load(CHAT).state(), "loads again, unpinned");
+        assertFalse(listed().get(CHAT).pinned());
+    }
+
+    /**
+     * A model not on disk is unknown, whatever is asked, as nothing is downloaded: a catalogue model not downloaded,
+     * and a reference (its slash and colon through the server's path). Nothing is loaded for it.
+     */
+    @Test void aModelNotOnDiskIsUnknown() {
+        for (String missing : List.of("qwen3-4b", "someone/Missing-GGUF:Q4_K_M")) {
+            assertThrows(UnknownModelException.class, () -> fornax.load(missing), missing);
+            assertThrows(UnknownModelException.class, () -> fornax.pin(missing), missing);
+            assertThrows(UnknownModelException.class, () -> fornax.unload(missing), missing);
+            assertThrows(UnknownModelException.class, () -> fornax.unpin(missing), missing);
+        }
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** A model on disk that nothing here can be asked of (an image set that edits a picture) is refused to load or pin. */
+    @Test void aModelNothingHereRunsIsRefused() {
+        assertThrows(ModelRefusedException.class, () -> fornax.load(EDIT));
+        var e = assertThrows(ModelRefusedException.class, () -> fornax.pin(EDIT));
+        assertTrue(e.getMessage().contains(EDIT), e.getMessage());
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A model its provider won't load (an architecture the engine doesn't run: an {@link IllegalArgumentException}) is
+     * refused, with the provider's words, as the lookup's refusal is; nothing is left loaded or pinned for it.
+     */
+    @Test void aModelItsProviderWontLoadIsRefused() {
+        fornax.models();   // the provider made, in-process on first use
+        String said = CHAT + ": unsupported architecture qwen3vl";
+        fake.loadFailure = new IllegalArgumentException(said);
+        assertEquals(said, assertThrows(ModelRefusedException.class, () -> fornax.load(CHAT)).getMessage());
+        assertEquals(said, assertThrows(ModelRefusedException.class, () -> fornax.pin(CHAT)).getMessage());
+        assertEquals(new ModelInfo(CHAT, listed().get(CHAT).capabilities()), listed().get(CHAT));
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** A model by an odd path ({@link #odd}) comes through as it is: on a server, its id encoded whole and decoded. */
+    @Test void aModelByAnOddPathComesThroughAsItIs() {
+        String id = odd().toString();
+        ModelInfo pinned = fornax.pin(id);
+        assertEquals(id, pinned.id());
+        assertTrue(pinned.pinned());
+        assertEquals(pinned, listed().get(id));
+        assertFalse(fornax.unpin(id).pinned());
+        assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
+        assertEquals(List.of("CHAT:" + id), fake.loaded);
+    }
+
+    /** A reranker (a GGUF whose header's pooling is rank) loads and pins as its own use, listed with {@code RERANK} alone. */
+    @Test void aRerankerLoadsAndPinsAsItsOwnUse() {
+        String id = reranker().toString();
+        ModelInfo pinned = fornax.pin(id);
+        assertEquals(new ModelInfo(id, Set.of(Capability.RERANK), ModelInfo.State.LOADED, pinned.residentBytes(), true), pinned);
+        assertTrue(pinned.residentBytes() >= 300 * MB, pinned.toString());
+        assertEquals(pinned, listed().get(id));
+        assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
+        assertEquals(ModelInfo.State.LOADED, fornax.load(id).state());
+        assertEquals(List.of("RERANK:" + id, "RERANK:" + id), fake.loaded);
+    }
+
+    /** A stems model (a GGUF whose header has {@code stems.model}) loads and pins as its own use, listed with {@code STEMS} alone. */
+    @Test void aStemsModelLoadsAndPinsAsItsOwnUse() {
+        String id = separator().toString();
+        ModelInfo pinned = fornax.pin(id);
+        assertEquals(new ModelInfo(id, Set.of(Capability.STEMS), ModelInfo.State.LOADED, pinned.residentBytes(), true), pinned);
+        assertEquals(pinned, listed().get(id));
+        assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
+        assertEquals(ModelInfo.State.LOADED, fornax.load(id).state());
+        assertEquals(List.of("STEMS:" + id, "STEMS:" + id), fake.loaded);
+    }
+
+    /**
+     * A load that doesn't fit unloads nothing to make room: it is refused naming the model and the models holding the
+     * memory, by id, with their bytes, in the message and as figures.
+     */
+    @Test void aLoadThatDoesntFitNamesItsHolders() {
+        for (String m : List.of(CHAT, IMAGE, SPEECH)) fornax.load(m);
+        var e = assertThrows(NoRoomException.class, () -> fornax.load(TRANSCRIPTION));
+        assertEquals(TRANSCRIPTION, e.model());
+        assertTrue(e.needed() >= 300 * MB, e.needed() + "");
+        assertTrue(e.available() < e.needed());
+        assertEquals(Set.of(CHAT, IMAGE, SPEECH), e.holders().stream().map(NoRoomException.Holder::id).collect(Collectors.toSet()));
+        for (var h : e.holders()) {
+            assertEquals(listed().get(h.id()).residentBytes(), h.bytes(), h.toString());
+            assertFalse(h.pinned());
+            assertTrue(e.getMessage().contains(h.id() + " (loaded, "), e.getMessage());
+        }
+        assertTrue(e.getMessage().startsWith(TRANSCRIPTION + " needs "), e.getMessage());
+        assertFalse(e.getMessage().contains("CHAT:"), "named by id, not pool key: " + e.getMessage());
+        assertEquals(ModelInfo.State.NOT_LOADED, listed().get(TRANSCRIPTION).state());
+        for (String m : List.of(CHAT, IMAGE, SPEECH)) assertEquals(ModelInfo.State.LOADED, listed().get(m).state(), "nothing unloaded for it");
+    }
+
+    /**
+     * A refusal's holders are named as the listing names them, a model served by path too (by its whole path), so
+     * that a caller can unload or unpin the models it names.
+     */
+    @Test void aRefusalsHoldersAreNamedAsTheListingNamesThem() {
+        String odd = odd().toString();
+        for (String m : List.of(odd, CHAT, IMAGE)) fornax.load(m);
+        var e = assertThrows(NoRoomException.class, () -> fornax.load(SPEECH));
+        assertEquals(Set.of(odd, CHAT, IMAGE), e.holders().stream().map(NoRoomException.Holder::id).collect(Collectors.toSet()));
+        assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(odd).state(), "unloaded by the name the refusal gave");
+    }
+
+    /** A pin past the pin cap is refused naming the pinned models, and leaves the model unpinned. */
+    @Test void aPinPastThePinCapNamesThePinnedModels() {
+        fornax.pin(CHAT);
+        var e = assertThrows(NoRoomException.class, () -> fornax.pin(IMAGE));
+        assertEquals(IMAGE, e.model());
+        var chat = e.holders().stream().filter(h -> h.id().equals(CHAT)).findFirst().orElseThrow(() -> new AssertionError(e.holders()));
+        assertTrue(chat.pinned());
+        assertTrue(e.getMessage().contains(CHAT + " (pinned, "), e.getMessage());
+        assertFalse(listed().get(IMAGE).pinned());
+    }
+
+    /**
+     * The listing says each model's state, resident bytes and pin, the same as the actions answer: a pinned model, one
+     * loaded, and one only on disk, which holds nothing.
+     */
+    @Test void theListingSaysEachModelsStateBytesAndPin() {
+        ModelInfo chat = fornax.pin(CHAT), image = fornax.load(IMAGE);
+        Map<String, ModelInfo> listed = listed();
+        assertEquals(chat, listed.get(CHAT));
+        assertEquals(image, listed.get(IMAGE));
+        assertTrue(chat.pinned());
+        assertFalse(image.pinned());
+        assertEquals(ModelInfo.State.LOADED, image.state());
+        assertTrue(image.residentBytes() >= 300 * MB);
+        ModelInfo speech = listed.get(SPEECH);
+        assertEquals(new ModelInfo(SPEECH, speech.capabilities(), ModelInfo.State.NOT_LOADED, 0, false), speech);
+        assertEquals(Set.of(Capability.SPEECH), speech.capabilities());
+        assertEquals(Set.of(Capability.IMAGE), image.capabilities());
+    }
+}

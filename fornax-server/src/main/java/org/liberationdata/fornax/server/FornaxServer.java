@@ -11,6 +11,7 @@ import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Wav;
+import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
@@ -67,7 +68,7 @@ import java.util.function.Consumer;
  *   <li>{@code GET /v1/models}: the models it was started with, those loaded, and those downloaded</li>
  *   <li>{@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}:
  *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
- *       unpinned ({@link Engines.Action}); the pins saved in the {@link Builder#dataDir}, if any, and restored at
+ *       unpinned ({@link LocalProvider.Action}); the pins saved in the {@link Builder#dataDir}, if any, and restored at
  *       start, before the models it starts with</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
@@ -290,7 +291,7 @@ public final class FornaxServer implements AutoCloseable {
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
-            Engines.Action action = action(method, rest);
+            LocalProvider.Action action = action(method, rest);
             if (action != null) return ex -> manage(ex, rest.substring(0, rest.lastIndexOf('/')), action);
             return get ? ex -> model(ex, rest) : null;
         }
@@ -559,14 +560,14 @@ public final class FornaxServer implements AutoCloseable {
      * What a model route asks of the model after {@code /v1/models/}: {@code POST {id}/load}, {@code {id}/unload} or
      * {@code {id}/pin}, or {@code DELETE {id}/pin}; null for anything else (a GET of a model, whose id may have slashes).
      */
-    static Engines.Action action(String method, String rest) {
+    static LocalProvider.Action action(String method, String rest) {
         int slash = rest.lastIndexOf('/');
         if (slash <= 0) return null;   // no id before it
         return switch (method + " " + rest.substring(slash + 1)) {
-            case "POST load" -> Engines.Action.LOAD;
-            case "POST unload" -> Engines.Action.UNLOAD;
-            case "POST pin" -> Engines.Action.PIN;
-            case "DELETE pin" -> Engines.Action.UNPIN;
+            case "POST load" -> LocalProvider.Action.LOAD;
+            case "POST unload" -> LocalProvider.Action.UNLOAD;
+            case "POST pin" -> LocalProvider.Action.PIN;
+            case "DELETE pin" -> LocalProvider.Action.UNPIN;
             default -> null;
         };
     }
@@ -582,10 +583,10 @@ public final class FornaxServer implements AutoCloseable {
      * a model saved as pinned but not pinned now (a pin kept from a start that couldn't honour it) is a pin, and fails as
      * one does: pins are absolute. {@code pinned} is as {@code GET /v1/models} lists it, the saved pins included.
      */
-    private void manage(HttpExchange ex, String id, Engines.Action asked) throws IOException {
+    private void manage(HttpExchange ex, String id, LocalProvider.Action asked) throws IOException {
         // a load of a model saved as pinned is a pin: pins are absolute, honoured as soon as the model can be
-        Engines.Action action = asked == Engines.Action.LOAD && pins != null && pins.pinsOnLoad(engines, id)
-                ? Engines.Action.PIN : asked;
+        LocalProvider.Action action = asked == LocalProvider.Action.LOAD && pins != null && pins.pinsOnLoad(engines, id)
+                ? LocalProvider.Action.PIN : asked;
         Engines.Listed m;
         try { m = engines.manage(id, action); }
         catch (RuntimeException | Error e) {   // an Error (an engine's native close) too: the unpin it left is saved
