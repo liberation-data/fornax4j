@@ -148,7 +148,8 @@ public final class ModelPool implements AutoCloseable {
         volatile boolean pinned;
         /**
          * What the model was loaded as, or is loading as: set under budgetLock with {@link #reserved} before its loader
-         * runs, so that a lease asking for another sees it from then on; cleared when that load fails.
+         * runs, so that a lease asking for another sees it from then on; cleared when that load fails, but for a model
+         * pinned, which keeps the one it was pinned as, to be loaded again as it was.
          */
         volatile Object variant;
 
@@ -425,6 +426,8 @@ public final class ModelPool implements AutoCloseable {
                     }
                 }
                 if (lent == null) {
+                    // a pinned model's, from before it failed: what it is loaded again as if this load fails too
+                    Object before = slot.variant;
                     synchronized (budgetLock) {
                         refuse(key, sizeBytes, slot);   // before anything is unloaded for a load that won't be
                         // pinned already too: one that failed keeps its pin, and may load again larger than it was
@@ -455,7 +458,8 @@ public final class ModelPool implements AutoCloseable {
                             slot.model = loaded;
                             slot.reserved = 0;   // loaded (now counted by its size) or failed (given back)
                             if (loaded == null && pinnedNow[0]) slot.pinned = false;   // a pin's load failed: nothing kept
-                            if (loaded == null) slot.variant = null;   // nor what it was loading as
+                            // nor what it was loading as; still pinned, it keeps the variant its pin was loaded as
+                            if (loaded == null) slot.variant = slot.pinned ? before : null;
                         }
                         slot.progress = null;
                         progress.close();

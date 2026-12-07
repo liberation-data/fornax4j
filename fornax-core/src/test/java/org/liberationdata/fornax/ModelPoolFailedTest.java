@@ -124,6 +124,21 @@ class ModelPoolFailedTest {
         }
     }
 
+    /**
+     * A pinned model that failed, whose load again fails too, still says what it was pinned as: the next load is again
+     * of that variant (its context, to its owner), not whatever a load without one would give it.
+     */
+    @Test void aFailedPinnedModelWhoseReloadFailsKeepsItsVariant() throws Exception {
+        try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
+            assertTrue(pool.pin("a", 300, 1, "4096", false, Fake::new));
+            fail(pool, "a", 300);
+            assertThrows(IllegalStateException.class, () -> pool.acquire("a", 300, 1, ModelPool.Admission.STRICT, "4096",
+                    false, () -> { throw new IllegalStateException("the engine failed to load it"); }));
+            assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals("a") && !e.loaded() && e.pinned()
+                    && "4096".equals(e.variant())), "still pinned as 4096: " + pool.entries());
+        }
+    }
+
     /** Pinning a model that has failed doesn't just mark it: it is closed, loaded anew, and that one is pinned. */
     @Test void pinningAFailedModelLoadsItAnew() throws Exception {
         try (var pool = new ModelPool(1000, null, 0, 500, MadeUp.roomy(), stranded)) {
