@@ -176,6 +176,7 @@ var sam = Sam2.open(VisionWeights.SAM2_1_TINY, new OrtSession.Options(4));   // 
 
 Before ONNX Runtime parses a model file, Fornax4j checks it: tensor data must be inside the file or in a sibling file
 the catalogue pins, and operators must be ONNX's or ONNX Runtime's own. ONNX Runtime's telemetry is off.
+[ONNX models](/docs/guides/onnx/) has the details, and how to run these models, or your own, in an isolation worker.
 
 ## Worked example: a property from the air
 

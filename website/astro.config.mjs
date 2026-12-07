@@ -57,6 +57,7 @@ export default defineConfig({
                         'docs/guides/vision',
                         'docs/guides/embeddings',
                         'docs/guides/detection',
+                        'docs/guides/onnx',
                         { slug: 'docs/guides/jitllm', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/speech' },
                         { slug: 'docs/guides/speech-to-text' },
