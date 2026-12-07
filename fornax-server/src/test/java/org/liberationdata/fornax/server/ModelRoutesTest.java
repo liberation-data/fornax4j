@@ -1731,6 +1731,11 @@ class ModelRoutesTest {
         var r = manage(CHAT, "load", 4096);
         assertEquals(400, r.statusCode(), r.body());
         assertEquals("context_length_unsupported", get(json(r), "error", "code"));
+        // pinned again (a load of it is a pin), still at the default: the size is kept still
+        for (String action : List.of("pin", "load")) {
+            assertEquals(200, post("/v1/models/" + CHAT + "/" + action).statusCode(), action);
+            assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), "kept after a " + action);
+        }
     }
 
     /** A pins file written before pins had sizes is read as it was: each model pinned again at the default size. */

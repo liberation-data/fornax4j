@@ -116,7 +116,8 @@ final class SavedPins {
 
     /**
      * After a model route's {@code action} on the model {@code id} (canonical) succeeded: a pin adds it, with the context
-     * chosen for it if any ({@link Engines#chosenContext}), an unpin or an unload removes it, each as the pool has it
+     * chosen for it if any ({@link Engines#chosenContext}; one saved pinned already and pinned again with none keeps the
+     * size saved with it), an unpin or an unload removes it, each as the pool has it
      * pinned now; and saves the pins if they changed, or the route was a pin or an unpin (which saves the whole set again
      * after a save that failed). A load changes no pin.
      */
@@ -126,8 +127,11 @@ final class SavedPins {
         if (engines.pinned(id)) {
             changed = ids.add(id);
             int context = engines.chosenContext(id);
-            Integer was = context > 0 ? contexts.put(id, context) : contexts.remove(id);
-            changed |= was == null ? context > 0 : was != context;
+            // pinned again at the default, the size saved with its pin kept: an engine that takes no size (jitllm) pins
+            // it so, and the size is for a start that takes one, as restore() keeps it. An engine that takes one gives a
+            // model saved with a size that size (LocalRuntime.context), so its pin here has it
+            Integer was = context > 0 ? contexts.put(id, context) : changed ? contexts.remove(id) : contexts.get(id);
+            changed |= was == null ? context > 0 : context > 0 && was != context;
         } else {
             changed = ids.remove(id);
             contexts.remove(id);

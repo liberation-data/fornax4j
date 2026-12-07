@@ -151,6 +151,15 @@ class InProcessProviderTest {
                     unloaded, "unloaded, and so unpinned; its sizes as listed still");
             assertTrue(p.loaded.getFirst().closed);
             assertEquals(1, p.loaded.size(), "nothing loaded for it");
+            // a size below 0, or one with an unload or unpin, is the caller's mistake: refused before anything is done
+            assertEquals(IllegalArgumentException.class,
+                    assertThrows(IllegalArgumentException.class, () -> p.manage(path, LocalProvider.Action.LOAD, -1))
+                            .getClass());
+            for (var a : List.of(LocalProvider.Action.UNLOAD, LocalProvider.Action.UNPIN))
+                assertEquals(IllegalArgumentException.class,
+                        assertThrows(IllegalArgumentException.class, () -> p.manage(path, a, 4096), a.toString())
+                                .getClass(), a.toString());
+            assertEquals(1, p.loaded.size(), "nothing loaded for them");
         }
     }
 
