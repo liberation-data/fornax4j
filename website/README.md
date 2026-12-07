@@ -22,6 +22,12 @@ npm test          # src/lib's tests (node:test)
 - Every Java sample in the docs is copied from compiled code in `fornax-examples/src/snippets/`: edit it there and run
   `./gradlew syncSnippets` (see [CONTRIBUTING.md](../CONTRIBUTING.md)). Pages for
   work not yet on `main` start with a `:::note` saying so.
+- `src/data/catalog.json` is the model catalogue, written from `ModelCatalog` by `./gradlew syncCatalog` (never by
+  hand; `CatalogPageTest` fails while it is stale). The Models page (`src/content/docs/docs/models.mdx`,
+  `src/components/docs/ModelList.astro`) and the landing page's "What runs on Fornax4j"
+  (`src/components/ModelShowcase.astro`) are built from it, and share the trait control
+  (`src/components/TraitControl.astro`) and `src/lib/catalog.ts`, which `npm test` covers. Which models the landing page
+  features, and each model's one line, are in `CatalogPage` (fornax-bench).
 - `src/assets/splash.jpg` and `src/assets/logo.png` were generated with OpenAI's image API (gpt-image-2.6-sunburst).
   The favicons in `public/` are the logo, resized. Alternates live in `art-candidates/` (not committed).
 - `src/lib/github.ts` reads Fornax Studio's latest release and the repos' stars from GitHub's API while the site builds

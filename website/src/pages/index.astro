@@ -21,6 +21,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { STUDIO, cliRelease, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
 import Share from '../components/Share.astro';
+import ModelShowcase from '../components/ModelShowcase.astro';
 
 const REPO = 'https://github.com/liberation-data/fornax4j';
 
@@ -869,6 +870,8 @@ const theme = 'vitesse-dark';
                     <p class="callout">Check each model’s license before you use what it makes. Some are non-commercial: YuE2’s weights are CC BY-NC 4.0, for example.</p>
                 </div>
             </section>
+
+            <ModelShowcase />
 
             <section class="results" id="results">
                 <div class="wrap">

@@ -535,6 +535,25 @@ project(':fornax-bench') {
         implementation project(':fornax-server')
         implementation 'com.fasterxml.jackson.core:jackson-databind:2.20.0'
     }
+    // The website's catalog.json and the README's and guides' catalogue lists, from ModelCatalog (CatalogPage).
+    // CatalogPageTest fails while any of them is stale; ./gradlew syncCatalog writes them, asking the Hugging Face Hub
+    // for the sizes and licenses of files it hasn't seen yet.
+    def catalogFiles = ['website/src/data/catalog.json', 'README.md', 'website/src/content/docs/docs/guides/models.md',
+                        'website/src/content/docs/docs/reference.md'].collect { rootProject.file(it) }
+    tasks.withType(Test).configureEach {
+        systemProperty 'fornax.repo', rootProject.projectDir.absolutePath
+        inputs.files(catalogFiles).withPathSensitivity(PathSensitivity.RELATIVE)
+        // measured memory, where catalogue-benchmarks.json is there (#468)
+        inputs.files(rootProject.fileTree('website/src/data') { include 'catalogue-benchmarks.json' }).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    tasks.register('syncCatalog', JavaExec) {
+        group = 'documentation'
+        description = "Writes website/src/data/catalog.json and the docs' catalogue lists from ModelCatalog"
+        classpath = sourceSets.main.runtimeClasspath
+        mainClass = 'org.liberationdata.fornax.bench.CatalogPage'
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        workingDir = rootProject.projectDir
+    }
     // ./gradlew :fornax-bench:benchmarks --args='out/benchmarks chat image' -Pllama.bench=... -Psd.cli=...
     // Fornax against llama.cpp's llama-bench and stable-diffusion.cpp's sd-cli, built from the pins in native/engines.properties.
     tasks.register('benchmarks', JavaExec) {
