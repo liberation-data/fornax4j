@@ -135,7 +135,8 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * What loading a model takes besides its files, counted in its size in the pool's budget: a language model's KV
-     * cache for its slots, which only the engine module can work out. 0 by default. The listings call it too, for every
+     * cache for its slots, or a song set's working memory (its LM's KV cache, activations, the VAE's tile), which only
+     * the engine module can work out. 0 by default. The listings call it too, for every
      * model on disk ({@link LocalRuntime#sizes}), without loading it, so it must be cheap once worked out (cached by
      * file) and start no engine.
      */

@@ -399,6 +399,15 @@ project(':fornax-onnx') {
     }
 }
 
+// The song engines' memory tests read the catalogue's file sizes and measured peaks from the website's data.
+configure([project(':fornax-acestep'), project(':fornax-yue2')]) {
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, MeasuredSongs
+    tasks.withType(Test).configureEach {
+        inputs.files(rootProject.files('website/src/data/catalog.json', 'website/src/data/catalogue-benchmarks.json'))
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+}
+
 project(':fornax-demucs') {
     dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the provider's tests
     // The episode test reads a private song and its reference stems from these paths (-P or the environment), and

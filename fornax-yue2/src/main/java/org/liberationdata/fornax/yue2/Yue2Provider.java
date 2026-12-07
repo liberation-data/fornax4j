@@ -8,6 +8,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.internal.SongMemory;
 import org.liberationdata.fornax.internal.Songs;
 
 import java.util.EnumSet;
@@ -51,6 +52,18 @@ public final class Yue2Provider extends InProcessProvider implements Songs {
     }
 
     @Override protected void stop(AutoCloseable model) { ((Yue2Model) model).cancel(); }
+
+    private final SongMemory.Sized working =
+            new SongMemory.Sized(files -> Yue2Memory.bytes(Yue2Memory.shape(files), Songs.MAX_SECONDS));
+
+    /**
+     * What making a song takes besides the files ({@link Yue2Memory}): the KV cache of the model's context, its two
+     * halves' activations and the VAE's tile, for the longest song the server makes ({@link Songs#MAX_SECONDS}), from
+     * the model's header, read once a file.
+     *
+     * @throws IllegalStateException if the header lacks what it needs
+     */
+    @Override protected long extraBytes(Found f) { return working.bytes(f); }
 
     @Override public Audio song(String model, Songs.Request r) {
         String json = request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps());
