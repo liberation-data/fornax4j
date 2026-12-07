@@ -3,6 +3,9 @@ package org.liberationdata.fornax.api;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.ConnectException;
+import java.net.http.HttpConnectTimeoutException;
+
+import javax.net.ssl.SSLHandshakeException;
 
 /**
  * A Fornax4j Server that can't be reached ({@code can't connect to ...}), or was lost during a call ({@code lost the
@@ -22,15 +25,21 @@ public class ServerUnreachableException extends UncheckedIOException {
 
     /**
      * @param server the server, as messages show it: never with user info, a query or a fragment
-     * @param cause  why it couldn't be reached: a {@link ConnectException} for one that can't be connected to, anything
-     *               else for one lost during the call
+     * @param cause  why it couldn't be reached: a {@link ConnectException} (refused, or a host that doesn't resolve), an
+     *               {@link HttpConnectTimeoutException} or an {@link SSLHandshakeException} for one that can't be
+     *               connected to, anything else (a request that timed out, say) for one lost during the call
      */
     public ServerUnreachableException(String server, IOException cause) {
-        super((cause instanceof ConnectException ? "can't connect to " : "lost the connection to ") + server
+        super((neverConnected(cause) ? "can't connect to " : "lost the connection to ") + server
                 + (cause.getMessage() == null ? "" : ": " + cause.getMessage()), cause);
         this.server = server;
     }
 
     /** The server that couldn't be reached, as messages show it: its API base ({@code http://gpu-box:8080/v1}). */
     public String server() { return server; }
+
+    /** A connection that was never made: refused, unresolved, timed out connecting, or not past the TLS handshake. */
+    private static boolean neverConnected(IOException e) {
+        return e instanceof ConnectException || e instanceof HttpConnectTimeoutException || e instanceof SSLHandshakeException;
+    }
 }
