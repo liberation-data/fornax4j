@@ -8,10 +8,13 @@ models.
 
 ### Behaviour changes
 
-- fornax-api: a refused key's `IllegalStateException` is now `ServerRefusedException` (still an
-  `IllegalStateException`), and its message no longer repeats the server's own words for the refusal, only the status.
+- **fornax-api's refused key is a `ServerRefusedException`** (still an `IllegalStateException`), and its message no
+  longer repeats the server's own words for the refusal, only the status. See fornax-api below.
   ([#387](https://github.com/liberation-data/fornax4j/issues/387))
-- Fornax4j Studio's backend: a `chat:` id no longer reaches a model the server serves only to embed.
+- **A multipart form has at most 100 parts**, at `/v1/audio/transcriptions` and the other audio routes as at the new
+  edits route; a form with more is refused. See Fornax4j Server.
+- **A `chat:` id in Fornax4j Studio's backend no longer reaches a model the server serves only to embed**, and an
+  unload or unpin by the wrong kind is a 409 `model_not_served`. See Fornax4j Studio's backend.
   ([fornax-studio#102](https://github.com/liberation-data/fornax-studio/issues/102))
 
 ### fornax-api (preview)
@@ -48,7 +51,8 @@ models.
 - Fornax4j Studio, with a Fornax4j Server, lists the server's embedding models (`embedding:<name>`) and loads, unloads
   and pins them there from its Models window, for the server's other clients, such as a Desk host's apps
   ([fornax-studio#102](https://github.com/liberation-data/fornax-studio/issues/102)). A load of an embedding model was
-  refused before. A `chat:` id no longer reaches a model the server serves only to embed.
+  refused before. A `chat:` id no longer reaches a model the server serves only to embed, and an unload or
+  unpin by the wrong kind is a 409 `model_not_served`.
 
 ## 0.3.7 (2026-12-08)
 
