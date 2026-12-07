@@ -60,7 +60,9 @@ final class GgufHeaders {
     }
 
     /**
-     * The bytes of the KV cache for a context of {@code contextTokens}, as {@link LlamaModel#kvCacheBytes} says.
+     * The bytes of the KV cache for a context of {@code contextTokens}, as {@link LlamaModel#kvCacheBytes} says. A GGUF
+     * without the keys it's worked out from ({@code <arch>.block_count} and the rest) is 0, as is a model with no
+     * attention layers: the engine can't tell them apart from the header, so neither is refused here.
      * @throws Unreadable if the file can't be read as a GGUF
      */
     long kvBytes(String gguf, int contextTokens) {
@@ -72,8 +74,8 @@ final class GgufHeaders {
     }
 
     /**
-     * A file whose header the engine can't size a KV cache from (not a GGUF, or one without what it needs), or that
-     * crashed or hung the helper reading it: said of the file, so a cache may keep it until the file changes, as
+     * A file whose header the engine can't read as a GGUF to size a KV cache from, or that crashed or hung the helper
+     * reading it: said of the file, so a cache may keep it until the file changes, as
      * {@link ChatTemplates} keeps an unreadable template. A failure of the reader itself (its library, its helper not
      * starting) is any other exception, and isn't kept.
      */

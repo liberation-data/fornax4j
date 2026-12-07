@@ -75,15 +75,28 @@ class ListingStartsNoBackendTest {
     }
 
     /**
-     * Whether the listing's {@code size_bytes} isn't its files' alone: the KV cache was asked for, and either added
-     * (a header it could size) or left the size unknown (-1, the made-up header has too little to size a cache by).
+     * Whether the listing's {@code size_bytes} isn't its files' alone, and if not, that it is its files and the KV cache
+     * its header says for the listing's slots ({@link #HEADER}: F16 keys and values in every layer, as the engine
+     * estimates), exactly what a load would claim of the budget.
      */
     private static boolean kvSized(String out) {
         String line = out.lines().filter(l -> l.startsWith("sized: ")).findFirst().orElseThrow(() -> new AssertionError(out));
         String[] n = line.substring("sized: ".length()).split(" disk: ");
-        assertTrue(Long.parseLong(n[1]) > 0, "on disk, so its files sized: " + out);
-        return Long.parseLong(n[0]) != Long.parseLong(n[1]);
+        long sized = Long.parseLong(n[0]), disk = Long.parseLong(n[1]);
+        assertTrue(disk > 0, "on disk, so its files sized: " + out);
+        if (sized == disk) return false;
+        long tokens = Long.parseLong(out.lines().filter(l -> l.startsWith("kv tokens: ")).findFirst()
+                .orElseThrow(() -> new AssertionError(out)).substring("kv tokens: ".length()));
+        assertEquals(disk + 28 * tokens * 8 * (128 + 128) * 2, sized, "its files and its slots' KV cache: " + out);
+        return true;
     }
+
+    /**
+     * A GGUF header with what the engine sizes a KV cache by: qwen3-0.6b's, without its template (so ChatML) or tensors.
+     */
+    private static final Object[] HEADER = {"general.architecture", "qwen3", "qwen3.block_count", 28L,
+            "qwen3.embedding_length", 1024L, "qwen3.attention.head_count", 16L, "qwen3.attention.head_count_kv", 8L,
+            "qwen3.attention.key_length", 128L, "qwen3.attention.value_length", 128L};
 
     /** Lists the models in a child JVM with {@code jvmArgs}, and checks what both kinds of listing share. */
     private String listInAChild(String... jvmArgs) throws Exception {
@@ -94,7 +107,7 @@ class ListingStartsNoBackendTest {
         Files.createDirectories(dir.resolve("models"));
         String file = ModelCatalog.require("qwen3-0.6b").parts().stream().filter(p -> p.role().equals("gguf")).findFirst()
                 .orElseThrow().primary().file();
-        Files.write(dir.resolve("models").resolve(file), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        Files.write(dir.resolve("models").resolve(file), GgufHeaderTest.gguf(HEADER));
 
         List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED", "-Dfornax.library.path=" + libs, "-Dfornax.allowCpu=true"));
@@ -135,7 +148,7 @@ class ListingStartsNoBackendTest {
                     provider.models();
                     long t2 = System.nanoTime();
                     System.out.println("listed: " + listed);
-                    // -1 where the made-up header has too little to size a cache by: still read, through the library
+                    System.out.println("kv tokens: " + settings.contextSize() * parallel);
                     System.out.println("sized: " + listed.getFirst().sizeBytes() + " disk: " + listed.getFirst().diskBytes());
                     System.out.printf("first listing %.1f ms (the library's load included), second %.2f ms%n",
                             (t1 - t0) / 1e6, (t2 - t1) / 1e6);
