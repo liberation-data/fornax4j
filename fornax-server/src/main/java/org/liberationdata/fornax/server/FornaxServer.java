@@ -991,6 +991,7 @@ public final class FornaxServer implements AutoCloseable {
         Map<String, Object> body = Json.object(body(ex));
         Songs.Request request = songRequest(body);
         String model = ChatRequest.model(body, engines.defaultModel(Capability.SONG));
+        engines.checkSong(model, request);   // refused before it waits for another song, or its set downloads
         enter(singing);
         try {
             Audio song = engines.song(model, request);

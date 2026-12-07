@@ -108,6 +108,15 @@ public interface Songs {
     Set<String> engines();
 
     /**
+     * Throws as {@link #song} would for the request itself, before anything is looked up, downloaded or loaded: for a
+     * caller that does one of those before it calls {@link #song} (Fornax4j Server finds the set, downloading it, and
+     * waits its turn). Nothing by default; YuE2's runs its engine's one check of the request ({@code Yue2Model.checked}).
+     *
+     * @throws IllegalArgumentException as {@link #song} throws it for this request
+     */
+    default void checkRequest(Request request) {}
+
+    /**
      * The song the model by this name makes for the request, as the engine gives it (48 kHz stereo).
      *
      * @throws IllegalArgumentException as the provider's calls throw: {@code ModelRefusedException} for a model the

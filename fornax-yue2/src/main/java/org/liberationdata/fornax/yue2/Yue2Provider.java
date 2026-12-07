@@ -77,9 +77,17 @@ public final class Yue2Provider extends InProcessProvider implements Songs {
      *                                  {@link Yue2Model#checked} refuses
      */
     @Override public Audio song(String model, Songs.Request r) {
-        Songs.check(r);
-        String json = Yue2Model.checked(request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()));
+        String json = checked(r);
         return call(model, Capability.SONG, (Yue2Model m) -> m.generate(json).audio());
+    }
+
+    /** {@link #song}'s checks of the request, for a caller that looks the model up first (Fornax4j Server). */
+    @Override public void checkRequest(Songs.Request r) { checked(r); }
+
+    /** The request {@link #song} sends, checked: {@link Songs#check}, then {@link Yue2Model#checked}. */
+    private static String checked(Songs.Request r) {
+        Songs.check(r);
+        return Yue2Model.checked(request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()));
     }
 
     /**

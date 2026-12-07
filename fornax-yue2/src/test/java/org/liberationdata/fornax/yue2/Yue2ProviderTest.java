@@ -119,6 +119,7 @@ class Yue2ProviderTest {
                     new Songs.Request("rock", "[verse]\n\ud800", 60, 7, 16)}) {
                 String message = assertThrows(IllegalArgumentException.class,
                         () -> Yue2Model.checked(Yue2Provider.request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()))).getMessage();
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> p.checkRequest(r)).getMessage(), "checkRequest, for the server");
                 for (String model : new String[] {"no such model", "yue2"}) {
                     var e = assertThrows(IllegalArgumentException.class, () -> p.song(model, r));
                     assertFalse(e instanceof UnknownModelException, model);
@@ -127,6 +128,7 @@ class Yue2ProviderTest {
             }
             // one it takes gets to the lookup, and the catalogue's set to the offline hub's download
             var taken = new Songs.Request("rock", "la", 1, 7, null);
+            p.checkRequest(taken);
             assertThrows(UnknownModelException.class, () -> p.song("no such model", taken));
             assertThrows(RuntimeException.class, () -> p.song("yue2", taken));
         }

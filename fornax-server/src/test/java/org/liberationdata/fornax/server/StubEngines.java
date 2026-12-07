@@ -228,6 +228,13 @@ class StubEngines implements Engines {
      * so a test can tell them apart. "missing" names nothing; "qwen3-4b" is a chat model, a 400 on model as the lookup
      * refuses one.
      */
+    /** Thrown by checkSong, or null for none: a request the song engine refuses. */
+    volatile RuntimeException songRefusal;
+
+    @Override public void checkSong(String model, Songs.Request r) {
+        if (songRefusal != null) throw songRefusal;
+    }
+
     @Override public Audio song(String model, Songs.Request r) {
         if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
         if (model.equals("qwen3-4b")) throw ApiError.badRequest("qwen3-4b isn't a song model (it is for chat)", "model");
