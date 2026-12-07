@@ -64,13 +64,15 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
                         {m.files.map((f) => <li><code>{f.file}</code> ({f.role}, {formatBytes(f.bytes)}){f.repo !== m.hf.repo && <> from {f.repo}</>}</li>)}
                     </ul>
                 </details>
-                <button type="button" class="pull" data-copy={`fornax pull ${m.id}`} aria-label={`Copy fornax pull ${m.id}`}>
-                    <code>fornax pull {m.id}</code><span class="copied" aria-hidden="true">Copy</span>
+                <p class="pull" data-copy-fallback><code>fornax pull {m.id}</code></p>
+                <button type="button" class="pull" data-copy={`fornax pull ${m.id}`} aria-label={`Copy fornax pull ${m.id}`} hidden>
+                    <code>fornax pull {m.id}</code><span class="copied" aria-hidden="true"></span>
                 </button>
             </li>
         ))}
     </ul>
     <p class="none" data-none hidden>No model matches. Clear a filter or the search.</p>
+    <p class="sr-only" aria-live="polite" data-copy-status></p>
 </div>
 
 <style>
@@ -108,13 +110,18 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
     .files { margin: 0.25rem 0 0; padding-left: 1.25rem; }
     a { color: var(--sl-color-text-accent); }
     .pull { display: inline-flex; align-items: center; gap: 0.75rem; margin-top: 0.75rem; min-height: 2.5rem; padding: 0 0.75rem; border: 1px solid var(--sl-color-gray-4); border-radius: 0.5rem; background: var(--sl-color-black); color: var(--sl-color-white); cursor: pointer; }
+    p.pull { cursor: auto; }
+    .pull[hidden] { display: none; }
     .pull code { background: none; padding: 0; }
-    .copied { font-size: var(--sl-text-xs); font-weight: 600; color: var(--sl-color-accent); }
+    .copied { font-size: var(--sl-text-xs); font-weight: 600; color: var(--sl-color-text-accent); }
+    .copied::after { content: 'Copy'; }
+    .done .copied::after { content: 'Copied'; }
     .none { margin: 1rem 0 0; font-weight: 600; }
 </style>
 
 <script>
     import { matches, type Facets } from '../../lib/catalog';
+    import { enableCopy } from '../../lib/copy';
 
     const list = document.querySelector<HTMLElement>('.model-list');
     if (list) {
@@ -132,6 +139,7 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
         search.value = params.get('q') ?? '';
 
         const picked = (group: string) => chips.filter((c) => c.dataset.chip === group && c.getAttribute('aria-pressed') === 'true').map((c) => c.value);
+        let counting = 0;
         const apply = () => {
             const filter = { segment, query: search.value, traits: picked('traits'), sizes: picked('sizes'), licenses: picked('licenses') };
             let shown = 0;
@@ -140,7 +148,11 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
                 e.hidden = !ok;
                 if (ok) shown++;
             });
-            count.textContent = shown === entries.length ? `All ${shown} models` : `${shown} of ${entries.length} models`;
+            // said once typing pauses, not at every key
+            clearTimeout(counting);
+            counting = window.setTimeout(() => {
+                count.textContent = shown === entries.length ? `All ${shown} models` : `${shown} of ${entries.length} models`;
+            }, 300);
             none.hidden = shown > 0;
             const url = new URL(location.href);
             if (segment === 'all') url.searchParams.delete('trait'); else url.searchParams.set('trait', segment);
@@ -158,18 +170,7 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
         list.querySelector<HTMLElement>('.intro-count')!.hidden = true;
         apply();
 
-        for (const button of list.querySelectorAll<HTMLButtonElement>('.pull')) {
-            const label = button.querySelector<HTMLElement>('.copied')!;
-            button.addEventListener('click', async () => {
-                try {
-                    await navigator.clipboard.writeText(button.dataset.copy ?? '');
-                    label.textContent = 'Copied';
-                    count.textContent = `Copied ${button.dataset.copy}`;
-                    setTimeout(() => { label.textContent = 'Copy'; apply(); }, 1200);
-                } catch {
-                    /* No clipboard (an insecure context): the command is on screen to select. */
-                }
-            });
-        }
+        const copied = list.querySelector<HTMLElement>('[data-copy-status]')!;
+        enableCopy(list, (command) => { copied.textContent = `Copied ${command}`; });
     }
 </script>

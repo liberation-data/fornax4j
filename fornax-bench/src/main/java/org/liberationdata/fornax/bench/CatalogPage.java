@@ -64,25 +64,25 @@ public final class CatalogPage {
     }
 
     static final List<Segment> SEGMENTS = List.of(
-            new Segment("chat", "Chat", List.of(Capability.CHAT), List.of(Kind.CHAT, Kind.VISION)),
+            new Segment("chat", "Chat", List.of(Capability.CHAT), List.of(Kind.CHAT)),
             new Segment("tools", "Tools", List.of(Capability.TOOLS), List.of()),
-            new Segment("vision", "Vision", List.of(Capability.VISION, Capability.OCR), List.of(Kind.VISION)),
+            new Segment("vision", "Vision", List.of(Capability.VISION, Capability.OCR, Capability.DETECTION, Capability.SEGMENTATION),
+                    List.of(Kind.VISION, Kind.DETECTION, Kind.SEGMENTATION)),
             new Segment("image", "Image", List.of(Capability.IMAGE, Capability.IMAGE_EDIT), List.of(Kind.IMAGE)),
             new Segment("video", "Video", List.of(Capability.VIDEO), List.of(Kind.VIDEO)),
             new Segment("audio", "Audio", List.of(Capability.SPEECH, Capability.TRANSCRIPTION, Capability.SONG, Capability.STEMS),
-                    List.of(Kind.SPEECH, Kind.TRANSCRIPTION, Kind.SONG)),
+                    List.of(Kind.SPEECH, Kind.TRANSCRIPTION, Kind.SONG, Kind.VAD)),
             new Segment("embeddings", "Embeddings", List.of(Capability.EMBEDDING, Capability.RERANK), List.of()));
 
-    /** How many featured models a segment shows on the landing page. */
-    static final int CARDS = 6;
-
     /**
-     * The models the landing page shows, in the order it shows them: each segment takes the first {@link #CARDS} of
-     * these it has, so a model featured for one trait may show under another it has too.
+     * The models the landing page shows, in the order it shows them: each segment takes the first six of these it has
+     * (src/lib/catalog.ts), so a model featured for one trait may show under another it has too. The vision-language
+     * models that chat are after the chat models, so they fill the chat segment only once the catalogue says they
+     * chat.
      */
     static final List<String> FEATURED = List.of(
-            "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b",
-            "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b",
+            "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3-0.6b", "hy-mt3-7b", "gpt-oss-120b",
+            "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b",
             "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo",
             "ltx-2.5-distilled", "ltx-2.5-dev",
             "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2");
@@ -110,7 +110,7 @@ public final class CatalogPage {
             Map.entry("gemma4-e4b", "Google's small Gemma 4: chat, images, and it hears audio too."),
             Map.entry("gemma4-26b", "Google's Gemma 4 mixture of experts: chat and images."),
             Map.entry("qwen3.8-27b", "Chat and images, for 32 GB machines."),
-            Map.entry("inkling-2-mini", "Chat and images, at about 32 GB."),
+            Map.entry("inkling-2-mini", "Chat and images, for 32 GB machines."),
             Map.entry("kokoro", "Fast, natural text to speech with built-in voices."),
             Map.entry("zonos3-mini", "Text to speech with 27 voices, British and Irish English among them."),
             Map.entry("voxcpm2", "Text to speech that designs a voice from a description."),
@@ -123,9 +123,9 @@ public final class CatalogPage {
             Map.entry("qwen-image-edit", "Edits the image you give it, as a prompt says."),
             Map.entry("z-image-turbo", "Distilled: an image in 8 steps."),
             Map.entry("ernie-image-turbo", "Baidu's distilled image model: an image in 8 steps."),
-            Map.entry("ace-step-turbo", "Instrumental songs from a style, fast."),
+            Map.entry("ace-step-turbo", "Songs from a style and your lyrics, fast, without the lyric LM."),
             Map.entry("ace-step", "Songs with vocals: writes its own lyrics, or sings yours."),
-            Map.entry("ace-step-xl-turbo", "The larger ACE-Step, for instrumentals."),
+            Map.entry("ace-step-xl-turbo", "The larger ACE-Step: songs from a style and your lyrics."),
             Map.entry("ace-step-xl", "The larger ACE-Step, with vocals and its own lyrics."),
             Map.entry("yue2", "Songs with vocals from lyrics. Non-commercial weights."),
             Map.entry("ltx-2.5-distilled", "Lightricks' video model: clips with sound, from a prompt or a first frame."),
@@ -378,7 +378,8 @@ public final class CatalogPage {
         ObjectNode catalog = build(ModelCatalog.all(), hub, measured);
         Map<Path, String> out = new LinkedHashMap<>();
         out.put(CATALOG, text(catalog));
-        for (Path doc : AliasLists.DOCS) out.put(doc, AliasLists.render(Files.readString(root.resolve(doc)), ModelCatalog.all(), catalog));
+        for (Path doc : List.of(AliasLists.README, AliasLists.MODELS_GUIDE, AliasLists.REFERENCE))
+            out.put(doc, AliasLists.render(Files.readString(root.resolve(doc)), AliasLists.DOCS.get(doc), ModelCatalog.all(), catalog));
         return out;
     }
 

@@ -15,7 +15,7 @@ const model = (id: string) => catalog.models.find((m) => m.id === id)!;
 
 test('every shown segment has models, and its cards are featured models in it, six at most', () => {
     const shown = shownSegments(catalog);
-    assert.ok(shown.length >= 4, 'chat, vision, image, video and audio at least');
+    assert.ok(shown.length >= 5, 'chat, vision, image, video and audio at least');
     for (const s of shown) {
         const cards = featuredIn(catalog, s.id);
         assert.ok(cards.length >= 1 && cards.length <= 6, `${s.id}: ${cards.length} cards`);

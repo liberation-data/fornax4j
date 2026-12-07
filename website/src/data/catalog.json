@@ -4,7 +4,7 @@
   "segments" : [ {
     "id" : "chat",
     "label" : "Chat",
-    "count" : 19
+    "count" : 7
   }, {
     "id" : "tools",
     "label" : "Tools",
@@ -12,7 +12,7 @@
   }, {
     "id" : "vision",
     "label" : "Vision",
-    "count" : 12
+    "count" : 15
   }, {
     "id" : "image",
     "label" : "Image",
@@ -24,13 +24,13 @@
   }, {
     "id" : "audio",
     "label" : "Audio",
-    "count" : 12
+    "count" : 13
   }, {
     "id" : "embeddings",
     "label" : "Embeddings",
     "count" : 0
   } ],
-  "featured" : [ "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b", "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo", "ltx-2.5-distilled", "ltx-2.5-dev", "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2" ],
+  "featured" : [ "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3-0.6b", "hy-mt3-7b", "gpt-oss-120b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b", "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo", "ltx-2.5-distilled", "ltx-2.5-dev", "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2" ],
   "models" : [ {
     "id" : "qwen3-0.6b",
     "aliases" : [ ],
@@ -40,7 +40,7 @@
     "line" : "A tiny chat model: quick answers on any machine.",
     "capabilities" : [ ],
     "segments" : [ "chat" ],
-    "featured" : false,
+    "featured" : true,
     "gated" : false,
     "license" : {
       "name" : "apache-2.0",
@@ -200,7 +200,7 @@
     "line" : "Tencent's larger translation model, 102 languages. For 16 GB.",
     "capabilities" : [ ],
     "segments" : [ "chat" ],
-    "featured" : false,
+    "featured" : true,
     "gated" : false,
     "license" : {
       "name" : "apache-2.0",
@@ -232,7 +232,7 @@
     "line" : "OpenAI's larger open-weight model, for 128 GB machines.",
     "capabilities" : [ ],
     "segments" : [ "chat" ],
-    "featured" : false,
+    "featured" : true,
     "gated" : false,
     "license" : {
       "name" : "apache-2.0",
@@ -263,7 +263,7 @@
     "engine" : "llama.cpp",
     "line" : "Reads images and answers about them.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -301,7 +301,7 @@
     "engine" : "llama.cpp",
     "line" : "Reads a page's text, tables and formulas out of an image.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -339,7 +339,7 @@
     "engine" : "llama.cpp",
     "line" : "Small document OCR: reads a page's text from an image.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -377,7 +377,7 @@
     "engine" : "llama.cpp",
     "line" : "Small document OCR: a page as markdown, its tables as HTML.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -415,7 +415,7 @@
     "engine" : "llama.cpp",
     "line" : "Google's medical vision-language model, for images and text.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -453,7 +453,7 @@
     "engine" : "llama.cpp",
     "line" : "Transcribes a page to markdown. Not open source: read its license.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -491,7 +491,7 @@
     "engine" : "llama.cpp",
     "line" : "Chat and images in one small model.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -529,7 +529,7 @@
     "engine" : "llama.cpp",
     "line" : "Chat and images, a step up from 4B.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -567,7 +567,7 @@
     "engine" : "llama.cpp",
     "line" : "Google's small Gemma 4: chat, images, and it hears audio too.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -605,7 +605,7 @@
     "engine" : "llama.cpp",
     "line" : "Google's Gemma 4 mixture of experts: chat and images.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -643,7 +643,7 @@
     "engine" : "llama.cpp",
     "line" : "Chat and images, for 32 GB machines.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -679,9 +679,9 @@
     "title" : "Inkling-2-Mini",
     "kind" : "vision",
     "engine" : "llama.cpp",
-    "line" : "Chat and images, at about 32 GB.",
+    "line" : "Chat and images, for 32 GB machines.",
     "capabilities" : [ ],
-    "segments" : [ "chat", "vision" ],
+    "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -1191,7 +1191,7 @@
     "title" : "ACE-Step 1.5 turbo",
     "kind" : "song",
     "engine" : "acestep.cpp",
-    "line" : "Instrumental songs from a style, fast.",
+    "line" : "Songs from a style and your lyrics, fast, without the lyric LM.",
     "capabilities" : [ ],
     "segments" : [ "audio" ],
     "featured" : false,
@@ -1285,7 +1285,7 @@
     "title" : "ACE-Step 1.5 XL turbo",
     "kind" : "song",
     "engine" : "acestep.cpp",
-    "line" : "The larger ACE-Step, for instrumentals.",
+    "line" : "The larger ACE-Step: songs from a style and your lyrics.",
     "capabilities" : [ ],
     "segments" : [ "audio" ],
     "featured" : false,
@@ -1531,7 +1531,7 @@
     "engine" : "onnxruntime",
     "line" : "Finds what a text names in a photo, as boxes.",
     "capabilities" : [ ],
-    "segments" : [ ],
+    "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -1569,7 +1569,7 @@
     "engine" : "onnxruntime",
     "line" : "Outlines what a box marks in a photo, as a mask.",
     "capabilities" : [ ],
-    "segments" : [ ],
+    "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -1619,7 +1619,7 @@
     "engine" : "onnxruntime",
     "line" : "Outlines what a box marks in a photo, a little more closely than tiny.",
     "capabilities" : [ ],
-    "segments" : [ ],
+    "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -1669,7 +1669,7 @@
     "engine" : "whisper.cpp",
     "line" : "Finds the speech in a recording, so Whisper hears only that.",
     "capabilities" : [ ],
-    "segments" : [ ],
+    "segments" : [ "audio" ],
     "featured" : false,
     "gated" : false,
     "license" : {

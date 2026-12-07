@@ -72,7 +72,7 @@ class CatalogPageTest {
                 Part.of("mmproj", "org/seer", "mmproj.gguf"));
         JsonNode n = CatalogPage.build(List.of(m), hub(new ArrayList<>()), null).path("models").get(0);
         assertEquals(0, n.path("capabilities").size());
-        assertEquals(List.of("chat", "vision"), strings(n.path("segments")));
+        assertEquals(List.of("vision"), strings(n.path("segments")));
         assertEquals(1_500_000_000L, n.path("downloadBytes").asLong());
         assertFalse(n.path("featured").asBoolean());
         assertEquals("A vision-language model, on llama.cpp.", n.path("line").asText(), "no line of its own: its kind and engine");
@@ -99,6 +99,10 @@ class CatalogPageTest {
         assertEquals("measured", mem.path("basis").asText());
         assertEquals(3L << 30, mem.path("bytes").asLong());
         assertEquals("peak measured, A Box, Vulkan", mem.path("note").asText());
+        // a profile the file doesn't name is named by its key
+        JsonNode unnamed = JSON.readTree("""
+                {"models": {"qwen3-4b": {"results": {"box": {"metal": {"peakRssGiB": 2.0}}}}}}""");
+        assertEquals("peak measured, box, Metal", CatalogPage.memory("qwen3-4b", 1, unnamed).path("note").asText());
     }
 
     @Test
@@ -114,6 +118,41 @@ class CatalogPageTest {
         var offline = new CatalogPage.Hub(known, null);
         var e = assertThrows(IllegalStateException.class, () -> CatalogPage.build(List.of(chat("b")), offline, null));
         assertTrue(e.getMessage().contains("syncCatalog"), e.getMessage());
+    }
+
+    @Test
+    void aRepoKnownWithoutTheFileIsAskedAgain() {
+        List<String> fetched = new ArrayList<>();
+        var known = Map.of("org/a@main", new CatalogPage.RepoFacts("mit", Map.of("old.gguf", 1L)));
+        long size = new CatalogPage.Hub(known, fetcher(fetched)).size(chat("a").parts().getFirst().primary());
+        assertEquals(1_000_000_000L, size);
+        assertEquals(List.of("org/a@main"), fetched);
+    }
+
+    @Test
+    void aRepoWhoseCardStatesNoLicenseTakesTheOriginalsWhereKnown() {
+        var known = Map.of("ggml-org/GLM-OCR-GGUF@main", new CatalogPage.RepoFacts(null, Map.of("g.gguf", 1L)),
+                "org/x@main", new CatalogPage.RepoFacts(null, Map.of("x.gguf", 1L)));
+        var hub = new CatalogPage.Hub(known, null);
+        assertEquals("mit", hub.license(new ModelSet.Source("ggml-org/GLM-OCR-GGUF", "g.gguf")));
+        assertNull(hub.license(new ModelSet.Source("org/x", "x.gguf")), "none known: the page says it isn't stated");
+    }
+
+    @Test
+    void theMainPartIsTheWeightsNotWhatIsListedFirst() {
+        ModelSet song = ModelSet.of("s", Kind.SONG, "S", "acestep.cpp", Part.of("lm", "org/lm", "lm.gguf"),
+                Part.of("dit", "org/dit", "dit.gguf"));
+        assertEquals("dit", CatalogPage.mainPart(song).role());
+        ModelSet odd = ModelSet.of("o", Kind.SONG, "O", "x", Part.of("vae", "org/v", "v.gguf"), Part.of("lm", "org/l", "l.gguf"));
+        assertEquals("vae", CatalogPage.mainPart(odd).role(), "no weights role: the first part");
+    }
+
+    @Test
+    void detectorsAndVadAreListedUnderATrait() {
+        for (ModelSet m : ModelCatalog.all())
+            assertTrue(CatalogPage.SEGMENTS.stream().anyMatch(s -> s.has(m)), m.id() + " is under no trait");
+        ModelSet dino = ModelCatalog.require("grounding-dino-tiny");
+        assertTrue(CatalogPage.SEGMENTS.stream().filter(s -> s.has(dino)).anyMatch(s -> s.id().equals("vision")));
     }
 
     @Test
@@ -144,11 +183,11 @@ class CatalogPageTest {
         List<ModelSet> sets = List.of(chat("a"), chat("b"), chat("c"));
         JsonNode catalog = CatalogPage.build(sets, hub(new ArrayList<>()), null);
         String doc = "before\n<!-- catalogue:aliases -->\nstale text\n<!-- /catalogue:aliases -->\nafter\n";
-        String out = AliasLists.render(doc, sets, catalog);
+        String out = AliasLists.render(doc, List.of("aliases"), sets, catalog);
         assertTrue(out.startsWith("before\n<!-- catalogue:aliases -->\n\nThe aliases are"), out);
         assertTrue(out.contains("`a`, `b` and `c`.\n\n<!-- /catalogue:aliases -->\nafter\n"), out);
         assertFalse(out.contains("stale text"));
-        assertEquals(out, AliasLists.render(out, sets, catalog), "rendering is stable");
+        assertEquals(out, AliasLists.render(out, List.of("aliases"), sets, catalog), "rendering is stable");
         for (String line : out.split("\n")) assertTrue(line.length() <= 120, line);
     }
 
@@ -168,8 +207,15 @@ class CatalogPageTest {
     @Test
     void anUnknownOrUnclosedBlockFails() {
         JsonNode catalog = CatalogPage.build(List.of(chat("a")), hub(new ArrayList<>()), null);
-        assertThrows(IllegalArgumentException.class, () -> AliasLists.render("<!-- catalogue:nope -->\n<!-- /catalogue:nope -->", List.of(chat("a")), catalog));
-        assertThrows(IllegalArgumentException.class, () -> AliasLists.render("<!-- catalogue:aliases -->\n", List.of(chat("a")), catalog));
+        assertThrows(IllegalArgumentException.class, () -> AliasLists.render("<!-- catalogue:nope -->\n<!-- /catalogue:nope -->", List.of(), List.of(chat("a")), catalog));
+        assertThrows(IllegalArgumentException.class, () -> AliasLists.render("<!-- catalogue:aliases -->\n", List.of(), List.of(chat("a")), catalog));
+    }
+
+    @Test
+    void aDocWithoutItsBlockFails() {
+        JsonNode catalog = CatalogPage.build(List.of(chat("a")), hub(new ArrayList<>()), null);
+        var e = assertThrows(IllegalArgumentException.class, () -> AliasLists.render("markers deleted\n", List.of("aliases"), List.of(chat("a")), catalog));
+        assertTrue(e.getMessage().contains("catalogue:aliases"), e.getMessage());
     }
 
     // ---- the repository's copies ----
@@ -183,7 +229,8 @@ class CatalogPageTest {
     @Test
     void aStaleListIsCaught() throws Exception {
         Path root = repo();
-        for (Path p : List.of(CatalogPage.CATALOG, AliasLists.README, AliasLists.MODELS_GUIDE, AliasLists.REFERENCE)) {
+        for (Path p : List.of(CatalogPage.CATALOG, CatalogPage.MEASURED, AliasLists.README, AliasLists.MODELS_GUIDE, AliasLists.REFERENCE)) {
+            if (!Files.exists(root.resolve(p))) continue;   // measured memory, once there is some
             Files.createDirectories(dir.resolve(p).toAbsolutePath().getParent());
             Files.copy(root.resolve(p), dir.resolve(p));
         }

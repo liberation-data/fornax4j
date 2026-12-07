@@ -269,7 +269,9 @@ models with the same files:
 The table is written from the catalogue (`./gradlew syncCatalog`), and the [Models page](/docs/models/) lists each
 model with its sizes, memory and license. `hy-mt3-1.8b` and `hy-mt3-7b` are chat models made for translation, and
 `gemma4-e4b` hears audio too. `ace-step` and `ace-step-xl` have the 4B lyric LM, which writes a song's words.
-`silero-vad` finds the speech in a recording for a Whisper transcription; it isn't a model asked for on its own.
+`qwen3-asr-0.6b` and `qwen3-asr-1.7b` give text only, with no word times. `grounding-dino-tiny` and the SAM 2.1
+models run on ONNX Runtime. `silero-vad` (whisper.cpp) finds the speech in a recording for a Whisper transcription;
+it isn't a model asked for on its own.
 
 `ModelCatalog.byName` also accepts Fornax Studio's ids, such as `image:flux2-klein`. A set's `license()` is filled in
 where the weights' license limits what you may do with them or with what they make: YuE2 is CC BY-NC 4.0, MedGemma

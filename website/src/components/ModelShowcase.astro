@@ -6,7 +6,8 @@
  *
  * Wide screens show the cards side by side. Narrow ones get the control as a select and the cards as a strip that
  * scrolls sideways, with scroll snap and nothing moving on its own, and page dots under it, one per screenful: the page
- * in focus is a larger dot in the accent colour, a page with a card in view a mid-opacity dot, and the rest faint.
+ * in focus is a larger dot in the accent colour (the page's ember, as its links: the orange is too light on the paper
+ * for a control), a page with a card in view a filled dot, and the rest a ring, each 3:1 or more against the page.
  * A dot is a button that scrolls its page into view, and a polite live line says "Page 2 of 3". Reduced motion gets no
  * dot animation and instant scrolling.
  *
@@ -42,7 +43,8 @@ const first = segments[0].id;
                                     <span>{licenseLabel(m.license.name)}</span>
                                     {m.gated && <span>Gated</span>}
                                 </p>
-                                <button type="button" class="pull" data-copy={`fornax pull ${m.id}`} aria-label={`Copy fornax pull ${m.id}`}>
+                                <p class="pull" data-copy-fallback><code>fornax pull {m.id}</code></p>
+                                <button type="button" class="pull" data-copy={`fornax pull ${m.id}`} aria-label={`Copy fornax pull ${m.id}`} hidden>
                                     <code>fornax pull {m.id}</code>
                                     <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
                                 </button>
@@ -72,12 +74,15 @@ const first = segments[0].id;
     .model .facts span { padding: 2px 8px; border-radius: 999px; background: var(--tint); color: var(--ink); }
     .pull {
         display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 40px; padding: 8px 12px;
-        border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; text-align: left;
+        margin: 0; border: 1px solid #9a8276; border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; text-align: left;
     }
+    .pull[hidden] { display: none; }
     .pull code { padding: 0; background: none; font-size: 13px; overflow-wrap: anywhere; }
     .pull svg { flex: none; }
     .pull:hover { border-color: var(--ember); }
     .pull:focus-visible, .dots :global(button:focus-visible), .strip:focus-visible, .all a:focus-visible { outline: 3px solid #a33a0c; outline-offset: 2px; }
+    /* The strip spans the screen on a phone: its ring goes inside, or its sides are off the edge. */
+    .strip:focus-visible { outline-offset: -3px; }
     .pull.done { border-color: #a33a0c; }
     .pull.done code::after { content: ' · Copied'; color: #a33a0c; font-weight: 700; }
     .all { margin: 20px 0 0; font-size: 17px; font-weight: 700; }
@@ -101,12 +106,16 @@ const first = segments[0].id;
     /* A dot is a 24px target around a small mark. */
     .dots :global(button) { width: 24px; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; }
     .dots :global(button)::before {
-        content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--ink); opacity: 0.2;
-        transition: width 0.2s ease, height 0.2s ease, opacity 0.2s ease, background-color 0.2s ease;
+        content: ''; box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid rgba(42, 26, 18, 0.55);
+        transition: width 0.2s ease, height 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
     }
-    .dots :global(button[data-state='near'])::before { opacity: 0.5; }
-    .dots :global(button[data-state='active'])::before { width: 12px; height: 12px; opacity: 1; background: var(--accent); }
-    @media (forced-colors: active) { .dots :global(button)::before { background: ButtonText; } .dots :global(button[data-state='active'])::before { background: Highlight; } }
+    .dots :global(button[data-state='near'])::before { background: rgba(42, 26, 18, 0.55); }
+    .dots :global(button[data-state='active'])::before { width: 12px; height: 12px; border-color: var(--ember); background: var(--ember); }
+    @media (forced-colors: active) {
+        .dots :global(button)::before { border-color: ButtonText; }
+        .dots :global(button[data-state='near'])::before { background: ButtonText; }
+        .dots :global(button[data-state='active'])::before { border-color: Highlight; background: Highlight; }
+    }
     @media (prefers-reduced-motion: reduce) {
         .strip { scroll-behavior: auto; }
         .dots :global(button)::before { transition: none; }
@@ -115,6 +124,7 @@ const first = segments[0].id;
 
 <script>
     import { activePage, dotStates, pageCount } from '../lib/catalog';
+    import { enableCopy } from '../lib/copy';
 
     const section = document.querySelector<HTMLElement>('.showcase');
     if (section) {
@@ -123,30 +133,24 @@ const first = segments[0].id;
         const panels = [...section.querySelectorAll<HTMLElement>('[data-panel]')];
         const narrow = matchMedia('(max-width: 760px)');
         const still = matchMedia('(prefers-reduced-motion: reduce)');
+        const current = () => panels.find((p) => !p.hidden) ?? panels[0];
+
+        /** The layout the dots were built for: a panel, its pages and cards to a page. Rebuilt only when it changes. */
+        let built = { panel: null as HTMLElement | null, pages: 0, perPage: 0 };
         let teardown = () => {};
 
-        /** The page dots of one panel's strip: built for its width, kept in step with its scroll. */
-        const dots = (panel: HTMLElement) => {
+        /** The page dots of one panel's strip, for its width, kept in step with its scroll. */
+        const dots = (panel: HTMLElement, pages: number, perPage: number, step: number) => {
             const strip = panel.querySelector<HTMLElement>('.strip')!;
             const box = panel.querySelector<HTMLElement>('.dots')!;
             const cards = [...strip.children] as HTMLElement[];
-            if (!narrow.matches || strip.scrollWidth <= strip.clientWidth + 2) {
-                box.hidden = true;
-                box.replaceChildren();
-                strip.removeAttribute('tabindex');
-                return () => {};
-            }
-            // The strip scrolls by keyboard too, once it is a scroller.
-            strip.tabIndex = 0;
-            const step = cards.length > 1 ? cards[1].offsetLeft - cards[0].offsetLeft : strip.clientWidth;
-            const perPage = Math.max(1, Math.floor((strip.clientWidth - 16) / step + 0.1));
-            const pages = pageCount(cards.length, perPage);
+            // A rebuild under the keyboard keeps focus on the same dot, or the nearest.
+            const focused = [...box.children].indexOf(document.activeElement as Element);
             const title = (c: HTMLElement) => c.querySelector('h3')?.textContent ?? '';
             const buttons = Array.from({ length: pages }, (_, p) => {
                 const b = document.createElement('button');
                 b.type = 'button';
-                const names = cards.slice(p * perPage, (p + 1) * perPage).map(title);
-                b.setAttribute('aria-label', `Show ${names.join(', ')}`);
+                b.setAttribute('aria-label', `Show ${cards.slice(p * perPage, (p + 1) * perPage).map(title).join(', ')}`);
                 b.addEventListener('click', () => {
                     const left = p === pages - 1 ? strip.scrollWidth : cards[p * perPage].offsetLeft - cards[0].offsetLeft;
                     strip.scrollTo({ left, behavior: still.matches ? 'auto' : 'smooth' });
@@ -155,9 +159,9 @@ const first = segments[0].id;
             });
             box.replaceChildren(...buttons);
             box.hidden = false;
+            if (focused >= 0) buttons[Math.min(focused, pages - 1)].focus();
             const visible = new Set<number>();
-            let active = -1, said = '';
-            let speak = 0;
+            let active = -1, said = `Page 1 of ${pages}`, speak = 0;
             const paint = () => {
                 const now = activePage(strip.scrollLeft, strip.scrollWidth - strip.clientWidth, step * perPage, pages);
                 dotStates(pages, perPage, now, visible).forEach((state, p) => {
@@ -165,15 +169,16 @@ const first = segments[0].id;
                     if (state === 'active') buttons[p].setAttribute('aria-current', 'true');
                     else buttons[p].removeAttribute('aria-current');
                 });
-                if (now !== active) {
-                    active = now;
-                    // Said once the scroll settles, not at every page passed on the way.
-                    clearTimeout(speak);
-                    speak = window.setTimeout(() => {
-                        const line = `Page ${active + 1} of ${pages}`;
-                        if (line !== said) status.textContent = said = line;
-                    }, 400);
-                }
+                if (now === active) return;
+                const first = active < 0;
+                active = now;
+                if (first) return;
+                // Said once the scroll settles, not at every page passed on the way.
+                clearTimeout(speak);
+                speak = window.setTimeout(() => {
+                    const line = `Page ${active + 1} of ${pages}`;
+                    if (line !== said) status.textContent = said = line;
+                }, 400);
             };
             const seen = new IntersectionObserver((entries) => {
                 for (const e of entries) {
@@ -191,7 +196,6 @@ const first = segments[0].id;
                 requestAnimationFrame(() => { queued = false; paint(); });
             };
             strip.addEventListener('scroll', onScroll, { passive: true });
-            said = `Page 1 of ${pages}`;
             paint();
             return () => {
                 seen.disconnect();
@@ -200,32 +204,46 @@ const first = segments[0].id;
             };
         };
 
-        const current = () => panels.find((p) => !p.hidden) ?? panels[0];
-        const rebuild = () => { teardown(); teardown = dots(current()); };
+        /** Dots for the shown panel, if its strip scrolls; none on wide screens, where every card is in view. */
+        const layout = () => {
+            const panel = current();
+            const strip = panel.querySelector<HTMLElement>('.strip')!;
+            const cards = [...strip.children] as HTMLElement[];
+            const scrolls = narrow.matches && strip.scrollWidth > strip.clientWidth + 2;
+            const step = cards.length > 1 ? cards[1].offsetLeft - cards[0].offsetLeft : strip.clientWidth;
+            const perPage = scrolls ? Math.max(1, Math.floor((strip.clientWidth - 16) / step + 0.1)) : 0;
+            const pages = scrolls ? pageCount(cards.length, perPage) : 0;
+            if (built.panel === panel && built.pages === pages && built.perPage === perPage) return;
+            teardown();
+            teardown = () => {};
+            for (const p of panels) if (p !== panel) p.querySelector<HTMLElement>('.dots')!.hidden = true;
+            const box = panel.querySelector<HTMLElement>('.dots')!;
+            built = { panel, pages, perPage };
+            if (!scrolls) {
+                box.hidden = true;
+                box.replaceChildren();
+                strip.removeAttribute('tabindex');
+                return;
+            }
+            // The strip scrolls by keyboard too, once it is a scroller.
+            strip.tabIndex = 0;
+            teardown = dots(panel, pages, perPage, step);
+        };
 
         control?.addEventListener('trait-change', (e) => {
             const id = (e as CustomEvent<string>).detail;
             for (const p of panels) p.hidden = p.dataset.panel !== id;
             current().querySelector<HTMLElement>('.strip')!.scrollLeft = 0;
-            status.textContent = '';
-            rebuild();
+            layout();
+            observeWidth();
         });
-        narrow.addEventListener('change', rebuild);
+        narrow.addEventListener('change', layout);
+        // The shown strip's width decides the dots: watch it, not the page's height.
         let resized = 0;
-        new ResizeObserver(() => { clearTimeout(resized); resized = window.setTimeout(rebuild, 150); }).observe(section);
-        rebuild();
-
-        for (const button of section.querySelectorAll<HTMLButtonElement>('.pull')) {
-            button.addEventListener('click', async () => {
-                try {
-                    await navigator.clipboard.writeText(button.dataset.copy ?? '');
-                    button.classList.add('done');
-                    status.textContent = `Copied ${button.dataset.copy}`;
-                    setTimeout(() => button.classList.remove('done'), 1200);
-                } catch {
-                    /* No clipboard (an insecure context): the command is on screen to select. */
-                }
-            });
-        }
+        const widths = new ResizeObserver(() => { clearTimeout(resized); resized = window.setTimeout(layout, 150); });
+        const observeWidth = () => { widths.disconnect(); widths.observe(current().querySelector('.strip')!); };
+        observeWidth();
+        layout();
+        enableCopy(section, (copied) => { status.textContent = `Copied ${copied}`; });
     }
 </script>

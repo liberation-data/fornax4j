@@ -23,13 +23,21 @@ final class AliasLists {
     static final Path README = Path.of("README.md");
     static final Path MODELS_GUIDE = Path.of("website/src/content/docs/docs/guides/models.md");
     static final Path REFERENCE = Path.of("website/src/content/docs/docs/reference.md");
-    static final List<Path> DOCS = List.of(README, MODELS_GUIDE, REFERENCE);
+    /** Each doc and the blocks it must have, so a deleted marker pair fails rather than going stale unseen. */
+    static final Map<Path, List<String>> DOCS = Map.of(README, List.of("aliases"), MODELS_GUIDE, List.of("kinds"),
+            REFERENCE, List.of("ids"));
 
     /** A model this large or larger has its download size beside it in the guide's table. */
     static final long BIG = 10_000_000_000L;
 
-    /** {@code doc} with every catalogue block it has written afresh. Fails on a block that isn't known or isn't closed. */
-    static String render(String doc, List<ModelSet> sets, JsonNode catalog) {
+    /**
+     * {@code doc} with every catalogue block it has written afresh. Fails on a block that isn't known or isn't closed,
+     * and when one of {@code required} isn't there.
+     */
+    static String render(String doc, List<String> required, List<ModelSet> sets, JsonNode catalog) {
+        for (String name : required)
+            if (!doc.contains("<!-- catalogue:" + name + " -->"))
+                throw new IllegalArgumentException("no <!-- catalogue:" + name + " --> block: put its markers back");
         Map<String, Long> sizes = new LinkedHashMap<>();
         for (JsonNode m : catalog.path("models")) sizes.put(m.path("id").asText(), m.path("downloadBytes").asLong());
         StringBuilder out = new StringBuilder();
