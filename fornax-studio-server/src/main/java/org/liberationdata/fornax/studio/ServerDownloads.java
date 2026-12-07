@@ -44,11 +44,6 @@ final class ServerDownloads implements ModelDownloads {
     private final Placement placement;
     private final List<ModelSet> sets;
     private final Map<String, Follow> active = new ConcurrentHashMap<>();
-    /**
-     * The models whose download this studio followed to a failure, until one of theirs starts: the server lists such a
-     * model on (not loaded, with its {@code state.error}), and fornax-api's listing doesn't carry the error.
-     */
-    private final Set<String> failed = ConcurrentHashMap.newKeySet();
 
     /** One download on the server, and the streams watching it. */
     private static final class Follow {
@@ -84,8 +79,10 @@ final class ServerDownloads implements ModelDownloads {
 
     /**
      * The sets of {@link #KINDS}, each as the server lists it: downloaded, downloading, or not there ({@code MISSING}:
-     * the server doesn't say what of a set it has in part, and one whose download this studio saw fail isn't there to
-     * run, though the server lists it). Asked of the server each time.
+     * the server doesn't say what of a set it has in part, and one whose last download failed isn't there to run, though
+     * the server lists it). A failed one carries its {@code failure}, in an {@code error} event's shape, from the
+     * listing's {@link ModelInfo#downloadError}, whoever started the download; null otherwise. Asked of the server each
+     * time.
      *
      * @throws Placement.ServerFailure  when the server can't be reached, refuses the key, or doesn't list its models
      * @throws Placement.InvalidServer  when the server set in Settings can't be used
@@ -98,7 +95,9 @@ final class ServerDownloads implements ModelDownloads {
             ModelInfo m = listed == null ? null : listed.stream().filter(i -> s.isNamed(i.id())).findFirst().orElse(null);
             Follow f = active.get(s.id());
             boolean downloading = f != null || m != null && m.state() == ModelInfo.State.DOWNLOADING;
-            String state = m != null && m.state() != ModelInfo.State.DOWNLOADING && !failed.contains(s.id()) ? "PRESENT" : "MISSING";
+            String state = m != null && Placement.ready(m) ? "PRESENT" : "MISSING";
+            Map<String, Object> failure = m != null && Placement.failed(m)
+                    ? failure(s.id(), m.downloadError().failure(s.id())) : null;
             List<Object> parts = new ArrayList<>();
             for (var p : s.parts())
                 parts.add(Json.obj("role", p.role(), "repo", p.primary().repo(), "file", p.primary().file(),
@@ -106,7 +105,7 @@ final class ServerDownloads implements ModelDownloads {
             out.add(Json.obj("id", s.id(), "aliases", s.aliases(), "kind", s.kind().name().toLowerCase(Locale.ROOT),
                     "title", s.title(), "engine", s.engine(), "license", s.license(), "gated", s.gated(), "termsUrl", null,
                     "state", state, "bytesOnDisk", 0L, "parts", parts, "downloading", downloading,
-                    "progress", f == null ? null : f.last, "server", placement.server()));
+                    "progress", f == null ? null : f.last, "failure", failure, "server", placement.server()));
         }
         return out;
     }
@@ -143,7 +142,6 @@ final class ServerDownloads implements ModelDownloads {
                     return;
                 }
                 active.put(id, f);
-                failed.remove(id);
                 f.download.result().whenComplete((m, error) -> active.remove(id, f));
             }
         }
@@ -161,10 +159,7 @@ final class ServerDownloads implements ModelDownloads {
         } catch (CompletionException e) {
             Throwable t = e.getCause();
             if (t instanceof CancellationException) sse.send("cancelled", Json.obj("id", id));
-            else {
-                failed.add(id);
-                sse.send("error", failure(id, t));
-            }
+            else sse.send("error", failure(id, t));
         } finally {
             follow.watchers.remove(sse);
         }
