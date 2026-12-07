@@ -254,6 +254,11 @@ A download that fails once started fails its `result()`: a `NoDiskSpaceException
 `UnknownModelException` for a file the Hub hasn't, a `HubAccessDeniedException` for a repo the Hub won't give the
 downloader, else an `IllegalStateException` that says what the Hub or the disk refused.
 
+`fornax.models()` says it too, to whoever lists, not only whoever started the download: a model whose download failed is
+`NOT_LOADED` with a `downloadError()`, its `code` (`insufficient_disk`, `hub_access_denied`, `model_not_found`, ...:
+switch on that, never the message) and `message`, and `failure(id)` gives the exception above. It is gone once the
+model's next download starts or the model is on disk, and a cancelled download leaves none.
+
 ## When it fails
 
 The same exceptions in-process and from a server, with the same messages:
