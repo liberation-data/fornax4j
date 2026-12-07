@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.yue2.Yue2Model;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -507,6 +508,26 @@ class StudioServerTest {
                 + "\"synth_batch_size\": 1, \"adapters\": [], \"mp3_bitrate\": 128, \"abc_sampling\": {\"top_k\": 5}, \"semantic_sampling\": {\"temperature\": 1}}}").statusCode());
         for (String field : List.of("adapters", "lm_batch_size", "synth_batch_size", "caption"))
             assertEquals(400, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"" + field + "\": 2}}").statusCode(), field);
+    }
+
+    /** A YuE2 request past Yue2Model.MAX_FRAMES is a 400 that says so, before the stream begins; one at it is taken. */
+    @Test void aYue2RequestPastMaxFramesIsA400() throws Exception {
+        int max = Yue2Model.MAX_FRAMES;
+        String longest = String.join(",", java.util.Collections.nCopies(max, "7")), over = longest + ",7";
+        String body = "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"duration\": 2, %s}}";
+        for (String key : List.of("semantic_tokens", "source_tokens")) {
+            var r = call("POST", "/api/song", body.formatted("\"" + key + "\": \"" + over + "\""));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains(key + " can list at most " + max + " frames, not " + (max + 1)), r.body());
+            var ok = call("POST", "/api/song", body.formatted("\"" + key + "\": \"" + longest + "\""));
+            assertEquals(200, ok.statusCode(), ok.body());
+        }
+        for (String key : List.of("abc_sampling", "semantic_sampling")) {
+            var r = call("POST", "/api/song", body.formatted("\"" + key + "\": {\"max_tokens\": " + (max + 1) + "}"));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains(key + ".max_tokens must be from 1 to " + max), r.body());
+            assertEquals(200, call("POST", "/api/song", body.formatted("\"" + key + "\": {\"max_tokens\": " + max + "}")).statusCode());
+        }
     }
 
     /** The requests the examples send are ones Studio would take. */
