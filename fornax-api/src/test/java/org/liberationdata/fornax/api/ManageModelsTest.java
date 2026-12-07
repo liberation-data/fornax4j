@@ -58,11 +58,18 @@ class ManageModelsTest {
 
     private void reply(String request, int status, String body) { replies.put(request, new String[] {"" + status, body}); }
 
-    /** A model as the server's 200 gives it (FornaxServer.modelJson). */
+    /** A model as the server's 200 gives it (FornaxServer.modelJson), of 300 bytes in the budget and 200 on disk. */
     static String model(String id, String status, long resident, boolean pinned) {
+        return model(id, status, resident, 300, 200, pinned);
+    }
+
+    /** {@link #model(String, String, long, boolean)} with these sizes, a negative one left out as the server leaves it. */
+    static String model(String id, String status, long resident, long size, long disk, boolean pinned) {
         return "{\"id\":\"" + id + "\",\"object\":\"model\",\"created\":0,\"owned_by\":\"fornax\",\"kind\":\"chat\","
                 + "\"loaded\":" + status.equals("loaded") + ",\"state\":{\"status\":\"" + status + "\"},"
-                + "\"resident_bytes\":" + resident + ",\"pinned\":" + pinned + ",\"capabilities\":[\"chat\",\"tools\"]}";
+                + "\"resident_bytes\":" + resident + (size >= 0 ? ",\"size_bytes\":" + size : "")
+                + (disk >= 0 ? ",\"disk_bytes\":" + disk : "") + ",\"pinned\":" + pinned
+                + ",\"capabilities\":[\"chat\",\"tools\"]}";
     }
 
     private Fornax remote() { return Fornax.open(FornaxConfig.builder().server(url, "k1").build()); }
@@ -80,28 +87,36 @@ class ManageModelsTest {
         reply("POST " + path + "/unload", 200, model(id, "not_loaded", 0, false));
         try (Fornax fornax = remote()) {
             var tools = Set.of(Capability.CHAT, Capability.TOOLS);
-            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, false), fornax.load(id));
-            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, true), fornax.pin(id));
-            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, false), fornax.unpin(id));
-            assertEquals(new ModelInfo(id, tools, ModelInfo.State.NOT_LOADED, 0, false), fornax.unload(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, 300, 200, false), fornax.load(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, 300, 200, true), fornax.pin(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, 300, 200, false), fornax.unpin(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.NOT_LOADED, 0, 300, 200, false), fornax.unload(id));
         }
         String raw = "/v1/models/org%2Fname%3ATAG";
         assertEquals(List.of("POST " + raw + "/load Bearer k1", "POST " + raw + "/pin Bearer k1",
                 "DELETE " + raw + "/pin Bearer k1", "POST " + raw + "/unload Bearer k1"), requests);
     }
 
-    /** The listing gives each model's state, resident bytes and pin, and an older server's {@code loaded} alone. */
+    /**
+     * The listing gives each model's state, resident bytes, sizes and pin, and an older server's {@code loaded} alone. A
+     * size the server leaves out (a model being downloaded, or a server from before sizes) is -1, not known; so is one
+     * that isn't a count of bytes.
+     */
     @Test
     void theListingSaysWhatEachModelHolds() {
         reply("GET /v1/models", 200, "{\"object\":\"list\",\"data\":[" + model("a", "loaded", 300, true) + ","
-                + model("b", "loading", 200, false) + "," + model("c", "not_loaded", 0, false) + ","
+                + model("b", "loading", 200, false) + "," + model("c", "not_loaded", 0, 2600, 2400, false) + ","
+                + model("d", "downloading", 0, -1, -1, false) + ","
+                + "{\"id\":\"e\",\"size_bytes\":\"big\",\"disk_bytes\":-5},"
                 + "{\"id\":\"old\",\"loaded\":true,\"capabilities\":[\"chat\"]},{\"id\":\"older\"}]}");
         try (Fornax fornax = remote()) {
             var tools = Set.of(Capability.CHAT, Capability.TOOLS);
-            assertEquals(List.of(new ModelInfo("a", tools, ModelInfo.State.LOADED, 300, true),
-                    new ModelInfo("b", tools, ModelInfo.State.LOADING, 200, false),
-                    new ModelInfo("c", tools, ModelInfo.State.NOT_LOADED, 0, false),
-                    new ModelInfo("old", Set.of(Capability.CHAT), ModelInfo.State.LOADED, 0, false),
+            assertEquals(List.of(new ModelInfo("a", tools, ModelInfo.State.LOADED, 300, 300, 200, true),
+                    new ModelInfo("b", tools, ModelInfo.State.LOADING, 200, 300, 200, false),
+                    new ModelInfo("c", tools, ModelInfo.State.NOT_LOADED, 0, 2600, 2400, false),
+                    new ModelInfo("d", tools, ModelInfo.State.DOWNLOADING, 0, -1, -1, false),
+                    new ModelInfo("e", Set.of()),
+                    new ModelInfo("old", Set.of(Capability.CHAT), ModelInfo.State.LOADED, 0, -1, -1, false),
                     new ModelInfo("older", Set.of())), fornax.models());
         }
     }
@@ -173,8 +188,9 @@ class ManageModelsTest {
     void inProcessAnActionGoesToTheProviderThatRunsTheModel() {
         FakeProvider.managed.clear();
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
-            assertEquals(new ModelInfo("echo", Set.of(Capability.CHAT), ModelInfo.State.LOADED, 42, true), fornax.pin("echo"));
-            assertEquals(new ModelInfo("echo", Set.of(Capability.CHAT)), fornax.unload("echo"));
+            assertEquals(new ModelInfo("echo", Set.of(Capability.CHAT), ModelInfo.State.LOADED, 42, 42, 40, true), fornax.pin("echo"));
+            assertEquals(new ModelInfo("echo", Set.of(Capability.CHAT), ModelInfo.State.NOT_LOADED, 0, 42, 40, false),
+                    fornax.unload("echo"));
             var e = assertThrows(UnknownModelException.class, () -> fornax.load("nope"));
             assertEquals("no model nope here (models() lists them)", e.getMessage());
         }

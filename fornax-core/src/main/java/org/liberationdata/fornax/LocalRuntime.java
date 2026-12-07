@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -192,8 +193,17 @@ public final class LocalRuntime implements AutoCloseable {
     });
     /** Which models a call's load pins ({@link #savedPins}): none unless its host says. */
     private volatile java.util.function.Predicate<String> savedPinned = id -> false;
-    /** For each use, how the provider that runs it leases a model found for it: what {@link #warm} loads with. */
-    private final Map<Capability, Leases> leases = new ConcurrentHashMap<>();
+    /**
+     * For each use, how the providers that run it lease a model found for it, in the order registered: what
+     * {@link #warm} loads with. A use has one provider but songs, whose sets two engines run ({@link #leases(Capability,
+     * Set, Leases)}).
+     */
+    private final Map<Capability, List<Registered>> leases = new ConcurrentHashMap<>();
+
+    /** A provider's way to lease a use's models, for the catalogue engines it runs: all of them when empty. */
+    private record Registered(Set<String> engines, Leases leases) {
+        boolean runs(String engine) { return engines.isEmpty() || engine == null || engines.contains(engine); }
+    }
 
     /**
      * How a provider leases and pins the models it runs, with its own loader, size and slots for each: what
@@ -208,6 +218,23 @@ public final class LocalRuntime implements AutoCloseable {
 
         /** Pins the model ({@link ModelPool#pin}), loading it strictly first if it isn't; {@code loads} as for a lease. */
         void pin(Found f, LoadListener loads);
+
+        /**
+         * What loading the model claims of the pool's budget, as {@link #lease} and {@link #pin} size it
+         * ({@link LocalModels#sizeBytes}), worked out without loading it: what {@link #sizes} lists.
+         *
+         * @throws RuntimeException as the provider's sizing fails: a file gone, a header it can't read
+         */
+        long sizeBytes(Found f);
+    }
+
+    /**
+     * A model's sizes as fornax-api's {@link ModelInfo} and the server's {@code /v1/models} list them, each -1 where not
+     * known: what loading it claims of the budget ({@link Leases#sizeBytes}) and its files' bytes.
+     */
+    public record Sizes(long sizeBytes, long diskBytes) {
+        /** For a model not wholly on disk, or one whose size can't be worked out: neither is listed. */
+        public static final Sizes UNKNOWN = new Sizes(-1, -1);
     }
 
     /**
@@ -267,10 +294,17 @@ public final class LocalRuntime implements AutoCloseable {
      * uses when it is made. The first provider made for a use keeps it, as {@code Fornax.open} asks the first that
      * opens a name.
      */
-    public void leases(Capability use, Leases lease) {
+    public void leases(Capability use, Leases lease) { leases(use, Set.of(), lease); }
+
+    /**
+     * {@link #leases(Capability, Leases)} for the catalogue sets of these engines alone ({@link ModelSet#engine}, such
+     * as {@code acestep.cpp}): a use two engine modules run, each its own sets, as songs are. The first provider made
+     * for an engine keeps it; an empty set is every engine, as {@link #leases(Capability, Leases)} is.
+     */
+    public void leases(Capability use, Set<String> engines, Leases lease) {
         Objects.requireNonNull(use, "use");
         Objects.requireNonNull(lease, "lease");
-        leases.putIfAbsent(use, lease);
+        leases.computeIfAbsent(use, u -> new CopyOnWriteArrayList<>()).add(new Registered(Set.copyOf(engines), lease));
     }
 
     /** The uses some provider has registered a way to lease models for ({@link #leases}): the ones {@link #warm} loads. */
@@ -415,23 +449,23 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * The model as fornax-api lists it, its state, resident bytes and pin from the pool now: what {@link #manage}'s
-     * callers in-process give after it.
+     * The model as fornax-api lists it, its state, resident bytes and pin from the pool now, and its {@link #sizes}:
+     * what {@link #manage}'s callers in-process give after it.
      */
     public ModelInfo info(String id, Capability use, Set<Capability> traits) {
-        return info(id, traits, entry(LocalModels.key(use, id)));
+        return info(id, traits, entry(LocalModels.key(use, id)), sizes(id, use));
     }
 
     /**
-     * The model as fornax-api lists it, from its pool entry ({@code null} for none: not loaded), as a Fornax4j Server
-     * lists it too. A model loading holds its size of the budget already, as the pool counts it (and a refusal names it
-     * holding it), so its resident bytes are that size, not 0.
+     * The model as fornax-api lists it, from its pool entry ({@code null} for none: not loaded) and its {@link #sizes},
+     * as a Fornax4j Server lists it too. A model loading holds its size of the budget already, as the pool counts it
+     * (and a refusal names it holding it), so its resident bytes are that size, not 0.
      */
-    public static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e) {
+    public static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e, Sizes sizes) {
         ModelInfo.State state = e == null ? ModelInfo.State.NOT_LOADED : e.loaded() ? ModelInfo.State.LOADED
                 : e.loading() ? ModelInfo.State.LOADING : ModelInfo.State.NOT_LOADED;
         return new ModelInfo(id, traits, state, state == ModelInfo.State.NOT_LOADED ? 0 : e.sizeBytes(),
-                e != null && e.pinned());
+                sizes.sizeBytes(), sizes.diskBytes(), e != null && e.pinned());
     }
 
     /** Logs "loaded ... in ...s" once a load it is told of is done, as {@link #warm} logs each. */
@@ -480,13 +514,38 @@ public final class LocalRuntime implements AutoCloseable {
         return settings.loading() == Loading.ON_REQUEST && savedPinned.test(f.id());
     }
 
-    /** How {@code name}'s models are leased for {@code use}, or {@link #warm}'s refusal if no provider here runs it. */
+    /**
+     * How {@code name}'s models are leased for {@code use}: by the first provider registered for it that runs its
+     * catalogue set's engine; or {@link #warm}'s refusal if no provider here runs it.
+     */
     private Leases leases(String name, Capability use) {
-        var lease = leases.get(use);
-        if (lease == null)
-            throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT)
-                    + ", which no engine module here runs");
-        return lease;
+        String engine = ModelCatalog.byName(name).map(ModelSet::engine).orElse(null);
+        for (Registered r : leases.getOrDefault(use, List.of()))
+            if (r.runs(engine)) return r.leases();
+        if (engine != null && leases.containsKey(use))   // the use is run here, by another engine than this set's
+            throw new IllegalStateException(name + " runs on " + engine + ", which no engine module here has");
+        throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT) + ", which no engine module here runs");
+    }
+
+    /**
+     * What the model by this name would claim of the budget if loaded for {@code use}, and its files' bytes, as its
+     * use's provider sizes a load ({@link Leases#sizeBytes}), so that a client's "won't fit" agrees with a load's
+     * refusal (a catalogue set by the provider for its engine, as a load is); for a model loaded, what it was sized at
+     * unless its files have changed since. Only a model wholly on disk is sized ({@link LocalModels#onDiskWithFiles},
+     * found as a load finds it): nothing is downloaded or loaded, and the Hub isn't asked. {@link Sizes#UNKNOWN} for
+     * one that isn't (a download under way, a catalogue model not pulled), one no provider here runs, or one that can't
+     * be sized (a file gone since it was found, a header the engine can't read, its library missing): a listing leaves
+     * out what it can't say rather than fail or guess.
+     */
+    public Sizes sizes(String id, Capability use) {
+        if (!leases.containsKey(use)) return Sizes.UNKNOWN;
+        try {
+            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            // by the provider a load goes to: for a catalogue set, the one that runs its engine ({@link #leases})
+            return f == null ? Sizes.UNKNOWN : new Sizes(leases(f.id(), use).sizeBytes(f), LocalModels.diskBytes(f));
+        } catch (RuntimeException | LinkageError e) {   // LinkageError: the engine's library, for a header, isn't here
+            return Sizes.UNKNOWN;
+        }
     }
 
     /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */

@@ -13,7 +13,8 @@ import java.util.function.Consumer;
  * use; the worker creates it by name.
  *
  * <p>Methods: {@code chatTraits} (a path; a {@link ChatTemplates.Read}, {@link #encode encoded}) and {@code kvBytes}
- * (a path and a context in tokens; the bytes, or an {@link IllegalStateException} for a file that isn't a GGUF).
+ * (a path and a context in tokens; {@code true} and the bytes, or {@code false} and why for a file it can't size a
+ * KV cache from: {@link GgufHeaders.Unreadable}, said apart from the library failing, which throws).
  */
 public final class HeaderService implements WorkerService {
     /** config: none. */
@@ -29,7 +30,9 @@ public final class HeaderService implements WorkerService {
                 GgufHeaders headers;
                 try { headers = GgufHeaders.unchecked(); }
                 catch (LinkageError e) { throw new IllegalStateException(ChatTemplates.noLibrary(e)); }
-                yield new Wire.Out().longValue(headers.kvBytes(gguf, context)).toBytes();
+                // the file's fault said apart from the reader's, so the caller can keep it (ChatSlots)
+                try { yield new Wire.Out().bool(true).longValue(headers.kvBytes(gguf, context)).toBytes(); }
+                catch (GgufHeaders.Unreadable e) { yield new Wire.Out().bool(false).string(e.getMessage()).toBytes(); }
             }
             default -> throw new IllegalArgumentException("HeaderService has no method " + method);
         };

@@ -64,6 +64,9 @@ public final class ModelCatalog {
     private static final At QWEN3_CODER_30B = new At("ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF", "ef85c7f175f00be8af4e1de0c14e59ce7e5d0db3");
     private static final At HY_MT3_1_8B = new At("tencent/Hy-MT3-1.8B-GGUF", "02969629feae5b30a9c084179517a5de188f8862");
     private static final At HY_MT3_7B = new At("tencent/Hy-MT3-7B-GGUF", "4447cb3fa166b0a9b7219fe942a7fa979ac46423");
+    private static final At DEEPSEEK_R1_8B = new At("unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF", "eb48357c179d34dbf515983f798dfb8752a0f261");
+    private static final At DEEPSEEK_R1_14B = new At("unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF", "7b05b58b41f623e66fc74cd27b35475267b2f3e3");
+    private static final At DEEPSEEK_R1_32B = new At("unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF", "1938d05cc893a60f37be1dc16e7465038f4fca63");
     private static final At GPT_OSS_120B = new At("ggml-org/gpt-oss-120b-GGUF", "f59990363fbbb67f01bce03e5e7bf0929e3e320b");
     private static final At QWEN3_5_4B = new At("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523");
     private static final At QWEN3_5_9B = new At("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5");
@@ -152,14 +155,14 @@ public final class ModelCatalog {
 
     /**
      * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,
-     * transcriptions). Songs, video, detection and segmentation have none, so the server neither lists nor loads them,
+     * transcriptions, and Fornax4j's own songs). Video, detection and segmentation have none, so the server neither lists nor loads them,
      * and {@code fornax server} refuses one before downloading it; they run from Java. Nor has a voice activity
      * detector, which a transcription uses rather than a request naming it.
      */
     public static boolean hasServerEndpoint(Kind kind) {
         return switch (kind) {
-            case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE -> true;
-            case SONG, VIDEO, DETECTION, SEGMENTATION, VAD -> false;
+            case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG -> true;
+            case VIDEO, DETECTION, SEGMENTATION, VAD -> false;
         };
     }
 
@@ -208,6 +211,15 @@ public final class ModelCatalog {
                 HY_MT3_1_8B.part("gguf", "Hy-MT3-1.8B-Q4_K_M.gguf", "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942")));
         l.add(ModelSet.of("hy-mt3-7b", Kind.CHAT, "Hy-MT3 7B (translation)", "llama.cpp",
                 HY_MT3_7B.part("gguf", "Hy-MT3-7B-Q4_K_M.gguf", "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9")));
+        // DeepSeek-R1's distills (MIT, from Apache-2.0 Qwen bases): reasoning models that think before every answer.
+        // 8B is R1-0528 distilled into Qwen3 8B, for 16 GB machines; 14B and 32B are R1 distilled into Qwen2.5, for 16
+        // and 32 GB machines
+        l.add(ModelSet.of("deepseek-r1-8b", Kind.CHAT, "DeepSeek-R1-0528-Qwen3-8B", "llama.cpp",
+                DEEPSEEK_R1_8B.part("gguf", "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf", "a86349a4180c4e6bb43f874c29c404fa2be3f90b15509bd6d86f697dba724ec1")));
+        l.add(ModelSet.of("deepseek-r1-14b", Kind.CHAT, "DeepSeek-R1-Distill-Qwen-14B", "llama.cpp",
+                DEEPSEEK_R1_14B.part("gguf", "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf", "67a7933cf2ad596a393c8e13b30bc4da2d50b283e250b78554aed18817eca31c")));
+        l.add(ModelSet.of("deepseek-r1-32b", Kind.CHAT, "DeepSeek-R1-Distill-Qwen-32B", "llama.cpp",
+                DEEPSEEK_R1_32B.part("gguf", "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf", "ca171ca03554ee20cf67ad6b540610ae7eabb95af00c0abd36bb73542e140fb5")));
         // gpt-oss-120b: 63 GB, for 128 GB machines; it reasons first, as long as its reasoning effort says
         l.add(ModelSet.of("gpt-oss-120b", Kind.CHAT, "gpt-oss-120b", "llama.cpp",
                 GPT_OSS_120B.part("gguf", "gpt-oss-120b-MXFP4.gguf", "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d")));

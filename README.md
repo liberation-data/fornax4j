@@ -345,7 +345,7 @@ Without it, `./gradlew build` still compiles every module and runs the tests tha
 model (the rest skip themselves): what CI runs on every pull request (`.github/workflows/ci.yml`), along with a
 canary that publishes to a local repository and builds `samples/hello-fornax` against it.
 The integration tests skip any model that isn't downloaded; `scripts/test-models.sh` fetches the ones they use
-(about 20 GB, small enough for a 32 GB machine).
+(about 35 GB, small enough for a 32 GB machine).
 
 From Linux, `./gradlew testOnMac -Pfornax.macHost=<host>` (or `scripts/test-on-mac.sh <host>`) runs the tests on a Mac
 over SSH against Metal: it copies the working tree there, builds the Metal libraries, runs `./gradlew test` and brings
@@ -378,12 +378,12 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 
 The aliases are Fornax's model catalogue (`ModelCatalog`), with their sizes and licenses on the [Models
 page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b`, `qwen3-coder-30b`, `hy-mt3-1.8b`,
-`hy-mt3-7b`, `gpt-oss-120b`, `qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`,
-`qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`, `kokoro`, `zonos3-mini`,
-`voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`,
-`qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`,
-`ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`, `sam2.1-small` and
-`silero-vad`.
+`hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b`, `gpt-oss-120b`, `qwen3-vl-4b`, `paddleocr-vl`,
+`glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`,
+`qwen3.8-27b`, `inkling-2-mini`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
+`qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`,
+`ernie-image-turbo`, `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`,
+`ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`, `sam2.1-small` and `silero-vad`.
 
 <!-- /catalogue:aliases -->
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
@@ -508,8 +508,9 @@ try (var server = FornaxServer.builder().model("qwen3-4b").build().start()) {
 It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `response_format` JSON schemas, `stop`,
 images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/rerank` (a reranker GGUF's scores, best
 first), `POST /v1/images/generations` (base64 PNGs),
-`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file) and `POST /v1/audio/stems` (a WAV file
-split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV), and loads, unloads and pins models on
+`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file), `POST /v1/audio/stems` (a WAV file
+split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV) and `POST /v1/audio/songs` (a song from a
+style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), and loads, unloads and pins models on
 disk for a host that manages memory (`POST /v1/models/{id}/load`, `/unload`, `/pin`, `DELETE /v1/models/{id}/pin`;
 pins are saved in `--data-dir` and outlast a restart), and downloads one to its cache when a client asks
 (`POST /v1/models/{id}/download`, with its progress in `GET /v1/models`; off with `--no-download-route`). A request may name the `-m`
