@@ -92,13 +92,13 @@ const first = segments[0].id;
     .find input:focus-visible { outline: 3px solid #a33a0c; outline-offset: 2px; }
     .trait-panel { margin-top: 24px; }
     .model[hidden] { display: none; }
-    .model .facts a.engine { padding: 2px 8px; border-radius: 999px; border: 1px solid #c9a58c; color: #8a2f08; font-weight: 500; text-decoration: none; }
+    .model .facts a.engine { position: relative; padding: 2px 8px; border-radius: 999px; border: 1px solid #c9a58c; color: #8a2f08; font-weight: 500; text-decoration: none; }
     .model .facts a.engine:hover { border-color: var(--ember); text-decoration: underline; }
     .model .facts a.engine:focus-visible { outline: 3px solid #a33a0c; outline-offset: 2px; }
     .empty { margin: 0; font-size: 17px; color: var(--muted); }
     .empty[hidden] { display: none; }
     .strip { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-    .model { display: flex; flex-direction: column; gap: 10px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+    .model { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
     .model h3 { margin: 0; font-size: 19px; font-weight: 700; }
     .model .line { margin: 0; flex: 1; font-size: 15px; line-height: 1.5; color: var(--muted); }
     .model .facts { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
@@ -135,6 +135,8 @@ const first = segments[0].id;
         }
         .strip::-webkit-scrollbar { display: none; }
         .model { flex: 0 0 min(82%, 320px); scroll-snap-align: start; }
+        /* the badge's target is taller than the pill */
+        .model .facts a.engine::after { content: ''; position: absolute; inset: -8px -4px; }
         .dots { display: flex; justify-content: center; align-items: center; gap: 2px; margin-top: 12px; }
         .dots[hidden] { display: none; }
     }
@@ -169,6 +171,8 @@ const first = segments[0].id;
         const narrow = matchMedia('(max-width: 760px)');
         const still = matchMedia('(prefers-reduced-motion: reduce)');
         const current = () => panels.find((p) => !p.hidden) ?? panels[0];
+        const form = section.querySelector<HTMLFormElement>('[data-showcase-search]')!;
+        const input = form.querySelector<HTMLInputElement>('input[name="q"]')!;
         /** A strip's cards that the trait and the search show. */
         const shownCards = (strip: HTMLElement) => ([...strip.children] as HTMLElement[]).filter((c) => !c.hidden);
 
@@ -264,7 +268,8 @@ const first = segments[0].id;
                 box.hidden = true;
                 box.replaceChildren();
                 strip.removeAttribute('tabindex');
-                if (held) panel.querySelector<HTMLElement>('.all a')?.focus();
+                // the link, or the search box when no card matches and the link is gone
+                if (held) (panel.querySelector<HTMLElement>('.all:not([hidden]) a') ?? input).focus();
                 return;
             }
             // The strip scrolls by keyboard too (focusable in the markup, for a phone without script).
@@ -272,8 +277,6 @@ const first = segments[0].id;
             teardown = dots(panel, pages, perPage, step);
         };
 
-        const form = section.querySelector<HTMLFormElement>('[data-showcase-search]')!;
-        const input = form.querySelector<HTMLInputElement>('input[name="q"]')!;
         const traitField = form.querySelector<HTMLInputElement>('[data-search-trait]')!;
         const searchStatus = section.querySelector<HTMLElement>('[data-search-status]')!;
         const models = (n: number) => (n === 1 ? 'model' : 'models');
@@ -302,8 +305,6 @@ const first = segments[0].id;
                     empty.replaceChildren(`No ${label} model matches “${query}”. `, everywhere);
                 }
             }
-            // A card that had focus and is gone hands it back to the box.
-            if (document.activeElement?.closest('.model[hidden]')) input.focus();
             syncTrait();
         };
         /** Enter searches the shown trait on the Models page, or every trait when none of this one's models match. */
@@ -334,6 +335,8 @@ const first = segments[0].id;
             say();
         };
         input.addEventListener('input', run);
+        // an empty box has nothing to take to the Models page
+        form.addEventListener('submit', (e) => { if (!input.value.trim()) e.preventDefault(); });
         input.addEventListener('keydown', (e) => {
             if (e.key !== 'Escape' || !input.value) return;
             e.preventDefault();

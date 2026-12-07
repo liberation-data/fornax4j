@@ -14,7 +14,7 @@ export interface EngineTile {
 }
 
 export const ENGINES: EngineTile[] = [
-    { kind: 'Text and vision', module: 'fornax-llama', engine: 'llama.cpp', url: 'https://github.com/ggml-org/llama.cpp' },
+    { kind: 'Text, vision and speech to text', module: 'fornax-llama', engine: 'llama.cpp', url: 'https://github.com/ggml-org/llama.cpp' },
     { kind: 'Speech', module: 'fornax-tts', engine: 'llama.cpp', url: 'https://github.com/ggml-org/llama.cpp' },
     { kind: 'Images and video', module: 'fornax-sd', engine: 'stable-diffusion.cpp', url: 'https://github.com/leejet/stable-diffusion.cpp' },
     { kind: 'Songs', module: 'fornax-acestep', engine: 'acestep.cpp', url: 'https://github.com/ServeurpersoCom/acestep.cpp' },

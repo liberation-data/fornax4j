@@ -416,7 +416,9 @@ const theme = 'vitesse-dark';
             .engine-list .kind { font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #5a3420; }
             .engine-list code { font-family: 'JetBrains Mono', monospace; font-size: 15px; font-weight: 500; color: var(--ink); background: none; padding: 0; }
             /* A model card's engine badge lands here: the tile it names is marked. */
-            .engine-list li:target { border-color: var(--ember); box-shadow: 0 0 0 2px var(--ember); }
+            .engine-list li:target { border-color: var(--ember); outline: 2px solid var(--ember); outline-offset: 0; }
+            .engine-list li:focus { outline: 2px solid var(--ember); }
+            @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
             .engine-notes { margin: 16px 0 0; max-width: 820px; font-size: 15px; line-height: 1.6; color: var(--muted); }
 
             .results { padding: 96px 32px; background: #fff; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -809,7 +811,7 @@ const theme = 'vitesse-dark';
                     <h2 id="engines-title">Engines: one module each, several in one JVM.</h2>
                     <ul class="engine-list">
                         {ENGINES.map((e) => (
-                            <li id={engineAnchor(e.module)}>
+                            <li id={engineAnchor(e.module)} tabindex="-1">
                                 <span class="kind">{e.kind}</span>
                                 <span><code>{e.module}</code> on <a href={e.url}>{e.engine}</a></span>
                             </li>

@@ -111,6 +111,7 @@ test('a search looks in names, lines, traits and the engine', () => {
     const text = searchText(model('flux2-klein'));
     for (const q of ['flux', 'FLUX.2 klein', 'image', 'stable-diffusion.cpp', 'fornax-sd', 'reference']) assert.ok(hasWords(text, q), q);
     assert.ok(!hasWords(text, 'flux whisper'), 'every word must match');
+    assert.ok(hasWords(searchText(model('sam2.1-tiny')), 'onnxruntime'), 'the engine as the catalogue spells it');
     assert.ok(hasWords(text, '   '), 'no words match everything');
     assert.ok(searchText({ ...model('qwen3-4b'), capabilities: ['tools'] }).includes('tools'), 'a declared trait is searched by its name');
 });

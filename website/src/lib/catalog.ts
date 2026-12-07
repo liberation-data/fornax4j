@@ -29,7 +29,7 @@ export interface Catalog { segments: Segment[]; featured: string[]; models: Mode
 /** The segments with models in them, in the catalogue's order: an empty one (no model declares tools yet) isn't offered. */
 export const shownSegments = (c: Catalog): Segment[] => c.segments.filter((s) => s.count > 0);
 
-/** The landing page's cards for a segment: the featured models it has, in the featured order, at most `n`. */
+/** The featured models a segment has, in the featured order, at most `n`: what the landing page shows without a search. */
 export const featuredIn = (c: Catalog, segment: string, n = 6): Model[] =>
     c.featured.map((id) => c.models.find((m) => m.id === id)).filter((m): m is Model => !!m && m.segments.includes(segment)).slice(0, n);
 
@@ -39,7 +39,7 @@ export const featuredIn = (c: Catalog, segment: string, n = 6): Model[] =>
  */
 export const rankedIn = (c: Catalog, segment: string): Model[] => {
     const inIt = c.models.filter((m) => m.segments.includes(segment));
-    const featured = c.featured.map((id) => inIt.find((m) => m.id === id)).filter((m): m is Model => !!m);
+    const featured = featuredIn(c, segment, Infinity);
     return [...featured, ...inIt.filter((m) => !featured.includes(m))];
 };
 
@@ -111,7 +111,7 @@ export interface Facets { segments: string[]; capabilities: string[]; size: stri
 
 /** The text a search looks in: id, other names, title, line, kind, traits, engine, module and repo. */
 export const searchText = (m: Model): string =>
-    [m.id, ...m.aliases, m.title, m.line, m.kind, ...m.segments, ...m.capabilities.map(traitLabel), m.engine.name, m.engine.module, m.hf.repo]
+    [m.id, ...m.aliases, m.title, m.line, m.kind, ...m.segments, ...m.capabilities.map(traitLabel), m.engine.id, m.engine.name, m.engine.module, m.hf.repo]
         .join(' ').toLowerCase();
 
 /** Every word of `query` is in `text` (lower case): a search's rule, on the Models page and the landing page. */
