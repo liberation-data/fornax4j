@@ -105,6 +105,11 @@ public final class ImageGeneration {
         if (pixels <= Requests.MAX_IMAGE_PIXELS) return image;
         double scale = Math.sqrt((double) Requests.MAX_IMAGE_PIXELS / pixels);
         int w = Math.max(1, (int) (image.getWidth() * scale)), h = Math.max(1, (int) (image.getHeight() * scale));
+        // a side kept at 1 pixel scales by less than the image: the other keeps it within the limit
+        if ((long) w * h > Requests.MAX_IMAGE_PIXELS) {
+            if (w == 1) h = Requests.MAX_IMAGE_PIXELS;
+            else w = Requests.MAX_IMAGE_PIXELS;
+        }
         BufferedImage source = image.getColorModel().hasAlpha() ? opaque(image) : image;
         BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
         var g = out.createGraphics();

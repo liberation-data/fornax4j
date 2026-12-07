@@ -608,13 +608,13 @@ class ProviderEnginesTest {
 
     /**
      * An image whose header reads but whose image doesn't decode is a 400 on image, as Engines.edit says, before its
-     * set is downloaded (flux2-klein isn't on disk here) or loaded.
+     * set is downloaded (qwen-image-edit isn't on disk here, though requests may name any model, and the Hub is
+     * offline) or loaded (flux2-klein is on disk).
      */
     @Test void anImageThatDoesntDecodeIsRefusedBeforeTheSetIsFetched() throws Exception {
-        downloaded("qwen-image-edit");
         byte[] cut = java.util.Arrays.copyOf(FornaxServerTest.picture("png", 64, 64), 40);   // its header, not its image
         var broken = ImageFile.of("image", new Multipart.Part("image", "a.png", cut));
-        try (var e = faked(List.of("qwen-image-edit"), s -> {})) {
+        try (var e = faked(List.of(), s -> {}, true)) {
             for (String model : List.of("flux2-klein", "qwen-image-edit")) {
                 ApiError x = assertThrows(ApiError.class, () -> e.edit(model, new Engines.EditJob(JOB, List.of(broken), null)));
                 assertEquals(400, x.status, model + ": " + x.getMessage());
@@ -1121,13 +1121,16 @@ class ProviderEnginesTest {
      * Engines over the fake provider, with a model for each route "downloaded" (files of a header), and started with
      * {@link #embedding} after these models.
      */
-    ProviderEngines faked(List<String> models, Consumer<String> log) throws Exception {
+    ProviderEngines faked(List<String> models, Consumer<String> log) throws Exception { return faked(models, log, false); }
+
+    /** {@link #faked(List, Consumer)}, letting requests name any model (downloaded on first use) when allowDownloads. */
+    ProviderEngines faked(List<String> models, Consumer<String> log, boolean allowDownloads) throws Exception {
         downloaded("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en");
         gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
         gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L);
         models = java.util.stream.Stream.concat(models.stream(), java.util.stream.Stream.of(embedding(), reranker())).toList();
         LocalProvider.Factory factory = (config, shared) -> fake = new Fake(shared);
-        return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, false),
+        return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, allowDownloads),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
     }
 

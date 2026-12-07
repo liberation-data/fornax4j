@@ -145,6 +145,13 @@ class DiffusionProviderTest {
         var scaled = ImageGeneration.reference(new BufferedImage(4000, 3000, BufferedImage.TYPE_INT_ARGB));
         assertTrue((long) scaled.getWidth() * scaled.getHeight() <= org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PIXELS);
         assertEquals(4.0 / 3, (double) scaled.getWidth() / scaled.getHeight(), 0.01);
+        // 1 x 5 million: its width can't shrink below 1, so its height alone keeps it within the limit
+        var thin = ImageGeneration.reference(new BufferedImage(1, 5_000_000, BufferedImage.TYPE_BYTE_BINARY));
+        assertEquals(1, thin.getWidth());
+        assertTrue(thin.getHeight() <= org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PIXELS, "" + thin.getHeight());
+        var flat = ImageGeneration.reference(new BufferedImage(5_000_000, 1, BufferedImage.TYPE_BYTE_BINARY));
+        assertEquals(1, flat.getHeight());
+        assertTrue(flat.getWidth() <= org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PIXELS, "" + flat.getWidth());
     }
 
     /**

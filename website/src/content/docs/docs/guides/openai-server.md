@@ -273,8 +273,9 @@ curl http://127.0.0.1:54154/v1/images/edits -F model=qwen-image-edit -F prompt="
 - `mask`: none of these models takes one (they edit the whole picture as the prompt says, and stable-diffusion.cpp's
   mask marks what to repaint of a starting image, which they don't start from), so a mask is a `400` on `mask` rather
   than dropped: say in the prompt what to change.
-- `n`, `size`, `seed`, `steps` and `cfg_scale`, as `/v1/images/generations` takes them and with its limits.
-  `size` left out (or `auto`) is the first image's, scaled down to 4 megapixels and to multiples of 16 where it isn't.
+- `n`, `size`, `seed`, `steps`, `cfg_scale` and `response_format` (`b64_json` only), as `/v1/images/generations`
+  takes them and with its limits, each a `400` on its own name. `size` left out (or `auto`) is the first image's,
+  scaled down to 4 megapixels and to multiples of 16 where it isn't, and within 64 to 4096 a side.
 
 The reply is `/v1/images/generations`' own: `b64_json` PNGs, `output_format` and `size`. One edit at a time decodes its
 images and runs; others wait with just their bytes. Its model loads as an image model does, so one loaded `flux2-klein`

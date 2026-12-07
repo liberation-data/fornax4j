@@ -400,13 +400,14 @@ final class ProviderEngines implements Engines {
      * draw's is ({@link #find}), so one loaded set draws and edits alike, and a model not loaded where models load only
      * when told to is a 409. A prompt too long ({@link Requests#imagePrompt}) is a 400 on {@code prompt} before any
      * model is looked up; the rest is refused before anything is downloaded or loaded ({@link #checkEdit}); the images
-     * are decoded only then, and a request the provider refuses is a 400 on {@code prompt}, as a draw's is.
+     * are decoded only then, but before the set is downloaded, so a file that doesn't decode fetches nothing; and a
+     * request the provider refuses is a 400 on {@code prompt}, as a draw's is.
      */
     @Override public List<Image> edit(String model, EditJob job) {
         checkEdit(model, job);
-        Found f = find(model, Capability.IMAGE, true);
         List<BufferedImage> images = new ArrayList<>();
-        for (ImageFile i : job.images()) images.add(i.decode());
+        for (ImageFile i : job.images()) images.add(i.decode());   // before the set is fetched: a 400 needs no download
+        Found f = find(model, Capability.IMAGE, true);
         ImageJob j = job.image();
         var request = new ImageRequest(j.prompt(), j.width(), j.height(), j.n(), j.steps(), j.cfg(), j.seed());
         try { return edits.edit(f.id(), request, images); }
