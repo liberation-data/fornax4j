@@ -444,7 +444,7 @@ project(':fornax-server') {
 project(':fornax-cli') {
     apply plugin: 'application'
     // The natives, as the samples take them: a fornax-natives jar, here every one this build has (settings.gradle
-    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.3.5 takes this platform's
+    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.3.6 takes this platform's
     // from Maven Central instead, for a build without natives of its own.
     def publishedNatives = findProperty('fornax.cli.nativesVersion')
     def hostPlatform = os != 'macos' ? 'linux-x86_64-vulkan' : 'macos-aarch64-metal'  // no Intel Mac natives (#123)
@@ -534,6 +534,25 @@ project(':fornax-bench') {
         implementation project(':fornax-llama')
         implementation project(':fornax-server')
         implementation 'com.fasterxml.jackson.core:jackson-databind:2.20.0'
+    }
+    // The website's catalog.json and the README's and guides' catalogue lists, from ModelCatalog (CatalogPage).
+    // CatalogPageTest fails while any of them is stale; ./gradlew syncCatalog writes them, asking the Hugging Face Hub
+    // for the sizes and licenses of files it hasn't seen yet.
+    def catalogFiles = ['website/src/data/catalog.json', 'README.md', 'website/src/content/docs/docs/guides/models.md',
+                        'website/src/content/docs/docs/reference.md'].collect { rootProject.file(it) }
+    tasks.withType(Test).configureEach {
+        systemProperty 'fornax.repo', rootProject.projectDir.absolutePath
+        inputs.files(catalogFiles).withPathSensitivity(PathSensitivity.RELATIVE)
+        // measured memory, where catalogue-benchmarks.json is there (#468)
+        inputs.files(rootProject.fileTree('website/src/data') { include 'catalogue-benchmarks.json' }).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    tasks.register('syncCatalog', JavaExec) {
+        group = 'documentation'
+        description = "Writes website/src/data/catalog.json and the docs' catalogue lists from ModelCatalog"
+        classpath = sourceSets.main.runtimeClasspath
+        mainClass = 'org.liberationdata.fornax.bench.CatalogPage'
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        workingDir = rootProject.projectDir
     }
     // ./gradlew :fornax-bench:benchmarks --args='out/benchmarks chat image' -Pllama.bench=... -Psd.cli=...
     // Fornax against llama.cpp's llama-bench and stable-diffusion.cpp's sd-cli, built from the pins in native/engines.properties.
