@@ -593,7 +593,8 @@ through its download route (`POST /v1/models/{id}/download`), and nothing downlo
 lists the chat and vision sets as the server has them, `/api/models/pull` takes one of those sets' ids or a Hugging Face reference
 (`org/name[@revision][:TAG]`, never a URL or a path) and streams the server's progress, `/api/models/pull/cancel` stops
 the download there (which deletes its partial files), and a refusal's `reason` (`DISK_SPACE`, `NOT_FOUND`, `REFUSED`,
-`SERVER_ACCESS` for a repo the server's own Hugging Face access can't read, `INVALID` or `SERVER`) comes with a message that names the server. A server whose `/health` says `"downloads": false`
+`SERVER_ACCESS` for a repo the server's own Hugging Face access can't read, `INVALID` or `SERVER`) comes with a
+message that names the server. A server whose `/health` says `"downloads": false`
 (`--no-download-route`), or doesn't say (one older than the route), turns this off: `pull` is `off`, and its routes
 answer `409` with `"code": "off_on_server"`. `GET /api/placement`'s `features` says, for
 each of `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, whether

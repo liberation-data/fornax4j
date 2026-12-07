@@ -100,7 +100,7 @@ public final class FakeHub implements AutoCloseable {
         return f;
     }
 
-    void gate(String repo) { gated.add(repo); }
+    public void gate(String repo) { gated.add(repo); }
 
     void rename(String from, String to) { renamed.put(from, to); }
 

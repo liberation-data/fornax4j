@@ -21,7 +21,8 @@ public final class DownloadFailures {
 
     /**
      * {@link NoDiskSpaceException} for {@value #INSUFFICIENT_DISK}, {@link UnknownModelException} for
-     * {@value #MODEL_NOT_FOUND}, {@link HubAccessDeniedException} for {@value #HUB_ACCESS_DENIED}, else an {@link IllegalStateException} with the message and code.
+     * {@value #MODEL_NOT_FOUND}, {@link HubAccessDeniedException} for {@value #HUB_ACCESS_DENIED}, else an
+     * {@link IllegalStateException} with the message and code.
      */
     public static RuntimeException of(String code, String message, String model) {
         if (INSUFFICIENT_DISK.equals(code)) return new NoDiskSpaceException(message, model);

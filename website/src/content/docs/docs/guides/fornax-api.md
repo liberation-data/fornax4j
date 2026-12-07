@@ -250,8 +250,8 @@ try {
 ```
 
 A download that fails once started fails its `result()`: a `NoDiskSpaceException` if the disk filled meanwhile, an
-`UnknownModelException` for a file the Hub hasn't, else an `IllegalStateException` that says what the Hub or the disk
-refused.
+`UnknownModelException` for a file the Hub hasn't, a `HubAccessDeniedException` for a repo the Hub won't give the
+downloader, else an `IllegalStateException` that says what the Hub or the disk refused.
 
 ## When it fails
 
@@ -271,6 +271,8 @@ The same exceptions in-process and from a server, with the same messages:
   `holders()` name the models holding the memory.
 - `NoDiskSpaceException` (an `IllegalStateException`): a download the disk hasn't room for; nothing was downloaded for
   it.
+- `HubAccessDeniedException` (an `IllegalStateException`): a download of a gated or private repo that the downloader's
+  Hugging Face access (on a server, the server's own) can't read; nothing was downloaded for it.
 - `NotLoadedException` (an `IllegalStateException`): a call for a model that isn't loaded, on a server started with
   `--load explicit`, which loads only what it is told to; `sizeBytes()` is what loading it takes.
 - `ModelFailedException`: the model failed part-way, usually on the GPU; not the request's fault.

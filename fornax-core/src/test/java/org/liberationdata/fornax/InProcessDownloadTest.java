@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.InProcessProviderTest.Echo;
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
+import org.liberationdata.fornax.api.HubAccessDeniedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.internal.SharedState;
@@ -151,6 +152,17 @@ class InProcessDownloadTest {
             var e = assertThrows(NoDiskSpaceException.class, () -> p.download(REF, NONE));
             assertEquals(REF, e.model());
             assertTrue(listed(p, REF).isEmpty());
+        }
+    }
+
+    /** A gated repo the token can't read is a {@link HubAccessDeniedException}, as a server's hub_access_denied is. */
+    @Test void aGatedRepoTheTokenCantReadIsAHubAccessDeniedException() throws Exception {
+        fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(1000), true);
+        fake.gate(REPO);
+        try (var p = provider(hub().token(null).build())) {
+            var e = assertThrows(HubAccessDeniedException.class, () -> p.download(REF, NONE));
+            assertEquals(REF, e.model());
+            assertTrue(e.getMessage().contains("access denied"), e.getMessage());
         }
     }
 
