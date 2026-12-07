@@ -79,7 +79,8 @@ class ListingStartsNoBackendTest {
         String listed = out.lines().filter(l -> l.startsWith("listed: ")).findFirst().orElse("");
         assertTrue(listed.startsWith("listed: [ModelInfo[id=qwen3-0.6b, capabilities=["), out);
         assertEquals(Set.of("CHAT", "TOOLS", "GENERIC_TOOLS"),
-                Set.of(listed.replaceAll(".*capabilities=\\[(.*)]]]$", "$1").split(", ")), out);
+                // the traits alone: a ModelInfo says its state, resident bytes and pin after them
+                Set.of(listed.replaceAll(".*capabilities=\\[([^]]*)].*", "$1").split(", ")), out);
         return out;
     }
 
