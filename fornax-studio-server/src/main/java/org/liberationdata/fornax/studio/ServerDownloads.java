@@ -9,6 +9,7 @@ import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.hub.ModelSet;
 
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -19,6 +20,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
 
 /**
  * Getting models with a Fornax4j Server: they download to the server's disk, through its download route
@@ -147,7 +149,10 @@ final class ServerDownloads implements ModelDownloads {
             if (!attached) {
                 Follow f = follow = new Follow();
                 try { f.download = placement.download(id, p -> progress(id, f, p)); }
-                catch (RuntimeException e) {
+                catch (CancellationException e) {   // this request was stopped while asking: nothing failed
+                    sse.send("cancelled", Json.obj("id", id));
+                    return;
+                } catch (RuntimeException e) {
                     sse.send("error", failure(id, e));
                     return;
                 }
@@ -263,6 +268,8 @@ final class ServerDownloads implements ModelDownloads {
      * {@link #SERVER_ACCESS}, {@code INVALID} or {@code SERVER}), and a {@code message} that names the server.
      */
     Map<String, Object> failure(String id, Throwable t) {
+        // a connection lost while following the download is the server out of reach, in Studio's words for that
+        if (t instanceof UncheckedIOException e) t = placement.failure(e);
         // Studio's own refusals name the server already; every other failure's words are the server's (its state.error,
         // or its refusal of the request), said under its name however they read, so they never pass for Studio's
         boolean serversText = !(t instanceof Placement.ServerFailure || t instanceof Placement.InvalidServer);
@@ -278,6 +285,9 @@ final class ServerDownloads implements ModelDownloads {
         };
         String said = t.getMessage() != null ? t.getMessage() : t.toString();
         String server = placement.server();
+        // fornax-api names the server, or its API base, before some of its words ("<server>/v1: ..."): said once,
+        // under the prefix, which is added whatever the words are
+        if (serversText && server != null) said = said.replaceFirst("^" + Pattern.quote(server) + "(/[^\\s:]*)?: ", "");
         String message = server == null || !serversText && said.contains(server) ? said : "The server (" + server + "): " + said;
         return Json.obj("id", id, "message", message, "reason", reason, "server", server);
     }

@@ -268,6 +268,12 @@ class ServerDownloadsTest {
 
         remote.downloadBody = "{\"error\": {\"message\": \"not a name it takes\", \"code\": \"invalid_request\"}}";
         assertEquals("INVALID", event(pullAsync("someone/Odd-GGUF").get(10, TimeUnit.SECONDS), "error").get("reason"));
+
+        // a refusal whose words name the server is still said as the server's
+        remote.downloadStatus = 409;
+        remote.downloadBody = "{\"error\": {\"message\": \"see " + remote.url() + " for help\", \"code\": \"insufficient_disk\"}}";
+        assertEquals("The server (" + remote.url() + "): see " + remote.url() + " for help",
+                event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error").get("message"));
     }
 
     /**
@@ -282,7 +288,8 @@ class ServerDownloadsTest {
         var e = event(pullAsync("someone/Gated-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M").get(10, TimeUnit.SECONDS), "error");
         assertEquals(ServerDownloads.SERVER_ACCESS, e.get("reason"));
         assertEquals(remote.url(), e.get("server"));
-        assertTrue(((String) e.get("message")).contains("access denied"), e.toString());
+        assertEquals("The server (" + remote.url() + "): someone/Gated-GGUF: access denied (HTTP 401)", e.get("message"),
+                "the server named once");
 
         remote.downloadStatus = 401;
         remote.downloadBody = "{\"error\": {\"message\": \"Invalid API key\", \"code\": \"invalid_api_key\"}}";
@@ -362,6 +369,17 @@ class ServerDownloadsTest {
         String prefix = "The server (" + remote.url() + "): ";
         assertEquals(prefix + words, event(stream.get(10, TimeUnit.SECONDS), "error").get("message"));
         assertEquals(prefix + words, ((Map<?, ?>) catalogued("qwen3-4b").get("failure")).get("message"));
+    }
+
+    /** A server lost while its download is followed is out of reach, in Studio's words, not words put in its mouth. */
+    @Test void aServerLostWhileFollowedIsOutOfReach() throws Exception {
+        var stream = pullAsync("qwen3-4b");
+        await(() -> remote.downloading.containsKey("qwen3-4b"), "the download");
+        remote.close();
+        var e = event(stream.get(30, TimeUnit.SECONDS), "error");
+        assertEquals("SERVER", e.get("reason"));
+        String message = (String) e.get("message");
+        assertTrue(message.startsWith("can't reach the server (" + remote.url() + ")"), message);
     }
 
     /** Cancel stops the download on the server (which deletes its partial files there), and the stream says so. */
