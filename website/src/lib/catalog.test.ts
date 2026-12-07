@@ -6,9 +6,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-    activePage, declaredTraits, dotStates, facets, featuredIn, formatBytes, formatMemory, guideFor, licenseLabel, matches, pageCount,
-    shownSegments, sizeBand, type Catalog,
+    activePage, declaredTraits, dotStates, facets, featuredIn, filterFromUrl, formatBytes, formatMemory, guideFor, hasWords, licenseLabel, matches,
+    pageCount, rankedIn, searchText, showcase, shownSegments, sizeBand, type Catalog,
 } from './catalog.ts';
+import { ENGINES, engineAnchor } from './engines.ts';
 
 const catalog: Catalog = JSON.parse(readFileSync(new URL('../data/catalog.json', import.meta.url), 'utf8'));
 const model = (id: string) => catalog.models.find((m) => m.id === id)!;
@@ -91,4 +92,63 @@ test('the page in focus follows the scroll, and the end is the last page', () =>
     assert.equal(activePage(899, 900, 300, 4), 3);
     assert.equal(activePage(500, 500, 300, 3), 2, 'a short last page is reached at the end');
     assert.equal(activePage(100, 0, 300, 1), 0);
+});
+
+test('every model names its engine and module, and its module has a tile in the Engines strip', () => {
+    const tiles = new Set(ENGINES.map((e) => e.module));
+    for (const m of catalog.models) {
+        assert.ok(m.engine.id && m.engine.name, `${m.id} names its engine`);
+        assert.ok(tiles.has(m.engine.module), `${m.id}: ${m.engine.module} has no tile in engines.ts`);
+    }
+    assert.equal(model('kokoro').engine.module, 'fornax-tts', 'speech has its own llama.cpp');
+    assert.equal(model('grounding-dino-tiny').engine.name, 'ONNX Runtime');
+    const anchors = ENGINES.map((e) => engineAnchor(e.module));
+    assert.equal(new Set(anchors).size, anchors.length, 'one anchor per tile');
+    assert.equal(engineAnchor('fornax-llama'), 'engine-llama');
+});
+
+test('a search looks in names, lines, traits and the engine', () => {
+    const text = searchText(model('flux2-klein'));
+    for (const q of ['flux', 'FLUX.2 klein', 'image', 'stable-diffusion.cpp', 'fornax-sd', 'reference']) assert.ok(hasWords(text, q), q);
+    assert.ok(!hasWords(text, 'flux whisper'), 'every word must match');
+    assert.ok(hasWords(searchText(model('sam2.1-tiny')), 'onnxruntime'), 'the engine as the catalogue spells it');
+    assert.ok(hasWords(text, '   '), 'no words match everything');
+    assert.ok(searchText({ ...model('qwen3-4b'), capabilities: ['tools'] }).includes('tools'), 'a declared trait is searched by its name');
+});
+
+test("a segment's models come featured first, in the featured order, then the rest", () => {
+    const chat = rankedIn(catalog, 'chat');
+    assert.equal(chat.length, catalog.segments.find((s) => s.id === 'chat')!.count);
+    const featured = featuredIn(catalog, 'chat', Infinity);
+    assert.deepEqual(chat.slice(0, featured.length), featured);
+    assert.ok(chat.slice(featured.length).every((m) => !m.featured));
+});
+
+test('the landing page shows featured cards without a search, and the first six matches with one', () => {
+    const cards = [
+        { featured: true, text: 'qwen3 chat' }, { featured: true, text: 'gpt-oss chat' }, { featured: false, text: 'qwen3 tiny chat' },
+    ];
+    assert.deepEqual(showcase(cards, ''), { shown: [0, 1], matched: 3 }, 'no search: the featured ones; See all counts every card');
+    assert.deepEqual(showcase(cards, '  '), { shown: [0, 1], matched: 3 });
+    assert.deepEqual(showcase(cards, 'QWEN'), { shown: [0, 2], matched: 2 }, 'a match need not be featured');
+    assert.deepEqual(showcase(cards, 'flux'), { shown: [], matched: 0 });
+    const many = Array.from({ length: 9 }, () => ({ featured: false, text: 'whisper' }));
+    assert.deepEqual(showcase(many, 'whisper'), { shown: [0, 1, 2, 3, 4, 5], matched: 9 }, 'six shown, all counted');
+    // on the real catalogue: the vision panel finds an OCR model that isn't featured
+    const vision = rankedIn(catalog, 'vision').map((m) => ({ featured: m.featured, text: searchText(m) }));
+    const ocr = showcase(vision, 'paddleocr');
+    assert.equal(ocr.matched, 1);
+    assert.equal(rankedIn(catalog, 'vision')[ocr.shown[0]].id, 'paddleocr-vl');
+});
+
+test("the Models page takes its trait and search from the URL, together or alone", () => {
+    const traits = ['all', 'chat', 'vision'];
+    assert.deepEqual(filterFromUrl('?trait=vision&q=qwen%20ocr', traits), { segment: 'vision', query: 'qwen ocr' });
+    assert.deepEqual(filterFromUrl('?q=whisper', traits), { segment: 'all', query: 'whisper' }, 'q alone: every trait');
+    assert.deepEqual(filterFromUrl('?trait=chat', traits), { segment: 'chat', query: '' });
+    assert.deepEqual(filterFromUrl('?trait=nonsense&q=x', traits), { segment: 'all', query: 'x' });
+    assert.deepEqual(filterFromUrl('', traits), { segment: 'all', query: '' });
+    // what the landing page's search sends finds what it showed
+    const { segment, query } = filterFromUrl(`?${new URLSearchParams({ trait: 'vision', q: 'paddleocr' })}`, traits);
+    assert.deepEqual(catalog.models.filter((m) => matches(facets(m), { segment, query })).map((m) => m.id), ['paddleocr-vl']);
 });

@@ -119,6 +119,11 @@
   peak RSS and GPU memory, load time, and chat, image or audio throughput for 36 models on an AMD Strix Halo (Vulkan
   and HIP) and an Apple M2 Max (Metal), with each figure's caveats, on the site's new Catalogue measurements page and
   in `website/src/data/catalogue-benchmarks.json`. A test checks that every model in it is in the catalogue.
+- The landing page's models section has a search box beside the trait control, which filters the cards as you type
+  and takes the search to the Models page (`/docs/models/?q=…`), and every model card, there and on the Models page,
+  has a badge naming its engine, linking to that engine's tile in a now compact Engines strip
+  ([#477](https://github.com/liberation-data/fornax4j/issues/477)). `catalog.json` gives each model's `engine` as
+  `{id, name, module}`, so its `schemaVersion` is 2.
 
 ## 0.3.6 (2026-12-07)
 
