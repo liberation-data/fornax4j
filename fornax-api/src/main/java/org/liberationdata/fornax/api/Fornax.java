@@ -176,10 +176,11 @@ public final class Fornax implements AutoCloseable {
      * Downloads the model to the cache, where the config puts it, in the background, and doesn't load it: on a Fornax4j
      * Server ({@code POST /v1/models/{id}/download}), whose own cache it fills, or in-process. Takes what
      * {@code fornax pull} takes: a catalogue alias, an {@code org/name:TAG} reference or {@code org/name@<commit>:TAG};
-     * never a path or a URL. {@code progress} hears how far it has got, from another thread, until it is done. A model
-     * on disk already is done at once, with nothing downloaded; a download of a model under way (by another call, or
-     * another client of the same server) is joined, not started again. The free disk is checked before it starts. A
-     * model downloaded so is served after, as one a server was started with is, without {@code --allow-downloads}.
+     * never a path or a URL. {@code progress} hears how far it has got, from another thread, until it is done (or it
+     * throws: then it is told no more, and the download goes on). A model on disk already is done at once, with nothing
+     * downloaded; a download of a model under way (by another call, or another client of the same server) is joined,
+     * not started again. The free disk is checked before it starts. A model downloaded so is served after, as one a
+     * server was started with is, without {@code --allow-downloads}.
      * {@link #models} lists it as {@link ModelInfo.State#DOWNLOADING} meanwhile.
      *
      * @throws UnknownModelException  for a name that names nothing there, or a reference the Hub hasn't

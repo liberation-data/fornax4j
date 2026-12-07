@@ -260,6 +260,8 @@ The same exceptions in-process and from a server, with the same messages:
   kind, a file that isn't a GGUF, or, to load or pin, an image set that edits a picture, which nothing here runs).
 - `NoRoomException` (an `IllegalStateException`): a load or pin that doesn't fit; nothing was unloaded for it. Its
   `holders()` name the models holding the memory.
+- `NoDiskSpaceException` (an `IllegalStateException`): a download the disk hasn't room for; nothing was downloaded for
+  it.
 - `NotLoadedException` (an `IllegalStateException`): a call for a model that isn't loaded, on a server started with
   `--load explicit`, which loads only what it is told to; `sizeBytes()` is what loading it takes.
 - `ModelFailedException`: the model failed part-way, usually on the GPU; not the request's fault.

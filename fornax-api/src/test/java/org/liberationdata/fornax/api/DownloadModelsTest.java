@@ -208,6 +208,41 @@ class DownloadModelsTest {
         }
     }
 
+    /**
+     * A listener that throws is told no more, and the download goes on to its own result, as in-process: neither
+     * Fornax.download (which would leave the server's download with nothing to cancel it) nor the result fails for it.
+     */
+    @Test void aListenerThatThrowsIsToldNoMore() throws Exception {
+        reply("POST " + PATH + "/download", 202, downloading(0, 100));
+        poll(downloading(50, 100));
+        poll(model("{\"status\":\"not_loaded\"}"));
+        List<DownloadProgress> heard = new CopyOnWriteArrayList<>();
+        try (Fornax f = remote()) {
+            Download d = f.download(ID, p -> {
+                heard.add(p);
+                throw new IllegalStateException("the listener's own fault");
+            });
+            assertEquals(ModelInfo.State.NOT_LOADED, d.result().get(30, TimeUnit.SECONDS).state());
+            assertEquals(List.of(new DownloadProgress(ID, 0, 100)), heard);
+        }
+    }
+
+    /**
+     * In-process, a provider that downloads nothing (LocalProvider.download's default) leaves the name unknown; a model
+     * the config puts on a server is downloaded there, whatever runs here.
+     */
+    @Test void inProcessADownloadGoesToAProviderThatDownloadsIt() throws Exception {
+        try (Fornax f = Fornax.open(FornaxConfig.local())) {
+            var e = assertThrows(UnknownModelException.class, () -> f.download("echo"));
+            assertEquals("no model echo here (models() lists them)", e.getMessage());
+        }
+        reply("POST /v1/models/echo/download", 200, "{\"id\":\"echo\",\"state\":{\"status\":\"not_loaded\"},\"capabilities\":[\"chat\"]}");
+        try (Fornax f = Fornax.open(FornaxConfig.builder().model("echo", url, "k1").build())) {
+            assertEquals("echo", f.download("echo").result().get().id());
+        }
+        assertEquals(List.of("POST /v1/models/echo/download Bearer k1"), requests);
+    }
+
     @Test void theListingSaysDownloading() {
         reply("GET /v1/models", 200, "{\"object\":\"list\",\"data\":[" + downloading(1, 2) + "]}");
         try (Fornax f = remote()) {

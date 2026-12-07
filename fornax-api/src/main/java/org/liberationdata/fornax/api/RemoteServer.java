@@ -34,6 +34,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -132,9 +133,11 @@ final class RemoteServer {
      * the server answered), else followed by asking for the model ({@code GET /v1/models/{id}}) every
      * {@link #DOWNLOAD_POLL} on a virtual thread, {@code progress} told what its listing says, until it is no longer
      * downloading: then done, or failed as its {@code state.error} says ({@link DownloadFailures}). Cancelling it is a
-     * {@code DELETE /v1/models/{id}/download}, which stops the server's download and deletes its partial files.
+     * {@code DELETE /v1/models/{id}/download}, which stops the server's download and deletes its partial files. A
+     * {@code progress} that throws is told no more, as in-process: its failure isn't the download's.
      */
-    Download download(String id, Consumer<DownloadProgress> progress) {
+    Download download(String id, Consumer<DownloadProgress> listener) {
+        Consumer<DownloadProgress> progress = untilItThrows(listener);
         var req = request(modelPath(id) + "/download").POST(HttpRequest.BodyPublishers.noBody()).build();
         Map<String, Object> started = Json.map(json(req));
         ModelInfo m = info(started);
@@ -187,7 +190,21 @@ final class RemoteServer {
         }
     }
 
-    /** Tells {@code progress} what a listing of a model downloading says; a listener's failure is the caller's. */
+    /**
+     * {@code progress}, told no more once it throws: the download goes on, and its result is the server's, as an
+     * in-process download's is ({@code Downloads}), rather than failing for its listener, or, on the caller's thread,
+     * leaving a download started on the server with no {@link Download} to cancel it.
+     */
+    private static Consumer<DownloadProgress> untilItThrows(Consumer<DownloadProgress> progress) {
+        var threw = new AtomicBoolean();
+        return p -> {
+            if (threw.get()) return;
+            try { progress.accept(p); }
+            catch (RuntimeException e) { threw.set(true); }
+        };
+    }
+
+    /** Tells {@code progress} what a listing of a model downloading says. */
     private static void tell(Consumer<DownloadProgress> progress, String id, Map<String, Object> listed) {
         Object done = Json.get(listed, "state", "downloaded_bytes"), total = Json.get(listed, "state", "total_bytes");
         progress.accept(new DownloadProgress(id, done instanceof Number n ? n.longValue() : -1,

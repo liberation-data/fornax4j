@@ -362,7 +362,7 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * The methods a path takes, for a 405's {@code Allow}: a model's {@code /load} and {@code /unload} take POST, its
-     * {@code /pin} POST and DELETE, beside the GET every path under {@code /v1/models} takes.
+     * {@code /pin} and {@code /download} POST and DELETE, beside the GET every path under {@code /v1/models} takes.
      */
     static String allowed(String path) {
         if (path.startsWith("/v1/models/") && path.lastIndexOf('/') > "/v1/models/".length() - 1) {
