@@ -45,7 +45,7 @@ public final class Fornax implements AutoCloseable {
     private final ClassLoader loader;
     private List<LocalProvider> providers;   // found on first in-process use
     private SharedState shared;   // what those providers share: made with them, closed after them
-    private boolean closed;
+    private volatile boolean closed;   // read unsynchronized by takesContextSizes
 
     private Fornax(FornaxConfig config, ClassLoader loader) {
         this.config = Objects.requireNonNull(config, "config");
@@ -242,9 +242,11 @@ public final class Fornax implements AutoCloseable {
      * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      * @throws IllegalStateException  from a server that fails
      * @throws java.io.UncheckedIOException for a server that can't be reached; asked again next time
+     * @throws IllegalStateException  once this Fornax is closed, in-process too
      */
     public boolean takesContextSizes(String id) {
         Objects.requireNonNull(id, "id");
+        checkOpen();
         FornaxConfig.Target target = config.target(id);
         return target.server() == null || server(target).takesContextSizes();
     }

@@ -373,4 +373,36 @@ class ManageModelsTest {
             assertTrue(fornax.takesContextSizes("a"), "a refusal isn't kept: asked again");
         }
     }
+
+    /**
+     * A health that fails (a 5xx, or a 200 that isn't JSON, as a proxy's page) is the server's failure, an
+     * {@link IllegalStateException} that isn't an {@link UnsupportedByServerException}, and isn't kept: a sized load
+     * isn't refused as if the server were old, and the next call asks again. A closed Fornax answers nothing,
+     * in-process as through a server.
+     */
+    @Test
+    void aHealthThatFailsIsntKeptAndAClosedFornaxAnswersNothing() {
+        reply("POST /v1/models/a/load", 200, model("a", "loaded", 300, false));
+        try (Fornax fornax = remote()) {
+            for (String[] failed : List.of(new String[] {"500", "{\"error\":{\"message\":\"boom\"}}"},
+                    new String[] {"200", "<html>proxy</html>"})) {
+                replies.put("GET /health", failed);
+                var e = assertThrows(IllegalStateException.class, () -> fornax.load("a", 4096), failed[1]);
+                assertFalse(e instanceof UnsupportedByServerException, e.toString());
+                assertThrows(IllegalStateException.class, () -> fornax.takesContextSizes("a"), failed[1]);
+            }
+            reply("GET /health", 200, HEALTH);
+            assertTrue(fornax.takesContextSizes("a"), "a failure isn't kept: asked again");
+            assertEquals(300, fornax.load("a", 4096).residentBytes());
+        }
+        String health = "GET /health Bearer k1";
+        assertEquals(List.of(health, health, health, health, health, "POST /v1/models/a/load Bearer k1"), requests,
+                "each failure asked again, and nothing sized sent before the health said so");
+        Fornax local = Fornax.open(FornaxConfig.local());
+        local.close();
+        assertThrows(IllegalStateException.class, () -> local.takesContextSizes("echo"));
+        Fornax remote = remote();
+        remote.close();
+        assertThrows(IllegalStateException.class, () -> remote.takesContextSizes("a"));
+    }
 }
