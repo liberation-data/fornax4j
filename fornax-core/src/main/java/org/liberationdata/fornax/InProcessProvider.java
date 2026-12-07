@@ -2,13 +2,17 @@ package org.liberationdata.fornax;
 
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Download;
+import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.internal.DownloadFailures;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.internal.LoadListener;
 
@@ -17,6 +21,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,6 +31,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -182,8 +188,65 @@ public abstract class InProcessProvider implements LocalProvider {
         checkOpen();
         Map<String, ModelPool.Entry> pooled = new HashMap<>();
         for (ModelPool.Entry e : pool().entries()) pooled.put(e.key(), e);
-        return models.here(uses, this::templateTraits).stream()
-                .map(h -> LocalRuntime.info(h.id(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id())))).toList();
+        // the downloads before what is here: a download marks its model served before it stops being under way, so
+        // read in the other order a model that finishes between the two reads would be in neither
+        List<Downloads.Status> downloads = runtime.downloads().statuses();
+        Map<String, ModelInfo> out = new LinkedHashMap<>();
+        for (LocalModels.Here h : models.here(uses, this::templateTraits))
+            out.put(h.id(), LocalRuntime.info(h.id(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id()))));
+        // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading
+        for (Downloads.Status d : downloads) {
+            Capability use = d.failed() ? null : models.use(d.id());
+            if (use == null || !uses.contains(use)) continue;
+            ModelInfo m = out.get(d.id());
+            if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
+                out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
+                        ModelInfo.State.DOWNLOADING, 0, m != null && m.pinned()));
+        }
+        return List.copyOf(out.values());
+    }
+
+    /** A model's traits as {@link #models} lists them: by its catalogue set, if any, and its template once on disk. */
+    private Set<Capability> traits(String id, Capability use) {
+        return models.traits(id, use, ModelCatalog.byName(id).orElse(null), this::templateTraits);
+    }
+
+    /**
+     * Downloads the model through its runtime ({@link LocalRuntime#download}), as a Fornax4j Server's
+     * {@code POST /v1/models/{id}/download} does, if it is one of the uses this provider runs; else null, as
+     * {@link #open} gives. Its failures are fornax-api's, as a server's are, by the same codes
+     * ({@link Downloads#code}): a disk without room a {@link org.liberationdata.fornax.api.NoDiskSpaceException}, a
+     * file the Hub hasn't an {@link UnknownModelException}, the Hub's other refusals an {@link IllegalStateException}.
+     *
+     * @throws IllegalStateException if this provider is closed
+     */
+    @Override public final Download download(String id, Consumer<DownloadProgress> progress) {
+        checkOpen();
+        Capability use = models.use(id);
+        if (!uses.contains(use)) return null;
+        Downloads.Download d;
+        try { d = runtime.download(id); }
+        catch (java.io.IOException e) { throw DownloadFailures.of(Downloads.code(e), e.getMessage(), runtime.downloadId(id)); }
+        String setId = d != null ? d.set().id() : runtime.downloadId(id);
+        if (d == null) return Download.done(runtime.info(setId, use, traits(setId, use)));
+        PullListener told = p -> progress.accept(new DownloadProgress(setId, p.setBytesDone(), p.setBytesTotal()));
+        d.listen(told);
+        var result = new CompletableFuture<ModelInfo>();
+        d.result().whenComplete((files, e) -> {
+            d.unlisten(told);
+            if (e == null) {
+                // its use again, now its file is on disk: a reference's name only guessed it, its header says
+                try {
+                    Capability now = models.use(setId);
+                    result.complete(runtime.info(setId, now, traits(setId, now)));
+                } catch (RuntimeException x) { result.completeExceptionally(x); }
+                return;
+            }
+            Throwable c = e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e;
+            result.completeExceptionally(c instanceof java.util.concurrent.CancellationException ? c
+                    : DownloadFailures.of(Downloads.code(c), c.getMessage() != null ? c.getMessage() : c.toString(), setId));
+        });
+        return new Download(setId, result, () -> runtime.downloads().cancel(setId, true));
     }
 
     /**
@@ -205,9 +268,7 @@ public abstract class InProcessProvider implements LocalProvider {
             if (closed || runtime.closed()) throw closed(e);
             throw told(e);
         }
-        // its traits as models() lists a model in the pool ({@link LocalModels#here}): by its catalogue set, if any
-        Set<Capability> traits = models.traits(f.id(), use, ModelCatalog.byName(f.id()).orElse(null), this::templateTraits);
-        return runtime.info(f.id(), use, traits);
+        return runtime.info(f.id(), use, traits(f.id(), use));   // as models() lists a model in the pool
     }
 
     /**

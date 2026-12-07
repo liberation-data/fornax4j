@@ -125,6 +125,8 @@ public final class LocalModels {
     private final PullListener pulls;
     private final Consumer<String> log;
     private final Map<String, Found> found = new ConcurrentHashMap<>();
+    /** The models downloaded because a caller asked ({@link #requested(String)}): served as {@link #configured} are. */
+    private final Set<String> requested = new java.util.concurrent.CopyOnWriteArraySet<>();
     /** The use a model's own file gave, by name, once the file is here: it doesn't change after. */
     private final Map<String, Capability> read = new ConcurrentHashMap<>();
 
@@ -475,13 +477,58 @@ public final class LocalModels {
         return new ModelSet.Source(r.repo(), r.tag(), r.revision(), embeddingSha256.get(reference));
     }
 
-    /** Whether a name may be served whether or not it is downloaded: downloads are allowed, or this was started with it. */
+    /**
+     * Whether a name may be served whether or not it is downloaded: downloads are allowed, or this was started with it,
+     * or it was downloaded here when asked to ({@link #requested}).
+     */
     private boolean servable(String name) {
         if (allowDownloads) return true;
         String c = canonical(name);
         for (String n : configured) if (canonical(n).equalsIgnoreCase(c)) return true;
+        for (String n : requested) if (canonical(n).equalsIgnoreCase(c)) return true;
         return false;
     }
+
+    // ---- downloads asked for ----
+
+    /**
+     * The set a download of {@code name} fetches, by {@code fornax pull}'s rules: a catalogue alias (its every file),
+     * an embedding model known by name (its reference, at the commit and sha256 it pins, if any), or an
+     * {@code org/name[@revision][:TAG]} reference, which the Hub resolves to its file (so this may ask the Hub). Never a
+     * path or a URL: a download fetches from the Hub into the cache, nowhere else.
+     *
+     * @throws IllegalArgumentException for a path or a URL
+     * @throws UnknownModelException    for a name that is none of these, as {@link #find} refuses it, or a reference
+     *                                  whose repo, revision or file isn't on the Hub
+     * @throws IOException              as the Hub fails ({@link HubException} for a gated repo, offline, ...)
+     */
+    public ModelSet downloadable(String name) throws IOException {
+        Objects.requireNonNull(name, "name");
+        String n = name.strip();
+        var alias = ModelCatalog.byName(n);
+        if (alias.isPresent()) return alias.get();
+        var pinned = embeddingSource(n);
+        if (pinned.isPresent())
+            return ModelSet.of(canonical(n, Capability.EMBEDDING), Kind.CHAT, n, "llama.cpp", new ModelSet.Part("gguf", List.of(pinned.get())));
+        if (ModelReferences.isPath(n))
+            throw new IllegalArgumentException(n + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded");
+        var ref = ModelRef.tryParse(n);   // a URL is refused here, with the reference to use instead
+        if (ref.isEmpty()) {
+            if (n.contains("://")) ModelRef.parse(n);   // throws, saying why (a Hub URL names the reference to use)
+            throw new UnknownModelException("no model " + n + " to download: name a catalogue alias or an org/name:TAG reference");
+        }
+        try { return hub.resolve(ref.get()); }
+        catch (HubException e) {
+            if (e.reason() == HubException.Reason.NOT_FOUND) throw new UnknownModelException(n + ": " + e.getMessage(), e);
+            throw e;
+        }
+    }
+
+    /**
+     * Serves a model downloaded here because a caller asked for it ({@link #downloadable}), as if it had been started
+     * with it: requests may name it and it is listed, though downloads aren't allowed. For the life of this, not saved.
+     */
+    public void requested(String name) { requested.add(name.strip()); }
 
     private UnknownModelException notServed(String name, String why) {
         return new UnknownModelException("no model " + name + " here: it " + why + ", and " + wording.serves() + " only serves the "
@@ -507,7 +554,7 @@ public final class LocalModels {
     /**
      * The models here for these uses, each once: those loaded now or loading, then the catalogue's downloaded models of kinds an
      * endpoint takes ({@link ModelCatalog#hasServerEndpoint}) that are served, then the embedding models known by name
-     * that are downloaded. The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
+     * that are downloaded, then those downloaded because a caller asked ({@link #requested(String)}). The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
      * these, so the two list the same models; each adds its own (the server, the models it was started with).
      */
     public List<Here> here(Set<Capability> uses) { return here(uses, gguf -> Set.of()); }
@@ -538,6 +585,12 @@ public final class LocalModels {
             for (String name : embeddings.keySet())
                 if (!out.containsKey(name) && embeddingFile(name).isPresent())
                     out.put(name, new Here(name, Capability.EMBEDDING, traits(Capability.EMBEDDING, null), false));
+        for (String name : requested) {   // downloaded when asked (a reference among them): served, so listed
+            Capability use = use(name);
+            String id = canonical(name, use);
+            if (uses.contains(use) && !out.containsKey(id))
+                out.put(id, new Here(id, use, traits(id, use, ModelCatalog.byName(id).orElse(null), template), false));
+        }
         return List.copyOf(out.values());
     }
 
