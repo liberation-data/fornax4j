@@ -28,6 +28,14 @@ int main() {
     CHECK(!pipeline_parse_tokens("1,2,3,4", &v, 3) && v.size() == 3);
     CHECK(pipeline_parse_tokens(csv(YUE2_CONTEXT + 1, ","), &v) && v.size() == (size_t) YUE2_CONTEXT + 1);   // no bound given
     CHECK(!pipeline_parse_tokens("1,-2", &v, 3));   // a value out of range, as before
+    // Never more values than runs of digits, which Yue2Model.frames and the shim count: a sign starts a value, strtol
+    // skips a vertical tab or form feed, leading zeros are one value, and a NUL ends the list
+    CHECK(pipeline_parse_tokens("+1+2", &v, 2) && v.size() == 2);
+    CHECK(pipeline_parse_tokens("1\v2\f3", &v, 3) && v.size() == 3);
+    CHECK(pipeline_parse_tokens("-0-0", &v, 2) && v.size() == 2);
+    CHECK(pipeline_parse_tokens("000000000000000000001", &v, 1) && v.size() == 1);
+    CHECK(pipeline_parse_tokens(std::string("1\0" "2,3", 5), &v, 1) && v.size() == 1);
+    CHECK(!pipeline_parse_tokens("1-2x3", &v, 3));
 
     // Each stage's budget at most the context
     Yue2Sampling s = YUE2_SEMANTIC_SAMPLING;
