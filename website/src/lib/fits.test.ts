@@ -6,7 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Catalog } from './catalog.ts';
-import { GROUPS, TIERS, chatContext, figureOf, fits, groupOf, tierFor, tierLabel, usable, type Benchmarks } from './fits.ts';
+import {
+    GROUPS, TIERS, chatContext, figureOf, fits, groupOf, needOf, overLabel, tierFor, tierLabel, usable, type Benchmarks,
+} from './fits.ts';
 
 const read = <T>(file: string): T => JSON.parse(readFileSync(new URL(`../data/${file}`, import.meta.url), 'utf8'));
 const catalog = read<Catalog>('catalog.json');
@@ -22,6 +24,7 @@ test('a quarter of the machine is kept back: a model fits at three quarters of i
     assert.deepEqual(tierFor(36.1), { tier: 48, over: true });
     assert.equal(tierLabel(8), '8 GB');
     assert.equal(tierLabel(48), '48 GB and up');
+    assert.equal(overLabel(), 'too big for 48 GB', 'over 36 GiB does not fit a 48 GB machine, though it is not over 48 GB');
 });
 
 const fixture: Benchmarks = {
@@ -38,10 +41,28 @@ const fixture: Benchmarks = {
     },
 };
 
-test('the figure is the highest GPU peak where any run has one, with that run caveats, else the highest RSS', () => {
-    const gpu = figureOf(fixture, 'both', 'chat')!;
-    assert.deepEqual(gpu, {
-        gib: 5.5, source: 'gpu', profile: 'Linux box', backend: 'HIP', settings: 'up to 10,240 tokens of context', caveats: ['high-cpu-load'],
+test('a run needs its GPU rise plus its RSS, or its RSS alone with no GPU figure, to two places', () => {
+    assert.equal(needOf({ peakRssGiB: 0.3, peakGpuGiB: 5.0, caveats: [] }), 5.3);
+    assert.equal(needOf({ peakRssGiB: 0.1, peakGpuGiB: 0.2, caveats: [] }), 0.3, 'no float residue');
+    assert.equal(needOf({ peakRssGiB: 9, peakGpuGiB: null, caveats: [] }), 9);
+    assert.equal(needOf({ peakRssGiB: 2, peakGpuGiB: 0, caveats: [] }), 2, 'a zero GPU rise is a figure, not missing');
+    // the sum, not the GPU rise alone, decides the tier at each boundary
+    assert.deepEqual(tierFor(needOf({ peakRssGiB: 1.5, peakGpuGiB: 4.5, caveats: [] })), { tier: 8, over: false });
+    assert.deepEqual(tierFor(needOf({ peakRssGiB: 1.51, peakGpuGiB: 4.5, caveats: [] })), { tier: 16, over: false });
+    assert.deepEqual(tierFor(needOf({ peakRssGiB: 0.75, peakGpuGiB: 11.5, caveats: [] })), { tier: 32, over: false });
+    assert.deepEqual(tierFor(needOf({ peakRssGiB: 1, peakGpuGiB: 35, caveats: [] })), { tier: 48, over: false });
+    assert.deepEqual(tierFor(needOf({ peakRssGiB: 1.01, peakGpuGiB: 35, caveats: [] })), { tier: 48, over: true });
+});
+
+test('the figure is the highest need of any run, on any machine and backend, with that run caveats', () => {
+    // the Mac's RSS of 9 beats the Linux runs' 5.3 and 6.5
+    assert.deepEqual(figureOf(fixture, 'both', 'chat'), {
+        gib: 9, source: 'rss', profile: 'Mac', backend: 'Metal', settings: 'up to 10,240 tokens of context', caveats: ['macos-peak-rss'],
+    });
+    const lower: Benchmarks = { ...fixture, models: { both: { kind: 'CHAT', results: { ...fixture.models.both.results, mac: { metal: { peakRssGiB: 6, peakGpuGiB: null, caveats: [] } } } } } };
+    // HIP's 1 + 5.5 beats Vulkan's 0.3 + 5.0 and the Mac's 6
+    assert.deepEqual(figureOf(lower, 'both', 'chat'), {
+        gib: 6.5, source: 'gpu+rss', profile: 'Linux box', backend: 'HIP', settings: 'up to 10,240 tokens of context', caveats: ['high-cpu-load'],
     });
     const rss = figureOf(fixture, 'macOnly', 'songs')!;
     assert.equal(rss.source, 'rss');
@@ -55,8 +76,20 @@ test('a model with no figures is not measured, whatever its download, with the d
     const model = catalog.models[0];
     const c: Catalog = { ...catalog, models: [{ ...model, id: 'skipped', downloadBytes: 1e6 }, { ...model, id: 'unknown' }, { ...model, id: 'both' }] };
     const { placed, notMeasured } = fits(c, fixture);
-    assert.deepEqual(placed.map((p) => [p.model.id, p.tier]), [['both', 8]]);
+    assert.deepEqual(placed.map((p) => [p.model.id, p.tier]), [['both', 16]]);
     assert.deepEqual(notMeasured.map((n) => [n.model.id, n.why]), [['skipped', 'Too big for this run.'], ['unknown', 'No figures yet.']]);
+});
+
+test('a measured model of a kind with no group is not placed (the data test below catches such a kind)', () => {
+    const model = catalog.models[0];
+    const c: Catalog = { ...catalog, models: [{ ...model, id: 'both', kind: 'newkind' }] };
+    const { placed, notMeasured } = fits(c, fixture);
+    assert.deepEqual(placed, []);
+    assert.deepEqual(notMeasured.map((n) => [n.model.id, n.group]), [['both', undefined]]);
+});
+
+test('every profile measured is unified memory, which adding the GPU rise to the RSS assumes', () => {
+    for (const [id, p] of Object.entries(bench.profiles)) assert.equal(p.unifiedMemory, true, `${id}: a discrete GPU needs its own rule`);
 });
 
 test('every catalogue kind has a group, and every measured model is in the catalogue', () => {
@@ -64,6 +97,12 @@ test('every catalogue kind has a group, and every measured model is in the catal
     const ids = new Set(catalog.models.map((m) => m.id));
     for (const id of Object.keys(bench.models)) assert.ok(ids.has(id), `${id} is measured but not in the catalogue`);
     for (const id of Object.keys(bench.notMeasured)) assert.ok(ids.has(id), `${id} is listed as not measured but not in the catalogue`);
+    for (const id of Object.keys(bench.notMeasured)) assert.ok(!bench.models[id], `${id} is listed as not measured but has figures`);
+    for (const [id, m] of Object.entries(bench.models)) {
+        for (const r of Object.values(m.results).flatMap((byBackend) => Object.values(byBackend))) {
+            for (const c of r.caveats) assert.ok(bench.caveats[c], `${id}: caveat ${c} is explained`);
+        }
+    }
     assert.equal(chatContext(bench), 10240, 'the chat runs say their context');
 });
 
@@ -72,7 +111,8 @@ test('the real data: every model is placed or not measured, never both, and the 
     assert.equal(placed.length + notMeasured.length, catalog.models.length);
     for (const p of placed) {
         const runs = Object.values(bench.models[p.model.id].results).flatMap((r) => Object.values(r));
-        assert.ok(runs.some((r) => (p.figure.source === 'gpu' ? r.peakGpuGiB : r.peakRssGiB) === p.figure.gib), p.model.id);
+        assert.ok(runs.some((r) => needOf(r) === p.figure.gib), p.model.id);
+        assert.ok(runs.every((r) => needOf(r) <= p.figure.gib), `${p.model.id}: placed by its worst run`);
         assert.deepEqual({ tier: p.tier, over: p.over }, tierFor(p.figure.gib));
         for (const c of p.figure.caveats) assert.ok(bench.caveats[c], `${p.model.id}: caveat ${c} is explained`);
     }
@@ -81,7 +121,8 @@ test('the real data: every model is placed or not measured, never both, and the 
     const at = (id: string) => placed.find((p) => p.model.id === id)!;
     assert.equal(at('qwen3-4b').tier, 8);
     assert.equal(at('deepseek-r1-14b').tier, 16);
-    assert.equal(at('gpt-oss-20b').tier, 32, '12.22 GiB is over 12 of 16');
+    assert.equal(at('gpt-oss-20b').tier, 32, '12.22 + 0.30 = 12.52 GiB (Vulkan), 11.84 + 1.12 = 12.96 (HIP): over 12 of 16');
+    assert.equal(at('z-image-turbo').tier, 48, '22.83 + 2.30 = 25.13 GiB is over 24 of 32, though its GPU rise alone is not');
     assert.equal(at('qwen-image-edit').over, true);
     assert.ok(notMeasured.some((n) => n.model.id === 'ltx-2.5-distilled'));
     assert.deepEqual(GROUPS.map((g) => g.id).filter((g) => !placed.some((p) => p.group === g) && !notMeasured.some((n) => n.group === g)), []);

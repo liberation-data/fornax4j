@@ -17,11 +17,12 @@ is yours to accept.
 
 ## What fits your machine
 
-These figures are measured, not estimated from the download. Each is a model's highest peak in
-[Catalogue measurements](/docs/catalogue-benchmarks/): the rise in GPU memory during the run where there is one, and
-otherwise the process's peak RSS. "Each model's figure", under the table, says which, with the machine, backend,
-settings and caveats. More context, bigger pictures or longer audio than the settings shown use more. One model at a
-time is what was measured.
+These figures are measured, not estimated from the download. Each is a model's highest need in any run in [Catalogue
+measurements](/docs/catalogue-benchmarks/). Both machines measured share one memory between CPU and GPU, so a run's
+need is its rise in GPU memory plus the process's peak RSS, or its peak RSS alone where there is no GPU figure
+(macOS). The two can count the same weights twice, so a need is about, and may be high. "Each model's figure", under
+the table, says which, with the machine, backend, settings and caveats. More context, bigger pictures or longer audio
+than the settings shown use more. One model at a time is what was measured.
 
 <FitsTable />
 

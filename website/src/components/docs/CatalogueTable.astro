@@ -5,6 +5,7 @@
  * last column and spelled out under the tables (show="caveats"); show="notMeasured" lists the models with no row.
  */
 import data from '../../data/catalogue-benchmarks.json';
+import { BACKENDS } from '../../lib/fits';
 
 type Group = 'chat' | 'image' | 'audio';
 interface Props { show: Group | 'caveats' | 'notMeasured' }
@@ -18,12 +19,11 @@ type Result = {
 };
 const profiles = data.profiles as Record<string, { name: string; backends: string[] }>;
 const caveats = data.caveats as Record<string, string>;
-const names: Record<string, string> = { vulkan: 'Vulkan', hip: 'HIP', metal: 'Metal' };
 
 const rows = Object.entries(data.models).flatMap(([id, m]) =>
     Object.keys(profiles).flatMap((p) => {
         const byBackend = (m.results as Record<string, Record<string, Result>>)[p] ?? {};
-        return profiles[p].backends.filter((b) => byBackend[b]).map((b) => ({ id, kind: m.kind, profile: profiles[p].name, backend: names[b] ?? b, r: byBackend[b] }));
+        return profiles[p].backends.filter((b) => byBackend[b]).map((b) => ({ id, kind: m.kind, profile: profiles[p].name, backend: BACKENDS[b] ?? b, r: byBackend[b] }));
     }))
     .filter((row) => show === 'chat' ? row.r.chat : show === 'image' ? row.r.image : row.r.audio);
 
