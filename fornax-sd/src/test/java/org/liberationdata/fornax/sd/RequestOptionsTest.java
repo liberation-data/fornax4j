@@ -2,6 +2,7 @@ package org.liberationdata.fornax.sd;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.internal.Requests;
 
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -133,6 +134,17 @@ class RequestOptionsTest {
     void theHiresCheckStillApplies() {
         var o = BASE.withExtra(Map.of("hires.enabled", true, "hires.model_path", "/m/u.safetensors")).options();
         assertEquals("model", o.get("hires.upscaler"));
+    }
+
+    @Test
+    void aPromptLongerThanAServerTakesIsRefused() {
+        String most = "\u00e9".repeat(Requests.MAX_IMAGE_PROMPT), over = "a".repeat(Requests.MAX_IMAGE_PROMPT + 1);
+        new DiffusionModel.Request(most, 64, 64, 4, 1, 1).withExtra(Map.of("negative_prompt", most)).options();
+        var e = assertThrows(IllegalArgumentException.class, () -> new DiffusionModel.Request(over, 64, 64, 4, 1, 1));
+        assertEquals("prompt can be at most 4000 characters", e.getMessage());   // at once, before a model loads
+        // extra sets the engine's options last: its prompt replaces the request's, and the negative prompt is encoded too
+        assertEquals("prompt can be at most 4000 characters", refused(BASE.withExtra(Map.of("prompt", over))));
+        assertEquals("negative_prompt can be at most 4000 characters", refused(BASE.withExtra(Map.of("negative_prompt", over))));
     }
 
     @Test

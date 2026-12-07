@@ -3,6 +3,7 @@ package org.liberationdata.fornax.sd;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.api.internal.Requests;
 
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -88,6 +89,21 @@ class DiffusionModelOptionsTest {
         assertEquals("euler", o.get("sample.method"));
         assertEquals(7L, o.get("seed"));
         assertFalse(o.containsKey("ref_audios"), "audio goes in as a tensor, not an option");
+    }
+
+    @Test
+    void aVideoPromptIsCappedAsAnImagePromptIs() {
+        String over = "a".repeat(Requests.MAX_IMAGE_PROMPT + 1);
+        var e = assertThrows(IllegalArgumentException.class, () -> new DiffusionModel.VideoRequest(over, 336, 224, 49, 24, 8, 1, 7));
+        assertEquals("prompt can be at most 4000 characters", e.getMessage());
+        // extra is the caller's map, and may change after the request is made: the options the engine gets are checked
+        Map<String, Object> extra = new HashMap<>();
+        var req = clip().withExtra(extra);
+        extra.put("negative_prompt", over);
+        e = assertThrows(IllegalArgumentException.class, () -> DiffusionModel.videoOptions(req));
+        assertEquals("negative_prompt can be at most 4000 characters", e.getMessage());
+        extra.put("negative_prompt", "a".repeat(Requests.MAX_IMAGE_PROMPT));
+        assertEquals(Requests.MAX_IMAGE_PROMPT, ((String) DiffusionModel.videoOptions(req).get("negative_prompt")).length());
     }
 
     @Test

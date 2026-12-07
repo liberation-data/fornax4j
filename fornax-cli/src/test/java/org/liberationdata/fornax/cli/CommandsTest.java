@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
 
@@ -160,6 +161,10 @@ class CommandsTest {
         assertEquals(new Image.Job("a fox", 512, 256, 8, 1.5, 42), given);
         var ref = Image.job(args(Image.OPTIONS), ModelCatalog.require("qwen-image-edit"), "night", new BufferedImage(1000, 600, BufferedImage.TYPE_INT_RGB));
         assertEquals(List.of(992, 592), List.of(ref.width(), ref.height()));   // the reference's size, to a multiple of 16
+        assertEquals(4000, Image.job(args(Image.OPTIONS), null, "a".repeat(Requests.MAX_IMAGE_PROMPT), null).prompt().length());
+        var tooLong = assertThrows(Args.UsageException.class,
+                () -> Image.job(args(Image.OPTIONS), null, "a".repeat(Requests.MAX_IMAGE_PROMPT + 1), null));
+        assertEquals("the prompt can be at most 4000 characters", tooLong.getMessage());
     }
 
     @Test

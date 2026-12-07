@@ -273,7 +273,8 @@ public final class Requests {
      * The longest image prompt, in characters (UTF-16 units), as OpenAI's for its image models. The image models encode
      * a prompt with a language model that takes it whole, and the engine builds an attention mask on the host whose size
      * grows with the square of the prompt's tokens: at no more than 3 tokens a character (one a UTF-8 byte), this keeps
-     * that mask under about 550 MiB, where an unbounded prompt could ask for tens of gigabytes.
+     * that mask under about 550 MiB, where an unbounded prompt could ask for tens of gigabytes. fornax-sd's
+     * {@code DiffusionModel} holds every prompt and negative prompt it gives the engine, a video's too, to this.
      */
     public static final int MAX_IMAGE_PROMPT = 4000;
 
