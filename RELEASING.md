@@ -9,7 +9,7 @@ messages until the release that has them is on Maven Central and its advisory is
 
 | # | Step | Done when | Who says go |
 |---|---|---|---|
-| 1 | **Freeze** a commit; `scripts/changelog.sh release <version>` has written the changelog's section from `changelog.d/` (and deleted the fragments), and `jbang-catalog.json` names the version (the dry run checks it) | nothing is merged after it but fixes found below | maintainer |
+| 1 | **Freeze** a commit; `scripts/changelog.sh release <version>` has written the changelog's section from `changelog.d/` (and deleted the fragments), then edited by hand into a summary, its behaviour changes and groups by area, as 0.3.6's is, and `jbang-catalog.json` names the version (the dry run checks it) | nothing is merged after it but fixes found below | maintainer |
 | 2 | **Test** it: the full suites on Vulkan, HIP and Metal, and the model-free build | the raw logs are read, the skips counted against the last release's, and the libraries' hashes are of this commit | |
 | 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` (add `-f version=<version>` if `gradle.properties` doesn't say `<version>-SNAPSHOT`) | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't, and checks `jbang-catalog.json` against the version | |
 | 4 | **Tag and publish** `v<version>` on GitHub, from that commit | the release workflow waits for approval | maintainer |
