@@ -69,13 +69,15 @@ public final class Yue2Provider extends InProcessProvider implements Songs {
      * {@inheritDoc}
      *
      * <p>The request is checked first ({@link Songs#check}), before the model is looked up or loaded: this provider
-     * doesn't rely on the server alone for the bounds its working memory is sized for.
+     * doesn't rely on the server alone for the bounds its working memory is sized for. So is the JSON made of it, as
+     * {@link Yue2Model#generate} checks it, which refuses a prompt or lyrics with half a surrogate pair.
      *
-     * @throws IllegalArgumentException also for a prompt, lyrics or length past {@link Songs}'s bounds
+     * @throws IllegalArgumentException also for a prompt, lyrics or length past {@link Songs}'s bounds, or a prompt or
+     *                                  lyrics with half a surrogate pair
      */
     @Override public Audio song(String model, Songs.Request r) {
         Songs.check(r);
-        String json = request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps());
+        String json = Yue2Model.checked(request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()));
         return call(model, Capability.SONG, (Yue2Model m) -> m.generate(json).audio());
     }
 

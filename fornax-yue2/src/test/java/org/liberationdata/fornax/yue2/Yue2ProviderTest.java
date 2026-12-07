@@ -99,6 +99,11 @@ class Yue2ProviderTest {
                 assertFalse(e instanceof UnknownModelException, message);
                 assertEquals(message, e.getMessage());
             });
+            // and half a surrogate pair, which Yue2Model refuses, in the prompt or the lyrics: before the lookup too
+            for (var r : new Songs.Request[] {new Songs.Request("rock\ud800", null, 1, 7, null), new Songs.Request("rock", "la\udd1e", 1, 7, null)}) {
+                var e = assertThrows(IllegalArgumentException.class, () -> p.song("no such model", r));
+                assertEquals("a string in the request has half a surrogate pair", e.getMessage());
+            }
             for (var r : new Songs.Request[] {new Songs.Request(prompt, lyrics, Songs.MAX_SECONDS, 7, null),
                     new Songs.Request("p", null, 1, 7, null)})
                 assertThrows(UnknownModelException.class, () -> p.song("no such model", r), "taken at the bound");
