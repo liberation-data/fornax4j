@@ -1,0 +1,231 @@
+---
+/**
+ * The landing page's "What runs on Fornax4j": the trait control, then up to six featured models of the chosen trait,
+ * then a link to all of that trait's models on the Models page. From src/data/catalog.json, so it follows the
+ * catalogue.
+ *
+ * Wide screens show the cards side by side. Narrow ones get the control as a select and the cards as a strip that
+ * scrolls sideways, with scroll snap and nothing moving on its own, and page dots under it, one per screenful: the page
+ * in focus is a larger dot in the accent colour, a page with a card in view a mid-opacity dot, and the rest faint.
+ * A dot is a button that scrolls its page into view, and a polite live line says "Page 2 of 3". Reduced motion gets no
+ * dot animation and instant scrolling.
+ *
+ * Without script it is the same markup: the first trait's cards, a strip to swipe on a phone, and the link.
+ */
+import catalogData from '../data/catalog.json';
+import TraitControl from './TraitControl.astro';
+import { featuredIn, formatBytes, licenseLabel, shownSegments, type Catalog } from '../lib/catalog';
+
+const catalog = catalogData as unknown as Catalog;
+const segments = shownSegments(catalog);
+const first = segments[0].id;
+---
+<section class="showcase" id="models" aria-labelledby="showcase-title">
+    <div class="wrap">
+        <header>
+            <p class="eyebrow">Models</p>
+            <h2 id="showcase-title">What runs on Fornax4j</h2>
+            <p>A few of the {catalog.models.length} models in Fornax4j’s catalogue, each a <code>fornax pull</code> away, pinned to the files it was tested with.</p>
+        </header>
+        <TraitControl segments={segments} selected={first} label="Models by trait" />
+        {segments.map((s) => {
+            const cards = featuredIn(catalog, s.id);
+            return (
+                <div class="trait-panel" data-panel={s.id} hidden={s.id !== first}>
+                    <ul class="strip" aria-label={`${s.label} models`}>
+                        {cards.map((m) => (
+                            <li class="model">
+                                <h3>{m.title}</h3>
+                                <p class="line">{m.line}</p>
+                                <p class="facts">
+                                    <span>{formatBytes(m.downloadBytes)}</span>
+                                    <span>{licenseLabel(m.license.name)}</span>
+                                    {m.gated && <span>Gated</span>}
+                                </p>
+                                <button type="button" class="pull" data-copy={`fornax pull ${m.id}`} aria-label={`Copy fornax pull ${m.id}`}>
+                                    <code>fornax pull {m.id}</code>
+                                    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                    <div class="dots" role="group" aria-label={`${s.label} models, by page`} hidden></div>
+                    <p class="all"><a href={`/docs/models/?trait=${s.id}`}>See all {s.count} {s.label.toLowerCase()} models</a></p>
+                </div>
+            );
+        })}
+        <p class="sr" aria-live="polite" data-showcase-status></p>
+    </div>
+</section>
+
+<style>
+    .showcase { padding: 96px 32px; background: var(--paper); border-top: 1px solid var(--line); }
+    .showcase header { max-width: 760px; margin-bottom: 28px; }
+    .showcase header > p:not(.eyebrow) { margin: 16px 0 0; font-size: 18px; line-height: 1.6; color: var(--muted); }
+    .showcase h2 { margin-top: 12px; }
+    .trait-panel { margin-top: 24px; }
+    .strip { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .model { display: flex; flex-direction: column; gap: 10px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+    .model h3 { margin: 0; font-size: 19px; font-weight: 700; }
+    .model .line { margin: 0; flex: 1; font-size: 15px; line-height: 1.5; color: var(--muted); }
+    .model .facts { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+    .model .facts span { padding: 2px 8px; border-radius: 999px; background: var(--tint); color: var(--ink); }
+    .pull {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 40px; padding: 8px 12px;
+        border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; text-align: left;
+    }
+    .pull code { padding: 0; background: none; font-size: 13px; overflow-wrap: anywhere; }
+    .pull svg { flex: none; }
+    .pull:hover { border-color: var(--ember); }
+    .pull:focus-visible, .dots :global(button:focus-visible), .strip:focus-visible, .all a:focus-visible { outline: 3px solid #a33a0c; outline-offset: 2px; }
+    .pull.done { border-color: #a33a0c; }
+    .pull.done code::after { content: ' · Copied'; color: #a33a0c; font-weight: 700; }
+    .all { margin: 20px 0 0; font-size: 17px; font-weight: 700; }
+    .all a::after { content: ' →'; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+    @media (max-width: 1000px) { .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    /* Narrow: a strip to swipe, the next card peeking in at the edge. */
+    @media (max-width: 760px) {
+        .showcase { padding: 64px 0; }
+        .showcase header, .showcase :global(.trait-control), .all { padding: 0 16px; }
+        .strip {
+            display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory;
+            scroll-padding: 0 16px; padding: 4px 16px 8px; scrollbar-width: none; scroll-behavior: smooth;
+        }
+        .strip::-webkit-scrollbar { display: none; }
+        .model { flex: 0 0 min(82%, 320px); scroll-snap-align: start; }
+        .dots { display: flex; justify-content: center; align-items: center; gap: 2px; margin-top: 12px; }
+        .dots[hidden] { display: none; }
+    }
+    /* A dot is a 24px target around a small mark. */
+    .dots :global(button) { width: 24px; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; }
+    .dots :global(button)::before {
+        content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--ink); opacity: 0.2;
+        transition: width 0.2s ease, height 0.2s ease, opacity 0.2s ease, background-color 0.2s ease;
+    }
+    .dots :global(button[data-state='near'])::before { opacity: 0.5; }
+    .dots :global(button[data-state='active'])::before { width: 12px; height: 12px; opacity: 1; background: var(--accent); }
+    @media (forced-colors: active) { .dots :global(button)::before { background: ButtonText; } .dots :global(button[data-state='active'])::before { background: Highlight; } }
+    @media (prefers-reduced-motion: reduce) {
+        .strip { scroll-behavior: auto; }
+        .dots :global(button)::before { transition: none; }
+    }
+</style>
+
+<script>
+    import { activePage, dotStates, pageCount } from '../lib/catalog';
+
+    const section = document.querySelector<HTMLElement>('.showcase');
+    if (section) {
+        const control = section.querySelector<HTMLElement>('[data-trait-control]');
+        const status = section.querySelector<HTMLElement>('[data-showcase-status]')!;
+        const panels = [...section.querySelectorAll<HTMLElement>('[data-panel]')];
+        const narrow = matchMedia('(max-width: 760px)');
+        const still = matchMedia('(prefers-reduced-motion: reduce)');
+        let teardown = () => {};
+
+        /** The page dots of one panel's strip: built for its width, kept in step with its scroll. */
+        const dots = (panel: HTMLElement) => {
+            const strip = panel.querySelector<HTMLElement>('.strip')!;
+            const box = panel.querySelector<HTMLElement>('.dots')!;
+            const cards = [...strip.children] as HTMLElement[];
+            if (!narrow.matches || strip.scrollWidth <= strip.clientWidth + 2) {
+                box.hidden = true;
+                box.replaceChildren();
+                strip.removeAttribute('tabindex');
+                return () => {};
+            }
+            // The strip scrolls by keyboard too, once it is a scroller.
+            strip.tabIndex = 0;
+            const step = cards.length > 1 ? cards[1].offsetLeft - cards[0].offsetLeft : strip.clientWidth;
+            const perPage = Math.max(1, Math.floor((strip.clientWidth - 16) / step + 0.1));
+            const pages = pageCount(cards.length, perPage);
+            const title = (c: HTMLElement) => c.querySelector('h3')?.textContent ?? '';
+            const buttons = Array.from({ length: pages }, (_, p) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                const names = cards.slice(p * perPage, (p + 1) * perPage).map(title);
+                b.setAttribute('aria-label', `Show ${names.join(', ')}`);
+                b.addEventListener('click', () => {
+                    const left = p === pages - 1 ? strip.scrollWidth : cards[p * perPage].offsetLeft - cards[0].offsetLeft;
+                    strip.scrollTo({ left, behavior: still.matches ? 'auto' : 'smooth' });
+                });
+                return b;
+            });
+            box.replaceChildren(...buttons);
+            box.hidden = false;
+            const visible = new Set<number>();
+            let active = -1, said = '';
+            let speak = 0;
+            const paint = () => {
+                const now = activePage(strip.scrollLeft, strip.scrollWidth - strip.clientWidth, step * perPage, pages);
+                dotStates(pages, perPage, now, visible).forEach((state, p) => {
+                    buttons[p].dataset.state = state;
+                    if (state === 'active') buttons[p].setAttribute('aria-current', 'true');
+                    else buttons[p].removeAttribute('aria-current');
+                });
+                if (now !== active) {
+                    active = now;
+                    // Said once the scroll settles, not at every page passed on the way.
+                    clearTimeout(speak);
+                    speak = window.setTimeout(() => {
+                        const line = `Page ${active + 1} of ${pages}`;
+                        if (line !== said) status.textContent = said = line;
+                    }, 400);
+                }
+            };
+            const seen = new IntersectionObserver((entries) => {
+                for (const e of entries) {
+                    const i = cards.indexOf(e.target as HTMLElement);
+                    if (e.isIntersecting && e.intersectionRatio >= 0.5) visible.add(i);
+                    else visible.delete(i);
+                }
+                paint();
+            }, { root: strip, threshold: [0, 0.5, 1] });
+            cards.forEach((c) => seen.observe(c));
+            let queued = false;
+            const onScroll = () => {
+                if (queued) return;
+                queued = true;
+                requestAnimationFrame(() => { queued = false; paint(); });
+            };
+            strip.addEventListener('scroll', onScroll, { passive: true });
+            said = `Page 1 of ${pages}`;
+            paint();
+            return () => {
+                seen.disconnect();
+                strip.removeEventListener('scroll', onScroll);
+                clearTimeout(speak);
+            };
+        };
+
+        const current = () => panels.find((p) => !p.hidden) ?? panels[0];
+        const rebuild = () => { teardown(); teardown = dots(current()); };
+
+        control?.addEventListener('trait-change', (e) => {
+            const id = (e as CustomEvent<string>).detail;
+            for (const p of panels) p.hidden = p.dataset.panel !== id;
+            current().querySelector<HTMLElement>('.strip')!.scrollLeft = 0;
+            status.textContent = '';
+            rebuild();
+        });
+        narrow.addEventListener('change', rebuild);
+        let resized = 0;
+        new ResizeObserver(() => { clearTimeout(resized); resized = window.setTimeout(rebuild, 150); }).observe(section);
+        rebuild();
+
+        for (const button of section.querySelectorAll<HTMLButtonElement>('.pull')) {
+            button.addEventListener('click', async () => {
+                try {
+                    await navigator.clipboard.writeText(button.dataset.copy ?? '');
+                    button.classList.add('done');
+                    status.textContent = `Copied ${button.dataset.copy}`;
+                    setTimeout(() => button.classList.remove('done'), 1200);
+                } catch {
+                    /* No clipboard (an insecure context): the command is on screen to select. */
+                }
+            });
+        }
+    }
+</script>

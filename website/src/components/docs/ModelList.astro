@@ -1,0 +1,175 @@
+---
+/**
+ * The Models page: every catalogue model from src/data/catalog.json, with its traits, sizes, memory, license, repo and a
+ * copyable `fornax pull`. Without script it is the whole list. With it, the trait control (the landing page's, so the
+ * two feel like one thing), a search box and filter chips narrow it, and the trait and search are kept in the URL
+ * (?trait=chat&q=qwen), which is how the landing page's "See all" links land on a trait.
+ */
+import catalogData from '../../data/catalog.json';
+import TraitControl from '../TraitControl.astro';
+import {
+    SIZE_BANDS, declaredTraits, facets, formatBytes, formatMemory, guideFor, licenseLabel, shownSegments, traitLabel,
+    type Catalog,
+} from '../../lib/catalog';
+
+const catalog = catalogData as unknown as Catalog;
+const segments = [{ id: 'all', label: 'All' }, ...shownSegments(catalog)];
+const traits = declaredTraits(catalog);
+const licenses = [...new Set(catalog.models.map((m) => m.license.name ?? 'none'))];
+const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : rev);
+---
+<div class="model-list not-content">
+    <form class="filters" role="search" aria-label="Models" data-filters hidden>
+        <TraitControl segments={segments} selected="all" label="Models by trait" />
+        <label class="search">
+            <span>Search</span>
+            <input type="search" name="q" placeholder="Name, kind or repo" autocomplete="off" />
+        </label>
+        {traits.length > 0 && (
+            <div class="chips" role="group" aria-labelledby="chips-traits"><span id="chips-traits">Traits (all of)</span>
+                {traits.map((t) => <button type="button" class="chip" data-chip="traits" value={t} aria-pressed="false">{traitLabel(t)}</button>)}
+            </div>
+        )}
+        <div class="chips" role="group" aria-labelledby="chips-sizes"><span id="chips-sizes">Download</span>
+            {SIZE_BANDS.map((b) => <button type="button" class="chip" data-chip="sizes" value={b.id} aria-pressed="false">{b.label}</button>)}
+        </div>
+        <div class="chips" role="group" aria-labelledby="chips-licenses"><span id="chips-licenses">License</span>
+            {licenses.map((l) => <button type="button" class="chip" data-chip="licenses" value={l} aria-pressed="false">{licenseLabel(l === 'none' ? null : l)}</button>)}
+        </div>
+        <p class="count" role="status" data-count></p>
+    </form>
+    <p class="intro-count">{catalog.models.length} models. Each pulls the files listed, at the commit shown.</p>
+    <ul class="models">
+        {catalog.models.map((m) => (
+            <li class="entry" id={m.id} data-model={m.id} data-facets={JSON.stringify(facets(m))}>
+                <div class="head">
+                    <h2>{m.title}</h2>
+                    <code class="id">{m.id}</code>
+                </div>
+                <p class="line">{m.line}</p>
+                {m.capabilities.length > 0 && (
+                    <ul class="traits" aria-label="Traits">{m.capabilities.map((c) => <li>{traitLabel(c)}</li>)}</ul>
+                )}
+                <dl>
+                    <div><dt>Kind</dt><dd><a href={guideFor(m.kind)}>{m.kind}</a>, on {m.engine}</dd></div>
+                    <div><dt>Download</dt><dd>{formatBytes(m.downloadBytes)}{m.files.length > 1 && `, ${m.files.length} files`}</dd></div>
+                    <div><dt>Memory</dt><dd>{formatMemory(m.memory)} <span class="note">({m.memory.note})</span></dd></div>
+                    <div><dt>License</dt><dd>{licenseLabel(m.license.name)}{m.gated && ', gated: accept its terms on Hugging Face and set HF_TOKEN'}{m.license.note && <span class="note"> — {m.license.note}</span>}</dd></div>
+                    <div><dt>Repo</dt><dd><a href={`https://huggingface.co/${m.hf.repo}/tree/${m.hf.revision}`}>{m.hf.repo}</a> at <code>{short(m.hf.revision)}</code></dd></div>
+                    {m.aliases.length > 0 && <div><dt>Also</dt><dd>{m.aliases.map((a, i) => <>{i > 0 && ', '}<code>{a}</code></>)}</dd></div>}
+                </dl>
+                <details>
+                    <summary>Files</summary>
+                    <ul class="files">
+                        {m.files.map((f) => <li><code>{f.file}</code> ({f.role}, {formatBytes(f.bytes)}){f.repo !== m.hf.repo && <> from {f.repo}</>}</li>)}
+                    </ul>
+                </details>
+                <button type="button" class="pull" data-copy={`fornax pull ${m.id}`} aria-label={`Copy fornax pull ${m.id}`}>
+                    <code>fornax pull {m.id}</code><span class="copied" aria-hidden="true">Copy</span>
+                </button>
+            </li>
+        ))}
+    </ul>
+    <p class="none" data-none hidden>No model matches. Clear a filter or the search.</p>
+</div>
+
+<style>
+    .model-list { margin-top: 1rem; }
+    .filters { display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem; border: 1px solid var(--sl-color-gray-5); border-radius: 0.75rem; background: var(--sl-color-gray-7, var(--sl-color-gray-6)); }
+    .filters[hidden] { display: none; }
+    .search { display: flex; flex-direction: column; gap: 0.25rem; font-size: var(--sl-text-sm); font-weight: 600; }
+    .search input { min-height: 2.75rem; padding: 0 0.75rem; border: 1px solid var(--sl-color-gray-4); border-radius: 0.5rem; background: var(--sl-color-black); color: var(--sl-color-white); font: inherit; font-weight: 400; }
+    .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+    .chips > span { min-width: 5.5rem; font-size: var(--sl-text-sm); font-weight: 600; color: var(--sl-color-gray-3); }
+    .chip { min-height: 2.25rem; padding: 0 0.8rem; border: 1px solid var(--sl-color-gray-4); border-radius: 999px; background: var(--sl-color-black); color: var(--sl-color-white); font: inherit; font-size: var(--sl-text-sm); cursor: pointer; }
+    .chip[aria-pressed='true'] { background: var(--sl-color-accent); border-color: var(--sl-color-accent); color: var(--sl-color-black); }
+    .chip[aria-pressed='true']::before { content: '✓ '; }
+    .chip:focus-visible, .search input:focus-visible, .pull:focus-visible { outline: 3px solid var(--sl-color-accent); outline-offset: 2px; }
+    @media (forced-colors: active) { .chip[aria-pressed='true'] { forced-color-adjust: none; background: Highlight; color: HighlightText; } }
+    .count { margin: 0; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
+    .intro-count { margin: 1rem 0 0; color: var(--sl-color-gray-3); }
+    .models { list-style: none; margin: 1rem 0 0; padding: 0; display: grid; gap: 1rem; }
+    .entry { margin: 0; padding: 1rem 1.25rem; border: 1px solid var(--sl-color-gray-5); border-radius: 0.75rem; scroll-margin-top: 5rem; }
+    .entry[hidden] { display: none; }
+    .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
+    .entry h2 { margin: 0; font-size: var(--sl-text-xl); }
+    .line { margin: 0.25rem 0 0; }
+    code { font-family: var(--sl-font-mono); font-size: 0.875em; }
+    .id { padding: 0.1rem 0.4rem; border-radius: 0.25rem; background: var(--sl-color-gray-6); }
+    .traits { list-style: none; margin: 0.5rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3rem; }
+    .traits li { margin: 0; padding: 0 0.55rem; border-radius: 999px; background: var(--sl-color-accent-low); color: var(--sl-color-accent-high); font-size: var(--sl-text-xs); font-weight: 600; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem; margin: 0.75rem 0 0; font-size: var(--sl-text-sm); }
+    dl > div { display: contents; }
+    dt { font-weight: 600; color: var(--sl-color-gray-3); }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    .note { color: var(--sl-color-gray-3); }
+    details { margin-top: 0.5rem; font-size: var(--sl-text-sm); }
+    summary { cursor: pointer; }
+    .files { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+    a { color: var(--sl-color-text-accent); }
+    .pull { display: inline-flex; align-items: center; gap: 0.75rem; margin-top: 0.75rem; min-height: 2.5rem; padding: 0 0.75rem; border: 1px solid var(--sl-color-gray-4); border-radius: 0.5rem; background: var(--sl-color-black); color: var(--sl-color-white); cursor: pointer; }
+    .pull code { background: none; padding: 0; }
+    .copied { font-size: var(--sl-text-xs); font-weight: 600; color: var(--sl-color-accent); }
+    .none { margin: 1rem 0 0; font-weight: 600; }
+</style>
+
+<script>
+    import { matches, type Facets } from '../../lib/catalog';
+
+    const list = document.querySelector<HTMLElement>('.model-list');
+    if (list) {
+        const form = list.querySelector<HTMLFormElement>('[data-filters]')!;
+        const control = form.querySelector<HTMLElement>('[data-trait-control]');
+        const search = form.querySelector<HTMLInputElement>('input[name="q"]')!;
+        const chips = [...form.querySelectorAll<HTMLButtonElement>('.chip')];
+        const entries = [...list.querySelectorAll<HTMLElement>('[data-model]')];
+        const facetsOf = entries.map((e) => JSON.parse(e.dataset.facets!) as Facets);
+        const count = form.querySelector<HTMLElement>('[data-count]')!;
+        const none = list.querySelector<HTMLElement>('[data-none]')!;
+        const params = new URLSearchParams(location.search);
+        const known = new Set([...(control?.querySelectorAll<HTMLElement>('[data-trait]') ?? [])].map((b) => b.dataset.trait));
+        let segment = known.has(params.get('trait') ?? '') ? params.get('trait')! : 'all';
+        search.value = params.get('q') ?? '';
+
+        const picked = (group: string) => chips.filter((c) => c.dataset.chip === group && c.getAttribute('aria-pressed') === 'true').map((c) => c.value);
+        const apply = () => {
+            const filter = { segment, query: search.value, traits: picked('traits'), sizes: picked('sizes'), licenses: picked('licenses') };
+            let shown = 0;
+            entries.forEach((e, i) => {
+                const ok = matches(facetsOf[i], filter);
+                e.hidden = !ok;
+                if (ok) shown++;
+            });
+            count.textContent = shown === entries.length ? `All ${shown} models` : `${shown} of ${entries.length} models`;
+            none.hidden = shown > 0;
+            const url = new URL(location.href);
+            if (segment === 'all') url.searchParams.delete('trait'); else url.searchParams.set('trait', segment);
+            if (search.value) url.searchParams.set('q', search.value); else url.searchParams.delete('q');
+            history.replaceState(null, '', url);
+        };
+
+        control?.addEventListener('trait-change', (e) => { segment = (e as CustomEvent<string>).detail; apply(); });
+        control?.dispatchEvent(new CustomEvent('trait-set', { detail: segment }));
+        search.addEventListener('input', apply);
+        form.addEventListener('submit', (e) => e.preventDefault());
+        for (const c of chips) c.addEventListener('click', () => { c.setAttribute('aria-pressed', String(c.getAttribute('aria-pressed') !== 'true')); apply(); });
+        form.hidden = false;
+        // the count for a reader without script; the form's status says it now
+        list.querySelector<HTMLElement>('.intro-count')!.hidden = true;
+        apply();
+
+        for (const button of list.querySelectorAll<HTMLButtonElement>('.pull')) {
+            const label = button.querySelector<HTMLElement>('.copied')!;
+            button.addEventListener('click', async () => {
+                try {
+                    await navigator.clipboard.writeText(button.dataset.copy ?? '');
+                    label.textContent = 'Copied';
+                    count.textContent = `Copied ${button.dataset.copy}`;
+                    setTimeout(() => { label.textContent = 'Copy'; apply(); }, 1200);
+                } catch {
+                    /* No clipboard (an insecure context): the command is on screen to select. */
+                }
+            });
+        }
+    }
+</script>

@@ -44,6 +44,7 @@ export default defineConfig({
                     items: [
                         { label: 'Introduction', link: '/docs/' },
                         { slug: 'docs/getting-started' },
+                        { slug: 'docs/models' },
                         'docs/platforms',
                         'docs/gpu-drivers',
                         'docs/maven-and-gradle'

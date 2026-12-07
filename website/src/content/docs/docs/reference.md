@@ -51,6 +51,58 @@ Package `org.liberationdata.fornax`. The engine modules depend on it.
 | `Scored` | an item's `index` and `score`; `BEST_FIRST` |
 | `http.EventStream`, `http.Loopback` | the server-sent-events writer (with its keep-alives) and the Host check that fornax-server and fornax-studio-server share. For those servers, not for applications: they may change in any release |
 
+The catalogue's ids, each with its kind and the other names `ModelCatalog.byName` takes (written from the catalogue by
+`./gradlew syncCatalog`; sizes, memory and licenses are on the [Models page](/docs/models/)):
+
+<!-- catalogue:ids -->
+
+| Id | Kind | Also |
+|---|---|---|
+| `qwen3-0.6b` | `CHAT` |  |
+| `qwen3-4b` | `CHAT` |  |
+| `gpt-oss-20b` | `CHAT` |  |
+| `qwen3-coder-30b` | `CHAT` |  |
+| `hy-mt3-1.8b` | `CHAT` |  |
+| `hy-mt3-7b` | `CHAT` |  |
+| `gpt-oss-120b` | `CHAT` |  |
+| `qwen3-vl-4b` | `VISION` | `vision:qwen3-vl-4b` |
+| `paddleocr-vl` | `VISION` | `vision:paddleocr-vl` |
+| `glm-ocr` | `VISION` | `vision:glm-ocr` |
+| `lightonocr-2-1b` | `VISION` | `vision:lightonocr-2-1b` |
+| `medgemma-4b` | `VISION` | `vision:medgemma-4b` |
+| `ocria-1` | `VISION` | `vision:ocria-1` |
+| `qwen3.5-4b` | `VISION` | `vision:qwen3.5-4b` |
+| `qwen3.5-9b` | `VISION` | `vision:qwen3.5-9b` |
+| `gemma4-e4b` | `VISION` | `vision:gemma4-e4b` |
+| `gemma4-26b` | `VISION` | `vision:gemma4-26b` |
+| `qwen3.8-27b` | `VISION` | `vision:qwen3.8-27b` |
+| `inkling-2-mini` | `VISION` | `vision:inkling-2-mini` |
+| `kokoro` | `SPEECH` |  |
+| `zonos3-mini` | `SPEECH` |  |
+| `voxcpm2` | `SPEECH` |  |
+| `whisper-large-v3-turbo` | `TRANSCRIPTION` | `transcription:whisper-large-v3-turbo` |
+| `whisper-base.en` | `TRANSCRIPTION` | `transcription:whisper-base.en` |
+| `qwen3-asr-0.6b` | `TRANSCRIPTION` | `transcription:qwen3-asr-0.6b` |
+| `qwen3-asr-1.7b` | `TRANSCRIPTION` | `transcription:qwen3-asr-1.7b` |
+| `flux2-klein` | `IMAGE` | `image:flux2-klein` |
+| `qwen-image` | `IMAGE` | `image:qwen-image-2512` |
+| `qwen-image-edit` | `IMAGE` | `image:qwen-image-edit` |
+| `z-image-turbo` | `IMAGE` | `image:z-image-turbo` |
+| `ernie-image-turbo` | `IMAGE` | `image:ernie-image-turbo` |
+| `ace-step-turbo` | `SONG` | `song:acestep-turbo` |
+| `ace-step` | `SONG` | `song:acestep-turbo-lm4b` |
+| `ace-step-xl-turbo` | `SONG` | `song:acestep-xl-turbo` |
+| `ace-step-xl` | `SONG` |  |
+| `yue2` | `SONG` | `song:yue2-3b` |
+| `ltx-2.5-distilled` | `VIDEO` | `video:ltx-2.5-distilled` |
+| `ltx-2.5-dev` | `VIDEO` | `video:ltx-2.5-dev` |
+| `grounding-dino-tiny` | `DETECTION` |  |
+| `sam2.1-tiny` | `SEGMENTATION` |  |
+| `sam2.1-small` | `SEGMENTATION` |  |
+| `silero-vad` | `VAD` |  |
+
+<!-- /catalogue:ids -->
+
 ## fornax-llama
 
 Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/language-models/).

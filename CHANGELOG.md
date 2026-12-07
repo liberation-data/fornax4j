@@ -27,6 +27,14 @@
   declare them in a later change ([#399](https://github.com/liberation-data/fornax4j/issues/399)). `Capability` has
   `OCR` and `TRANSLATION` for models made to read pages or to translate. The constructor without capabilities is
   kept.
+- A [Models page](https://fornax4j.org/docs/models/) lists every catalogue model, with its traits, download size,
+  memory to run (measured where it has been, else estimated from the download), license, Hugging Face repo and
+  pinned commit, and a copyable `fornax pull`, with search and filters
+  ([#421](https://github.com/liberation-data/fornax4j/issues/421)). The landing page's "What runs on Fornax4j" shows
+  featured models by trait. Both are built from `website/src/data/catalog.json`, which `./gradlew syncCatalog` writes
+  from `ModelCatalog`, with each model's `capabilities()` in the server's spelling. The same task writes the
+  catalogue lists in the README, the Downloading models guide and the reference, so a catalogue change no longer
+  means editing them by hand; `CatalogPageTest` fails while any of them is stale.
 
 ## 0.3.6 (2026-12-07)
 

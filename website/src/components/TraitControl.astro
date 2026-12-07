@@ -1,0 +1,89 @@
+---
+/**
+ * The trait control the landing page's "What runs on Fornax4j" and the Models page share, so the two feel like one
+ * thing: a segmented row of buttons on wide screens, and on narrow ones a native select ("Showing: Chat"). It works by
+ * keyboard (Tab to it; the arrow keys move between segments, Enter or Space picks one) and says which is picked
+ * (aria-pressed). It does nothing without script, so it stays hidden until its script runs, and the page shows its
+ * first segment or everything. Picking one sends a `trait-change` event (detail: the segment's id) from the control; a
+ * `trait-set` event sent to it picks one without sending that.
+ */
+interface Props {
+    segments: { id: string; label: string }[];
+    selected: string;
+    /** What the control filters, for screen readers: "Models by trait". */
+    label: string;
+    class?: string;
+}
+const { segments, selected, label, class: extra } = Astro.props;
+---
+<div class:list={['trait-control', extra]} data-trait-control hidden>
+    <div class="tc-seg" role="group" aria-label={label}>
+        {segments.map((s) => <button type="button" data-trait={s.id} aria-pressed={String(s.id === selected)}>{s.label}</button>)}
+    </div>
+    <label class="tc-pick">
+        <span>Showing:</span>
+        <select data-trait-select>
+            {segments.map((s) => <option value={s.id} selected={s.id === selected}>{s.label}</option>)}
+        </select>
+    </label>
+</div>
+
+<style>
+    .trait-control {
+        --tc-ink: var(--sl-color-white, #2a1a12);
+        --tc-line: var(--sl-color-gray-5, #ecdfd3);
+        --tc-bg: var(--sl-color-black, #fff);
+        --tc-on: var(--sl-color-accent, #a33a0c);
+        --tc-on-ink: var(--sl-color-black, #fff);
+        margin: 0;
+    }
+    .trait-control[hidden] { display: none; }
+    .tc-seg { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--tc-line); border-radius: 12px; background: var(--tc-bg); }
+    .tc-seg button {
+        min-height: 40px; padding: 0 16px; border: 0; border-radius: 8px; background: transparent; color: var(--tc-ink);
+        font: inherit; font-size: 15px; font-weight: 500; cursor: pointer;
+    }
+    .tc-seg button:hover { background: color-mix(in srgb, var(--tc-on) 10%, transparent); }
+    .tc-seg button[aria-pressed='true'] { background: var(--tc-on); color: var(--tc-on-ink); }
+    .tc-seg button:focus-visible, .tc-pick select:focus-visible { outline: 3px solid var(--tc-on); outline-offset: 2px; }
+    @media (forced-colors: active) {
+        .tc-seg button[aria-pressed='true'] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+    }
+    .tc-pick { display: none; align-items: center; gap: 8px; font-size: 15px; color: var(--tc-ink); }
+    .tc-pick span { font-weight: 500; }
+    .tc-pick select {
+        min-height: 44px; padding: 0 12px; border: 1px solid var(--tc-line); border-radius: 8px; background: var(--tc-bg);
+        color: var(--tc-ink); font: inherit; font-weight: 700;
+    }
+    @media (max-width: 760px) {
+        .tc-seg { display: none; }
+        .tc-pick { display: inline-flex; }
+    }
+</style>
+
+<script>
+    for (const control of document.querySelectorAll<HTMLElement>('[data-trait-control]')) {
+        const buttons = [...control.querySelectorAll<HTMLButtonElement>('[data-trait]')];
+        const select = control.querySelector<HTMLSelectElement>('[data-trait-select]')!;
+        const show = (id: string) => {
+            for (const b of buttons) b.setAttribute('aria-pressed', String(b.dataset.trait === id));
+            select.value = id;
+        };
+        const pick = (id: string) => {
+            show(id);
+            control.dispatchEvent(new CustomEvent('trait-change', { detail: id, bubbles: true }));
+        };
+        buttons.forEach((b, i) => {
+            b.addEventListener('click', () => pick(b.dataset.trait!));
+            b.addEventListener('keydown', (e) => {
+                const k = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: buttons.length - 1 }[e.key];
+                if (k === undefined) return;
+                e.preventDefault();
+                buttons[(k + buttons.length) % buttons.length].focus();
+            });
+        });
+        select.addEventListener('change', () => pick(select.value));
+        control.addEventListener('trait-set', (e) => show((e as CustomEvent<string>).detail));
+        control.hidden = false;
+    }
+</script>
