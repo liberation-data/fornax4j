@@ -7,6 +7,7 @@ import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.SingleModelEngine;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.internal.EngineRequest;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -24,6 +25,17 @@ import java.util.concurrent.CompletableFuture;
 public final class Yue2Model implements FailableModel {
     /** abcScore is the ABC-notation score YuE2 writes before rendering audio, when present. */
     public record Result(Audio audio, String resolvedRequestJson, String abcScore) {}
+
+    /**
+     * The most frames a request's {@code semantic_tokens} or {@code source_tokens} may list, and the largest
+     * {@code max_tokens} its {@code abc_sampling} or {@code semantic_sampling} may set: the LM's context, 24576 tokens.
+     * Every stream YuE2 writes fits within it, as the prompt does too, so a song's replay request is always taken. A
+     * frame is 1/25 of a second, so this is over 16 minutes of song.
+     */
+    public static final int MAX_FRAMES = 24576;
+
+    /** The request's token lists and the sampling presets whose {@code max_tokens} {@link #MAX_FRAMES} bounds. */
+    private static final String[] TOKEN_LISTS = {"semantic_tokens", "source_tokens"}, SAMPLINGS = {"abc_sampling", "semantic_sampling"};
 
     private final SingleModelEngine engine;
 
@@ -72,16 +84,69 @@ public final class Yue2Model implements FailableModel {
      */
     public void cancel() { engine.cancel(); }
 
-    /** {@link #generate}, on this model's own platform thread. Cancelling the future stops the generation. */
-    public CompletableFuture<Result> generateAsync(String requestJson) { return engine.runAsync(requestJson, null, null, Yue2Model::result); }
+    /**
+     * {@link #generate}, on this model's own platform thread. Cancelling the future stops the generation.
+     *
+     * @throws IllegalArgumentException as {@link #generate} does, before anything runs
+     */
+    public CompletableFuture<Result> generateAsync(String requestJson) {
+        return engine.runAsync(checked(requestJson), null, null, Yue2Model::result);
+    }
 
     /**
      * Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}).
      *
      * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
-     * @throws IllegalArgumentException for another request the engine refuses
+     * @throws IllegalArgumentException for a request that isn't a JSON object, has a number too large for a double, or
+     *                                  breaks a bound of {@link #checkRequest}, before anything reaches the engine; and
+     *                                  for another request the engine refuses
      */
-    public Result generate(String requestJson) { return result(engine.run(requestJson)); }
+    public Result generate(String requestJson) { return result(engine.run(checked(requestJson))); }
+
+    /**
+     * Refuses a request whose {@code semantic_tokens} or {@code source_tokens} lists more than {@link #MAX_FRAMES}
+     * frames, or whose {@code abc_sampling} or {@code semantic_sampling} sets a {@code max_tokens} above it or under 1
+     * (yue2.cpp takes the low 32 bits of a larger integer, so one far below 1 could stand for one above it), for a caller
+     * that builds the request and wants it refused before anything else happens (an HTTP route, before its reply
+     * starts). {@link #generate} checks it too. A value of a type yue2.cpp ignores (a token list that isn't a string,
+     * a preset that isn't an object) this ignores too.
+     *
+     * @param request the request, parsed (each key once: yue2.cpp reads a key's first value)
+     * @throws IllegalArgumentException naming the field
+     */
+    public static void checkRequest(Map<?, ?> request) {
+        for (String key : TOKEN_LISTS)
+            if (request.get(key) instanceof String csv && frames(csv) > MAX_FRAMES)
+                throw new IllegalArgumentException(key + " can list at most " + MAX_FRAMES + " frames, not " + frames(csv));
+        for (String key : SAMPLINGS)
+            if (request.get(key) instanceof Map<?, ?> preset && preset.get("max_tokens") instanceof Number n
+                    && !(n.doubleValue() >= 1 && n.doubleValue() <= MAX_FRAMES))
+                throw new IllegalArgumentException(key + ".max_tokens must be from 1 to " + MAX_FRAMES + ", not " + n);
+    }
+
+    /**
+     * The frames a token list holds, as yue2.cpp's {@code pipeline_parse_tokens} reads it: each value is a run of
+     * digits (strtol's, after its separators, whitespace and a sign), so a list it takes has a value for each run. One
+     * it refuses (a value out of range, or something else between them) has no more values than runs.
+     */
+    static int frames(String csv) {
+        int n = 0;
+        for (int i = 0; i < csv.length(); i++)
+            if (digit(csv.charAt(i)) && (i == 0 || !digit(csv.charAt(i - 1)))) n++;
+        return n;
+    }
+
+    private static boolean digit(char c) { return c >= '0' && c <= '9'; }
+
+    /**
+     * The request as the engine is to read it: parsed, checked ({@link #checkRequest}), and written again, so that the
+     * engine reads what was checked here ({@link EngineRequest}).
+     */
+    static String checked(String requestJson) {
+        Map<String, Object> request = EngineRequest.parse(requestJson);
+        checkRequest(request);
+        return EngineRequest.write(request);
+    }
 
     /** The result from fornax_yue2_run's output: its json is {"request": the replay request as a string, "score": ...}. */
     static Result result(SingleModelEngine.Output out) {

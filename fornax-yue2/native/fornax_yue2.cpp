@@ -26,6 +26,14 @@ struct fornax_yue2 {
 
 namespace {
 bool cancelled(void * h) { return static_cast<fornax_yue2 *>(h)->cancel.load(std::memory_order_relaxed); }
+
+// The values in a token list as yue2.cpp's pipeline_parse_tokens reads them, one to a run of digits (Yue2Model.frames)
+size_t frames(const std::string & csv) {
+    size_t n = 0;
+    for (size_t i = 0; i < csv.size(); i++)
+        if (csv[i] >= '0' && csv[i] <= '9' && (i == 0 || csv[i - 1] < '0' || csv[i - 1] > '9')) n++;
+    return n;
+}
 }  // namespace
 
 extern "C" {
@@ -79,6 +87,13 @@ int fornax_yue2_run(void * handle, const char * request_json, const fornax_engin
     Yue2Request r;
     request_init(&r);
     if (!request_parse_json(&r, request_json)) return fail("malformed request JSON", 1);
+    // A stream replayed or continued, and each stage's budget, fit the LM's context, as every stream it writes does
+    const int context = h->pipeline.kv.cfg.max_seq_len;
+    if (frames(r.semantic_tokens) > (size_t) context || frames(r.source_tokens) > (size_t) context)
+        return fail("semantic_tokens and source_tokens can list at most " + std::to_string(context) + " frames", FORNAX_ENGINE_INVALID);
+    if (r.abc_sampling.max_tokens > context || r.semantic_sampling.max_tokens > context)
+        return fail("abc_sampling.max_tokens and semantic_sampling.max_tokens can be at most " + std::to_string(context),
+                    FORNAX_ENGINE_INVALID);
     // yue2.cpp turns the duration into an int (25 frames a second) without a check, and allocates for every step
     if (!std::isfinite(r.duration) || r.duration > 1e6f) return fail("duration must be at most 1000000 seconds", FORNAX_ENGINE_INVALID);
     if (!std::isfinite(r.cfg_scale) || !std::isfinite(r.source_start) || !std::isfinite(r.source_end))
