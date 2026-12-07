@@ -631,14 +631,15 @@ final class ProviderEngines implements Engines {
 
     /**
      * What a request can ask of the model here: its traits ({@link LocalModels#traits}), as fornax-api's in-process
-     * providers give them (none for an image set that edits, which images() refuses), with what a chat model's template
-     * can do once its GGUF is on disk ({@link JsonChat#templateTraits}: {@code tools}, {@code thinking}), but nothing of a
-     * vision model when jitllm, which check() refuses it for, runs the language models, nor of a reranker where nothing
-     * reranks.
+     * providers give them (none for an image set that edits, which images() refuses), with what a catalogue chat model
+     * declares, or what any other chat model's template can do once its GGUF is on disk ({@link JsonChat#templateTraits}:
+     * {@code tools}, {@code thinking}), where the language engine reads templates ({@link JsonChat#readsTemplates}),
+     * but nothing of a vision model when jitllm, which check() refuses it for, runs the language models, nor of a
+     * reranker where nothing reranks.
      */
     private List<String> capabilities(String id, Capability use) {
         ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
-        Set<Capability> traits = models.traits(id, use, set, chats::templateTraits);
+        Set<Capability> traits = models.traits(id, use, set, chats.readsTemplates() ? chats::templateTraits : null);
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
         if (traits.contains(Capability.RERANK) && reranker == null) return List.of();   // as checkReranker() refuses
         return traits.stream().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();

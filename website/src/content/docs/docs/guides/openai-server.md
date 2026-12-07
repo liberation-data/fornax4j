@@ -89,16 +89,19 @@ it is left out for them, as it is for a model loaded in a worker process (`-Dfor
 file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is
 `dimensions` for a model with dense layers after its pooling, which may change its width. A chat model lists `tools`
 when its chat template has a tool-call format (or has none: see `generic_tools` below), and `thinking` when the
-template accepts thinking on or off (`enable_thinking`), as llama.cpp reads the template from the GGUF's header, without loading the model. That is what
-the template takes, not always what the model does, so where Fornax4j's catalogue knows better it says so: `qwen3-4b`
-(Qwen3 4B Instruct 2507) has a template that takes `enable_thinking` but never thinks, so it doesn't list `thinking`.
-The DeepSeek-R1 distills list `thinking`, as llama.cpp reads their templates, but reason whatever `enable_thinking` says.
-Any other GGUF lists what llama.cpp says. They are listed once the GGUF is downloaded: until then a model isn't known to call tools, so their absence doesn't mean it can't. With
+template accepts thinking on or off (`enable_thinking`). A catalogue model lists what Fornax4j's catalogue declares
+for it, downloaded or not: what its template gives, as a test checks against the real GGUFs, less what the model hasn't
+got (`qwen3-4b`, Qwen3 4B Instruct 2507, has a template that takes `enable_thinking` but never thinks, so it doesn't
+list `thinking`), and what no file says: `ocr` for a model made to read pages, `translation` for one made to translate,
+and `audio_input` for one that hears audio in a chat (`gemma4-e4b`). The DeepSeek-R1 distills list `thinking` but
+reason whatever `enable_thinking` says. Any other GGUF lists what llama.cpp reads from the template in its header,
+without loading the model, once it is downloaded: until then it isn't known to call tools, so their absence doesn't
+mean it can't. With
 `--engine jitllm`, which runs no tools, they aren't listed. A model whose template has no tool-call format lists
 `tools` and `generic_tools`: Fornax4j calls its tools through a generic format of its own (see
 [Chat completions](#chat-completions)). A request with `tools` for a model whose template can't be read is a 400 on
-`tools`, rather than an answer with the tools dropped. A `tool_choice` of `"none"` isn't refused. Reading the templates loads the llama engine library, so on a GPU
-build the first listing runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
+`tools`, rather than an answer with the tools dropped. A `tool_choice` of `"none"` isn't refused. Reading the template of a GGUF that isn't the catalogue's loads the llama engine library, so on a GPU
+build the first listing that reads one runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
 With `-Dfornax.isolation=process` the templates are read in a short-lived helper process instead, which skips that
 check, so the server's own JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
 `capabilities` are empty for a model this server lists but can't run a

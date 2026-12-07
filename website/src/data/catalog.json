@@ -4,11 +4,11 @@
   "segments" : [ {
     "id" : "chat",
     "label" : "Chat",
-    "count" : 10
+    "count" : 22
   }, {
     "id" : "tools",
     "label" : "Tools",
-    "count" : 0
+    "count" : 22
   }, {
     "id" : "vision",
     "label" : "Vision",
@@ -42,8 +42,8 @@
       "module" : "fornax-llama"
     },
     "line" : "A tiny chat model: quick answers on any machine.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools", "thinking" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -78,8 +78,8 @@
       "module" : "fornax-llama"
     },
     "line" : "A small, capable chat model that calls tools; a good first model.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -114,8 +114,8 @@
       "module" : "fornax-llama"
     },
     "line" : "OpenAI's open-weight model: reasons, then answers, and calls tools. For 16–24 GB.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools", "thinking" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -150,8 +150,8 @@
       "module" : "fornax-llama"
     },
     "line" : "A coding model that calls tools and answers without reasoning. For 32 GB.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -186,8 +186,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Tencent's translation model, 102 languages, small enough for any laptop.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools", "generic_tools", "translation" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -222,8 +222,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Tencent's larger translation model, 102 languages. For 16 GB.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools", "generic_tools", "translation" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -258,8 +258,8 @@
       "module" : "fornax-llama"
     },
     "line" : "A chat model, on llama.cpp.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools", "thinking" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -294,8 +294,8 @@
       "module" : "fornax-llama"
     },
     "line" : "A chat model, on llama.cpp.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools", "generic_tools", "thinking" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -330,8 +330,8 @@
       "module" : "fornax-llama"
     },
     "line" : "A chat model, on llama.cpp.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools", "generic_tools", "thinking" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -366,8 +366,8 @@
       "module" : "fornax-llama"
     },
     "line" : "OpenAI's larger open-weight model, for 128 GB machines.",
-    "capabilities" : [ ],
-    "segments" : [ "chat" ],
+    "capabilities" : [ "chat", "tools", "thinking" ],
+    "segments" : [ "chat", "tools" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -402,8 +402,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Reads images and answers about them.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -444,8 +444,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Reads a page's text, tables and formulas out of an image.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "generic_tools", "ocr" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -486,8 +486,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Small document OCR: reads a page's text from an image.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "generic_tools", "ocr" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -528,8 +528,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Small document OCR: a page as markdown, its tables as HTML.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "generic_tools", "ocr" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -570,8 +570,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Google's medical vision-language model, for images and text.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "generic_tools" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -612,8 +612,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Transcribes a page to markdown. Not open source: read its license.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "thinking", "ocr" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -654,8 +654,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Chat and images in one small model.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "thinking" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -696,8 +696,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Chat and images, a step up from 4B.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "thinking" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -738,8 +738,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Google's small Gemma 4: chat, images, and it hears audio too.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "audio_input", "tools", "thinking" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -780,8 +780,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Google's Gemma 4 mixture of experts: chat and images.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "thinking" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -822,8 +822,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Chat and images, for 32 GB machines.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "thinking" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : true,
     "gated" : false,
     "license" : {
@@ -864,8 +864,8 @@
       "module" : "fornax-llama"
     },
     "line" : "Chat and images, for 32 GB machines.",
-    "capabilities" : [ ],
-    "segments" : [ "vision" ],
+    "capabilities" : [ "chat", "vision", "tools", "thinking" ],
+    "segments" : [ "chat", "tools", "vision" ],
     "featured" : false,
     "gated" : false,
     "license" : {
@@ -906,7 +906,7 @@
       "module" : "fornax-tts"
     },
     "line" : "Fast, natural text to speech with built-in voices.",
-    "capabilities" : [ ],
+    "capabilities" : [ "speech" ],
     "segments" : [ "audio" ],
     "featured" : true,
     "gated" : false,
@@ -948,7 +948,7 @@
       "module" : "fornax-tts"
     },
     "line" : "Text to speech with 27 voices, British and Irish English among them.",
-    "capabilities" : [ ],
+    "capabilities" : [ "speech" ],
     "segments" : [ "audio" ],
     "featured" : true,
     "gated" : false,
@@ -990,7 +990,7 @@
       "module" : "fornax-tts"
     },
     "line" : "Text to speech that designs a voice from a description.",
-    "capabilities" : [ ],
+    "capabilities" : [ "speech" ],
     "segments" : [ "audio" ],
     "featured" : false,
     "gated" : false,
@@ -1032,7 +1032,7 @@
       "module" : "fornax-whisper"
     },
     "line" : "Speech to text in 99 languages, with a time for every word.",
-    "capabilities" : [ ],
+    "capabilities" : [ "transcription" ],
     "segments" : [ "audio" ],
     "featured" : true,
     "gated" : false,
@@ -1068,7 +1068,7 @@
       "module" : "fornax-whisper"
     },
     "line" : "Small, fast English speech to text.",
-    "capabilities" : [ ],
+    "capabilities" : [ "transcription" ],
     "segments" : [ "audio" ],
     "featured" : false,
     "gated" : false,
@@ -1104,7 +1104,7 @@
       "module" : "fornax-llama"
     },
     "line" : "Speech to text in 30 languages, about twice Whisper's speed.",
-    "capabilities" : [ ],
+    "capabilities" : [ "transcription" ],
     "segments" : [ "audio" ],
     "featured" : true,
     "gated" : false,
@@ -1146,7 +1146,7 @@
       "module" : "fornax-llama"
     },
     "line" : "Speech to text in 30 languages, the larger Qwen3-ASR.",
-    "capabilities" : [ ],
+    "capabilities" : [ "transcription" ],
     "segments" : [ "audio" ],
     "featured" : false,
     "gated" : false,
@@ -1188,7 +1188,7 @@
       "module" : "fornax-sd"
     },
     "line" : "Black Forest Labs' small FLUX.2: draws, and composes from a reference.",
-    "capabilities" : [ ],
+    "capabilities" : [ "image", "image_edit" ],
     "segments" : [ "image" ],
     "featured" : true,
     "gated" : false,
@@ -1236,7 +1236,7 @@
       "module" : "fornax-sd"
     },
     "line" : "Draws from a prompt, and is good at text in images.",
-    "capabilities" : [ ],
+    "capabilities" : [ "image" ],
     "segments" : [ "image" ],
     "featured" : true,
     "gated" : false,
@@ -1284,7 +1284,7 @@
       "module" : "fornax-sd"
     },
     "line" : "Edits the image you give it, as a prompt says.",
-    "capabilities" : [ ],
+    "capabilities" : [ "image_edit" ],
     "segments" : [ "image" ],
     "featured" : true,
     "gated" : false,
@@ -1332,7 +1332,7 @@
       "module" : "fornax-sd"
     },
     "line" : "Distilled: an image in 8 steps.",
-    "capabilities" : [ ],
+    "capabilities" : [ "image" ],
     "segments" : [ "image" ],
     "featured" : true,
     "gated" : false,
@@ -1380,7 +1380,7 @@
       "module" : "fornax-sd"
     },
     "line" : "Baidu's distilled image model: an image in 8 steps.",
-    "capabilities" : [ ],
+    "capabilities" : [ "image" ],
     "segments" : [ "image" ],
     "featured" : true,
     "gated" : false,
@@ -1428,7 +1428,7 @@
       "module" : "fornax-acestep"
     },
     "line" : "Songs from a style and your lyrics, fast, without the lyric LM.",
-    "capabilities" : [ ],
+    "capabilities" : [ "song" ],
     "segments" : [ "audio" ],
     "featured" : false,
     "gated" : false,
@@ -1476,7 +1476,7 @@
       "module" : "fornax-acestep"
     },
     "line" : "Songs with vocals: writes its own lyrics, or sings yours.",
-    "capabilities" : [ ],
+    "capabilities" : [ "song" ],
     "segments" : [ "audio" ],
     "featured" : true,
     "gated" : false,
@@ -1530,7 +1530,7 @@
       "module" : "fornax-acestep"
     },
     "line" : "The larger ACE-Step: songs from a style and your lyrics.",
-    "capabilities" : [ ],
+    "capabilities" : [ "song" ],
     "segments" : [ "audio" ],
     "featured" : false,
     "gated" : false,
@@ -1578,7 +1578,7 @@
       "module" : "fornax-acestep"
     },
     "line" : "The larger ACE-Step, with vocals and its own lyrics.",
-    "capabilities" : [ ],
+    "capabilities" : [ "song" ],
     "segments" : [ "audio" ],
     "featured" : false,
     "gated" : false,
@@ -1632,7 +1632,7 @@
       "module" : "fornax-yue2"
     },
     "line" : "Songs with vocals from lyrics. Non-commercial weights.",
-    "capabilities" : [ ],
+    "capabilities" : [ "song" ],
     "segments" : [ "audio" ],
     "featured" : true,
     "gated" : false,
@@ -1674,7 +1674,7 @@
       "module" : "fornax-sd"
     },
     "line" : "Lightricks' video model: clips with sound, from a prompt or a first frame.",
-    "capabilities" : [ ],
+    "capabilities" : [ "video" ],
     "segments" : [ "video" ],
     "featured" : true,
     "gated" : true,
@@ -1734,7 +1734,7 @@
       "module" : "fornax-sd"
     },
     "line" : "LTX-2.5's undistilled model: slower, and experimental.",
-    "capabilities" : [ ],
+    "capabilities" : [ "video" ],
     "segments" : [ "video" ],
     "featured" : true,
     "gated" : true,
@@ -1794,7 +1794,7 @@
       "module" : "fornax-onnx"
     },
     "line" : "Finds what a text names in a photo, as boxes.",
-    "capabilities" : [ ],
+    "capabilities" : [ "detection" ],
     "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
@@ -1836,7 +1836,7 @@
       "module" : "fornax-onnx"
     },
     "line" : "Outlines what a box marks in a photo, as a mask.",
-    "capabilities" : [ ],
+    "capabilities" : [ "segmentation" ],
     "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,
@@ -1890,7 +1890,7 @@
       "module" : "fornax-onnx"
     },
     "line" : "Outlines what a box marks in a photo, a little more closely than tiny.",
-    "capabilities" : [ ],
+    "capabilities" : [ "segmentation" ],
     "segments" : [ "vision" ],
     "featured" : false,
     "gated" : false,

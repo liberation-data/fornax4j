@@ -102,7 +102,8 @@ public class LocalRuntimeSeamTest {
             assertSame(runtime, LocalRuntime.in(state));
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION, Capability.IMAGE,
                     Capability.SPEECH, Capability.STEMS), runtime.leasable());
-            assertEquals(Set.of(Capability.CHAT), providers.getFirst().open("qwen3-4b").capabilities(), "one it was started with");
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), providers.getFirst().open("qwen3-4b").capabilities(),
+                    "one it was started with, with what the catalogue declares before it is downloaded");
             var e = assertThrows(UnknownModelException.class, () -> providers.get(3).open("kokoro"));
             assertTrue(e.getMessage().contains("Start it with -m kokoro"), e.getMessage());
             for (LocalProvider p : providers) p.close();

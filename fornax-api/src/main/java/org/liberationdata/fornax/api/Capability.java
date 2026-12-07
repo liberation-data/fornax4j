@@ -17,12 +17,16 @@ public enum Capability {
     CHAT(Chat.class, "fornax-llama"),
     /** Also reads images in a chat. */
     VISION(null, "fornax-llama"),
-    /** Also reads audio in a chat. */
+    /**
+     * Also reads audio in a chat. Declared by Fornax4j's catalogue (its mmproj has an audio encoder), so a model outside
+     * it hasn't it.
+     */
     AUDIO_INPUT(null, "fornax-llama"),
     /**
      * Calls tools in a chat: its chat template has a tool-call format, or has none and Fornax4j calls them through its
-     * generic format ({@link #GENERIC_TOOLS}, listed too). Read from the GGUF once it is downloaded, so a model not
-     * downloaded yet hasn't it, whether it can or not. Tools to a model without it are refused, not dropped.
+     * generic format ({@link #GENERIC_TOOLS}, listed too). Declared by Fornax4j's catalogue for its models, downloaded
+     * or not; read from any other GGUF once it is downloaded, so such a model not downloaded yet hasn't it, whether it
+     * can or not. Tools to a model without it are refused, not dropped.
      */
     TOOLS(null, "fornax-llama"),
     /**
@@ -33,9 +37,10 @@ public enum Capability {
      */
     GENERIC_TOOLS(null, "fornax-llama"),
     /**
-     * Reasons before answering, read from the GGUF's chat template once it is downloaded, less where Fornax4j's
-     * catalogue knows its model never thinks. Most such templates take thinking on or off, so the model can be told not
-     * to; some can't be, such as DeepSeek-R1's distills, whose templates have no switch.
+     * Reasons before answering: declared by Fornax4j's catalogue for its models, which leaves it out where a model never
+     * thinks, else read from the GGUF's chat template once it is downloaded. Most such templates take thinking on or
+     * off, so the model can be told not to; some can't be, such as DeepSeek-R1's distills, whose templates have no
+     * switch.
      */
     THINKING(null, "fornax-llama"),
     /** Turns text into vectors: {@link Embedder}. */
