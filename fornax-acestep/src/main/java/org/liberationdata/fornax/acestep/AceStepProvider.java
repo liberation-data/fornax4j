@@ -64,11 +64,11 @@ public final class AceStepProvider extends InProcessProvider implements Songs {
             new SongMemory.Sized(files -> AceStepMemory.largest(AceStepMemory.shape(files)));
 
     /**
-     * What making a song takes besides the files ({@link AceStepMemory}): the lyric LM's KV cache and buffers, the lyric
-     * encoder's activations for the longest lyrics ({@link Songs#MAX_LYRICS}, or the LM's context), the DiT's
-     * activations, its attention masks (over the song and the lyrics) and the tensors its graph keeps, and the VAE's
-     * tile, for the longest song the server makes ({@link Songs#MAX_SECONDS}), from the files'
-     * headers, read once a file.
+     * What making a song takes besides the files ({@link AceStepMemory}): the lyric LM's KV cache and buffers, the text
+     * encoder's activations for the longest caption ({@link Songs#MAX_PROMPT}), the lyric encoder's for the longest
+     * lyrics ({@link Songs#MAX_LYRICS}, or the LM's context), the DiT's activations, its attention masks (over the song,
+     * and over the song by the lyrics and the caption) and the tensors its graph keeps, and the VAE's tile, for the
+     * longest song the server makes ({@link Songs#MAX_SECONDS}), from the files' headers, read once a file.
      *
      * @throws IllegalStateException if a header lacks what it needs
      */

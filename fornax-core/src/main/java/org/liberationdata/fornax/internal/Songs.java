@@ -32,6 +32,16 @@ public interface Songs {
     int MAX_LYRICS = 8192;
 
     /**
+     * The longest {@code prompt} a request takes, in characters ({@link String#length}: UTF-16 units): a style several
+     * paragraphs long. Fornax4j Server refuses a longer one, as the song providers' working memory is sized for every
+     * text that feeds an encoder: ACE-Step's text encoder (Qwen3-Embedding: 1024 wide, a 3072-wide feed-forward) takes
+     * the caption whole, and its tokenizer, byte-level BPE, makes at most 3 tokens of a UTF-16 unit, so at most 6144
+     * tokens and the template around them, a few hundred MiB of the encoder's working memory. YuE2 puts the style in its
+     * LM's prompt, inside the LM's 24576-token context.
+     */
+    int MAX_PROMPT = 2048;
+
+    /**
      * What a song is asked for, checked by the server.
      *
      * @param prompt  the song's style: its genre, mood, instruments, voice (ACE-Step's caption, YuE2's style)

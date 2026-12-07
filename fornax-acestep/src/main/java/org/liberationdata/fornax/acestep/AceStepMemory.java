@@ -26,6 +26,9 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
  *       embeddings' rows from {@code <|im_end|>} (151645, {@code prompt.h}) on, the audio codes' head it samples from
  *       ({@code qw3lm_build_partial_head}); and a prefill of as long a prompt as its cache takes, 8192 tokens: the
  *       caption and lyrics may be that long;</li>
+ *   <li><b>the text encoder</b> (Qwen3-Embedding, its own file): its activations and its causal attention mask over the
+ *       caption and the template around it ({@link #TEXT_TOKENS}), as long as the longest caption the server takes
+ *       ({@link Songs#MAX_PROMPT}) can be;</li>
  *   <li><b>the lyric encoder</b> (in the DiT's file): its activations and its attention mask over the lyrics' tokens
  *       ({@link #lyricTokens}): as many as the longest lyrics the server takes ({@link Songs#MAX_LYRICS}) can be, or,
  *       in a set with the LM, as many as fit in its context (its outputs, the lyrics' and the caption's states, are made
@@ -33,7 +36,7 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
  *   <li><b>the DiT</b>, for one sequence (the provider asks for no guidance, {@code guidance_scale} 1.0, so there is no
  *       unconditioned batch), over the song's latent frames, 25 a second, in patches of {@code acestep.patch_size}
  *       ({@link #ditTokens}), and the encoder's states it attends to ({@link #encoderTokens}: the lyrics' tokens, the
- *       timbre's and the caption's): its activations; its sliding-window self-attention mask, and its cross-attention
+ *       timbre's and the text encoder's): its activations; its sliding-window self-attention mask, and its cross-attention
  *       mask, of the encoder's states by its tokens ({@code dit-graph.h}'s {@code sa_mask_sw} and {@code ca_mask}); and
  *       what its graph keeps to the end ({@link #ditKept}): the encoder's states projected to its width and the tensors
  *       it marks as outputs for debugging. A layer's cross-attention, which projects the encoder's states to its keys
@@ -43,13 +46,12 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
  *       up-sampling block has 128 channels ({@code vae.h});</li>
  *   <li><b>the song's samples</b>.</li>
  * </ul>
- * Left out: the caption's own tokens, in the text encoder's activations (1024 wide) and in the DiT's encoder states:
- * the server bounds no caption's length yet, so they are counted at the template around it alone ({@link #TEXT_PROMPT});
- * a bound on the caption, and its term, are left to the issue that adds it. Also the GPU runtime's own memory, which
- * every engine has and no provider counts.
+ * In a set with the LM, the caption and the lyrics share its context, so counting each at its own bound counts more
+ * than one song can hold; the caption's part is a few hundred MiB at most. Left out: the GPU runtime's own memory,
+ * which every engine has and no provider counts.
  *
  * <p>Checked against the measured peaks of {@code website/src/data/catalogue-benchmarks.json} by
- * {@code AceStepMemoryTest}, each run sized at the song and the lyrics it made: 1.02–1.09 times the largest rise in GPU
+ * {@code AceStepMemoryTest}, each run sized at the song, the lyrics and the caption it made: 1.03–1.09 times the largest rise in GPU
  * memory (HIP's) on the Strix Halo for 30 seconds of song.
  */
 final class AceStepMemory {
@@ -74,6 +76,11 @@ final class AceStepMemory {
      */
     static final int LYRIC_HIDDEN = 2048, LYRIC_FFN = 6144;
     /**
+     * The text encoder's width and feed-forward width: {@code qwen3-enc.h}'s {@code qwen3_load_text_encoder}
+     * config, Qwen3-Embedding-0.6B's (the engine fixes them, and no header gives them).
+     */
+    static final int TEXT_HIDDEN = 1024, TEXT_FFN = 3072;
+    /**
      * The lyric encoder's prompt around the lyrics ({@code # Languages}, the language, {@code # Lyric},
      * {@code <|endoftext|>} and the tokenizer's end of text: {@code build_prompt_strings}), in tokens: under 64.
      */
@@ -88,9 +95,14 @@ final class AceStepMemory {
      * The text encoder's prompt around the caption ({@code build_prompt_strings}: {@code # Instruction}, the
      * text-to-music instruction, {@code # Caption}, {@code # Metas} with the longest bpm, key, time signature and
      * duration the LM writes or the server takes, and {@code <|endoftext|>}), 188 bytes, at most one token a byte, and
-     * the tokenizer's end of text, in tokens: under 192. The caption's own aren't counted (above).
+     * the tokenizer's end of text, in tokens: under 192.
      */
     static final int TEXT_PROMPT = 192;
+    /**
+     * The most tokens the text encoder sees: the caption's own, at most one a byte of its UTF-8 (the same byte-level
+     * BPE), and a {@link Songs#MAX_PROMPT}-character string is at most 3 bytes a character; and {@link #TEXT_PROMPT}.
+     */
+    static final int TEXT_TOKENS = 3 * Songs.MAX_PROMPT + TEXT_PROMPT;
     /**
      * The most tokens the lyric encoder sees in a set without the LM: the lyrics' own, at most one a byte of their
      * UTF-8 (the tokenizer is byte-level BPE), and a {@link Songs#MAX_LYRICS}-character string is at most 3 bytes a
@@ -142,20 +154,24 @@ final class AceStepMemory {
 
     /**
      * The working memory of a set of this shape making a song of {@code seconds} from lyrics of {@code lyricTokens}
-     * (the lyric encoder's whole prompt: {@link #lyricTokens} for the longest the set takes): the sum of the terms above.
+     * (the lyric encoder's whole prompt: {@link #lyricTokens} for the longest the set takes) and a caption of
+     * {@code textTokens} (the text encoder's whole prompt: {@link #TEXT_TOKENS} for the longest): the sum of the terms
+     * above.
      */
-    static long bytes(Shape s, int seconds, long lyricTokens) {
-        long frames = SongMemory.frames(seconds), tokens = ditTokens(s, seconds), enc = encoderTokens(lyricTokens);
+    static long bytes(Shape s, int seconds, long lyricTokens, long textTokens) {
+        long frames = SongMemory.frames(seconds), tokens = ditTokens(s, seconds);
+        long enc = encoderTokens(lyricTokens, textTokens);
         long dit = activations(tokens, s.ditHidden(), s.ditFfn()) + mask(tokens, tokens) + mask(enc, tokens) + ditKept(s, tokens, enc);
         long vae = SongMemory.vaeTile(Math.min(frames, s.vaeChunk()), VAE_CHANNELS);
-        return lmBytes(s) + lyricBytes(lyricTokens) + dit + vae + SongMemory.samples(seconds);
+        return lmBytes(s) + textBytes(textTokens) + lyricBytes(lyricTokens) + dit + vae + SongMemory.samples(seconds);
     }
 
     /**
      * The working memory of a set of this shape making the longest song ({@link Songs#MAX_SECONDS}) from the longest
-     * lyrics it takes ({@link #lyricTokens}): what its provider sizes it at.
+     * lyrics ({@link #lyricTokens}) and caption ({@link #TEXT_TOKENS}) it takes: what its provider sizes it at.
      */
-    static long largest(Shape s) { return bytes(s, Songs.MAX_SECONDS, lyricTokens(s)); }
+    static long largest(Shape s) { return bytes(s, Songs.MAX_SECONDS, lyricTokens(s), TEXT_TOKENS); }
+
 
     /**
      * The most tokens the lyric encoder of a set of this shape sees: {@link #LYRIC_TOKENS}; or, with the LM, as many as
@@ -171,11 +187,11 @@ final class AceStepMemory {
     static long ditTokens(Shape s, int seconds) { return Math.ceilDiv(SongMemory.frames(seconds), s.patch()); }
 
     /**
-     * The encoder's states the DiT attends to, for lyrics of {@code lyricTokens}: the lyrics', the timbre's and the
-     * text's tokens ({@code cond-enc.h}'s {@code S_total = S_lyric + S_timbre_out + S_text}, its {@code enc_S}):
-     * {@link #TIMBRE_TOKENS} and {@link #TEXT_PROMPT}.
+     * The encoder's states the DiT attends to, for lyrics of {@code lyricTokens} and a caption of {@code textTokens}
+     * (each with its template): the lyrics', the timbre's and the text's tokens ({@code cond-enc.h}'s
+     * {@code S_total = S_lyric + S_timbre_out + S_text}, its {@code enc_S}), with {@link #TIMBRE_TOKENS}.
      */
-    static long encoderTokens(long lyricTokens) { return lyricTokens + TIMBRE_TOKENS + TEXT_PROMPT; }
+    static long encoderTokens(long lyricTokens, long textTokens) { return lyricTokens + TIMBRE_TOKENS + textTokens; }
 
     /**
      * What the DiT's graph keeps to its end, F32: the tensors it marks as outputs, which ggml's allocator never frees
@@ -191,6 +207,12 @@ final class AceStepMemory {
                 .distinct().count();
         return 4 * (enc * s.ditHidden() + tokens * (5 + layers) * s.ditHidden());
     }
+
+    /**
+     * The text encoder's part: its activations and its causal mask over {@code tokens}, F16 ({@code qwen3_forward}'s
+     * {@code attn_mask [S, S]}).
+     */
+    static long textBytes(long tokens) { return activations(tokens, TEXT_HIDDEN, TEXT_FFN) + mask(tokens, tokens); }
 
     /** The lyric encoder's part: its activations and its sliding-window mask over {@code tokens}. */
     static long lyricBytes(long tokens) { return activations(tokens, LYRIC_HIDDEN, LYRIC_FFN) + mask(tokens, tokens); }

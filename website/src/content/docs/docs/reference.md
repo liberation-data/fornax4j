@@ -189,7 +189,7 @@ Package `org.liberationdata.fornax.acestep`. See [Songs](/docs/guides/songs/).
 | `generate(requestJson)` | a song from acestep.cpp's JSON request; returns a `Result` |
 | `generateAsync(requestJson)`, `cancel()` | the same on the model's own thread, as a `CompletableFuture`; `cancel()` stops it between LM tokens, DiT steps and VAE tiles (it throws `CancellationException`) |
 | `AceStepModel.Result` | `audio` (48 kHz stereo) and `resolvedRequestJson` |
-| `AceStepProvider` | `Fornax.open()`'s ACE-Step sets in-process (each opens and lists with the `SONG` trait alone, which has no interface yet; YuE2's sets are fornax-yue2's): found through `ServiceLoader` when fornax-acestep is on the classpath, keeping its models in the pool the other engines share. `request(set, caption, lyrics, seconds, seed, steps)` is acestep.cpp's request as `fornax song` and the server send it. A set's size in the pool (`sizeBytes()`) is its files and what making the longest song the server makes (600 seconds) takes besides, worked out from the files' headers: the lyric LM's KV cache and buffers, the lyric encoder's activations for the longest lyrics the server takes (8192 characters, or as many as the lyric LM's context takes), the DiT's activations, its attention masks over the song and the lyrics and the tensors its graph keeps, the VAE's tile and the samples. Fornax4j Server makes songs through `internal.Songs`, which is internal plumbing, not API |
+| `AceStepProvider` | `Fornax.open()`'s ACE-Step sets in-process (each opens and lists with the `SONG` trait alone, which has no interface yet; YuE2's sets are fornax-yue2's): found through `ServiceLoader` when fornax-acestep is on the classpath, keeping its models in the pool the other engines share. `request(set, caption, lyrics, seconds, seed, steps)` is acestep.cpp's request as `fornax song` and the server send it. A set's size in the pool (`sizeBytes()`) is its files and what making the longest song the server makes (600 seconds) takes besides, worked out from the files' headers: the lyric LM's KV cache and buffers, the text encoder's activations for the longest prompt the server takes (2048 characters), the lyric encoder's for the longest lyrics (8192 characters, or as many as the lyric LM's context takes), the DiT's activations, its attention masks over the song and over the song by the lyrics and the prompt and the tensors its graph keeps, the VAE's tile and the samples. Fornax4j Server makes songs through `internal.Songs`, which is internal plumbing, not API |
 
 ## fornax-yue2
 
@@ -297,8 +297,8 @@ shape: `model`, `query`, `documents` (strings, or objects with `text`; at most 1
 `relevance_score`, best first, and `usage`), `POST /v1/images/generations`, `POST /v1/audio/speech`,
 `POST /v1/audio/transcriptions`, `POST /v1/audio/stems` (multipart `file`, a WAV of at most 15 minutes, `model`, a
 stems.cpp GGUF, and `response_format`, `wav` only for now; `model`, `sample_rate`, `channels` and `stems`, each stem a
-base64 WAV in the model's order), `POST /v1/audio/songs` (`model`, a catalogue song set, `prompt`, and optionally
-`lyrics`, `duration`, `seed`, `steps` and `response_format`, `wav` only for now; `model`, `response_format`,
+base64 WAV in the model's order), `POST /v1/audio/songs` (`model`, a catalogue song set, `prompt` of at most 2048
+characters, and optionally `lyrics` of at most 8192, `duration`, `seed`, `steps` and `response_format`, `wav` only for now; `model`, `response_format`,
 `sample_rate`, `channels`, `duration`, `seed` and `audio`, a base64 WAV) and `GET /health`. See [OpenAI-compatible server](/docs/guides/openai-server/).
 
 | Type | |
