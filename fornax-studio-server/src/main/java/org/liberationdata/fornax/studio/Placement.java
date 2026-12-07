@@ -687,7 +687,7 @@ final class Placement implements AutoCloseable {
     /**
      * The server's name for {@code m}, among those it serves with every trait in {@code needs}, or null when it serves
      * none of them. In order: the server's own name, as {@link ServerModels} lists it after the kind ({@code chat:},
-     * {@code vision:}); one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
+     * {@code vision:}, {@code embedding:}); one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
      * Hugging Face reference the server was started with ({@code owner/repo[:tag]}) for the repo of {@code m}'s GGUF,
      * whose tag picks its file as the server's own lookup does: no tag (the repo's only GGUF), the file's name or path,
      * or a part of its path (a quant such as {@code Q4_K_M}, which may be a folder's name).

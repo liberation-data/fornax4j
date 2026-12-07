@@ -24,8 +24,8 @@ import java.util.concurrent.FutureTask;
  * (fornax-studio#102), which Studio runs nothing with but loads, unloads and pins there for the server's other clients
  * (a Desk host's apps). Each is listed by an id of its kind and its name: a catalogue set's or vision preset's own id,
  * whatever the server's spelling of it ({@code chat:qwen3-4b}, {@code vision:qwen3-vl-4b}, as this computer's are),
- * else the server's name ({@code chat:org/name:Q4_K_M}, {@code embedding:qwen3-embedding-0.6b}). The list is asked with a short wait ({@link Placement#checkTimeout}):
- * the page polls it. A model's state is the server's: loaded, loading, downloading
+ * else the server's name ({@code chat:org/name:Q4_K_M}, {@code embedding:qwen3-embedding-0.6b}). The list is asked
+ * with a short wait ({@link Placement#checkTimeout}): the page polls it. A model's state is the server's: loaded, loading, downloading
  * (with its progress while this studio follows the download: {@link ServerDownloads#progress}), or failed, with the
  * server's code and words; one downloading or failed isn't {@code available}, so no picker offers it. A server that
  * can't be asked lists nothing, with its {@code problem} in words, rather than failing the status.
