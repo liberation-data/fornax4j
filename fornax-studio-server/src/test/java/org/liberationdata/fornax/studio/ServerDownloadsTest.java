@@ -311,6 +311,17 @@ class ServerDownloadsTest {
         assertNull(catalogued("qwen3-4b").get("failure"));
     }
 
+    /** A set the server lists by two names is downloaded when either is ready, as a request runs that copy. */
+    @Test void aSetListedTwiceIsDownloadedByItsReadyCopy() throws Exception {
+        remote.listBody = Json.write(Json.obj("object", "list", "data", List.of(
+                Json.obj("id", "qwen3-4b", "object", "model", "capabilities", List.of("chat"),
+                        "state", Json.obj("status", "not_loaded", "error", Json.obj("code", "hub_error", "message", "x"))),
+                Json.obj("id", "Qwen3-4B", "object", "model", "capabilities", List.of("chat"), "state", Json.obj("status", "not_loaded")))));
+        var set = catalogued("qwen3-4b");
+        assertEquals("PRESENT", set.get("state"));
+        assertNull(set.get("failure"));
+    }
+
     /**
      * A download that failed on the server, whoever started it and before this studio ran, is in the catalogue with why,
      * from the server's listing: its code as the same reason a followed one gives.
