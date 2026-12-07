@@ -10,7 +10,7 @@ import java.nio.charset.StandardCharsets;
  * put a picture upright with it, before its size is looked at.
  *
  * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because the two servers are other
- * modules.
+ * modules. Don't build on it: it may change or go in any release.
  */
 public final class ExifOrientation {
     private ExifOrientation() {}
