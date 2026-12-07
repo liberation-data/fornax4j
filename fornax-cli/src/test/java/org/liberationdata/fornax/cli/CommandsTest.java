@@ -191,7 +191,8 @@ class CommandsTest {
 
     /**
      * An ACE-Step request that AceStepModel.checked refuses is refused with its message before the set downloads or
-     * loads, whichever refusal it is: the CLI runs that one check first rather than knowing its rules. A description or
+     * loads, whichever refusal it is: the CLI runs that one check first rather than knowing its rules (a description
+     * too long it names first, as the user gave it, where checked would say caption). A description or
      * lyrics too long, half a surrogate pair in either (the CLI writes the request's keys itself, so a key escaped or
      * given twice can't come from it). A request it takes goes on to the download, which the offline hub here stops.
      */
@@ -202,8 +203,10 @@ class CommandsTest {
                 {"folk\ud800", null}, {"folk \udd1e", null}, {"folk \udd1e\ud834", null}, {"folk", "[Verse]\nla\ud800"}, {"folk", "\udd1e"}};
         for (String set : List.of("ace-step-turbo", "ace-step")) {
             for (String[] r : refused) {
-                String message = assertThrows(IllegalArgumentException.class,
-                        () -> AceStepModel.checked(AceStepProvider.request(ModelCatalog.require(set), r[0], r[1], 30, 7, null))).getMessage();
+                String message = r[0].length() > AceStepModel.MAX_CAPTION   // named as the user gave it, not checked's caption
+                        ? "the description can be at most 2048 characters, not 2049"
+                        : assertThrows(IllegalArgumentException.class,
+                                () -> AceStepModel.checked(AceStepProvider.request(ModelCatalog.require(set), r[0], r[1], 30, 7, null))).getMessage();
                 var errs = new ByteArrayOutputStream();
                 var argv = new java.util.ArrayList<>(List.of(set, r[0], "--seed", "7", "--out", tmp.toString()));
                 if (r[1] != null) argv.addAll(List.of("--lyrics", "-"));

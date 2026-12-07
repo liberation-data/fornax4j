@@ -86,14 +86,17 @@ final class Song {
      * The engine's request JSON: acestep.cpp's or yue2.cpp's, as Fornax4j Server sends it, with each set's own steps.
      * lyrics null: the set writes its own if it has a lyric LM (an ACE-Step set with an {@code lm}, or YuE2), else an
      * instrumental. It is the one its engine's check ({@link AceStepModel#checked} or {@link Yue2Model#checked})
-     * returns, so that this refuses what that refuses.
+     * returns, so that this refuses what that refuses. An ACE-Step description over {@link AceStepModel#MAX_CAPTION} is
+     * refused here first only to name it as the user gave it (checked would say caption).
      *
      * @throws IllegalArgumentException for a request {@link AceStepModel#checked} or {@link Yue2Model#checked} refuses
      */
     static String request(ModelSet m, String description, String lyrics, int seconds, long seed) {
-        return m.engine().equals("acestep.cpp")
-                ? AceStepModel.checked(AceStepProvider.request(m, description, lyrics, seconds, seed, null))
-                : Yue2Model.checked(Yue2Provider.request(description, lyrics, seconds, seed, null));
+        if (!m.engine().equals("acestep.cpp")) return Yue2Model.checked(Yue2Provider.request(description, lyrics, seconds, seed, null));
+        if (description.length() > AceStepModel.MAX_CAPTION)
+            throw new IllegalArgumentException("the description can be at most " + AceStepModel.MAX_CAPTION + " characters, not "
+                    + description.length());
+        return AceStepModel.checked(AceStepProvider.request(m, description, lyrics, seconds, seed, null));
     }
 
     /** The set's engine, loaded and kept loaded. */
