@@ -155,14 +155,14 @@ public final class ModelCatalog {
 
     /**
      * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,
-     * transcriptions). Songs, video, detection and segmentation have none, so the server neither lists nor loads them,
+     * transcriptions, and Fornax4j's own songs). Video, detection and segmentation have none, so the server neither lists nor loads them,
      * and {@code fornax server} refuses one before downloading it; they run from Java. Nor has a voice activity
      * detector, which a transcription uses rather than a request naming it.
      */
     public static boolean hasServerEndpoint(Kind kind) {
         return switch (kind) {
-            case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE -> true;
-            case SONG, VIDEO, DETECTION, SEGMENTATION, VAD -> false;
+            case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG -> true;
+            case VIDEO, DETECTION, SEGMENTATION, VAD -> false;
         };
     }
 

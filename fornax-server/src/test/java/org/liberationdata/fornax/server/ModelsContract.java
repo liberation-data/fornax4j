@@ -43,6 +43,8 @@ abstract class ModelsContract {
     static final String CHAT = "qwen3-0.6b", IMAGE = "flux2-klein", SPEECH = "kokoro", TRANSCRIPTION = "whisper-base.en";
     /** An image set that edits a picture, on disk too: nothing can be asked of it here. */
     static final String EDIT = "qwen-image-edit";
+    /** A song set, on disk too. */
+    static final String SONG = "ace-step-turbo";
 
     @TempDir Path dir;
     Fornax fornax;
@@ -65,7 +67,7 @@ abstract class ModelsContract {
         Path meminfo = dir.resolve("machine/proc/meminfo");
         Files.createDirectories(meminfo.getParent());
         Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (6L << 20) + " kB\n");
-        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT))
+        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT, SONG))
             for (var p : ModelCatalog.require(id).parts()) {
                 Path f = dir.resolve("models").resolve(p.primary().file());
                 Files.createDirectories(f.getParent());
@@ -236,6 +238,16 @@ abstract class ModelsContract {
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
         assertEquals(ModelInfo.State.LOADED, fornax.load(id).state());
         assertEquals(List.of("STEMS:" + id, "STEMS:" + id), fake.loaded);
+    }
+
+    /** A song set loads and pins as its own use, listed with {@code SONG} alone. */
+    @Test void aSongSetLoadsAndPinsAsItsOwnUse() {
+        ModelInfo pinned = fornax.pin(SONG);
+        assertEquals(new ModelInfo(SONG, Set.of(Capability.SONG), ModelInfo.State.LOADED, pinned.residentBytes(), true), pinned);
+        assertEquals(pinned, listed().get(SONG));
+        assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(SONG).state());
+        assertEquals(ModelInfo.State.LOADED, fornax.load(SONG).state());
+        assertEquals(List.of("SONG:" + SONG, "SONG:" + SONG), fake.loaded);
     }
 
     /**

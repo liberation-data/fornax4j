@@ -2,13 +2,26 @@
 
 ## Unreleased
 
-- The catalogue has DeepSeek-R1's distills ([#470](https://github.com/liberation-data/fornax4j/issues/470)):
-  `deepseek-r1-8b` (DeepSeek-R1-0528-Qwen3-8B), `deepseek-r1-14b` and `deepseek-r1-32b` (R1-Distill-Qwen), each
-  Q4_K_M from unsloth, pinned with its hash, and MIT. Each is `LlamaModel.Weights` too. They reason before every answer,
-  whatever `thinking` says, though they list `THINKING` (whose Javadoc now says that not every such model can be told
-  not to), and call tools. `DeepSeekIT` checks each against llama.cpp's llama-server, which
-  `scripts/chat-reference.sh` asks, and tests the `deepseek2` architecture on DeepSeek-V2-Lite-Chat, which
-  `scripts/test-models.sh` now downloads.
+- Fornax4j Server makes songs: `POST /v1/audio/songs` ([#443](https://github.com/liberation-data/fornax4j/issues/443)),
+  Fornax4j's own route (OpenAI has none). It takes JSON: `model`, a catalogue song set (`ace-step-turbo`, `ace-step`,
+  `ace-step-xl-turbo`, `ace-step-xl` or `yue2`; the first one the server was started with answers a request that names
+  none, and there is no default otherwise); `prompt`, the song's style; and, each optional, `lyrics` (at most 8192
+  characters; left out, a set with a lyric LM writes its own and a turbo set without one makes an instrumental),
+  `duration` (whole seconds, 1 to 600, 30 by default), `seed` (0 to 4294967295, random by default), `steps` (1 to 100,
+  the set's own by default) and `response_format` (`wav` only for now, as nothing in Fornax4j encodes FLAC or MP3
+  yet). Each value past its bound is a 400 on its own parameter, before any model loads. The reply is
+  `{"model", "response_format", "sample_rate", "channels", "duration", "seed", "audio"}`: the song as a base64 16-bit
+  stereo WAV at 48 kHz, written out as it is encoded, and the seed it was made with. One song is made at a time, and
+  the request waits for it (the server never times out a reply). It loads, pins and is refused like any model:
+  `model_not_loaded` under `--load explicit`, `insufficient_memory` when it doesn't fit; any other kind of model is a
+  400 on `model`, as a song model is on every other route. fornax-acestep and fornax-yue2 have in-process providers,
+  `AceStepProvider` and `Yue2Provider`, so `Fornax.open()` lists and pools song models too (with the `SONG` trait, which
+  has no interface yet), and `fornax server -m ace-step` is no longer refused.
+- Fix: a song set was listed with no capabilities and refused by `fornax server`, though `Capability.SONG` was there to
+  say what it is ([#443](https://github.com/liberation-data/fornax4j/issues/443)). It is now its own use: `GET
+  /v1/models` and `Fornax.models()` list it with `song` (its `kind` `song`). Two engine modules run songs, each its own
+  sets, so an in-process provider may now be made for some engines' sets alone (`InProcessProvider`'s constructor with
+  `engines`), and the runtime's loads go to the provider for a set's engine.
 - Fornax4j Server downloads a model on request ([#462](https://github.com/liberation-data/fornax4j/issues/462)):
   `POST /v1/models/{id}/download` fetches a catalogue alias, an `org/name:TAG` reference or `org/name@<commit>:TAG` to
   the server's cache in the background, by `fornax pull`'s names and file checks, and doesn't load it: a `202` with the
@@ -106,6 +119,18 @@
   peak RSS and GPU memory, load time, and chat, image or audio throughput for 36 models on an AMD Strix Halo (Vulkan
   and HIP) and an Apple M2 Max (Metal), with each figure's caveats, on the site's new Catalogue measurements page and
   in `website/src/data/catalogue-benchmarks.json`. A test checks that every model in it is in the catalogue.
+- The landing page's models section has a search box beside the trait control, which filters the cards as you type
+  and takes the search to the Models page (`/docs/models/?q=…`), and every model card, there and on the Models page,
+  has a badge naming its engine, linking to that engine's tile in a now compact Engines strip
+  ([#477](https://github.com/liberation-data/fornax4j/issues/477)). `catalog.json` gives each model's `engine` as
+  `{id, name, module}`, so its `schemaVersion` is 2.
+- The catalogue has DeepSeek-R1's distills ([#470](https://github.com/liberation-data/fornax4j/issues/470)):
+  `deepseek-r1-8b` (DeepSeek-R1-0528-Qwen3-8B), `deepseek-r1-14b` and `deepseek-r1-32b` (R1-Distill-Qwen), each
+  Q4_K_M from unsloth, pinned with its hash, and MIT. Each is `LlamaModel.Weights` too. They reason before every answer,
+  whatever `thinking` says, though they list `THINKING` (whose Javadoc now says that not every such model can be told
+  not to), and call tools. `DeepSeekIT` checks each against llama.cpp's llama-server, which
+  `scripts/chat-reference.sh` asks, and tests the `deepseek2` architecture on DeepSeek-V2-Lite-Chat, which
+  `scripts/test-models.sh` now downloads.
 
 ## 0.3.6 (2026-12-07)
 
