@@ -1,4 +1,4 @@
-package org.liberationdata.fornax;
+package org.liberationdata.fornax.internal;
 
 import org.junit.jupiter.api.Test;
 
@@ -103,6 +103,11 @@ class ExifOrientationTest {
         var out = ExifOrientation.upright(img, 6);
         assertEquals(0xFF010203, out.getRGB(1, 0));
         assertEquals(0, out.getRGB(0, 2) >>> 24);
+    }
+
+    /** 5 to 8 are seen a quarter turned, their width and height swapped; 1 to 4, and an unknown one, are not. */
+    @Test void onlyFiveToEightAreTurned() {
+        for (int o = 0; o <= 9; o++) assertEquals(o >= 5 && o <= 8, ExifOrientation.turned(o), "orientation " + o);
     }
 
     @Test void anUnknownOrientationLeavesThePictureAsItIs() {

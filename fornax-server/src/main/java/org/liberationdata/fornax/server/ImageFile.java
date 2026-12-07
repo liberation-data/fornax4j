@@ -1,6 +1,6 @@
 package org.liberationdata.fornax.server;
 
-import org.liberationdata.fornax.ExifOrientation;
+import org.liberationdata.fornax.internal.ExifOrientation;
 
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;

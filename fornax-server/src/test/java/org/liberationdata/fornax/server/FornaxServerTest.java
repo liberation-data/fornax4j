@@ -1070,6 +1070,14 @@ class FornaxServerTest {
         assertEquals(64, seen.getWidth());
         assertEquals(128, seen.getHeight());
         assertTrue((seen.getRGB(63, 0) & 0xFF) > 200, "the stored top left is at the top right");
+        for (int o = 1; o <= 8; o++) {   // 5 to 8 are seen a quarter turned; 1 to 4 keep their width and height
+            phone[2 + 29] = (byte) o;
+            var file = ImageFile.of("image", new Multipart.Part("image", "phone.jpg", phone));
+            boolean turnedQuarter = o >= 5;
+            assertEquals(turnedQuarter ? "64x128" : "128x64", file.width() + "x" + file.height(), "orientation " + o);
+            var decoded = file.decode();
+            assertEquals(file.width() + "x" + file.height(), decoded.getWidth() + "x" + decoded.getHeight(), "orientation " + o);
+        }
     }
 
     /**

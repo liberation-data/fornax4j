@@ -1,4 +1,4 @@
-package org.liberationdata.fornax;
+package org.liberationdata.fornax.internal;
 
 import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
@@ -9,7 +9,8 @@ import java.nio.charset.StandardCharsets;
  * how to turn it, which ImageIO doesn't read. Fornax4j Server's image edits and Fornax4j Studio's reference images both
  * put a picture upright with it, before its size is looked at.
  *
- * <p>Internal to Fornax's own modules; it may change in any release.
+ * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because the two servers are other
+ * modules.
  */
 public final class ExifOrientation {
     private ExifOrientation() {}
