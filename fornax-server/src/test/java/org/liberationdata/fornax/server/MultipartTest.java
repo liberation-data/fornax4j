@@ -26,6 +26,21 @@ class MultipartTest {
         assertArrayEquals(file, Multipart.parse("multipart/form-data; boundary=\"XyZ\"", body).get("file").bytes(), "a quoted boundary");
     }
 
+    /** A name sent again is kept each time, in order, by all(); parse() keeps the last, by name. */
+    @Test void aRepeatedNameIsKeptEachTimeInOrder() {
+        String body = "--b\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\n\r\nA\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"b.png\"\r\n\r\nB\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"image\"; filename=\"c.png\"\r\n\r\nC\r\n--b--\r\n";
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        var all = Multipart.all("multipart/form-data; boundary=b", bytes);
+        assertEquals(java.util.List.of("image", "image[]", "image"), all.stream().map(Multipart.Part::name).toList());
+        assertEquals(java.util.List.of("A", "B", "C"), all.stream().map(Multipart.Part::text).toList());
+        assertEquals("C", Multipart.parse("multipart/form-data; boundary=b", bytes).get("image").text());
+        assertEquals("m", Multipart.model(java.util.Map.of("model", new Multipart.Part("model", null, " m ".getBytes(StandardCharsets.UTF_8))), null));
+        assertEquals("d", Multipart.model(java.util.Map.of(), "d"), "the default for none");
+        assertEquals("model", assertThrows(ApiError.class, () -> Multipart.model(java.util.Map.of(), null)).param);
+    }
+
     @Test void mistakes() {
         byte[] b = "x".getBytes(StandardCharsets.UTF_8);
         assertThrows(ApiError.class, () -> Multipart.parse("application/json", b));

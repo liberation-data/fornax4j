@@ -95,6 +95,12 @@ interface Engines extends AutoCloseable {
     record ImageJob(String prompt, int width, int height, Integer steps, Double cfg, long seed, int n) {}
 
     /**
+     * An edit request, checked: what to make ({@code image}, its size the first image's unless the request named one),
+     * the images to edit, in the order sent (at least one), and the mask, or null for none.
+     */
+    record EditJob(ImageJob image, List<ImageFile> images, ImageFile mask) {}
+
+    /**
      * The engine's response JSON for {@code requestJson} ({@code LlamaModel.chatJson}'s), with the content streamed to
      * {@code onContent} (null for none) as it is generated. {@code stop} is attached to the request while it runs, and
      * stops only it. {@code loads} is told when the call loads the model, and when it is ready.
@@ -119,6 +125,13 @@ interface Engines extends AutoCloseable {
 
     /** The images, as PNGs: the bytes the route sends as {@code b64_json}. */
     List<Image> images(String model, ImageJob job);
+
+    /**
+     * The images the model makes of the job's images, as PNGs: the bytes the route sends as {@code b64_json}. A model
+     * that edits nothing is a 400 on {@code model}; more images than it takes, or a file that doesn't decode, a 400 on
+     * {@code image}; a mask for a model that takes none, a 400 on {@code mask}: each before anything is loaded.
+     */
+    List<Image> edit(String model, EditJob job);
 
     /**
      * voice null for the model's own default; speed 0 for its own pace. Mono samples on the 16-bit grid, as a
@@ -193,8 +206,8 @@ interface Engines extends AutoCloseable {
     String canonical(String model);
 
     /**
-     * The model a request for use (chat, embeddings, reranking, images, speech, transcription or stem separation) that
-     * names none gets, or null.
+     * The model a request for use (chat, embeddings, reranking, images, image edits, speech, transcription or stem
+     * separation) that names none gets, or null.
      */
     String defaultModel(Capability use);
 

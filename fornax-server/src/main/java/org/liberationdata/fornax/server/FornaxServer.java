@@ -22,6 +22,7 @@ import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.sd.ImageGeneration;
+import org.liberationdata.fornax.server.Engines.EditJob;
 import org.liberationdata.fornax.server.Engines.ImageJob;
 import org.liberationdata.fornax.whisper.Transcript;
 
@@ -80,6 +81,8 @@ import java.util.function.Consumer;
  *       {@code relevance_score})</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
+ *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
+ *       set that edits (Qwen-Image-Edit, FLUX.2 [klein]), answered as {@code /v1/images/generations} is</li>
  *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart)</li>
  *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
  *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
@@ -160,6 +163,8 @@ public final class FornaxServer implements AutoCloseable {
     private final java.util.concurrent.Semaphore transcribing = new java.util.concurrent.Semaphore(1);
     /** Held while a song is decoded, separated and its stems sent: one at a time (see {@link #stems}). */
     private final java.util.concurrent.Semaphore separating = new java.util.concurrent.Semaphore(1);
+    /** Held while an edit's images are decoded and edited: one at a time (see {@link #edits}). */
+    private final java.util.concurrent.Semaphore editing = new java.util.concurrent.Semaphore(1);
     /** Held while a song is made and sent: one at a time (see {@link #songs}). */
     private final java.util.concurrent.Semaphore singing = new java.util.concurrent.Semaphore(1);
     /** The chat generations running, which {@link #close} stops. */
@@ -344,6 +349,7 @@ public final class FornaxServer implements AutoCloseable {
             case "/v1/embeddings" -> post ? this::embeddings : null;
             case "/v1/rerank" -> post ? this::rerank : null;
             case "/v1/images/generations" -> post ? this::images : null;
+            case "/v1/images/edits" -> post ? this::edits : null;
             case "/v1/audio/speech" -> post ? this::speech : null;
             case "/v1/audio/transcriptions" -> post ? this::transcriptions : null;
             case "/v1/audio/stems" -> post ? this::stems : null;
@@ -830,8 +836,13 @@ public final class FornaxServer implements AutoCloseable {
         Map<String, Object> body = Json.object(body(ex));
         ImageJob job = imageJob(body);
         String model = ChatRequest.model(body, engines.defaultModel(Capability.IMAGE));
+        sendImages(ex, engines.images(model, job), job);
+    }
+
+    /** The images as both image routes answer, OpenAI's shape: each PNG as {@code b64_json} (streamed). */
+    private void sendImages(HttpExchange ex, List<Image> images, ImageJob job) throws IOException {
         List<Object> data = new ArrayList<>();
-        for (Image img : engines.images(model, job))   // the provider's PNGs, as the server encoded them (ImageGeneration.png)
+        for (Image img : images)   // the provider's PNGs, as the server encoded them (ImageGeneration.png)
             data.add(Json.obj("b64_json", Base64Json.Binary.of(img.png())));
         base64Json(ex, Json.obj("created", System.currentTimeMillis() / 1000, "data", data, "output_format", "png",
                 "size", job.width() + "x" + job.height()));
@@ -852,7 +863,10 @@ public final class FornaxServer implements AutoCloseable {
      * cfg_scale. The values are checked as fornax-api's clients and in-process providers check them
      * ({@link Requests}), so the three refuse a request alike.
      */
-    static ImageJob imageJob(Map<String, Object> body) {
+    static ImageJob imageJob(Map<String, Object> body) { return imageJob(body, 1024, 1024); }
+
+    /** {@link #imageJob(Map)}, of this size where the request names none (or {@code auto}). */
+    static ImageJob imageJob(Map<String, Object> body, int autoWidth, int autoHeight) {
         if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
         ProviderEngines.checkField("prompt", () -> Requests.imagePrompt(prompt));
         Object format = body.get("response_format");
@@ -863,7 +877,7 @@ public final class FornaxServer implements AutoCloseable {
         long n = body.get("n") == null ? 1 : ChatRequest.whole(body.get("n"), "n", 1);   // checked before it is an int: 2^32 + 1 isn't 1
         ProviderEngines.checkField("n", () -> Requests.imageCount(n));
         Object size = body.get("size");
-        int w = 1024, h = 1024;
+        int w = autoWidth, h = autoHeight;
         if (size != null && !"auto".equals(size)) {
             var wh = size instanceof String s ? SIZE.matcher(s) : null;
             if (wh == null || !wh.matches()) throw ApiError.badRequest("size must be WIDTHxHEIGHT, such as 1024x1024", "size");
@@ -879,6 +893,76 @@ public final class FornaxServer implements AutoCloseable {
         if (cfg != null) ProviderEngines.checkField("cfg_scale", () -> Requests.cfgScale(((Number) cfg).doubleValue()));
         long seed = body.get("seed") == null ? ImageGeneration.randomSeed() : ChatRequest.whole(body.get("seed"), "seed", 0);
         return new ImageJob(prompt, w, h, steps == null ? null : steps.intValue(), cfg == null ? null : ((Number) cfg).doubleValue(), seed, (int) n);
+    }
+
+    // ---- /v1/images/edits ----
+
+    /**
+     * The largest image file {@code /v1/images/edits} takes, in bytes: OpenAI's own limit for an image to edit, so a
+     * client written for OpenAI never meets this one first. The body limit ({@link Builder#maxBodyBytes}, 64 MB by
+     * default) bounds a request's files together.
+     */
+    static final int MAX_EDIT_IMAGE_BYTES = 50 << 20;
+    /**
+     * The most pixels an image to edit may have: 16 megapixels (4096 x 4096), read from its header before it is decoded,
+     * as the bytes don't bound it: a PNG of one colour is a few KB at any size. Decoded, an image is up to 4 bytes a
+     * pixel, 64 MB at this size, held until its edit is done; past {@link #MAX_IMAGE_PIXELS} it is scaled down to that
+     * before the engine encodes it, as the models make nothing larger.
+     */
+    static final long MAX_EDIT_IMAGE_PIXELS = 4096L * 4096;
+    /** The form fields that are numbers, sent as text, read as JSON numbers: as {@link #imageJob} takes them. */
+    private static final Set<String> NUMBER_FIELDS = Set.of("n", "steps", "seed", "cfg_scale");
+
+    /**
+     * Edits images, in OpenAI's multipart shape: {@code image} (one, or several where the model takes several, each
+     * sent as {@code image} again or as {@code image[]}), each a PNG or JPEG of at most {@link #MAX_EDIT_IMAGE_BYTES}
+     * and {@link #MAX_EDIT_IMAGE_PIXELS}; {@code prompt}, what to change; {@code mask} (a 400 on {@code mask} for every
+     * model yet: none takes one); {@code model} (no default but the first edit model the server was started with);
+     * and {@code n}, {@code size} ({@code auto}, the default, is the first image's, within the size limits), and
+     * Fornax4j's {@code seed}, {@code steps} and {@code cfg_scale}, checked as {@code /v1/images/generations} checks
+     * them ({@link #imageJob}). The reply is as that route's: PNGs as {@code b64_json}. One edit at a time decodes its
+     * images and runs; others wait with their bytes.
+     */
+    private void edits(HttpExchange ex) throws IOException {
+        var parts = Multipart.all(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex));
+        EditJob job = editJob(parts);
+        Map<String, Multipart.Part> named = new LinkedHashMap<>();
+        for (var p : parts) named.put(p.name(), p);
+        String model = Multipart.model(named, engines.defaultModel(Capability.IMAGE_EDIT));
+        List<Image> images;
+        enter(editing);
+        try { images = engines.edit(model, job); }
+        finally { editing.release(); }
+        sendImages(ex, images, job.image());
+    }
+
+    /**
+     * The edit request in a form's parts, checked: each image file and the mask ({@link ImageFile#of}), at least one
+     * image, and the rest as {@link #imageJob} checks a generation's, its size by default the first image's
+     * ({@link ImageGeneration#sizeFor}). The model, and what it takes, are the engines' to check.
+     */
+    static EditJob editJob(List<Multipart.Part> parts) {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        List<ImageFile> images = new ArrayList<>();
+        ImageFile mask = null;
+        for (var p : parts) {
+            switch (p.name()) {
+                case "image", "image[]" -> images.add(ImageFile.of("image", p));
+                case "mask" -> mask = ImageFile.of("mask", p);
+                default -> { if (p.fileName() == null) fields.put(p.name(), field(p.name(), p.text())); }
+            }
+        }
+        if (images.isEmpty())
+            throw ApiError.badRequest("image is required: the image to edit, a PNG or JPEG file", "image");
+        var auto = ImageGeneration.sizeFor(images.getFirst().width(), images.getFirst().height());
+        return new EditJob(imageJob(fields, auto.width, auto.height), images, mask);
+    }
+
+    /** A form field as a JSON body has it: a number field that reads as a JSON number as that number, else its text. */
+    private static Object field(String name, String text) {
+        if (!NUMBER_FIELDS.contains(name)) return text;
+        try { return org.liberationdata.fornax.Json.parse(text.strip()) instanceof Number n ? n : text; }
+        catch (RuntimeException e) { return text; }
     }
 
     // ---- /v1/audio ----

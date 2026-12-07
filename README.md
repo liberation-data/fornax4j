@@ -507,7 +507,8 @@ try (var server = FornaxServer.builder().model("qwen3-4b").build().start()) {
 
 It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `response_format` JSON schemas, `stop`,
 images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/rerank` (a reranker GGUF's scores, best
-first), `POST /v1/images/generations` (base64 PNGs),
+first), `POST /v1/images/generations` (base64 PNGs), `POST /v1/images/edits` (PNG or JPEG images edited as a prompt
+says, by Qwen-Image-Edit or FLUX.2 [klein]),
 `POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file), `POST /v1/audio/stems` (a WAV file
 split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV) and `POST /v1/audio/songs` (a song from a
 style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), and loads, unloads and pins models on

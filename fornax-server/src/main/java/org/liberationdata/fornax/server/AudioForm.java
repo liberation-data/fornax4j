@@ -32,10 +32,7 @@ record AudioForm(Multipart.Part file, String model, Map<String, Multipart.Part> 
         var parts = Multipart.parse(contentType, body);
         var file = parts.get("file");
         if (file == null) throw ApiError.badRequest("file is required (a WAV)", "file");
-        String model = parts.containsKey("model") && !parts.get("model").text().isBlank() ? parts.get("model").text().strip()
-                : defaultModel;
-        if (model == null) throw ApiError.badRequest("model is required", "model");
-        return new AudioForm(file, model, parts);
+        return new AudioForm(file, Multipart.model(parts, defaultModel), parts);
     }
 
     /** A field's text, stripped; {@code otherwise} when it is missing. */

@@ -38,6 +38,7 @@ final class Server {
               POST /v1/embeddings          (%s, or an embedding GGUF)
               POST /v1/rerank              (documents scored against a query by a reranker GGUF, best first)
               POST /v1/images/generations  (b64_json PNGs)
+              POST /v1/images/edits        (PNG or JPEG images edited as a prompt says, multipart; b64_json PNGs)
               POST /v1/audio/speech        (WAV)
               POST /v1/audio/transcriptions (a WAV file)
               POST /v1/audio/stems         (a WAV file split into stems by a stems.cpp GGUF such as HTDemucs,

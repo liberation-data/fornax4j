@@ -385,27 +385,76 @@ class ModelRoutesTest {
         }
     }
 
-    /**
-     * An image set that edits a picture, which no route here takes (/v1/images/generations refuses it, and it is listed
-     * with no capabilities), is a 400 on {@code model} to load or pin, as the request's own refusal says: it would only
-     * hold memory. Nothing is loaded.
-     */
-    @Test void aModelNoRouteHereRunsIsA400ToLoadOrPin() throws Exception {
-        String edit = "qwen-image-edit";
-        for (var p : ModelCatalog.require(edit).parts()) {
+    /** The image set that needs a picture to edit, on disk in the test's model folder. */
+    private static final String EDIT = "qwen-image-edit";
+
+    private void editSetOnDisk() throws Exception { onDisk(EDIT); }
+
+    /** A catalogue set's files, each a header, in the test's model folder. */
+    private void onDisk(String set) throws Exception {
+        for (var p : ModelCatalog.require(set).parts()) {
             Path f = dir.resolve("models").resolve(p.primary().file());
             Files.createDirectories(f.getParent());
             Files.write(f, ProviderEnginesTest.header(1024));
         }
-        for (String action : List.of("load", "pin")) {
-            var r = post("/v1/models/" + edit + "/" + action);
-            assertEquals(400, r.statusCode(), action + ": " + r.body());
-            assertEquals("model", get(json(r), "error", "param"));
-            assertTrue(((String) get(json(r), "error", "message")).contains("edits an image"), r.body());
-            assertEquals(edit, get(json(r), "id"));
-            assertEquals(false, get(json(r), "pinned"));
-        }
-        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** A 64x48 PNG edited by the model, sent to /v1/images/edits with the key, or without it. */
+    private HttpResponse<String> edit(String model, boolean key) throws Exception {
+        var r = FornaxServerTest.multipartRequest("http://127.0.0.1:" + server.port() + "/v1/images/edits", List.of(
+                FornaxServerTest.FormPart.field("model", model), FornaxServerTest.FormPart.field("prompt", "make it night"),
+                FornaxServerTest.FormPart.file("image", FornaxServerTest.picture("png", 64, 48))));
+        var b = HttpRequest.newBuilder(r, (name, value) -> true);
+        if (key) b.header("Authorization", "Bearer " + KEY);
+        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * An image set that needs a picture to edit, which /v1/images/edits runs, loads and pins as an image model (one
+     * pool key, IMAGE), listed with image_edit alone; an edit runs on the model pinned, and /v1/images/generations still
+     * refuses it, saying where it runs. The edit route needs the key, as every route does.
+     */
+    @Test void anEditModelLoadsAndPinsAndEditsThroughTheRoutes() throws Exception {
+        editSetOnDisk();
+        var load = post("/v1/models/" + EDIT + "/load");
+        assertEquals(200, load.statusCode(), load.body());
+        assertEquals(List.of("image_edit"), get(json(load), "capabilities"));
+        assertEquals("image", get(json(load), "kind"));
+        var pin = post("/v1/models/" + EDIT + "/pin");
+        assertEquals(200, pin.statusCode(), pin.body());
+        assertEquals(true, get(json(pin), "pinned"));
+        assertEquals(List.of("image_edit"), get(listed(EDIT), "capabilities"));
+
+        assertEquals(401, edit(EDIT, false).statusCode(), "no key");
+        var r = edit(EDIT, true);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("64x64", get(json(r), "size"), "the image's, each side at least 64");
+        assertEquals(List.of(EDIT + "|1|64x48"), fake.edited);
+        assertEquals(List.of("IMAGE:" + EDIT), fake.loaded, "the pinned model, loaded once");
+
+        var drawn = post("/v1/images/generations", "{\"model\": \"" + EDIT + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}");
+        assertEquals(400, drawn.statusCode(), drawn.body());
+        assertEquals("model", get(json(drawn), "error", "param"));
+        String said = (String) get(json(drawn), "error", "message");
+        assertTrue(said.startsWith(EDIT + " edits an image, which /v1/images/generations doesn't take"), said);
+        assertTrue(said.contains("POST /v1/images/edits"), said);
+    }
+
+    /**
+     * flux2-klein draws and edits on one load: an edit and a generation share its pool key. A set that edits nothing is
+     * a 400 on model, before it loads.
+     */
+    @Test void aSetThatDrawsAndEditsLoadsOnceForBoth() throws Exception {
+        assertEquals(List.of("image", "image_edit"), get(listed(IMAGE), "capabilities"));
+        assertEquals(200, edit(IMAGE, true).statusCode());
+        use(IMAGE);
+        assertEquals(List.of("IMAGE:" + IMAGE), fake.loaded);
+        onDisk("z-image-turbo");
+        var none = edit("z-image-turbo", true);
+        assertEquals(400, none.statusCode(), none.body());
+        assertEquals("model", get(json(none), "error", "param"));
+        assertTrue(((String) get(json(none), "error", "message")).contains("edits no image"), none.body());
+        assertEquals(List.of("IMAGE:" + IMAGE), fake.loaded, "refused before it loads");
     }
 
     /** /v1/models gives each model's resident bytes (0 unless loading or loaded) and whether it is pinned. */
@@ -813,13 +862,14 @@ class ModelRoutesTest {
     }
 
     /**
-     * Every request that would load a model is refused alike: chat, embeddings, rerank, images, speech and songs over
-     * HTTP, and transcription through the engines the route runs.
+     * Every request that would load a model is refused alike: chat, embeddings, rerank, images, image edits, speech and
+     * songs over HTTP, and transcription through the engines the route runs.
      */
     @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
         Path embedding = Files.write(dir.resolve("embed.gguf"),
                 org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
         Path reranker = reranker();
+        editSetOnDisk();
         start(LocalRuntime.Loading.EXPLICIT, List.of(embedding.toString(), reranker.toString()), false);   // started with them, so served
         for (Path p : List.of(embedding, reranker))
             assertEquals(200, post("/v1/models/" + p + "/unload").statusCode(), "loaded at start: unloaded here");
@@ -832,8 +882,12 @@ class ModelRoutesTest {
                 List.of("/v1/images/generations", "{\"model\": \"" + IMAGE + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}"),
                 List.of("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}"),
                 List.of("/v1/audio/songs", "{\"model\": \"" + SONG + "\", \"prompt\": \"folk\", \"duration\": 1, \"seed\": 7}"));
-        for (var q : requests) {
-            var r = post(q.get(0), q.get(1));
+        List<java.util.Map.Entry<String, HttpResponse<String>>> answered = new java.util.ArrayList<>();
+        for (var q : requests) answered.add(java.util.Map.entry(q.get(0), post(q.get(0), q.get(1))));
+        answered.add(java.util.Map.entry("/v1/images/edits", edit(EDIT, true)));
+        for (var a : answered) {
+            var q = List.of(a.getKey());
+            var r = a.getValue();
             assertEquals(409, r.statusCode(), q.get(0) + ": " + r.body());
             assertEquals("model_not_loaded", get(json(r), "error", "code"), q.get(0));
             long size = ((Number) get(json(r), "size_bytes")).longValue();
