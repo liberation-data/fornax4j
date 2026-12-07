@@ -3,7 +3,8 @@
  * The Models page: every catalogue model from src/data/catalog.json, with its traits, sizes, memory, license, repo and a
  * copyable `fornax pull`. Without script it is the whole list. With it, the trait control (the landing page's, so the
  * two feel like one thing), a search box and filter chips narrow it, and the trait and search are kept in the URL
- * (?trait=chat&q=qwen), which is how the landing page's "See all" links land on a trait.
+ * (?trait=chat&q=qwen), which is how the landing page's "See all" links and its search land here; Escape clears the
+ * search. Each model's engine badge links to its module's tile in the landing page's Engines strip.
  */
 import catalogData from '../../data/catalog.json';
 import TraitControl from '../TraitControl.astro';
@@ -11,6 +12,7 @@ import {
     SIZE_BANDS, declaredTraits, facets, formatBytes, formatMemory, guideFor, licenseLabel, shownSegments, traitLabel,
     type Catalog,
 } from '../../lib/catalog';
+import { engineAnchor } from '../../lib/engines';
 
 const catalog = catalogData as unknown as Catalog;
 const segments = [{ id: 'all', label: 'All' }, ...shownSegments(catalog)];
@@ -23,7 +25,7 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
         <TraitControl segments={segments} selected="all" label="Models by trait" />
         <label class="search">
             <span>Search</span>
-            <input type="search" name="q" placeholder="Name, kind or repo" autocomplete="off" />
+            <input type="search" name="q" placeholder="Name, trait, engine or repo" autocomplete="off" />
         </label>
         {traits.length > 0 && (
             <div class="chips" role="group" aria-labelledby="chips-traits"><span id="chips-traits">Traits (all of)</span>
@@ -45,13 +47,14 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
                 <div class="head">
                     <h2>{m.title}</h2>
                     <code class="id">{m.id}</code>
+                    <a class="engine" href={`/#${engineAnchor(m.engine.module)}`}><span class="sr-only">Engine: </span>{m.engine.name}</a>
                 </div>
                 <p class="line">{m.line}</p>
                 {m.capabilities.length > 0 && (
                     <ul class="traits" aria-label="Traits">{m.capabilities.map((c) => <li>{traitLabel(c)}</li>)}</ul>
                 )}
                 <dl>
-                    <div><dt>Kind</dt><dd><a href={guideFor(m.kind)}>{m.kind}</a>, on {m.engine}</dd></div>
+                    <div><dt>Kind</dt><dd><a href={guideFor(m.kind)}>{m.kind}</a>, with <code>{m.engine.module}</code></dd></div>
                     <div><dt>Download</dt><dd>{formatBytes(m.downloadBytes)}{m.files.length > 1 && `, ${m.files.length} files`}</dd></div>
                     <div><dt>Memory</dt><dd>{formatMemory(m.memory)} <span class="note">({m.memory.note})</span></dd></div>
                     <div><dt>License</dt><dd>{licenseLabel(m.license.name)}{m.gated && ', gated: accept its terms on Hugging Face and set HF_TOKEN'}{m.license.note && <span class="note"> — {m.license.note}</span>}</dd></div>
@@ -97,6 +100,9 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
     .entry h2 { margin: 0; font-size: var(--sl-text-xl); }
     .line { margin: 0.25rem 0 0; }
     code { font-family: var(--sl-font-mono); font-size: 0.875em; }
+    .engine { padding: 0 0.55rem; border: 1px solid var(--sl-color-gray-4); border-radius: 999px; font-size: var(--sl-text-xs); font-weight: 600; text-decoration: none; }
+    .engine:hover { text-decoration: underline; }
+    .engine:focus-visible { outline: 3px solid var(--sl-color-accent); outline-offset: 2px; }
     .id { padding: 0.1rem 0.4rem; border-radius: 0.25rem; background: var(--sl-color-gray-6); }
     .traits { list-style: none; margin: 0.5rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3rem; }
     .traits li { margin: 0; padding: 0 0.55rem; border-radius: 999px; background: var(--sl-color-accent-low); color: var(--sl-color-accent-high); font-size: var(--sl-text-xs); font-weight: 600; }
@@ -120,7 +126,7 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
 </style>
 
 <script>
-    import { matches, type Facets } from '../../lib/catalog';
+    import { filterFromUrl, matches, type Facets } from '../../lib/catalog';
     import { enableCopy } from '../../lib/copy';
 
     const list = document.querySelector<HTMLElement>('.model-list');
@@ -133,10 +139,10 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
         const facetsOf = entries.map((e) => JSON.parse(e.dataset.facets!) as Facets);
         const count = form.querySelector<HTMLElement>('[data-count]')!;
         const none = list.querySelector<HTMLElement>('[data-none]')!;
-        const params = new URLSearchParams(location.search);
-        const known = new Set([...(control?.querySelectorAll<HTMLElement>('[data-trait]') ?? [])].map((b) => b.dataset.trait));
-        let segment = known.has(params.get('trait') ?? '') ? params.get('trait')! : 'all';
-        search.value = params.get('q') ?? '';
+        const known = [...(control?.querySelectorAll<HTMLElement>('[data-trait]') ?? [])].map((b) => b.dataset.trait!);
+        const fromUrl = filterFromUrl(location.search, known);
+        let segment = fromUrl.segment;
+        search.value = fromUrl.query;
 
         const picked = (group: string) => chips.filter((c) => c.dataset.chip === group && c.getAttribute('aria-pressed') === 'true').map((c) => c.value);
         let counting = 0;
@@ -151,7 +157,9 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
             // said once typing pauses, not at every key
             clearTimeout(counting);
             counting = window.setTimeout(() => {
-                count.textContent = shown === entries.length ? `All ${shown} models` : `${shown} of ${entries.length} models`;
+                const line = shown === entries.length ? `All ${shown} models` : `${shown} of ${entries.length} models`;
+                // said once: the same count again isn't news
+                if (count.textContent !== line) count.textContent = line;
             }, 300);
             none.hidden = shown > 0;
             const url = new URL(location.href);
@@ -163,6 +171,12 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
         control?.addEventListener('trait-change', (e) => { segment = (e as CustomEvent<string>).detail; apply(); });
         control?.dispatchEvent(new CustomEvent('trait-set', { detail: segment }));
         search.addEventListener('input', apply);
+        search.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || !search.value) return;
+            e.preventDefault();
+            search.value = '';
+            apply();
+        });
         form.addEventListener('submit', (e) => e.preventDefault());
         for (const c of chips) c.addEventListener('click', () => { c.setAttribute('aria-pressed', String(c.getAttribute('aria-pressed') !== 'true')); apply(); });
         form.hidden = false;
