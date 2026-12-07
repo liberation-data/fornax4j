@@ -64,7 +64,8 @@ public interface Songs {
      *
      * @throws IllegalArgumentException as the provider's calls throw: {@code ModelRefusedException} for a model the
      *                                  lookup refuses (another kind, another engine's set), {@code UnknownModelException}
-     *                                  for one not here
+     *                                  for one not here; the engine's for a request it refuses,
+     *                                  {@code ContextFullException} for a prompt and lyrics its LM's context can't hold
      * @throws IllegalStateException    "this Fornax is closed", once the provider is closed or it cut the call off
      */
     Audio song(String model, Request request);
