@@ -6,6 +6,7 @@ import org.liberationdata.fornax.api.HubAccessDeniedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
+import org.liberationdata.fornax.api.ServerRefusedException;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.hub.ModelSet;
 
@@ -268,8 +269,10 @@ final class ServerDownloads implements ModelDownloads {
      * {@link #SERVER_ACCESS}, {@code INVALID} or {@code SERVER}), and a {@code message} that names the server.
      */
     Map<String, Object> failure(String id, Throwable t) {
-        // a connection lost while following the download is the server out of reach, in Studio's words for that
-        if (t instanceof UncheckedIOException e) t = placement.failure(e);
+        // a connection lost while following the download is the server out of reach, and a key refused meanwhile (one
+        // revoked) the server's refusal of it, in Studio's words for each
+        if (t instanceof UncheckedIOException || t instanceof ServerRefusedException)
+            t = placement.failure((RuntimeException) t);
         // Studio's own refusals name the server already; every other failure's words are the server's (its state.error,
         // or its refusal of the request), said under its name however they read, so they never pass for Studio's
         boolean serversText = !(t instanceof Placement.ServerFailure || t instanceof Placement.InvalidServer);

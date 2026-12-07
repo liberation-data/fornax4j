@@ -8,6 +8,7 @@ import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.ServerRefusedException;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
@@ -79,12 +80,6 @@ import java.util.function.UnaryOperator;
 final class Placement implements AutoCloseable {
     /** Where a request ran that ran here. */
     static final String THIS_COMPUTER = "this computer";
-
-    /**
-     * What fornax-api's client says when a server refuses the key (a 401 or 403): the one place it is told apart from
-     * the server's other failures, so it is pinned by a test against the client itself.
-     */
-    static final String REFUSED = " refused the request (";
 
     /** Who chose the server: the app that started the backend ({@code provided}), or Studio's ({@code settings}). */
     static final String MARKER = "FORNAX_STUDIO_PLACEMENT";
@@ -487,12 +482,12 @@ final class Placement implements AutoCloseable {
 
     /**
      * A failure of the server as the request reports it, a {@link ServerFailure} naming it: one that can't be reached
-     * (or is lost), or that refuses the key (not tried again: the same key would be refused again), in fixed words; one
-     * that fails otherwise in its words, as fornax-api says them, named. Everything that comes here came from the
-     * server, whatever fornax-api's type for it: a 409 such as {@code insufficient_memory} or {@code model_not_loaded}
-     * is the server's failure, a 502 like any other, never this computer's 409. Not the request's fault (a 400 from
-     * the server, as from a model here), nor the model's ({@code ModelFailedException}), nor a page that left, which
-     * stay as they are.
+     * (or is lost), or that refuses the key (fornax-api's {@link ServerRefusedException}: not tried again, as the same
+     * key would be refused again), in fixed words; one that fails otherwise in its words, as fornax-api says them,
+     * named. Everything that comes here came from the server, whatever fornax-api's type for it: a 409 such as
+     * {@code insufficient_memory} or {@code model_not_loaded} is the server's failure, a 502 like any other, never this
+     * computer's 409. Not the request's fault (a 400 from the server, as from a model here), nor the model's
+     * ({@code ModelFailedException}), nor a page that left, which stay as they are.
      */
     RuntimeException failure(RuntimeException e) {
         if (e instanceof ServerFailure) return e;
@@ -500,10 +495,9 @@ final class Placement implements AutoCloseable {
             return new ServerFailure("can't reach the server (" + shown + ")" + NOTHING_RAN_HERE, e);
         if (e instanceof IllegalArgumentException || e instanceof ModelFailedException || e instanceof CancellationException)
             return e;
-        String said = e.getMessage();
-        // TODO(fornax4j#387): match fornax-api's typed ServerRefusedException once it has one, not the client's words.
-        if (said != null && said.contains(REFUSED))
+        if (e instanceof ServerRefusedException)
             return new ServerFailure("the server refused the key (" + shown + ")", e);
+        String said = e.getMessage();
         // the server's words, or fornax-api's naming it ("<server>/v1: ..."), always under its name: never by whether
         // they mention it, which words the server writes could do to pass for Studio's
         String words = said == null ? String.valueOf(e) : said.replaceFirst("^" + Pattern.quote(shown) + "(/[^\\s:]*)?: ", "");

@@ -395,6 +395,16 @@ class ServerDownloadsTest {
         assertTrue(message.startsWith("can't reach the server (" + remote.url() + ")"), message);
     }
 
+    /** A key refused while its download is followed (one revoked) is the server's refusal of it, in Studio's words. */
+    @Test void aKeyRefusedWhileFollowedIsSaidSo() throws Exception {
+        var stream = pullAsync("qwen3-4b");
+        await(() -> remote.downloading.containsKey("qwen3-4b"), "the download");
+        remote.key = "fxk_revoked";
+        var e = event(stream.get(30, TimeUnit.SECONDS), "error");
+        assertEquals("SERVER", e.get("reason"));
+        assertEquals("the server refused the key (" + remote.url() + ")", e.get("message"));
+    }
+
     /** Cancel stops the download on the server (which deletes its partial files there), and the stream says so. */
     @Test void cancelStopsItOnTheServer() throws Exception {
         var stream = pullAsync("qwen3-4b");

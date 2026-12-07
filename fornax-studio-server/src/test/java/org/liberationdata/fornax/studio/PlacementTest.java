@@ -351,7 +351,7 @@ class PlacementTest {
         }
     }
 
-    /** fornax-api's client's words for a 401 are what {@link Placement#REFUSED} looks for: pinned here, against it. */
+    /** fornax-api's client's {@code ServerRefusedException} for a 401 is said in fixed words, without the server's. */
     @Test void aKeyRefusedIsSaidSoInFixedWordsAndNotTriedAgain() {
         server.key = "fxk_right";
         try (var p = new Placement(server.url(), "fxk_wrong", true, true)) {
