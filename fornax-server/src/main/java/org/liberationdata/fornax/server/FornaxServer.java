@@ -987,7 +987,7 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * The song request, checked: each value past its bound is a 400 on its own parameter, before any model loads. The
-     * prompt and lyrics bounds are {@link Songs}'s own checks, which the song providers make too.
+     * prompt and lyrics bounds are {@link Songs}'s own checks, which YuE2's provider makes too.
      */
     static Songs.Request songRequest(Map<String, Object> body) {
         if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");

@@ -85,7 +85,7 @@ public interface Songs {
     }
 
     /**
-     * What a song is asked for, checked by the server and by the song providers ({@link #check}).
+     * What a song is asked for, checked by the server and by YuE2's provider ({@link #check}).
      *
      * @param prompt  the song's style: its genre, mood, instruments, voice (ACE-Step's caption, YuE2's style)
      * @param lyrics  the words to sing, or null for the set's own: its lyric LM writes them where it has one, else it
