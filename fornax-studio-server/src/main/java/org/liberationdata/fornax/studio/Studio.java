@@ -2,6 +2,9 @@ package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.ModelPool;
+import org.liberationdata.fornax.VariantMismatchException;
+import org.liberationdata.fornax.hub.ModelFacts;
+import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -12,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.ToLongBiFunction;
 
 /**
  * The models the studio has loaded: Fornax's {@link ModelPool} over the {@link Catalog}, each model loaded by its own
@@ -29,8 +33,21 @@ final class Studio implements AutoCloseable, ModelListing {
     private final Map<String, Double> loadSeconds = new ConcurrentHashMap<>();
     /** Models made from the catalogue's for a request (LTX without its audio), by id: the pool may hold them too. */
     private final Map<String, Catalog.Model> variants = new ConcurrentHashMap<>();
+    /** Each GGUF's trained window ({@link ModelFacts}), by path, size and time, so a listing reads a header once. */
+    private final Map<String, Integer> windows = new ConcurrentHashMap<>();
+    /** Each GGUF's KV cache at a context, by path, size, time and tokens, as the engine reads it from the header. */
+    private final Map<String, Long> kvBytes = new ConcurrentHashMap<>();
+    /** The KV cache's size (GGUF, context tokens): the engine's ({@link LlamaModel#kvCacheBytes}), but in tests. */
+    private final ToLongBiFunction<String, Integer> kvCache;
 
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs) throws IOException {
+        this(catalog, budgetBytes, idleTimeout, stubs, outputs, LlamaModel::kvCacheBytes);
+    }
+
+    /** {@link #Studio(Catalog, long, Duration, Set, Path)}, with the KV cache sized by {@code kvCache}: a test's. */
+    Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
+           ToLongBiFunction<String, Integer> kvCache) throws IOException {
+        this.kvCache = kvCache;
         this.catalog = catalog;
         this.budgetBytes = budgetBytes;
         this.pool = new ModelPool(budgetBytes, idleTimeout);
@@ -77,10 +94,25 @@ final class Studio implements AutoCloseable, ModelListing {
         return pool.entries().stream().anyMatch(e -> e.key().equals(id) && e.loaded());
     }
 
-    /** Borrows the model, loading it first if it isn't loaded. Close the lease to give it back; it stays loaded. */
-    <M extends AutoCloseable> ModelPool.Lease<M> lease(Catalog.Model m, Class<M> type) {
-        // A stub loads nothing, so it holds nothing of the budget.
-        return pool.acquire(m.id(), stubbed(m.kind()) ? 0 : m.sizeBytes(), () -> type.cast(load(m)));
+    /**
+     * Borrows the model, loading it first if it isn't loaded, a language model with the context a load without a size
+     * gives it ({@link #defaultContext}). Close the lease to give it back; it stays loaded.
+     */
+    <M extends AutoCloseable> ModelPool.Lease<M> lease(Catalog.Model m, Class<M> type) { return lease(m, type, 0); }
+
+    /**
+     * {@link #lease(Catalog.Model, Class)}, loading a language model, if this loads it, with {@code contextLength} (0: the
+     * default). The context is the model's variant in the pool ({@link ModelPool.Entry#variant}), so the pool keeps the
+     * size it has: a size asked for ({@code contextLength} above 0) must be the one it has, if it is loaded or loading
+     * ({@link VariantMismatchException}); without one, it is lent with whatever it has.
+     */
+    private <M extends AutoCloseable> ModelPool.Lease<M> lease(Catalog.Model m, Class<M> type, int contextLength) {
+        // A stub loads nothing, so it holds nothing of the budget; a language model holds its KV cache besides its weights.
+        int context = takesContext(m) ? (contextLength > 0 ? contextLength : defaultContext(m)) : 0;
+        // a header that can't be read for it counts no KV cache, as before sizes: the engine's load then says what is wrong
+        long size = stubbed(m.kind()) ? 0 : m.sizeBytes() + (context > 0 ? Math.max(0, kvOrNone(m, context)) : 0);
+        return pool.acquire(m.id(), size, 1, ModelPool.Admission.ON_DEMAND, context > 0 ? context : null,
+                contextLength > 0, () -> type.cast(load(m, context)));
     }
 
     /** Seconds the model's last load took, or null if this run hasn't loaded it. */
@@ -91,13 +123,119 @@ final class Studio implements AutoCloseable, ModelListing {
     /** Every model not in use; pinned ones only with {@code includePinned}, as {@link ModelPool#unloadAll(boolean)}. */
     void unloadAll(boolean includePinned) { pool.unloadAll(includePinned); }
 
-    /** Loads the catalogue's model {@code id} into the pool, unless it is loaded: its files must be here. */
-    @Override public Map<String, Object> load(String id) {
-        var m = catalog.find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id));
-        try (var lease = lease(model(id, m.kind()), AutoCloseable.class)) {
+    /**
+     * Loads the catalogue's model {@code id} into the pool, unless it is loaded: its files must be here. A language model
+     * is loaded with {@code contextLength} tokens, or for 0 the default; one loaded already with another size keeps it,
+     * and a size asked for is then refused, as a server refuses it.
+     *
+     * @throws ModelListing.ContextRefusal a size past the model's window, for a model that takes none, or other than it has
+     */
+    @Override public Map<String, Object> load(String id, int contextLength) {
+        var m = model(id, catalog.find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id)).kind());
+        if (contextLength > 0) checkSize(m, contextLength);
+        try (var lease = lease(m, AutoCloseable.class, contextLength)) {
             lease.model();
+        } catch (VariantMismatchException e) {   // loaded, or loading, with another size: it keeps it
+            Object has = e.held();
+            throw new ModelListing.ContextRefusal(m.name() + " is loaded with a context of " + has + " tokens, not "
+                    + contextLength + ": unload it first to load it with another", 409, Placement.REFUSED_CONTEXT_MISMATCH,
+                    has instanceof Integer n ? Json.obj("contextLength", n) : Map.of());
         }
         return Json.obj("id", id, "loaded", true, "loadSeconds", loadSeconds(id));
+    }
+
+    /** A size asked for the model: refused for one that takes none, and past the window it was trained for. */
+    private void checkSize(Catalog.Model m, int contextLength) {
+        requireTakesContext(m);
+        int window = window(m);
+        if (window > 0 && contextLength > window)
+            throw new ModelListing.ContextRefusal(m.name() + " was trained for a context of at most " + window + " tokens, not "
+                    + contextLength, 400, Placement.REFUSED_CONTEXT_TOO_LARGE, Json.obj("maxContextLength", window));
+    }
+
+    /** Refuses a size for a model that takes none, as a server does: an image model's memory doesn't depend on one. */
+    private void requireTakesContext(Catalog.Model m) {
+        if (!takesContext(m))
+            throw new ModelListing.ContextRefusal(m.name() + " takes no context size: it is loaded with its own", 400,
+                    Placement.REFUSED_CONTEXT_UNSUPPORTED, Map.of());
+    }
+
+    /**
+     * What loading the model with each size would take here, and whether the pool would let it in now (a strict load's
+     * check, the model itself counted unloaded: {@link ModelPool#room}), as {@link ModelListing#estimate} gives it.
+     */
+    @Override public List<Map<String, Object>> estimate(String id, List<Integer> contextLengths) {
+        int[] sizes = ModelListing.sizes(contextLengths);
+        var m = model(id, catalog.find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id)).kind());
+        requireTakesContext(m);
+        int window = window(m);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (int n : sizes) {
+            // a stub holds nothing, as its lease takes nothing
+            long memory = stubbed(m.kind()) ? 0 : kvOrNone(m, n);
+            if (memory >= 0 && !stubbed(m.kind())) memory += m.sizeBytes();
+            var room = pool.room(id, stubbed(m.kind()) ? 0 : Math.max(memory, m.sizeBytes()));
+            boolean tooLarge = window > 0 && n > window;
+            boolean fits = !tooLarge && room.fits();
+            out.add(Json.obj("contextLength", n, "memoryBytes", memory, "fits", fits, "budgetBytes", room.budgetBytes(),
+                    "availableBytes", room.freeBytes(), "reason", fits ? null
+                            : tooLarge ? Placement.REFUSED_CONTEXT_TOO_LARGE : Placement.REFUSED_NO_ROOM));
+        }
+        return out;
+    }
+
+    /**
+     * Whether a load of the model may choose its context: a language model's (chat, or vision) from a GGUF. A stub's too,
+     * which keeps the size it was loaded with as the engine would, and holds no memory for it.
+     */
+    boolean takesContext(Catalog.Model m) {
+        return (m.kind() == Catalog.Kind.chat || m.kind() == Catalog.Kind.vision) && m.path("gguf") != null;
+    }
+
+    /**
+     * The context a load without a size gives the model: its defaults' {@code contextSize} (8192 where it says none),
+     * capped at the window it was trained for, as a context past it is one the model doesn't know what to do with.
+     */
+    int defaultContext(Catalog.Model m) {
+        int set = (int) Json.num(m.defaults(), "contextSize", 8192), window = window(m);
+        return window > 0 ? Math.min(set, window) : set;
+    }
+
+    /** The longest context the model's GGUF says it was trained for, in tokens; 0 where it doesn't say, or isn't here. */
+    int window(Catalog.Model m) {
+        Path gguf = m.path("gguf");
+        if (gguf == null || !Files.isRegularFile(gguf)) return 0;
+        return windows.computeIfAbsent(stamp(gguf), k -> {
+            Integer n = ModelFacts.of(gguf, false).contextLength();
+            return n == null ? 0 : n;
+        });
+    }
+
+    /**
+     * The KV cache the model holds at {@code contextLength} tokens, rounded up to 256 as llama.cpp loads it (one slot, as
+     * the studio runs one request at a time on a model).
+     *
+     * @throws IllegalStateException where the GGUF's header can't be read for it
+     */
+    private long kv(Catalog.Model m, int contextLength) {
+        Path gguf = m.path("gguf");
+        int tokens = (int) Math.min(Integer.MAX_VALUE, (contextLength + 255L) / 256 * 256);
+        return kvBytes.computeIfAbsent(stamp(gguf) + ":" + tokens, k -> kvCache.applyAsLong(gguf.toString(), tokens));
+    }
+
+    /**
+     * {@link #kv}, or -1 where it can't be told: a header that can't be read, or no engine library here to read it with
+     * (its {@link LinkageError}). An estimate then says so rather than failing every size, and a load counts its weights.
+     */
+    private long kvOrNone(Catalog.Model m, int contextLength) {
+        try { return kv(m, contextLength); }
+        catch (RuntimeException | LinkageError e) { return -1; }
+    }
+
+    /** A file by its path, size and time: read again once it changes. */
+    private static String stamp(Path file) {
+        try { return file + ":" + Files.size(file) + ":" + Files.getLastModifiedTime(file).toMillis(); }
+        catch (IOException e) { return file.toString(); }
     }
 
     /** {@code "*"}: every model not in use, as {@link #unloadAll}; else that one, whether it was loaded. */
@@ -110,23 +248,24 @@ final class Studio implements AutoCloseable, ModelListing {
     }
 
     /** Studio pins no model on this computer: a model here stays loaded while there is room for it, or until it is idle. */
-    @Override public Map<String, Object> pin(String id, boolean pinned) {
+    @Override public Map<String, Object> pin(String id, boolean pinned, int contextLength) {
         throw new IllegalArgumentException("Studio pins models on a Fornax4j Server only, not on this computer");
     }
 
-    private AutoCloseable load(Catalog.Model m) {
+    /** Loads the model with its engine; a language model with {@code context} tokens. */
+    private AutoCloseable load(Catalog.Model m, int context) {
         loading.add(m.id());
         long t0 = System.nanoTime();
         try {
             AutoCloseable model = switch (m.kind()) {
                 case chat -> stubbed(m.kind()) ? Engines.stubChat()
-                        : Engines.llama(m, (int) Json.num(m.defaults(), "contextSize", 8192));
+                        : Engines.llama(m, context);
                 case image -> stubbed(m.kind()) ? Engines.stubPainter() : Engines.diffusion(m);
                 case song -> stubbed(m.kind()) ? Engines.stubSinger()
                         : m.engine().equals("yue2.cpp") ? Engines.yue2(m) : Engines.aceStep(m);
                 case video -> stubbed(m.kind()) ? Engines.stubFilmmaker(m.path("audio_vae") != null) : Engines.ltx(m);
                 case vision -> stubbed(m.kind()) ? Engines.stubSeer()
-                        : Engines.vision(m, (int) Json.num(m.defaults(), "contextSize", 8192));
+                        : Engines.vision(m, context);
                 case transcription -> stubbed(m.kind()) ? Engines.stubScribe(Json.bool(m.defaults(), "words", true))
                         : m.engine().equals("whisper.cpp") ? Engines.whisper(m) : Engines.qwen3Asr(m);
                 // no catalogue model here is one (known finds none): an embedder is a server's, for its other clients
@@ -157,7 +296,9 @@ final class Studio implements AutoCloseable, ModelListing {
                     "available", m.available(), "sizeBytes", m.sizeBytes(), "parts", parts, "defaults", m.defaults(),
                     "loaded", loaded, "inUse", e != null && e.inUse() && loaded, "loading", loading.contains(m.id()),
                     "lastUsed", e == null ? null : e.lastUsed().toString(), "loadSeconds", loadSeconds.get(m.id()),
-                    "stub", stubbed(m.kind()), "license", m.license()));
+                    "stub", stubbed(m.kind()), "license", m.license(), "takesContext", takesContext(m),
+                    "contextLength", takesContext(m) ? (e != null && e.variant() instanceof Integer n ? n : defaultContext(m)) : null,
+                    "maxContextLength", takesContext(m) && window(m) > 0 ? window(m) : null));
         }
         var status = memory();
         status.put("cacheRoot", catalog.root().toString());

@@ -242,8 +242,10 @@ class ServerLoadTest {
             for (String path : List.of("/api/models/load", "/api/models/pin", "/api/models/unload", "/api/models/unpin")) {
                 var r = post(path, "{\"id\": \"chat:qwen3-0.6b\"}");
                 assertEquals(409, r.statusCode(), path + " " + r.body());
-                assertEquals(Json.obj("error", "the server (" + remote.url() + "): " + impostor, "code", c[2], "server", remote.url()),
-                        Json.object(r.body()), path);
+                var expected = Json.obj("error", "the server (" + remote.url() + "): " + impostor, "code", c[2], "server", remote.url());
+                // no room carries the server's figures: what it needs, and what is free (none said is none)
+                if (c[2].equals(Placement.REFUSED_NO_ROOM)) expected.putAll(Json.obj("neededBytes", 9L, "availableBytes", 0L));
+                assertEquals(expected, Json.object(r.body()), path);
             }
         }
     }
@@ -397,5 +399,142 @@ class ServerLoadTest {
         assertEquals(400, r.statusCode(), r.body());
         assertEquals("Studio pins models on a Fornax4j Server only, not on this computer", Json.object(r.body()).get("error"));
         assertEquals(0, remote.requests.get(), "no server was asked");
+    }
+
+    // ---- a context size (fornax-studio#103) ----
+
+    private HttpResponse<String> sized(String path, String id, Object contextLength) throws Exception {
+        return post(path, Json.write(Json.obj("id", id, "contextLength", contextLength)));
+    }
+
+    @Test void listsEachChatModelsContextAndWindowAndWhetherItTakesASize() throws Exception {
+        var chat = listed("chat:qwen3-0.6b");
+        assertEquals(true, chat.get("takesContext"));
+        assertEquals(8192, ((Number) chat.get("contextLength")).intValue(), "what a load without a size gives it");
+        assertEquals(40960, ((Number) chat.get("maxContextLength")).intValue());
+        // a vision model's is the caller's too; an embedding model's isn't, nor is it listed with one
+        assertEquals(true, listed("vision:qwen3-vl-4b").get("takesContext"));
+        var embedder = listed("embedding:" + EMBEDDER);
+        assertEquals(false, embedder.get("takesContext"));
+        assertNull(embedder.get("contextLength"));
+        assertNull(embedder.get("maxContextLength"));
+    }
+
+    @Test void loadsAndPinsWithTheSizeChosenAndListsItLoadedWithIt() throws Exception {
+        var r = sized("/api/models/load", "chat:qwen3-0.6b", 32768);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of("load Qwen3-0.6B"), remote.manages);
+        assertEquals(List.of(32768), remote.manageContexts);
+        assertEquals(32768, ((Number) listed("chat:qwen3-0.6b").get("contextLength")).intValue());
+
+        r = sized("/api/models/pin", "chat:" + OTHER.toLowerCase(), 16384);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(16384, remote.manageContexts.get(1));
+        // a load or pin without one sends none, as a server from before sizes takes it
+        ok("/api/models/pin", "chat:qwen3-0.6b");
+        ok("/api/models/unpin", "chat:qwen3-0.6b");
+        assertEquals(List.of(32768, 16384, 0, 0), remote.manageContexts);
+    }
+
+    @Test void aSizePastTheWindowIsTheServersFourHundredWithTheWindow() throws Exception {
+        var r = sized("/api/models/load", "chat:qwen3-0.6b", 65536);
+        assertEquals(400, r.statusCode(), r.body());
+        var body = Json.object(r.body());
+        assertEquals(Placement.REFUSED_CONTEXT_TOO_LARGE, body.get("code"));
+        assertEquals(40960, ((Number) body.get("maxContextLength")).intValue());
+        assertTrue(((String) body.get("error")).contains("40960"), "the server's words");
+        assertEquals(remote.url().replaceAll("/$", ""), ((String) body.get("server")).replaceAll("/$", ""));
+    }
+
+    @Test void aSizeForAModelThatTakesNoneIsRefused() throws Exception {
+        var r = sized("/api/models/load", "embedding:" + EMBEDDER, 8192);
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals(Placement.REFUSED_CONTEXT_UNSUPPORTED, Json.object(r.body()).get("code"));
+        assertNull(Json.object(r.body()).get("maxContextLength"));
+    }
+
+    @Test void anotherSizeThanTheModelHasIsAConflictWithTheSizeItHas() throws Exception {
+        assertEquals(200, sized("/api/models/load", "chat:qwen3-0.6b", 16384).statusCode());
+        var r = sized("/api/models/load", "chat:qwen3-0.6b", 32768);
+        assertEquals(409, r.statusCode(), r.body());
+        var body = Json.object(r.body());
+        assertEquals(Placement.REFUSED_CONTEXT_MISMATCH, body.get("code"));
+        assertEquals(16384, ((Number) body.get("contextLength")).intValue());
+    }
+
+    @Test void noRoomCarriesTheServersFigures() throws Exception {
+        remote.availableBytes = 2L << 30;
+        var r = sized("/api/models/load", "chat:qwen3-0.6b", 40960);
+        assertEquals(409, r.statusCode(), r.body());
+        var body = Json.object(r.body());
+        assertEquals(Placement.REFUSED_NO_ROOM, body.get("code"));
+        assertEquals(StubFornaxServer.memory(40960), ((Number) body.get("neededBytes")).longValue());
+        assertEquals(2L << 30, ((Number) body.get("availableBytes")).longValue());
+        assertEquals(24L << 30, ((Number) body.get("budgetBytes")).longValue());
+        assertEquals(40960, ((Number) body.get("maxContextLength")).intValue());
+    }
+
+    @Test void aContextLengthThatIsntAWholeNumberOfTokensIsRefusedBeforeTheServerIsAsked() throws Exception {
+        for (Object bad : List.of(0, -1, 1.5, "8192", 3e9)) {
+            var r = sized("/api/models/load", "chat:qwen3-0.6b", bad);
+            assertEquals(400, r.statusCode(), bad + ": " + r.body());
+        }
+        // null is none: the default
+        assertEquals(200, post("/api/models/load", "{\"id\": \"chat:qwen3-0.6b\", \"contextLength\": null}").statusCode());
+        assertEquals(List.of(0), remote.manageContexts);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void estimatesEachSizeInTheOrderAsked() throws Exception {
+        remote.availableBytes = 3L << 30;   // 32K's 3 GB fits, 40K's 3.5 doesn't
+        var r = post("/api/models/estimate", Json.write(Json.obj("id", "chat:qwen3-0.6b", "contextLengths", List.of(32768, 8192, 65536, 40960))));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of(List.of(32768, 8192, 65536, 40960)), remote.estimates, "by the server's own name, each size asked");
+        var out = (List<Map<String, Object>>) Json.object(r.body()).get("estimates");
+        assertEquals(List.of(32768, 8192, 65536, 40960), out.stream().map(e -> ((Number) e.get("contextLength")).intValue()).toList());
+        assertEquals(Json.obj("contextLength", 8192, "memoryBytes", StubFornaxServer.memory(8192), "fits", true,
+                "budgetBytes", 24L << 30, "availableBytes", 3L << 30, "reason", null), normalised(out.get(1)));
+        assertEquals(true, out.get(0).get("fits"));
+        assertEquals("context_too_large", out.get(2).get("reason"));
+        assertEquals(false, out.get(3).get("fits"));
+        assertEquals("insufficient_memory", out.get(3).get("reason"));
+    }
+
+    @Test void anEstimateNeedsOneToSixteenSizesAndAModelThatTakesOne() throws Exception {
+        for (Object sizes : List.of(List.of(), java.util.Collections.nCopies(17, 8192), List.of(0), "8192")) {
+            var r = post("/api/models/estimate", Json.write(Json.obj("id", "chat:qwen3-0.6b", "contextLengths", sizes)));
+            assertEquals(400, r.statusCode(), sizes + ": " + r.body());
+        }
+        assertTrue(remote.estimates.isEmpty(), "the server wasn't asked");
+        var r = post("/api/models/estimate", Json.write(Json.obj("id", "embedding:" + EMBEDDER, "contextLengths", List.of(8192))));
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals(Placement.REFUSED_CONTEXT_UNSUPPORTED, Json.object(r.body()).get("code"));
+        // one still downloading has nothing to weigh: refused here, as a load of it is
+        r = post("/api/models/estimate", Json.write(Json.obj("id", "chat:" + DOWNLOADING, "contextLengths", List.of(8192))));
+        assertEquals(409, r.statusCode(), r.body());
+    }
+
+    @Test void anEstimateTheServerRefusesIsItsWordsUnderItsNameAndOneItFailsA502() throws Exception {
+        String asked = Json.write(Json.obj("id", "chat:qwen3-0.6b", "contextLengths", List.of(8192)));
+        remote.manageStatus = 404;
+        remote.manageBody = "{\"error\": {\"message\": \"gone\", \"code\": \"model_not_found\"}}";
+        var r = post("/api/models/estimate", asked);
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Json.obj("error", "the server (" + remote.url() + "): gone", "code", Placement.REFUSED_NOT_FOUND,
+                "server", remote.url()), Json.object(r.body()));
+
+        remote.manageStatus = 500;
+        remote.manageBody = "{\"error\": {\"message\": \"" + StubFornaxServer.FAILURE + "\"}}";
+        r = post("/api/models/estimate", asked);
+        assertEquals(502, r.statusCode(), r.body());
+        assertEquals("the server (" + remote.url() + "): " + StubFornaxServer.FAILURE, Json.object(r.body()).get("error"));
+    }
+
+    /** An estimate with its numbers as longs, to compare with one made here. */
+    private static Map<String, Object> normalised(Map<String, Object> e) {
+        var out = new java.util.LinkedHashMap<String, Object>();
+        e.forEach((k, v) -> out.put(k, v instanceof Number n && !k.equals("contextLength") ? (Object) n.longValue()
+                : v instanceof Number n ? (Object) n.intValue() : v));
+        return out;
     }
 }

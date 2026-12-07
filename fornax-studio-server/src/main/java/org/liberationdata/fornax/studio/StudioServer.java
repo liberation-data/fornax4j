@@ -56,10 +56,12 @@ import java.util.regex.Pattern;
  * <pre>
  * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", ...}; those two null when not known (yet)
  * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}), what is loaded, and the memory in use
- * POST /api/models/load   {id}     loads a model into the pool; with a server, on the server, strictly (nothing unloaded for it): {id, loaded, pinned, underway (still loading there after a wait), server} ({@link ModelListing#load})
+ * POST /api/models/load   {id, contextLength?}  loads a model into the pool, with a context of that many tokens where it takes one (takesContext), else the default; with a server, on the server, strictly (nothing unloaded for it): {id, loaded, pinned, underway (still loading there after a wait), server} ({@link ModelListing#load})
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
  *                                  {"id": "*", "includePinned": true} those too, unpinning them); with a server, there, unpinning it
- * POST /api/models/pin    {id}     with a server, pins it there, loading it first; 400 with none
+ * POST /api/models/pin    {id, contextLength?}  with a server, pins it there, loading it first (with that context); 400 with none
+ * POST /api/models/estimate {id, contextLengths}  what loading it with each size (at most 16) would take, and whether it would fit now: {id, estimates: [{contextLength, memoryBytes, fits, budgetBytes, availableBytes, reason}]} ({@link ModelListing#estimate})
+ *                                  A size refused: 400 {@code context_too_large} (with maxContextLength) or {@code context_length_unsupported}; 409 {@code context_mismatch} (the model has another, contextLength); 409 {@code insufficient_memory}
  * POST /api/models/unpin  {id}     with a server, lets its pin go there; 400 with none
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error)
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
@@ -194,7 +196,19 @@ public final class StudioServer {
         route("/api/models", "GET", ex -> json(ex, 200, models().status()));
         route("/api/models/load", "POST", Feature.LOAD, this::load);
         route("/api/models/unload", "POST", Feature.LOAD, this::unload);
-        route("/api/models/pin", "POST", Feature.LOAD, ex -> json(ex, 200, models().pin(Json.str(body(ex), "id", ""), true)));
+        route("/api/models/pin", "POST", Feature.LOAD, ex -> {
+            Map<String, Object> req = body(ex);
+            json(ex, 200, models().pin(Json.str(req, "id", ""), true, contextLength(req)));
+        });
+        route("/api/models/estimate", "POST", Feature.LOAD, ex -> {
+            Map<String, Object> req = body(ex);
+            String id = Json.str(req, "id", "");
+            if (!(req.get("contextLengths") instanceof List<?> asked))
+                throw new IllegalArgumentException("contextLengths: a list of sizes, in tokens");
+            List<Integer> sizes = new ArrayList<>();
+            for (Object n : asked) sizes.add(tokens(n, "contextLengths"));
+            json(ex, 200, Json.obj("id", id, "estimates", models().estimate(id, sizes)));
+        });
         route("/api/models/unpin", "POST", Feature.LOAD, ex -> json(ex, 200, models().pin(Json.str(body(ex), "id", ""), false)));
         route("/api/chat", "POST", Feature.CHAT, this::chat);
         route("/api/chat/tools", "POST", Feature.TOOLS, this::chatTools);
@@ -355,9 +369,26 @@ public final class StudioServer {
 
     /** Loads a model where models run ({@link #models}); here, while models here are on ({@link Placement#requireLocal}). */
     private void load(HttpExchange ex) throws IOException {
-        String id = Json.str(body(ex), "id", "");
+        Map<String, Object> req = body(ex);
+        String id = Json.str(req, "id", "");
+        int contextLength = contextLength(req);
         if (!placement.onServer()) studio.catalog().find(id).ifPresent(placement::requireLocal);
-        json(ex, 200, models().load(id));
+        json(ex, 200, models().load(id, contextLength));
+    }
+
+    /** A load's or pin's {@code contextLength}: 0 when it says none (absent or null), else a whole number of tokens. */
+    static int contextLength(Map<String, Object> req) {
+        Object n = req.get("contextLength");
+        return n == null ? 0 : tokens(n, "contextLength");
+    }
+
+    /** A context size as a request gives it: a whole number of tokens, from 1 to the largest int. */
+    static int tokens(Object n, String field) {
+        if (n instanceof Number num) {
+            double d = num.doubleValue();
+            if (d >= 1 && d <= Integer.MAX_VALUE && d == Math.rint(d)) return (int) d;
+        }
+        throw new IllegalArgumentException(field + ": a whole number of tokens, at least 1");
     }
 
     /**
@@ -1291,8 +1322,18 @@ public final class StudioServer {
             tryJson(ex, 413, e);
         } catch (Placement.ServerFailure e) {   // the Fornax4j Server failed, not this one: its message names it
             tryJson(ex, 502, e);
+        } catch (ModelListing.ContextRefusal e) {   // a context size the model here refuses, with its sizes
+            if (ex.getResponseCode() == -1) {
+                var reply = Json.obj("error", e.getMessage(), "code", e.code);
+                reply.putAll(e.details);
+                error(ex, e.status, reply);
+            }
         } catch (Placement.ServerRefusal e) {   // the server refused a model route: its words, under its name
-            if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", e.getMessage(), "code", e.code, "server", placement.server()));
+            if (ex.getResponseCode() == -1) {
+                var reply = Json.obj("error", e.getMessage(), "code", e.code, "server", placement.server());
+                reply.putAll(e.details);
+                error(ex, e.status, reply);
+            }
         } catch (Placement.InvalidServer e) {   // with a server, what can't go there: nothing run here instead
             if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", e.code));
         } catch (NoRoomException e) {   // the pool's memory is held: its message says by what

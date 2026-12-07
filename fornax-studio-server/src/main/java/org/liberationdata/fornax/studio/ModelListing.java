@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.studio;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -14,7 +15,10 @@ interface ModelListing {
     /**
      * The models and the memory: {@code models} (each with {@code id}, {@code kind}, {@code name}, {@code engine},
      * {@code available}, {@code sizeBytes}, {@code parts}, {@code defaults}, {@code loaded}, {@code inUse},
-     * {@code loading}, {@code lastUsed}, {@code loadSeconds}, {@code stub}, {@code license}, {@code pinned}; on a
+     * {@code loading}, {@code lastUsed}, {@code loadSeconds}, {@code stub}, {@code license}, {@code pinned},
+     * {@code takesContext} (whether a load or pin may choose its context size), {@code contextLength} (the context it is
+     * loaded or loading with, else what a load without a size would give; null where unknown) and
+     * {@code maxContextLength} (the window it was trained for; null where unknown); on a
      * server's side also {@code download}: null, {@code {state: downloading, progress}} or {@code {state: failed, code,
      * message, failure}}, failure in a download's error event's shape), with this computer's {@code budgetBytes},
      * {@code loadedBytes}, {@code gpu} and {@code stubs};
@@ -40,7 +44,16 @@ interface ModelListing {
      *                                  vision or embedding model's)
      * @throws Placement.InvalidServer  on a server's side, for a model it doesn't list ready to load
      */
-    Map<String, Object> load(String id);
+    default Map<String, Object> load(String id) { return load(id, 0); }
+
+    /**
+     * {@link #load(String)} with a context of {@code contextLength} tokens, or the default for 0: a model that takes
+     * none ({@code takesContext} false) refuses a size, and one loaded or loading with another keeps it.
+     *
+     * @throws ContextRefusal           a size past the model's window, one for a model that takes none, or one other than
+     *                                  the model has (on a server's side, {@link Placement.ServerRefusal} instead)
+     */
+    Map<String, Object> load(String id, int contextLength);
 
     /**
      * Unloads the model {@code id}, and unpins it on a server: {@code id}, {@code unloaded}, and on a server's side as
@@ -55,5 +68,55 @@ interface ModelListing {
      *
      * @throws IllegalArgumentException on this computer's side, which doesn't pin
      */
-    Map<String, Object> pin(String id, boolean pinned);
+    default Map<String, Object> pin(String id, boolean pinned) { return pin(id, pinned, 0); }
+
+    /** {@link #pin(String, boolean)}, a pin loading it with a context of {@code contextLength} tokens as {@link #load(String, int)}. */
+    Map<String, Object> pin(String id, boolean pinned, int contextLength);
+
+    /**
+     * What loading the model {@code id} with each of {@code contextLengths} tokens would take, in the order asked: each
+     * {@code contextLength}, {@code memoryBytes} (-1 where it can't be told), {@code fits}, {@code budgetBytes} (the
+     * whole), {@code availableBytes} (what is free of it for this model, counting it unloaded) and, where it doesn't fit,
+     * {@code reason}: {@code context_too_large} or {@code insufficient_memory}. Nothing is loaded.
+     *
+     * @throws IllegalArgumentException for an id this side can't know, no size, more than {@link #MAX_ESTIMATES}, or one
+     *                                  below 1
+     * @throws ContextRefusal           for a model that takes no size (on a server's side, {@link Placement.ServerRefusal})
+     */
+    List<Map<String, Object>> estimate(String id, List<Integer> contextLengths);
+
+    /** The most sizes one estimate weighs, as a Fornax4j Server takes them. */
+    int MAX_ESTIMATES = 16;
+
+    /** A context size the model refuses, on this computer's side: the route's status, code and figures. */
+    final class ContextRefusal extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        /** 400 for a size the model can't take, 409 for one other than it has. */
+        final int status;
+        /** {@link Placement#REFUSED_CONTEXT_TOO_LARGE}, {@link Placement#REFUSED_CONTEXT_UNSUPPORTED} or {@link Placement#REFUSED_CONTEXT_MISMATCH}. */
+        final String code;
+        /** {@code maxContextLength} or {@code contextLength}, as the code says. */
+        final transient Map<String, Object> details;
+
+        ContextRefusal(String message, int status, String code, Map<String, Object> details) {
+            super(message);
+            this.status = status;
+            this.code = code;
+            this.details = Map.copyOf(details);
+        }
+    }
+
+    /** The sizes an estimate is asked for, checked: at least one, at most {@link #MAX_ESTIMATES}, each at least 1. */
+    static int[] sizes(List<Integer> contextLengths) {
+        if (contextLengths == null || contextLengths.isEmpty()) throw new IllegalArgumentException("contextLengths: at least one size");
+        if (contextLengths.size() > MAX_ESTIMATES) throw new IllegalArgumentException("contextLengths: at most " + MAX_ESTIMATES + " sizes");
+        int[] out = new int[contextLengths.size()];
+        for (int i = 0; i < out.length; i++) {
+            Integer n = contextLengths.get(i);
+            if (n == null || n < 1) throw new IllegalArgumentException("contextLengths: each a whole number of tokens, at least 1");
+            out[i] = n;
+        }
+        return out;
+    }
 }

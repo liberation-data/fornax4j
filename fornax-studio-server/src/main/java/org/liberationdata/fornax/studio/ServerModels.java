@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.ContextEstimate;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -142,7 +143,11 @@ final class ServerModels implements ModelListing {
                 "available", !failed && !downloading, "sizeBytes", downloading ? -1 : m.diskBytes(), "parts", List.of(),
                 "defaults", model.defaults(), "loaded", m.state() == ModelInfo.State.LOADED, "inUse", false,
                 "loading", m.state() == ModelInfo.State.LOADING, "lastUsed", null, "loadSeconds", null, "stub", false,
-                "license", model.license(), "pinned", m.pinned(), "download", download);
+                "license", model.license(), "pinned", m.pinned(), "download", download,
+                // a chat model's context is the caller's to choose, a vision one's too; an embedding model's isn't
+                "takesContext", kind != Catalog.Kind.embedding && (m.maxContextLength() > 0 || m.contextLength() > 0),
+                "contextLength", m.contextLength() > 0 ? m.contextLength() : null,
+                "maxContextLength", m.maxContextLength() > 0 ? m.maxContextLength() : null);
     }
 
     /**
@@ -168,7 +173,7 @@ final class ServerModels implements ModelListing {
     }
 
     /** Loads the model on the server ({@code POST /v1/models/{id}/load}): one downloading or failed is refused here. */
-    @Override public Map<String, Object> load(String id) { return managed(id, Placement.Manage.LOAD); }
+    @Override public Map<String, Object> load(String id, int contextLength) { return managed(id, Placement.Manage.LOAD, contextLength); }
 
     /**
      * Unloads the model on the server, unpinning it ({@code POST /v1/models/{id}/unload}). {@code "*"}: every model the
@@ -181,15 +186,33 @@ final class ServerModels implements ModelListing {
     }
 
     /** Pins the model on the server, loading it first ({@code POST /v1/models/{id}/pin}), or unpins it ({@code DELETE}). */
-    @Override public Map<String, Object> pin(String id, boolean pinned) {
-        return managed(id, pinned ? Placement.Manage.PIN : Placement.Manage.UNPIN);
+    @Override public Map<String, Object> pin(String id, boolean pinned, int contextLength) {
+        return pinned ? managed(id, Placement.Manage.PIN, contextLength) : managed(id, Placement.Manage.UNPIN);
+    }
+
+    /**
+     * The server's estimate for the model {@code id} lists ({@code GET /v1/models/{id}/estimate}), as
+     * {@link ModelListing#estimate} gives it: one downloading or failed is refused here, as a load of it would be.
+     */
+    @Override public List<Map<String, Object>> estimate(String id, List<Integer> contextLengths) {
+        int[] sizes = ModelListing.sizes(contextLengths);
+        String name = serverName(id, Placement.Manage.LOAD, placement.served());
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (ContextEstimate e : placement.estimate(name, sizes))
+            out.add(Json.obj("contextLength", e.contextLength(), "memoryBytes", e.memoryBytes(), "fits", e.fits(),
+                    "budgetBytes", e.budgetBytes(), "availableBytes", e.availableBytes(),
+                    "reason", e.reason() == null ? null : e.reason().code()));
+        return out;
     }
 
     /** {@code action} on the server's model that {@code id} lists, as {@link ModelListing#load} answers. */
-    private Map<String, Object> managed(String id, Placement.Manage action) {
+    private Map<String, Object> managed(String id, Placement.Manage action) { return managed(id, action, 0); }
+
+    /** {@link #managed(String, Placement.Manage)}, a load or pin with a context of {@code contextLength} tokens (0: none). */
+    private Map<String, Object> managed(String id, Placement.Manage action, int contextLength) {
         long deadline = System.nanoTime() + Placement.manageTimeout.toNanos();
         String name = serverName(id, action, placement.served());
-        ModelInfo after = placement.answer(placement.manage(name, action), deadline);
+        ModelInfo after = placement.answer(placement.manage(name, action, contextLength), deadline);
         return answer(id, action, after);
     }
 

@@ -2,6 +2,9 @@ package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ContextEstimate;
+import org.liberationdata.fornax.api.ContextLengthException;
+import org.liberationdata.fornax.api.ContextMismatchException;
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.Fornax;
@@ -495,18 +498,45 @@ final class Placement implements AutoCloseable {
      * {@link Fornax#pin}, {@link Fornax#unpin}) with the server's key, started now on a virtual thread of its own, so
      * that more than one can be asked at once ({@link #answer}).
      */
-    FutureTask<ModelInfo> manage(String name, Manage action) {
+    FutureTask<ModelInfo> manage(String name, Manage action) { return manage(name, action, 0); }
+
+    /**
+     * {@link #manage(String, Manage)}, a load or pin with a context of {@code contextLength} tokens
+     * ({@link Fornax#load(String, int)}, {@link Fornax#pin(String, int)}); 0 for the server's default, or a pin's saved
+     * size. An unload or unpin takes none.
+     */
+    FutureTask<ModelInfo> manage(String name, Manage action, int contextLength) {
         if (problem != null)
             throw new InvalidServer(problem + "; nothing was asked of a model (change the server in Settings)", SERVER_UNUSABLE);
         if (fornax == null) throw new IllegalStateException("no server to ask");
         var task = new FutureTask<>(() -> switch (action) {
-            case LOAD -> fornax.load(name);
+            case LOAD -> contextLength > 0 ? fornax.load(name, contextLength) : fornax.load(name);
             case UNLOAD -> fornax.unload(name);
-            case PIN -> fornax.pin(name);
+            case PIN -> contextLength > 0 ? fornax.pin(name, contextLength) : fornax.pin(name);
             case UNPIN -> fornax.unpin(name);
         });
         Thread.ofVirtual().name("fornax-studio-manage").start(task);
         return task;
+    }
+
+    /**
+     * What a load of the server's model {@code name} with each of {@code contextLengths} would take, and whether it would
+     * fit there now, in the order asked ({@link Fornax#estimate}), within {@link #askTimeout}.
+     *
+     * @throws ServerRefusal   the server refused it ({@link #refusal})
+     * @throws ServerFailure   the server can't be reached, refused the key, or failed ({@link #failure})
+     */
+    List<ContextEstimate> estimate(String name, int... contextLengths) {
+        if (problem != null)
+            throw new InvalidServer(problem + "; nothing was asked of a model (change the server in Settings)", SERVER_UNUSABLE);
+        if (fornax == null) throw new IllegalStateException("no server to ask");
+        try {
+            return asked(() -> fornax.estimate(name, contextLengths));
+        } catch (ServerFailure | CancellationException | InvalidServer e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw refusal(e);
+        }
     }
 
     /**
@@ -545,8 +575,26 @@ final class Placement implements AutoCloseable {
     RuntimeException refusal(RuntimeException e) {
         String said = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
         if (e instanceof ModelFailedException) return new ServerFailure(attributed(said), e);
+        // a size refused: its figures go with it, for the page to offer one that will do
+        switch (e) {
+            case ContextLengthException x -> {
+                return x.maxContextLength() > 0
+                        ? new ServerRefusal(attributed(said), REFUSED_CONTEXT_TOO_LARGE, 400, Json.obj("maxContextLength", x.maxContextLength()), e)
+                        : new ServerRefusal(attributed(said), REFUSED_CONTEXT_UNSUPPORTED, 400, Map.of(), e);
+            }
+            case ContextMismatchException x -> {
+                return new ServerRefusal(attributed(said), REFUSED_CONTEXT_MISMATCH, 409,
+                        x.contextLength() > 0 ? Json.obj("contextLength", x.contextLength()) : Map.of(), e);
+            }
+            case NoRoomException x -> {
+                var figures = Json.obj("neededBytes", x.needed(), "availableBytes", x.available());
+                if (x.budgetBytes() > 0) figures.put("budgetBytes", x.budgetBytes());
+                if (x.maxContextLength() > 0) figures.put("maxContextLength", x.maxContextLength());
+                return new ServerRefusal(attributed(said), REFUSED_NO_ROOM, 409, figures, e);
+            }
+            default -> { }
+        }
         String code = switch (e) {
-            case NoRoomException x -> REFUSED_NO_ROOM;
             case UnknownModelException x -> REFUSED_NOT_FOUND;
             case ModelRefusedException x -> REFUSED_MODEL;
             case IllegalArgumentException x -> REFUSED_REQUEST;
@@ -557,6 +605,15 @@ final class Placement implements AutoCloseable {
 
     /** A refusal's code: the server hasn't the memory for it now, the pins with it would be over its cap included. */
     static final String REFUSED_NO_ROOM = "insufficient_memory";
+
+    /** A refusal's code, a 400: a context past the window the model was trained for ({@code maxContextLength} with it). */
+    static final String REFUSED_CONTEXT_TOO_LARGE = "context_too_large";
+
+    /** A refusal's code, a 400: a context size for a model that takes none (an embedding model, a reranker). */
+    static final String REFUSED_CONTEXT_UNSUPPORTED = "context_length_unsupported";
+
+    /** A refusal's code: the model is loaded, or loading, with another context ({@code contextLength} with it). */
+    static final String REFUSED_CONTEXT_MISMATCH = "context_mismatch";
 
     /** A refusal's code: the server has no model by that name, or not on its disk. */
     static final String REFUSED_NOT_FOUND = "model_not_found";
@@ -569,17 +626,29 @@ final class Placement implements AutoCloseable {
 
     /**
      * The server refused what was asked of a model ({@link #refusal}): a 409, with its {@link #code}, as the request
-     * conflicts with the server's state; its message is the server's words under its name.
+     * conflicts with the server's state, or a 400 for a context size the model can't take; its message is the server's
+     * words under its name, and its {@link #details} the figures the server gave, for the page to offer what will do.
      */
     static final class ServerRefusal extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
-        /** {@link #REFUSED_NO_ROOM}, {@link #REFUSED_NOT_FOUND}, {@link #REFUSED_MODEL} or {@link #REFUSED_REQUEST}. */
+        /**
+         * {@link #REFUSED_NO_ROOM}, {@link #REFUSED_NOT_FOUND}, {@link #REFUSED_MODEL}, {@link #REFUSED_REQUEST},
+         * {@link #REFUSED_CONTEXT_TOO_LARGE}, {@link #REFUSED_CONTEXT_UNSUPPORTED} or {@link #REFUSED_CONTEXT_MISMATCH}.
+         */
         final String code;
+        /** The route's status: 409, or 400 for a context size the model can't take. */
+        final int status;
+        /** What the refusal carries besides its words: a context's sizes, or the memory's figures. */
+        final transient Map<String, Object> details;
 
-        ServerRefusal(String message, String code, Throwable cause) {
+        ServerRefusal(String message, String code, Throwable cause) { this(message, code, 409, Map.of(), cause); }
+
+        ServerRefusal(String message, String code, int status, Map<String, Object> details, Throwable cause) {
             super(message, cause);
             this.code = code;
+            this.status = status;
+            this.details = Map.copyOf(details);
         }
     }
 
