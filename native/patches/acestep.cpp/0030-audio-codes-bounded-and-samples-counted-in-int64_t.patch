@@ -1,0 +1,425 @@
+acestep.cpp: a request's audio codes are at most the longest song's, and the decoder counts samples in int64_t.
+
+A request's audio_codes had no count limit: parse_csv read every value into memory, and ops_resolve_T took the number
+of 25 Hz frames as the count times 5 in int. Past about 429 million codes that product wrapped, to a T under the
+silence latent's 15000 frames or below zero, and the check there let it through: the detokenizer then sized its buffers
+by one count and wrote by another. parse_csv now reads at most one value past a given bound, ops_resolve_params refuses
+more codes than the longest song's (ACE_MAX_AUDIO_CODES: 15000 frames at 5 a code, 600 s), and ops_resolve_T works out
+T in int64_t, from the codes, the duration or the source, refusing past ACE_MAX_LATENT_FRAMES before T is kept.
+ops_count_audio_codes counts as ops_resolve_params reads, for an embedder that checks a request before it runs.
+
+Every buffer the ops size by T is then at most 9 x 15000 x 128 values. The decode counts its samples in int64_t all the
+same, refusing more than an int holds (vae_audio_samples): ops_vae_decode, vae_ggml_decode and vae_ggml_decode_tiled,
+which also refuses a latent whose samples pass max_T_audio before any tile, and counts each tile's span in int64_t
+(vae_tile_span), refusing a core that is empty, outside its tile or past the output, where it skipped an empty one
+before. vae_ggml_compute indexes its window in size_t, and the detokenizer refuses a count of codes whose frames' values
+an int can't count. Tested by native/test/acestep_codes.sh.
+
+diff --git a/src/fsq-detok.h b/src/fsq-detok.h
+index df99fea..3753b9a 100644
+--- a/src/fsq-detok.h
++++ b/src/fsq-detok.h
+@@ -11,6 +11,8 @@
+ #pragma once
+ #include "qwen3-enc.h"
+ 
++#include <climits>
++
+ // FSQ constants
+ static const int FSQ_NDIMS     = 6;
+ static const int FSQ_LEVELS[6] = { 8, 8, 8, 5, 5, 5 };
+@@ -143,14 +145,19 @@ static bool detok_ggml_load(DetokGGML * m, const char * gguf_path) {
+ // context_out: [64 * T_25Hz] flat, caller allocates (T_25Hz = T_5Hz * 5)
+ //   ggml layout [64, T_25Hz]: element (c, t) = data[t * 64 + c]
+ static int detok_ggml_decode(DetokGGML * m, const int * codes, int T_5Hz, float * context_out) {
++    // Fornax: codes whose frames' values an int can't count are refused before anything is sized by them
++    if (T_5Hz < 1 || T_5Hz > INT_MAX / (5 * 64)) {
++        fprintf(stderr, "[Context] FATAL: %d codes, outside what the detokenizer counts\n", T_5Hz);
++        return -1;
++    }
+     int T_25Hz = T_5Hz * 5;
+     int H      = 2048;
+     int P      = 5;  // pool window: each 5Hz token -> 5 frames at 25Hz
+ 
+     // Step 1: FSQ decode all indices on CPU -> [T_5Hz, 6]
+-    std::vector<float> fsq_decoded(T_5Hz * FSQ_NDIMS);
++    std::vector<float> fsq_decoded((size_t) T_5Hz * FSQ_NDIMS);
+     for (int g = 0; g < T_5Hz; g++) {
+-        fsq_decode_index(codes[g], fsq_decoded.data() + g * FSQ_NDIMS);
++        fsq_decode_index(codes[g], fsq_decoded.data() + (size_t) g * FSQ_NDIMS);
+     }
+ 
+     // Step 2: build ggml graph for one token
+@@ -217,12 +224,12 @@ static int detok_ggml_decode(DetokGGML * m, const int * codes, int T_5Hz, float
+     for (int g = 0; g < T_5Hz; g++) {
+         // Re-set positions every iteration (allocator may share buffer with intermediates)
+         ggml_backend_tensor_set(t_pos, pos_data, 0, P * sizeof(int));
+-        ggml_backend_tensor_set(t_in, fsq_decoded.data() + g * FSQ_NDIMS, 0, FSQ_NDIMS * sizeof(float));
++        ggml_backend_tensor_set(t_in, fsq_decoded.data() + (size_t) g * FSQ_NDIMS, 0, FSQ_NDIMS * sizeof(float));
+         ggml_backend_sched_graph_compute(m->sched, gf);
+ 
+         // output [64, 5]: 5 frames of 64 channels
+         // context_out layout: [64, T_25Hz], frame t at offset t*64
+-        ggml_backend_tensor_get(t_out, context_out + g * P * 64, 0, P * 64 * sizeof(float));
++        ggml_backend_tensor_get(t_out, context_out + (size_t) g * P * 64, 0, P * 64 * sizeof(float));
+     }
+ 
+     fprintf(stderr, "[Context] Decoded: %d codes -> %d frames (%.1fs @ 25Hz)\n", T_5Hz, T_25Hz, (float) T_25Hz / 25.0f);
+diff --git a/src/pipeline-synth-ops.cpp b/src/pipeline-synth-ops.cpp
+index 58bcd10..52b2366 100644
+--- a/src/pipeline-synth-ops.cpp
++++ b/src/pipeline-synth-ops.cpp
+@@ -13,6 +13,8 @@
+ #include "vae-enc.h"
+ 
+ #include <charconv>
++#include <climits>
++#include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -96,7 +98,8 @@ static const char * scan_num(const char * first, const char * last, float & v) {
+ // CSV list parser tolerant to any whitespace around commas. Locale immune,
+ // bails on first parse error and returns the values consumed so far. Used
+ // for audio_codes (int) and custom_timesteps (float).
+-template <typename T> static std::vector<T> parse_csv(const std::string & s) {
++// Fornax: reads at most max_n + 1 values, so that a caller sees a list longer than max_n without holding it all.
++template <typename T> static std::vector<T> parse_csv(const std::string & s, size_t max_n = SIZE_MAX - 1) {
+     std::vector<T> out;
+     const char *   first = s.data();
+     const char *   last  = first + s.size();
+@@ -114,10 +117,17 @@ template <typename T> static std::vector<T> parse_csv(const std::string & s) {
+         }
+         out.push_back(v);
+         first = next;
++        if (out.size() > max_n) {
++            break;
++        }
+     }
+     return out;
+ }
+ 
++int ops_count_audio_codes(const std::string & audio_codes, int limit) {
++    return (int) parse_csv<int>(audio_codes, limit < 0 ? 0 : (size_t) limit).size();
++}
++
+ int ops_encode_src(const AceSynth * ctx,
+                    const float *    src_audio,
+                    int              src_len,
+@@ -269,7 +279,13 @@ int ops_resolve_params(const AceSynth * ctx, const AceRequest * reqs, int batch_
+     s.max_codes_len = 0;
+     s.have_codes    = false;
+     for (int b = 0; b < batch_n; b++) {
+-        s.per_codes[b] = parse_csv<int>(reqs[b].audio_codes);
++        // Fornax: at most the codes of the longest song, read no further than one past them
++        s.per_codes[b] = parse_csv<int>(reqs[b].audio_codes, ACE_MAX_AUDIO_CODES);
++        if (s.per_codes[b].size() > (size_t) ACE_MAX_AUDIO_CODES) {
++            fprintf(stderr, "[Resolve-Params] FATAL: batch %d has more than %d audio codes\n", b, ACE_MAX_AUDIO_CODES);
++            s.per_codes.clear();
++            return -1;
++        }
+         int sz         = (int) s.per_codes[b].size();
+         if (sz > s.max_codes_len) {
+             s.max_codes_len = sz;
+@@ -312,33 +328,44 @@ void ops_build_schedule(SynthState & s) {
+ int ops_resolve_T(const AceSynth * ctx, SynthState & s) {
+     // s.T = number of 25Hz latent frames for DiT
+     // Source tasks: from source audio. Codes: from code count. Else: from s.duration.
++    // Fornax: T worked out in int64_t and checked before it is kept, so that no count of codes, duration or
++    // patch rounding wraps it into the range taken
++    int64_t T;
+     if (s.use_source_context && s.have_cover) {
+-        s.T        = s.T_cover;
++        T          = s.T_cover;
+         // s.duration in metas must match actual source length, not JSON default
+         s.duration = (float) s.T_cover / (float) FRAMES_PER_SECOND;
+     } else if (s.have_codes) {
+-        s.T = s.max_codes_len * 5;
++        T = (int64_t) s.max_codes_len * 5;
+     } else if (s.use_source_context) {
+         // source context requested but neither cover_latents nor codes available.
+         // duration fallthrough would produce a meaningless T for source tasks.
+         fprintf(stderr, "[Resolve-T] FATAL: use_source_context but no cover_latents and no audio_codes\n");
+         return -1;
+     } else {
+-        s.T = (int) (s.duration * FRAMES_PER_SECOND);
++        double frames = (double) s.duration * FRAMES_PER_SECOND;
++        T             = frames > ACE_MAX_LATENT_FRAMES ? (int64_t) ACE_MAX_LATENT_FRAMES + 1 : (int64_t) frames;
++    }
++    const int64_t patch = ctx->meta->cfg.patch_size;
++    if (patch < 1 || T < 0) {
++        fprintf(stderr, "[Resolve-T] FATAL: T=%lld, patch size %lld\n", (long long) T, (long long) patch);
++        return -1;
+     }
+-    s.T     = ((s.T + ctx->meta->cfg.patch_size - 1) / ctx->meta->cfg.patch_size) * ctx->meta->cfg.patch_size;
+-    s.S     = s.T / ctx->meta->cfg.patch_size;
++    T = ((T + patch - 1) / patch) * patch;
++
++    if (T > ACE_MAX_LATENT_FRAMES) {
++        fprintf(stderr, "[Resolve-T] ERROR: T=%lld exceeds silence_latent max %d, skipping\n", (long long) T,
++                ACE_MAX_LATENT_FRAMES);
++        return -1;
++    }
++    s.T     = (int) T;
++    s.S     = s.T / (int) patch;
+     s.enc_S = 0;
+ 
+     fprintf(stderr, "[Resolve-T] T=%d, S=%d\n", s.T, s.S);
+     fprintf(stderr, "[Resolve-T] seed=%lld, steps=%d, guidance=%.1f, shift=%.1f, duration=%.1fs\n",
+             (long long) s.rr.seed, s.num_steps, s.guidance_scale, s.shift, s.duration);
+ 
+-    if (s.T > 15000) {
+-        fprintf(stderr, "[Resolve-T] ERROR: T=%d exceeds silence_latent max 15000, skipping\n", s.T);
+-        return -1;
+-    }
+-
+     return 0;
+ }
+ 
+@@ -895,12 +922,17 @@ int ops_vae_decode(const AceSynth * ctx,
+                 s.repaint_t1, s.T);
+     }
+ 
+-    int                T_latent    = s.T;
+-    int                T_audio_max = T_latent * 1920;
+-    std::vector<float> audio(2 * T_audio_max);
++    // Fornax: the samples counted in int64_t, and refused past an int, which the decoder counts them in
++    int T_latent    = s.T;
++    int T_audio_max = 0;
++    if (!vae_audio_samples(T_latent, &T_audio_max)) {
++        fprintf(stderr, "[VAE-Decode] FATAL: %d latent frames, outside what the decoder counts\n", T_latent);
++        return -1;
++    }
++    std::vector<float> audio((size_t) 2 * T_audio_max);
+ 
+     for (int b = 0; b < batch_n; b++) {
+-        float * dit_out = s.output.data() + b * s.Oc * s.T;
++        float * dit_out = s.output.data() + (size_t) b * s.Oc * s.T;
+ 
+         s.timer.reset();
+         int T_audio = vae_ggml_decode_tiled(vae, dit_out, T_latent, audio.data(), T_audio_max, ctx->params.vae_chunk,
+@@ -922,15 +954,15 @@ int ops_vae_decode(const AceSynth * ctx,
+             debug_dump_2d(&s.dbg, "vae_audio", audio.data(), 2, T_audio);
+         }
+ 
+-        int n_total    = 2 * T_audio;
+-        out[b].samples = (float *) malloc((size_t) n_total * sizeof(float));
++        size_t n_total = (size_t) 2 * T_audio;   // Fornax: in size_t, as twice an int's samples needn't fit one
++        out[b].samples = (float *) malloc(n_total * sizeof(float));
+         if (!out[b].samples) {
+-            fprintf(stderr, "[VAE-Decode Batch%d] ERROR: OOM allocating output (%d samples)\n", b, n_total);
++            fprintf(stderr, "[VAE-Decode Batch%d] ERROR: OOM allocating output (%zu samples)\n", b, n_total);
+             out[b].n_samples   = 0;
+             out[b].sample_rate = 48000;
+             continue;
+         }
+-        memcpy(out[b].samples, audio.data(), (size_t) n_total * sizeof(float));
++        memcpy(out[b].samples, audio.data(), n_total * sizeof(float));
+         out[b].n_samples   = T_audio;
+         out[b].sample_rate = 48000;
+ 
+diff --git a/src/pipeline-synth-ops.h b/src/pipeline-synth-ops.h
+index 1267376..c163c2e 100644
+--- a/src/pipeline-synth-ops.h
++++ b/src/pipeline-synth-ops.h
+@@ -8,6 +8,18 @@
+ 
+ #include "pipeline-synth.h"
+ 
++#include <string>
++
++// Fornax: the most latent frames a song has, 600 s at 25 Hz: the silence latent's length, which ops_resolve_T refuses
++// past. Every T the ops size a buffer by is at most this.
++static const int ACE_MAX_LATENT_FRAMES = 15000;
++// Fornax: the most audio codes a request may carry: 5 codes a second, a latent frame each fifth, of the longest song.
++static const int ACE_MAX_AUDIO_CODES = ACE_MAX_LATENT_FRAMES / 5;
++
++// Fornax: how many audio codes ops_resolve_params reads from a request's audio_codes, counting no further than
++// limit + 1. More than ACE_MAX_AUDIO_CODES are refused there.
++int ops_count_audio_codes(const std::string & audio_codes, int limit);
++
+ struct AceSynth;
+ struct SynthState;
+ 
+diff --git a/src/vae.h b/src/vae.h
+index c7266f7..96f5a0a 100644
+--- a/src/vae.h
++++ b/src/vae.h
+@@ -13,7 +13,9 @@
+ #include "ggml.h"
+ #include "gguf-weights.h"
+ 
++#include <climits>
+ #include <cmath>
++#include <cstdint>
+ #include <cstdio>
+ #include <string>
+ #include <vector>
+@@ -444,13 +446,14 @@ static int vae_ggml_compute(VAEGGML *     m,
+     }
+ 
+     // Extract window + transpose: [T, 64] time-major -> ggml [T, 64] channel-major
+-    size_t in_size = 64 * T_latent;
++    // Fornax: indices in size_t, which a long latent's can't wrap
++    size_t in_size = (size_t) 64 * T_latent;
+     if (m->scratch_in.size() < in_size) {
+         m->scratch_in.resize(in_size);
+     }
+     for (int c = 0; c < 64; c++) {
+         for (int t = 0; t < T_latent; t++) {
+-            m->scratch_in[c * T_latent + t] = latent[(win_start + t) * 64 + c];
++            m->scratch_in[(size_t) c * T_latent + t] = latent[((size_t) win_start + t) * 64 + c];
+         }
+     }
+     ggml_backend_tensor_set(m->graph_input, m->scratch_in.data(), 0, in_size * sizeof(float));
+@@ -460,12 +463,22 @@ static int vae_ggml_compute(VAEGGML *     m,
+     return (int) m->graph_output->ne[0];
+ }
+ 
++// Fornax: the samples a latent of T_latent frames decodes to (1920 each), counted in int64_t; false for none, or for
++// more than an int holds, which the decoder and its callers count samples in.
++static bool vae_audio_samples(int64_t T_latent, int * samples) {
++    if (T_latent < 1 || T_latent > INT_MAX / 1920) {
++        return false;
++    }
++    *samples = (int) (T_latent * 1920);
++    return true;
++}
++
+ // Decode API: latent [T_latent, 64] -> audio [2, T_audio] flat.
+ // Returns T_audio (or -1 on error).
+ static int vae_ggml_decode(VAEGGML * m, const float * latent, int T_latent, float * audio_out, int max_T_audio) {
+-    int T_audio = T_latent * 1920;
+-    if (T_audio > max_T_audio) {
+-        fprintf(stderr, "[VAE] T_audio %d exceeds max %d\n", T_audio, max_T_audio);
++    int T_audio = 0;   // Fornax: counted in int64_t, so a long latent can't wrap it under max_T_audio
++    if (!vae_audio_samples(T_latent, &T_audio) || T_audio > max_T_audio) {
++        fprintf(stderr, "[VAE] T_latent %d exceeds max T_audio %d\n", T_latent, max_T_audio);
+         return -1;
+     }
+ 
+@@ -473,14 +486,45 @@ static int vae_ggml_decode(VAEGGML * m, const float * latent, int T_latent, floa
+     if (T_out < 0) {
+         return -1;
+     }
++    if (T_out > max_T_audio) {   // Fornax: never more samples read than the buffer holds
++        fprintf(stderr, "[VAE] FATAL: T_out %d exceeds max %d\n", T_out, max_T_audio);
++        return -1;
++    }
+ 
+-    ggml_backend_tensor_get(m->graph_output, audio_out, 0, T_out * 2 * sizeof(float));
++    ggml_backend_tensor_get(m->graph_output, audio_out, 0, (size_t) T_out * 2 * sizeof(float));
+ 
+     fprintf(stderr, "[VAE] Decoded: T_latent=%d -> T_audio=%d (%.2fs @ 48kHz)\n", T_latent, T_out,
+             (float) T_out / 48000.0f);
+     return T_out;
+ }
+ 
++// Fornax: the samples of a tile kept, and where they go, counted in int64_t: frames times 1920 pass an int for a long
++// enough latent. The tile decodes the window [win_start, win_end) to tile_T samples and keeps those of the core
++// [core_start, core_end), trimming the overlap on each side at upsample_factor samples a frame, as the loop below
++// always did; the core goes at out_start of a channel holding total samples. False for a core that is empty, falls
++// outside the tile, or ends past total.
++struct VAETileSpan {
++    int64_t trim_start;  // samples of the left overlap, skipped in the tile
++    int64_t core_len;    // samples of the core
++};
++
++static bool vae_tile_span(int64_t       core_start,
++                          int64_t       core_end,
++                          int64_t       win_start,
++                          int64_t       win_end,
++                          int64_t       tile_T,
++                          float         upsample_factor,
++                          int64_t       out_start,
++                          int64_t       total,
++                          VAETileSpan * s) {
++    int64_t trim_start = (int64_t) roundf((float) (core_start - win_start) * upsample_factor);
++    int64_t trim_end   = (int64_t) roundf((float) (win_end - core_end) * upsample_factor);
++    int64_t end_idx    = (trim_end > 0) ? (tile_T - trim_end) : tile_T;
++    s->trim_start      = trim_start;
++    s->core_len        = end_idx - trim_start;
++    return s->core_len > 0 && trim_start >= 0 && end_idx <= tile_T && out_start >= 0 && out_start + s->core_len <= total;
++}
++
+ // Tiled decode: overlap-discard chunking for bounded VRAM usage.
+ // stride = chunk_size - 2*overlap
+ // For each tile: decode latent window with overlap context, trim to core, concatenate.
+@@ -501,6 +545,13 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
+         overlap /= 2;
+     }
+ 
++    // Fornax: refused before any tile when its samples pass max_T_audio, counted in int64_t
++    int T_audio = 0;
++    if (!vae_audio_samples(T_latent, &T_audio) || T_audio > max_T_audio) {
++        fprintf(stderr, "[VAE] T_latent %d exceeds max T_audio %d\n", T_latent, max_T_audio);
++        return -1;
++    }
++
+     // Short sequence: decode directly
+     if (T_latent <= chunk_size) {
+         return vae_ggml_decode(m, latent, T_latent, audio_out, max_T_audio);
+@@ -512,8 +563,8 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
+     fprintf(stderr, "[VAE] Tiled decode: %d tiles (chunk=%d, overlap=%d, stride=%d)\n", num_steps, chunk_size, overlap,
+             stride);
+ 
+-    float upsample_factor = 0.0f;
+-    int   audio_write_pos = 0;
++    float   upsample_factor = 0.0f;
++    int64_t audio_write_pos = 0;   // Fornax: in int64_t, as each tile's span (vae_tile_span)
+ 
+     for (int i = 0; i < num_steps; i++) {
+         if (cancel && cancel(cancel_data)) {
+@@ -552,39 +603,30 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
+         }
+ 
+         // Compute trim in audio samples (matches Python int(round(...)))
+-        int added_start = core_start - win_start;
+-        int trim_start  = (int) roundf((float) added_start * upsample_factor);
+-        int added_end   = win_end - core_end;
+-        int trim_end    = (int) roundf((float) added_end * upsample_factor);
+-
+-        int end_idx  = (trim_end > 0) ? (tile_T - trim_end) : tile_T;
+-        int core_len = end_idx - trim_start;
+-        if (core_len <= 0) {
+-            continue;
+-        }
+-
+-        // Check output bounds
+-        if (audio_write_pos + core_len > max_T_audio) {
+-            fprintf(stderr, "[VAE] FATAL: tiled output exceeds max_T_audio\n");
++        // Fornax: in int64_t (vae_tile_span); a core that is empty, outside the tile or past the output is refused
++        VAETileSpan span;
++        if (!vae_tile_span(core_start, core_end, win_start, win_end, tile_T, upsample_factor, audio_write_pos,
++                           max_T_audio, &span)) {
++            fprintf(stderr, "[VAE] FATAL: tile %d does not fit the output (max_T_audio %d)\n", i, max_T_audio);
+             return -1;
+         }
+ 
+         // Read trimmed ch0 and ch1 directly from backend tensor into final audio_out
+         // Layout: [ch0: tile_T floats, ch1: tile_T floats]
+-        ggml_backend_tensor_get(m->graph_output, audio_out + audio_write_pos, trim_start * sizeof(float),
+-                                core_len * sizeof(float));
++        ggml_backend_tensor_get(m->graph_output, audio_out + audio_write_pos, (size_t) span.trim_start * sizeof(float),
++                                (size_t) span.core_len * sizeof(float));
+         ggml_backend_tensor_get(m->graph_output, audio_out + max_T_audio + audio_write_pos,
+-                                (tile_T + trim_start) * sizeof(float), core_len * sizeof(float));
+-        audio_write_pos += core_len;
++                                ((size_t) tile_T + span.trim_start) * sizeof(float), (size_t) span.core_len * sizeof(float));
++        audio_write_pos += span.core_len;
+     }
+ 
+     // Compact ch1 from offset max_T_audio to offset audio_write_pos
+-    memmove(audio_out + audio_write_pos, audio_out + max_T_audio, audio_write_pos * sizeof(float));
++    memmove(audio_out + audio_write_pos, audio_out + max_T_audio, (size_t) audio_write_pos * sizeof(float));
+ 
+-    fprintf(stderr, "[VAE] Tiled decode done: %d tiles -> T_audio=%d (%.2fs @ 48kHz)\n", num_steps, audio_write_pos,
+-            (float) audio_write_pos / 48000.0f);
++    fprintf(stderr, "[VAE] Tiled decode done: %d tiles -> T_audio=%lld (%.2fs @ 48kHz)\n", num_steps,
++            (long long) audio_write_pos, (float) audio_write_pos / 48000.0f);
+ 
+-    return audio_write_pos;
++    return (int) audio_write_pos;   // Fornax: at most max_T_audio, an int
+ }
+ 
+ // Free
