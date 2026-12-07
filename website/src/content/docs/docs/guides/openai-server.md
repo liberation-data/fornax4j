@@ -492,7 +492,7 @@ curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qw
 
 Pins outlast a restart. The server saves the pinned models in its data directory, as `pins.json`
 (`{"pinned": ["qwen3-4b"]}`, each by its id, and `"context_lengths": {"qwen3-4b": 16384}` for those pinned with a
-size, which they are pinned with again; a file without sizes, as older servers wrote, pins each at the default), after
+size, which they are pinned with again (with `--engine jitllm`, which takes no size, at the default, the size kept); a file without sizes, as older servers wrote, pins each at the default), after
 every pin and unpin, and every unload of a pinned model. At
 start, before the `-m` models load and before it listens, it pins each saved model again, as `POST /pin` would, with
 either `--load`. The pins come first, so they win the budget: an `-m` model that doesn't fit beside them fails the
@@ -537,11 +537,12 @@ The answer, as every model route's, is the model as listed, its `context_length`
 its KV cache in what the load takes, on one slot too, so it is held to the budget as any load is. `context_length` is
 a whole number of 1 or more; any other is a `400` on `context_length`. One past the model's trained window is a `400`
 too, `context_too_large`, with `max_context_length` beside the error; one for a model a size means nothing to (an
-embedding model, a reranker, an image, speech, transcription, stems or song model) is a `400`,
-`context_length_unsupported`. A size that doesn't fit is the `insufficient_memory` 409, with `budget_bytes` (the
+embedding model, a reranker, an image, speech, transcription, stems or song model), and any with `--engine jitllm`,
+whose KV cache can't be sized ahead of a load to hold it to the budget, is a `400`, `context_length_unsupported`. A size that doesn't fit is the `insufficient_memory` 409, with `budget_bytes` (the
 budget it was refused within) and the model's `max_context_length` beside its figures, so a client can offer a smaller
 one. A model loaded (or loading) with another size is a `409`, `context_mismatch`, with the `context_length` it has,
-and it is kept as it is: unload it first, then load it with the new size. The same size again, or a load without one,
+and it is kept as it is: unload it first, then load it with the new size. Of two loads under way at once asking for
+different sizes, the second is that `409` too, as it would be once the first had loaded. The same size again, or a load without one,
 answers the model as it is.
 
 Before a load, a client can ask what each size would take:

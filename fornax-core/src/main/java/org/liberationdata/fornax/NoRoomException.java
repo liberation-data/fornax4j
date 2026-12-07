@@ -30,12 +30,12 @@ public final class NoRoomException extends org.liberationdata.fornax.api.NoRoomE
 
     /** @param holders by their pool keys, as {@link #model()} is the key */
     NoRoomException(String message, String key, long needed, long available, long budget, long floor, List<Holder> holders) {
-        this(message, key, key, needed, available, budget, floor, holders, null);
+        this(message, key, key, needed, available, budget, floor, -1, holders, null);
     }
 
     private NoRoomException(String message, String key, String model, long needed, long available, long budget,
-                            long floor, List<Holder> holders, Throwable cause) {
-        super(message, model, needed, available, holders, cause);
+                            long floor, int maxContextLength, List<Holder> holders, Throwable cause) {
+        super(message, model, needed, available, budget, maxContextLength, holders, cause);
         this.key = key;
         this.budget = budget;
         this.floor = floor;
@@ -65,7 +65,19 @@ public final class NoRoomException extends org.liberationdata.fornax.api.NoRoomE
         String message = getMessage();
         for (String k : keys) message = message.replace(k, id(k));
         List<Holder> told = holders().stream().map(h -> new Holder(id(h.id()), h.bytes(), h.pinned(), h.inUse())).toList();
-        return new NoRoomException(message, key, id(key), needed(), available(), budget, floor, told, this);
+        return new NoRoomException(message, key, id(key), needed(), available(), budget, floor, maxContextLength(), told,
+                this);
+    }
+
+    /**
+     * This refusal of a language model's load or pin with the window it was trained for ({@link #maxContextLength}),
+     * which the pool doesn't know: as it is for none (0 or less), else the same refusal, keyed the same, with this as
+     * its cause.
+     */
+    public NoRoomException withMaxContextLength(int window) {
+        if (window <= 0 || window == maxContextLength()) return this;
+        return new NoRoomException(getMessage(), key, model(), needed(), available(), budget, floor, window, holders(),
+                this);
     }
 
     /** The model's id in its pool key ({@link LocalModels#key}: its use, a colon, its id), or the key if it has none. */

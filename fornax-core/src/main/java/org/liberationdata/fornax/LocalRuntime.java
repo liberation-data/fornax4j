@@ -210,6 +210,8 @@ public final class LocalRuntime implements AutoCloseable {
      * key's entry outlives its model's unload, and is read only while the pool has it loaded or loading.
      */
     private final Map<String, Context> loadedWith = new ConcurrentHashMap<>();
+    /** The contexts loads and pins with a size under way claim, by pool key ({@link #claim}); guarded by itself. */
+    private final Map<String, Claim> claims = new java.util.HashMap<>();
     /**
      * Each GGUF's facts ({@link ModelFacts}), by use, file and {@link LocalModels#stamp}: a file is read again only once
      * it changes.
@@ -508,8 +510,17 @@ public final class LocalRuntime implements AutoCloseable {
                 case UNLOAD, UNPIN -> inMemoryOrDownloaded(name, use);
             };
             switch (action) {
-                case LOAD -> { runnable(f, check); load(f, asked(f, contextSize)); }
-                case PIN -> { runnable(f, check); pin(f, asked(f, contextSize)); }
+                case LOAD, PIN -> {
+                    runnable(f, check);
+                    Context c = asked(f, contextSize);
+                    Runnable release = claim(f, c, contextSize);
+                    try {
+                        if (action == LocalProvider.Action.LOAD) load(f, c);
+                        else pin(f, c);
+                    } catch (NoRoomException e) {   // the window, for a caller to weigh a smaller size against
+                        throw takesContext(f) ? e.withMaxContextLength(window(f)) : e;
+                    } finally { release.run(); }
+                }
                 case UNLOAD -> pool.unload(f.key());
                 case UNPIN -> pool.unpin(f.key());
             }
@@ -532,20 +543,47 @@ public final class LocalRuntime implements AutoCloseable {
         if (contextSize > 0 && !leases(f.id(), f.use()).takesContextSize(f))
             throw new ContextLengthException(f.id() + " takes no context size: only a language model is loaded with a "
                     + "context of the caller's choosing. Load it without one", -1);
-        Context c = context(f, contextSize);
-        if (contextSize == 0) return c;
-        Context now = loadedWith(f.key());
-        if (now != null && now.size() != c.size())
-            throw new ContextMismatchException(f.id() + " is loaded with a context of " + now.size() + " tokens, not "
-                    + contextSize + ": unload it first, then load it with the new size", f.id(), now.size());
-        if (now != null) loadedWith.put(f.key(), c);   // the size it has, chosen now: a pin of it remembers it
-        return c;
+        return context(f, contextSize);
     }
+
+    /**
+     * Claims the model's context for a load or pin with a size ({@code contextSize} above 0; none claims nothing), for
+     * as long as it runs: until the load has told the runtime the size it loads with ({@link #loading}), another load
+     * or pin asking for a different size would otherwise find nothing loaded, join the first's load in the pool, and be
+     * answered with a model of a size it didn't ask for. So the check against the size the model is loaded or loading
+     * with, and the claims of loads under way, is one step: the second of two loads asking for different sizes is
+     * refused as it would be once the first had loaded, and the model is kept as the first loads it.
+     *
+     * @return what lets the claim go, run once the load or pin is done, whether it loaded or failed
+     * @throws ContextMismatchException for a size other than the one the model has, or that a load under way claims
+     */
+    private Runnable claim(Found f, Context c, int contextSize) {
+        if (contextSize == 0) return () -> {};
+        String key = f.key();
+        synchronized (claims) {
+            Context loaded = loadedWith(key), now = loaded != null ? loaded
+                    : claims.containsKey(key) ? claims.get(key).context() : null;
+            if (now != null && now.size() != c.size())
+                throw new ContextMismatchException(f.id() + " is loaded with a context of " + now.size() + " tokens, not "
+                        + contextSize + ": unload it first, then load it with the new size", f.id(), now.size());
+            if (loaded != null) loadedWith.put(key, c);   // the size it has, chosen now: a pin of it remembers it
+            claims.merge(key, new Claim(c, 1), (held, more) -> new Claim(held.context(), held.holders() + 1));
+        }
+        return () -> {
+            synchronized (claims) {
+                claims.computeIfPresent(key, (k, held) -> held.holders() == 1 ? null
+                        : new Claim(held.context(), held.holders() - 1));
+            }
+        };
+    }
+
+    /** A context claimed by the loads or pins with a size under way of one model, and how many there are. */
+    private record Claim(Context context, int holders) {}
 
     /**
      * The context a load of the model found gets, asked for {@code contextSize} tokens (0 for none): that size; else
      * the size its host saved with its pin ({@link #savedPins(java.util.function.Predicate,
-     * java.util.function.ToIntFunction)}); else the settings' {@link Settings#contextSize}, 0 meaning the model's own
+     * java.util.function.ToIntFunction)}), if its provider takes a size; else the settings' {@link Settings#contextSize}, 0 meaning the model's own
      * window. Capped at the window its header says it was trained for, as a context past it is one the model doesn't
      * know what to do with (and a KV cache the size of one it will never fill); 0 where neither says.
      *
@@ -559,10 +597,16 @@ public final class LocalRuntime implements AutoCloseable {
                         + contextSize, window);
             return new Context(contextSize, true);
         }
-        int saved = savedContext.applyAsInt(f.id());
+        // a saved pin's size, where its provider takes one: one saved under another engine is kept, and not honoured here
+        int saved = takesContext(f) ? savedContext.applyAsInt(f.id()) : 0;
         if (saved > 0) return new Context(window > 0 ? Math.min(saved, window) : saved, true);
         int set = settings.contextSize();
         return new Context(set == 0 ? window : window > 0 ? Math.min(set, window) : set, false);
+    }
+
+    /** Whether the model's provider, if one here runs its use, loads it with a context of the caller's choosing. */
+    private boolean takesContext(Found f) {
+        return leasable().contains(f.use()) && leases(f.id(), f.use()).takesContextSize(f);
     }
 
     /** The longest context the model's GGUF says it was trained for, in tokens; 0 where it doesn't say. */

@@ -659,7 +659,6 @@ public final class FornaxServer implements AutoCloseable {
         try { m = engines.manage(id, action, context); }
         catch (RuntimeException | Error e) {   // an Error (an engine's native close) too: the unpin it left is saved
             ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
-            if ("insufficient_memory".equals(told.code)) told = withWindow(told, id);
             // as handle() logs what isn't an ApiError (a failed model's detail, which its 503 doesn't say); a 500 it logs
             if (!(e instanceof ApiError) && told.status != 500)
                 log.accept("error in " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath() + ": " + e);
@@ -685,15 +684,6 @@ public final class FornaxServer implements AutoCloseable {
         Object n = Json.object(body).get("context_length");
         if (n == null) return 0;
         return (int) ChatRequest.whole(n, "context_length", 1, Integer.MAX_VALUE);
-    }
-
-    /** A refusal of a load for want of memory, with the model's trained window beside it where its file says it. */
-    private ApiError withWindow(ApiError refused, String id) {
-        String canonical = engines.canonical(id);
-        for (var m : engines.models())
-            if (m.id().equals(canonical) && m.facts().contextLength() != null)
-                return refused.with("max_context_length", m.facts().contextLength());
-        return refused;
     }
 
     /**

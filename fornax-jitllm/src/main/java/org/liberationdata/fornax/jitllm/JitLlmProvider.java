@@ -95,8 +95,13 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
 
     @Override protected void stop(AutoCloseable model) { ((JitLlmModel) model).cancel(); }
 
-    /** A chat model takes a context size of the caller's choosing; an embedding model's is {@link #embeddingContext}. */
-    @Override protected boolean takesContextSize(Found f) { return f.use() == Capability.CHAT; }
+    /*
+     * No model takes a context size of the caller's choosing here (takesContextSize stays false): a size is refused
+     * with context_length_unsupported. A chosen size has to be counted in what its load is held to, and jitllm
+     * reserves its KV cache by architecture (its own state class for each, some with latent or hybrid caches, and a
+     * device copy under TornadoVM), which a GGUF header can't size without guessing. Each loads with the runtime's
+     * context, as before.
+     */
 
     /** An embedding model's context is {@link #embeddingContext} of the one it is loaded with; a chat model's, that one. */
     @Override protected int contextLength(Found f, int contextSize) {

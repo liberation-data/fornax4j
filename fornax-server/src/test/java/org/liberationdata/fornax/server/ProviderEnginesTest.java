@@ -1017,8 +1017,11 @@ class ProviderEnginesTest {
             return extra.applyAsLong(f) + (f.use() == Capability.CHAT && c.chosen() ? kv.applyAsLong(f, c) : 0);
         }
 
-        /** As llama.cpp's: a chat model takes a context size of the caller's choosing. */
-        @Override protected boolean takesContextSize(Found f) { return f.use() == Capability.CHAT; }
+        /** Whether a chat model takes a context size, as llama.cpp's does (and jitllm's doesn't). */
+        volatile boolean chatTakesASize = true;
+
+        /** As llama.cpp's: a chat model takes a context size of the caller's choosing, unless told otherwise. */
+        @Override protected boolean takesContextSize(Found f) { return chatTakesASize && f.use() == Capability.CHAT; }
 
         @Override protected AutoCloseable load(Found f, LocalRuntime.Context c) {
             AutoCloseable m = load(f);

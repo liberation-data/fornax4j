@@ -146,7 +146,7 @@ class ManageModelsTest {
         reply("POST /v1/models/big/load", 409, "{\"error\":{\"message\":\"big needs 9 GB; 1 GB of the 24 GB budget is free: a "
                 + "(pinned, 20 GB), b (in use, 3 GB) hold it\",\"type\":\"invalid_request_error\",\"param\":\"model\","
                 + "\"code\":\"insufficient_memory\"},\"id\":\"big\",\"pinned\":false,\"needed_bytes\":9663676416,"
-                + "\"available_bytes\":1073741824,\"holders\":[{\"id\":\"a\",\"resident_bytes\":21474836480,\"pinned\":true,"
+                + "\"available_bytes\":1073741824,\"budget_bytes\":25769803776,\"max_context_length\":32768,\"holders\":[{\"id\":\"a\",\"resident_bytes\":21474836480,\"pinned\":true,"
                 + "\"in_use\":false},{\"id\":\"b\",\"resident_bytes\":3221225472,\"pinned\":false,\"in_use\":true}]}");
         reply("POST /v1/models/bare/pin", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"}}");
         reply("POST /v1/models/odd/load", 404, "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}");
@@ -164,12 +164,16 @@ class ManageModelsTest {
             assertEquals("big", noRoom.model());
             assertEquals(9L << 30, noRoom.needed());
             assertEquals(1L << 30, noRoom.available());
+            assertEquals(24L << 30, noRoom.budgetBytes());
+            assertEquals(32768, noRoom.maxContextLength());
             assertEquals(List.of(new NoRoomException.Holder("a", 20L << 30, true, false),
                     new NoRoomException.Holder("b", 3L << 30, false, true)), noRoom.holders());
             var bare = assertThrows(NoRoomException.class, () -> fornax.pin("bare"));
             assertEquals("no room", bare.getMessage());
             assertNull(bare.model());
             assertEquals(List.of(), bare.holders());
+            assertEquals(-1, bare.budgetBytes(), "a server that doesn't say");
+            assertEquals(-1, bare.maxContextLength());
 
             var odd = assertThrows(IllegalArgumentException.class, () -> fornax.load("odd"));
             assertFalse(odd instanceof UnknownModelException, "a 404 without model_not_found isn't a model's");

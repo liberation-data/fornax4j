@@ -1696,6 +1696,26 @@ class ModelRoutesTest {
         assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), chatContexts(), "the default");
     }
 
+    /**
+     * A pin saved with a size, restored by a server whose engine takes none (jitllm's), is pinned at the default, and
+     * its size is kept in the file for a start that takes it; a size asked of it now is refused.
+     */
+    @Test void aSavedSizeAnEngineTakesNoneOfIsKeptAndThePinHonouredAtTheDefault() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"], \"" + SavedPins.CONTEXTS
+                + "\": {\"" + CHAT + "\": 4096}}");
+        made = f -> f.chatTakesASize = false;
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), chatContexts(), "the default");
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("pinned " + CHAT + " again, as saved")), logged.toString());
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        assertEquals(WINDOW, number(listed(CHAT), "context_length"));
+        assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), "kept");
+        var r = manage(CHAT, "load", 4096);
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("context_length_unsupported", get(json(r), "error", "code"));
+    }
+
     /** A pins file written before pins had sizes is read as it was: each model pinned again at the default size. */
     @Test void anOldPinsFileRestoresAtTheDefaultSize() throws Exception {
         Files.createDirectories(data);

@@ -234,7 +234,9 @@ and whether it `fits()`, with the `reason()` where it doesn't (`CONTEXT_TOO_LARG
 the code a load would be refused with. A size past the trained window, or one for a model that takes none (an
 embedding model, a reranker, or one that isn't a language model), is a `ContextLengthException`
 (`maxContextLength()`); a size for a model loaded with another is a `ContextMismatchException` (its
-`contextLength()`), the model kept: unload it first. In-process and through a server they behave alike, as the
+`contextLength()`), the model kept: unload it first, as it is for the second of two loads under way at once asking
+for different sizes. A size that doesn't fit is a `NoRoomException` whose `budgetBytes()` and `maxContextLength()`
+say the budget and the window, for an app to offer a smaller size. In-process and through a server they behave alike, as the
 [server's routes](/docs/guides/openai-server/#context-size) do.
 
 ### Downloading a model

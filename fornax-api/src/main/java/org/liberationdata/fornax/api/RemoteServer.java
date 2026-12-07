@@ -521,7 +521,8 @@ final class RemoteServer {
 
     /**
      * A 409 {@code insufficient_memory} as {@link NoRoomException}: the model ({@code id}), what it needs and what is
-     * free ({@code needed_bytes}, {@code available_bytes}) and the models holding the memory ({@code holders}, each
+     * free ({@code needed_bytes}, {@code available_bytes}), the budget ({@code budget_bytes}), the model's trained
+     * window for a language model's load ({@code max_context_length}), and the models holding the memory ({@code holders}, each
      * with its {@code id}, {@code resident_bytes}, {@code pinned} and {@code in_use}) from the body beside the error,
      * where the server gives them; never read from the message.
      */
@@ -535,7 +536,8 @@ final class RemoteServer {
                         Boolean.TRUE.equals(h.get("in_use"))));
         }
         return new NoRoomException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("needed_bytes")),
-                bytes(reply.get("available_bytes")), holders);
+                bytes(reply.get("available_bytes")), reply.get("budget_bytes") instanceof Number b ? b.longValue() : -1,
+                tokens(reply.get("max_context_length")), holders, null);
     }
 
     // ---- the capabilities ----

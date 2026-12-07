@@ -93,9 +93,13 @@ final class SavedPins {
         for (String name : saved.ids()) {
             String id;
             int context = saved.contexts().getOrDefault(name, 0);
+            // its size, before its pin: the runtime's load of it gets it (LocalRuntime.context), where its engine takes
+            // a size; one that takes none (jitllm) pins it with the default, the size kept for a start that takes it
+            if (context > 0) contexts.put(engines.canonical(name), context);
             try {
-                id = engines.manage(name, LocalProvider.Action.PIN, context).id();
-                log.accept("pinned " + id + " again" + (context > 0 ? " with a context of " + context + " tokens" : "")
+                id = engines.manage(name, LocalProvider.Action.PIN).id();
+                int had = engines.chosenContext(id);
+                log.accept("pinned " + id + " again" + (had > 0 ? " with a context of " + had + " tokens" : "")
                         + ", as saved in " + file);
             } catch (RuntimeException | Error e) {   // as a route's: an Error (a native library that won't link) too
                 if (closed) return;   // nothing saved: the file keeps every pin, for the next start

@@ -62,19 +62,6 @@ final class ApiError extends RuntimeException {
         return e;
     }
 
-    /**
-     * This error with {@code key} beside it in its body ({@link #extra}), after what it has: a model route's figures
-     * that only the route knows, such as a refused load's {@code max_context_length}.
-     */
-    ApiError with(String key, Object value) {
-        Map<String, Object> more = new java.util.LinkedHashMap<>();
-        if (extra != null) more.putAll(extra);
-        more.put(key, value);
-        ApiError e = new ApiError(status, type, getMessage(), param, code, model, pinned, sizeBytes, more);
-        e.setStackTrace(getStackTrace());
-        return e;
-    }
-
     private static String shorten(String m) {
         if (m == null || m.length() <= MAX_MESSAGE) return m;
         int end = Character.isHighSurrogate(m.charAt(MAX_MESSAGE - 1)) ? MAX_MESSAGE - 1 : MAX_MESSAGE;   // never half a pair
@@ -130,7 +117,9 @@ final class ApiError extends RuntimeException {
      * own way: {@code needed_bytes}, {@code available_bytes} and the {@code holders}, each with its {@code id},
      * {@code resident_bytes}, {@code pinned} and {@code in_use} (fornax-api's {@code NoRoomException} reads them),
      * each {@code id} whole, as {@code GET /v1/models} lists it (a path too), so that a client can unload or unpin it;
-     * and the {@code budget_bytes} it was refused within.
+     * and the {@code budget_bytes} it was refused within; and for a language model's load or pin, the
+     * {@code max_context_length} it was trained for ({@code NoRoomException.maxContextLength}), for a client to offer a
+     * smaller size.
      */
     static ApiError insufficientMemory(NoRoomException refused) {
         var e = refused.told();
@@ -146,6 +135,7 @@ final class ApiError extends RuntimeException {
                     "in_use", h.inUse()));
         Map<String, Object> extra = Json.obj("needed_bytes", e.needed(), "available_bytes", e.available(),
                 "budget_bytes", e.budget(), "holders", holders);
+        if (e.maxContextLength() > 0) extra.put("max_context_length", e.maxContextLength());
         return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra);
     }
 

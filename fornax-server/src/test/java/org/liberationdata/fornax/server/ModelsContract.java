@@ -306,6 +306,8 @@ abstract class ModelsContract {
     @Test void aLoadThatDoesntFitNamesItsHolders() {
         for (String m : List.of(CHAT, IMAGE, SPEECH)) fornax.load(m);
         var e = assertThrows(NoRoomException.class, () -> fornax.load(TRANSCRIPTION));
+        assertEquals(1L << 30, e.budgetBytes());
+        assertEquals(-1, e.maxContextLength(), "a model that takes no context size");
         assertEquals(TRANSCRIPTION, e.model());
         assertTrue(e.needed() >= 300 * MB, e.needed() + "");
         assertTrue(e.available() < e.needed());
@@ -496,6 +498,41 @@ abstract class ModelsContract {
         assertEquals(List.of("CHAT:" + CHAT + "@4096", "CHAT:" + CHAT + "@8192"), contextsOf(CHAT));
     }
 
+    /**
+     * Of two loads or pins under way at once asking for different sizes, the second is refused as it would be once the
+     * first had loaded, and the model is loaded once, with the first's size: here the first is held while it is sized,
+     * before the pool has anything of it to join. A third with the first's size joins it.
+     */
+    @Test void aSecondSizeWhileTheFirstIsLoadingIsRefused() throws Exception {
+        fornax.models();   // the provider made, its fake to hold the first load
+        var sizing = new java.util.concurrent.CountDownLatch(1);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        var once = new java.util.concurrent.atomic.AtomicBoolean();
+        fake.kv = (f, c) -> {
+            if (c.size() == 4096 && once.compareAndSet(false, true)) {
+                sizing.countDown();
+                try { go.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return 0;
+        };
+        var first = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT, 4096));
+        java.util.concurrent.CompletableFuture<ModelInfo> same;
+        try {
+            assertTrue(sizing.await(10, java.util.concurrent.TimeUnit.SECONDS), "the first is being sized");
+            var e = assertThrows(ContextMismatchException.class, () -> fornax.load(CHAT, 8192));
+            assertEquals(4096, e.contextLength(), "the size the first claims");
+            assertEquals(4096, assertThrows(ContextMismatchException.class, () -> fornax.pin(CHAT, 8192)).contextLength());
+            same = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT, 4096));
+        } finally { go.countDown(); }
+        assertEquals(4096, first.get(10, java.util.concurrent.TimeUnit.SECONDS).contextLength());
+        assertEquals(4096, same.get(10, java.util.concurrent.TimeUnit.SECONDS).contextLength());
+        assertEquals(List.of("CHAT:" + CHAT + "@4096"), contextsOf(CHAT), "loaded once, with the first's size");
+        assertFalse(listed().get(CHAT).pinned(), "the pin refused");
+        fornax.unload(CHAT);
+        assertEquals(8192, fornax.load(CHAT, 8192).contextLength(), "the claim let go with the load");
+    }
+
     /** A size whose KV cache doesn't fit in the budget is refused for want of memory, as any load that doesn't fit is. */
     @Test void aSizeThatDoesntFitIsRefusedForWantOfMemory() {
         fornax.models();
@@ -503,6 +540,10 @@ abstract class ModelsContract {
         var e = assertThrows(NoRoomException.class, () -> fornax.load(CHAT, WINDOW));
         assertEquals(CHAT, e.model());
         assertEquals(size(CHAT) + WINDOW * 100_000L, e.needed());
+        assertEquals(1L << 30, e.budgetBytes(), "the budget it was refused within");
+        assertEquals(WINDOW, e.maxContextLength(), "the window, to weigh a smaller size against");
+        var pin = assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, WINDOW));
+        assertEquals(WINDOW, pin.maxContextLength());
         assertEquals(List.of(), fake.loaded);
         assertEquals(2048, fornax.load(CHAT, 2048).contextLength(), "a smaller one fits");
     }
