@@ -867,8 +867,7 @@ public final class FornaxServer implements AutoCloseable {
 
     /** {@link #imageJob(Map)}, of this size where the request names none (or {@code auto}). */
     static ImageJob imageJob(Map<String, Object> body, int autoWidth, int autoHeight) {
-        if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
-        ProviderEngines.checkField("prompt", () -> Requests.imagePrompt(prompt));
+        String prompt = imagePrompt(body);
         Object format = body.get("response_format");
         if (format != null && !"b64_json".equals(format))
             throw ApiError.badRequest("response_format must be b64_json: the server keeps no files to link to", "response_format");
@@ -895,6 +894,17 @@ public final class FornaxServer implements AutoCloseable {
         return new ImageJob(prompt, w, h, steps == null ? null : steps.intValue(), cfg == null ? null : ((Number) cfg).doubleValue(), seed, (int) n);
     }
 
+    /**
+     * The request's prompt, checked as fornax-api's clients and in-process providers check it
+     * ({@link Requests#imagePrompt}: at most {@link #MAX_IMAGE_PROMPT} characters): a 400 on {@code prompt}. Both image
+     * routes check it first, an edit before it reads any image, and neither looks up a model before it.
+     */
+    static String imagePrompt(Map<String, Object> body) {
+        if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
+        ProviderEngines.checkField("prompt", () -> Requests.imagePrompt(prompt));
+        return prompt;
+    }
+
     // ---- /v1/images/edits ----
 
     /**
@@ -912,13 +922,16 @@ public final class FornaxServer implements AutoCloseable {
     static final long MAX_EDIT_IMAGE_PIXELS = 4096L * 4096;
     /** The form fields that are numbers, sent as text, read as JSON numbers: as {@link #imageJob} takes them. */
     private static final Set<String> NUMBER_FIELDS = Set.of("n", "steps", "seed", "cfg_scale");
+    /** The form's file fields, read as images ({@link ImageFile}): every other part without a file name is a field. */
+    private static final Set<String> EDIT_FILES = Set.of("image", "image[]", "mask");
 
     /**
      * Edits images, in OpenAI's multipart shape: {@code image} (one, or several where the model takes several, each
      * sent as {@code image} again or as {@code image[]}), each a PNG or JPEG of at most {@link #MAX_EDIT_IMAGE_BYTES}
-     * and {@link #MAX_EDIT_IMAGE_PIXELS}; {@code prompt}, what to change; {@code mask} (a 400 on {@code mask} for every
-     * model yet: none takes one); {@code model} (no default but the first edit model the server was started with);
-     * and {@code n}, {@code size} ({@code auto}, the default, is the first image's, within the size limits), and
+     * and {@link #MAX_EDIT_IMAGE_PIXELS}; {@code prompt}, what to change, of at most {@link #MAX_IMAGE_PROMPT}
+     * characters, checked before any image is read or any model looked up; {@code mask} (a 400 on {@code mask} for
+     * every model yet: none takes one); {@code model} (no default but the first edit model the server was started
+     * with); and {@code n}, {@code size} ({@code auto}, the default, is the first image's, within the size limits), and
      * Fornax4j's {@code seed}, {@code steps} and {@code cfg_scale}, checked as {@code /v1/images/generations} checks
      * them ({@link #imageJob}). The reply is as that route's: PNGs as {@code b64_json}. One edit at a time decodes its
      * images and runs; others wait with their bytes.
@@ -937,20 +950,21 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * The edit request in a form's parts, checked: each image file and the mask ({@link ImageFile#of}), at least one
-     * image, and the rest as {@link #imageJob} checks a generation's, its size by default the first image's
-     * ({@link ImageGeneration#sizeFor}). The model, and what it takes, are the engines' to check.
+     * The edit request in a form's parts, checked: the prompt first ({@link #imagePrompt}), before any file is read;
+     * then each image file and the mask ({@link ImageFile#of}), at least one image, and the rest as {@link #imageJob}
+     * checks a generation's, its size by default the first image's ({@link ImageGeneration#sizeFor}). The model, and
+     * what it takes, are the engines' to check.
      */
     static EditJob editJob(List<Multipart.Part> parts) {
         Map<String, Object> fields = new LinkedHashMap<>();
+        for (var p : parts)
+            if (!EDIT_FILES.contains(p.name()) && p.fileName() == null) fields.put(p.name(), field(p.name(), p.text()));
+        imagePrompt(fields);
         List<ImageFile> images = new ArrayList<>();
         ImageFile mask = null;
         for (var p : parts) {
-            switch (p.name()) {
-                case "image", "image[]" -> images.add(ImageFile.of("image", p));
-                case "mask" -> mask = ImageFile.of("mask", p);
-                default -> { if (p.fileName() == null) fields.put(p.name(), field(p.name(), p.text())); }
-            }
+            if (p.name().equals("mask")) mask = ImageFile.of("mask", p);
+            else if (EDIT_FILES.contains(p.name())) images.add(ImageFile.of("image", p));
         }
         if (images.isEmpty())
             throw ApiError.badRequest("image is required: the image to edit, a PNG or JPEG file", "image");

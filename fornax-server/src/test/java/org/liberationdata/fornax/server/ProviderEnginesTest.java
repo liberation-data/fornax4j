@@ -20,6 +20,7 @@ import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speaker;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.demucs.internal.Separations;
@@ -597,6 +598,29 @@ class ProviderEnginesTest {
             assertEquals(List.of(), fake.loaded, "nothing loaded for a refused edit");
             assertEquals("qwen-image-edit", e.defaultModel(Capability.IMAGE_EDIT));
             assertEquals("flux2-klein", e.defaultModel(Capability.IMAGE), "qwen-image-edit draws nothing from a prompt");
+        }
+    }
+
+    /**
+     * An edit's prompt is held to a draw's length (Requests.imagePrompt): a 400 on prompt before any model is looked up
+     * or loaded, whatever the model, one not served or not there included, and whatever its images.
+     */
+    @Test void anEditPromptTooLongIsRefusedBeforeAnyModelIsLookedUp() throws Exception {
+        downloaded("qwen-image-edit");
+        try (var e = faked(List.of("qwen-image-edit"), s -> {})) {
+            var tooLong = new Engines.ImageJob("a".repeat(Requests.MAX_IMAGE_PROMPT + 1), 64, 64, null, null, 0, 1);
+            var job = new Engines.EditJob(tooLong, java.util.Collections.nCopies(4, png(64, 64)), png(64, 64));
+            for (String model : List.of("qwen-image-edit", "z-image-turbo", "no-such-model", "someone/absent-GGUF:Q4_K_M")) {
+                ApiError x = assertThrows(ApiError.class, () -> e.edit(model, job), model);
+                assertEquals(400, x.status, model);
+                assertEquals("prompt", x.param, model);
+                assertEquals("prompt can be at most 4000 characters", x.getMessage(), model);
+            }
+            assertEquals(List.of(), fake.loaded, "nothing loaded");
+            assertEquals(List.of(), fake.edited, "nothing edited");
+            var longest = new Engines.ImageJob("\u00e9".repeat(Requests.MAX_IMAGE_PROMPT), 64, 64, null, null, 0, 1);
+            assertEquals(1, e.edit("qwen-image-edit", new Engines.EditJob(longest, List.of(png(64, 64)), null)).size(),
+                    "the longest prompt is taken");
         }
     }
 

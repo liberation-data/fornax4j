@@ -398,10 +398,12 @@ final class ProviderEngines implements Engines {
     /**
      * fornax-sd's provider, through {@link ImageEdits}: the set found and leased under {@link Capability#IMAGE} as a
      * draw's is ({@link #find}), so one loaded set draws and edits alike, and a model not loaded where models load only
-     * when told to is a 409. Refused before anything is downloaded or loaded ({@link #checkEdit}); the images are
-     * decoded only then, and a request the provider refuses is a 400 on {@code prompt}, as a draw's is.
+     * when told to is a 409. A prompt too long ({@link Requests#imagePrompt}) is a 400 on {@code prompt} before any
+     * model is looked up; the rest is refused before anything is downloaded or loaded ({@link #checkEdit}); the images
+     * are decoded only then, and a request the provider refuses is a 400 on {@code prompt}, as a draw's is.
      */
     @Override public List<Image> edit(String model, EditJob job) {
+        checkField("prompt", () -> Requests.imagePrompt(job.image().prompt()));
         checkEdit(find(model, Capability.IMAGE, false), job);
         Found f = find(model, Capability.IMAGE, true);
         List<BufferedImage> images = new ArrayList<>();

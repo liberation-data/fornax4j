@@ -1092,6 +1092,8 @@ class FornaxServerTest {
                 new Bad("no image", "image", "image is required", model, prompt),
                 new Bad("no prompt", "prompt", "prompt is required", model, image),
                 new Bad("a blank prompt", "prompt", "prompt is required", model, FormPart.field("prompt", " "), image),
+                new Bad("a prompt too long", "prompt", "prompt can be at most 4000 characters", model,
+                        FormPart.field("prompt", "a".repeat(FornaxServer.MAX_IMAGE_PROMPT + 1)), image),
                 new Bad("no model, and no default", "model", "model is required", prompt, image),
                 new Bad("a GIF", "image", "image must be a PNG or JPEG file", model, prompt,
                         FormPart.file("image", "GIF89a....".getBytes(StandardCharsets.UTF_8))),
@@ -1121,6 +1123,29 @@ class FornaxServerTest {
         assertTrue(get(json(notMultipart), "error", "message").toString().contains("multipart/form-data"), notMultipart.body());
         assertEquals(405, http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/images/edits")).GET().build(),
                 HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+
+    /**
+     * A prompt too long is a 400 on prompt, as /v1/images/generations' is, before any image is read (a GIF here, which
+     * reading would refuse) and before any model is looked up (none named, and no default here) or the engines asked.
+     */
+    @Test void anEditPromptTooLongIsRefusedBeforeItsImagesOrModel() throws Exception {
+        engines.edited.clear();
+        String tooLong = "a".repeat(FornaxServer.MAX_IMAGE_PROMPT + 1);
+        for (var parts : List.of(
+                List.of(FormPart.field("prompt", tooLong), FormPart.file("image", "GIF89a....".getBytes(StandardCharsets.UTF_8))),
+                List.of(FormPart.file("image", picture("png", 64, 64)), FormPart.file("mask", "GIF89a".getBytes(StandardCharsets.UTF_8)),
+                        FormPart.field("model", "no-such-model"), FormPart.field("prompt", tooLong)),
+                List.of(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", tooLong)))) {
+            var r = edit(parts.toArray(FormPart[]::new));
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("prompt", get(json(r), "error", "param"));
+            assertEquals("prompt can be at most 4000 characters", get(json(r), "error", "message"));
+        }
+        assertEquals(List.of(), engines.edited, "the engines weren't asked");
+        var longest = edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "\u00e9".repeat(FornaxServer.MAX_IMAGE_PROMPT)),
+                FormPart.file("image", picture("png", 64, 64)));
+        assertEquals(200, longest.statusCode(), longest.body());
     }
 
     /**

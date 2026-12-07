@@ -68,18 +68,20 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
 
     /**
      * Each image drawn with all of {@code images} as its references, scaled down where larger than an image the set
-     * makes ({@link ImageGeneration#reference}); the set, and how many images it takes, checked before anything loads.
-     * As an image request, leased under {@link Capability#IMAGE}: one model loaded draws and edits alike.
+     * makes ({@link ImageGeneration#reference}). The request is checked first, as a draw's ({@link #requests}: its
+     * prompt's length by {@link Requests#imagePrompt} and the engine's {@code DiffusionModel.Request}), before the set
+     * is looked at; then the set, and how many images it takes; all before anything loads. As an image request, leased
+     * under {@link Capability#IMAGE}: one model loaded draws and edits alike.
      */
     @Override public List<Image> edit(String model, ImageRequest request, List<BufferedImage> images) {
+        List<DiffusionModel.Request> drawn = requests(model, request);
         ModelSet set = ModelCatalog.byName(model).orElse(null);
         if (set != null) {   // else the lookup's refusal, as a draw's
             ImageGeneration.checkEdits(set);
             ImageGeneration.checkRefImages(set, images.size());
         }
         List<BufferedImage> refs = images.stream().map(ImageGeneration::reference).toList();
-        List<DiffusionModel.Request> requests = requests(model, request).stream().map(r -> r.withRefImages(refs))
-                .toList();
+        List<DiffusionModel.Request> requests = drawn.stream().map(r -> r.withRefImages(refs)).toList();
         return call(model, Capability.IMAGE, (DiffusionModel m) -> draw(m, requests));
     }
 

@@ -10,6 +10,7 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ImageMaker;
 import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
@@ -116,6 +117,12 @@ class DiffusionProviderTest {
             var file = assertThrows(IllegalArgumentException.class,
                     () -> p.edit("qwen-image-edit", ImageRequest.of("a <image:/etc/passwd>"), List.of(image)));
             assertTrue(file.getMessage().startsWith("prompt may not name a file"), file.getMessage());
+            // the prompt's length is a draw's (Requests.imagePrompt), checked before the set is looked at: even one that
+            // edits nothing, or none, is refused for it
+            var tooLong = ImageRequest.of("a".repeat(Requests.MAX_IMAGE_PROMPT + 1)).withSize(64, 64);
+            for (String model : List.of("qwen-image-edit", "z-image-turbo", "no-such-model"))
+                assertEquals("prompt can be at most 4000 characters", assertThrows(IllegalArgumentException.class,
+                        () -> p.edit(model, tooLong, List.of(image)), model).getMessage());
         }
         assertEquals("this Fornax is closed",
                 assertThrows(IllegalStateException.class, () -> p.edit("qwen-image-edit", request, List.of(image))).getMessage());
