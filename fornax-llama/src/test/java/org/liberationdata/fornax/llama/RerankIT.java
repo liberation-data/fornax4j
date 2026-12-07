@@ -199,6 +199,10 @@ class RerankIT {
      * Nor where the template meets the document: the cut is checked against the pair tokenized whole on the first
      * document only, so documents after it starting with spaces, newlines, punctuation, a contraction or a special
      * token's text are counted and scored as each alone (the first document, so checked whole), and an empty one too.
+     * The tokens must match exactly; the scores only as closely as a batch's company lets them. A pair's score moves with
+     * the other pairs in its batch and their order, by the same amounts before #495 as after (#509): up to 0.14 on HIP
+     * and Vulkan and 0.09 on the CPU, only where the model is undecided (these near-empty documents), and by under 0.001
+     * where it's decided. Whether pairs influence each other is #512.
      */
     @Test
     void aDocumentStartingWithAnyTextKeepsItsPair() {
@@ -211,7 +215,7 @@ class RerankIT {
             var alone = model.reranking(QUERY, List.of(docs.get(s.index())));
             sum += alone.tokens();
             boolean decided = s.score() < 0.1 || s.score() > 0.9;
-            assertEquals(s.score(), alone.scores().get(0).score(), decided ? 0.01 : 0.1, "doc " + s.index());
+            assertEquals(s.score(), alone.scores().get(0).score(), decided ? 0.01 : 0.2, "doc " + s.index());
         }
         assertEquals(sum, all.tokens());
     }
