@@ -332,7 +332,7 @@ download (the `202` itself says so for one that failed before the server answere
 ```
 
 One model downloads once at a time: a second `POST` joins the download under way. Two download at once; more wait
-their turn, listed as downloading from 0. Before it starts, the free disk is checked against what it will download
+their turn, listed as downloading from what is on disk already. Before it starts, the free disk is checked against what it will download
 (less the reserve Fornax keeps free), and a model that doesn't fit is a `409`, with nothing downloaded:
 
 ```json

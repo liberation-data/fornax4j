@@ -188,11 +188,14 @@ public abstract class InProcessProvider implements LocalProvider {
         checkOpen();
         Map<String, ModelPool.Entry> pooled = new HashMap<>();
         for (ModelPool.Entry e : pool().entries()) pooled.put(e.key(), e);
+        // the downloads before what is here: a download marks its model served before it stops being under way, so
+        // read in the other order a model that finishes between the two reads would be in neither
+        List<Downloads.Status> downloads = runtime.downloads().statuses();
         Map<String, ModelInfo> out = new LinkedHashMap<>();
         for (LocalModels.Here h : models.here(uses, this::templateTraits))
             out.put(h.id(), LocalRuntime.info(h.id(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id()))));
         // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading
-        for (Downloads.Status d : runtime.downloads().statuses()) {
+        for (Downloads.Status d : downloads) {
             Capability use = d.failed() ? null : models.use(d.id());
             if (use == null || !uses.contains(use)) continue;
             ModelInfo m = out.get(d.id());

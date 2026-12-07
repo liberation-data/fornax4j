@@ -102,6 +102,18 @@ class InProcessDownloadTest {
         }
     }
 
+    /** An embedding model known by name is downloaded as the file its reference names, and goes by its name. */
+    @Test void anEmbeddingModelKnownByNameIsDownloadedByItsReference() throws Exception {
+        fake.add("org/tiny-embedding-GGUF", "tiny.gguf", chatGguf(1000), true);
+        try (var p = provider(hub().build())) {
+            Download d = p.download("Tiny-Embedding", NONE);
+            assertEquals("tiny-embedding", d.id());
+            ModelInfo m = d.result().get(30, TimeUnit.SECONDS);
+            assertEquals(new ModelInfo("tiny-embedding", java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING)), m);
+            assertEquals(m, listed(p, "tiny-embedding").orElseThrow(), "listed once on disk");
+        }
+    }
+
     @Test void refusedBeforeAnythingStarts() throws Exception {
         fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(1000), true);
         Path file = Files.write(dir.resolve("m.gguf"), chatGguf(100));

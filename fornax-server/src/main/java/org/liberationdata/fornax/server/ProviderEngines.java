@@ -389,6 +389,10 @@ final class ProviderEngines implements Engines {
      * in-process providers list theirs.
      */
     @Override public List<Listed> models() {
+        // the downloads before what is here: a download marks its model served before it stops being under way, so
+        // read in the other order a model that finishes between the two reads would be in neither, and a client
+        // following it (GET /v1/models/{id}) would take the 404 for a cancel
+        List<Downloads.Status> downloads = runtime.downloads().statuses();
         Map<String, Listed> out = new LinkedHashMap<>();
         Map<String, ModelPool.Entry> pooled = pooled();
         for (String name : configured) {
@@ -398,7 +402,7 @@ final class ProviderEngines implements Engines {
         }
         for (LocalModels.Here h : models.here(LocalModels.USES)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
         // the downloads asked for: under way (a model not on disk yet is listed as downloading), or the last that failed
-        for (Downloads.Status d : runtime.downloads().statuses()) {
+        for (Downloads.Status d : downloads) {
             Listed l = out.get(d.id());
             if (l == null) {
                 Capability use = models.use(d.id());
