@@ -276,6 +276,8 @@ class ParserFuzzTest {
                 byte[] fuzzed = r.nextInt(4) == 0 ? body : mutate(r, body);
                 String type = types[r.nextInt(types.length)];
                 survives("Multipart.parse", fuzzed, () -> Multipart.parse(type, fuzzed));
+                // the audio routes' form, its WAV decoded too: a 400 or the form, never anything else
+                survives("AudioForm", fuzzed, () -> AudioForm.parse(type, fuzzed, null).audio());
             }
         });
         assertArrayEquals(new byte[]{1, 2}, Multipart.parse(types[0], multipart("XyZ", "\r\n", new byte[]{1, 2})).get("file").bytes());

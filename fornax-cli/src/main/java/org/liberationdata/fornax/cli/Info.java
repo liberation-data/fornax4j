@@ -29,7 +29,8 @@ final class Info {
             new String[]{"fornax_acestep", "acestep.cpp (fornax song, ACE-Step)"},
             new String[]{"fornax_yue2", "yue2.cpp (fornax song, YuE2)"},
             new String[]{"fornax_tts", "llama.cpp text to speech (fornax speak)"},
-            new String[]{"fornax_whisper", "whisper.cpp (fornax transcribe)"});
+            new String[]{"fornax_whisper", "whisper.cpp (fornax transcribe)"},
+            new String[]{"fornax_demucs", "stems.cpp (fornax server's /v1/audio/stems)"});
 
     static int run(FornaxHub hub, PrintStream out) {
         String v = Info.class.getPackage().getImplementationVersion();

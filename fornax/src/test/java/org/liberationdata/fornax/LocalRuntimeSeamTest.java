@@ -9,6 +9,7 @@ import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.demucs.DemucsProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.PullListener;
@@ -64,7 +65,7 @@ public class LocalRuntimeSeamTest {
                 assertNotNull(fornax.chat("qwen3-4b"), "makes the providers; loads nothing");
                 LocalRuntime r = LocalRuntime.in(seen);
                 assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION, Capability.IMAGE,
-                        Capability.SPEECH), r.leasable(), "every engine's provider on this one runtime, so one pool");
+                        Capability.SPEECH, Capability.STEMS), r.leasable(), "every engine's provider on this one runtime, so one pool");
                 var s = r.settings();
                 assertEquals(ModelPool.DEFAULT_BUDGET_BYTES, s.budgetBytes());
                 assertEquals(24L << 30, s.budgetBytes());
@@ -96,13 +97,13 @@ public class LocalRuntimeSeamTest {
         try (var state = new SharedState()) {
             state.put(LocalRuntime.class, runtime);
             for (LocalProvider.Factory f : List.of(new LlamaProvider.Factory(), new WhisperProvider.Factory(),
-                    new DiffusionProvider.Factory(), new TtsProvider.Factory()))
+                    new DiffusionProvider.Factory(), new TtsProvider.Factory(), new DemucsProvider.Factory()))
                 providers.add(f.create(FornaxConfig.local(), state));
             assertSame(runtime, LocalRuntime.in(state));
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION, Capability.IMAGE,
-                    Capability.SPEECH), runtime.leasable());
+                    Capability.SPEECH, Capability.STEMS), runtime.leasable());
             assertEquals(Set.of(Capability.CHAT), providers.getFirst().open("qwen3-4b").capabilities(), "one it was started with");
-            var e = assertThrows(UnknownModelException.class, () -> providers.getLast().open("kokoro"));
+            var e = assertThrows(UnknownModelException.class, () -> providers.get(3).open("kokoro"));
             assertTrue(e.getMessage().contains("Start it with -m kokoro"), e.getMessage());
             for (LocalProvider p : providers) p.close();
         }

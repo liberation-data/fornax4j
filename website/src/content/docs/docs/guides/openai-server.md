@@ -51,10 +51,12 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/images/generations` | images, as base64 PNGs (`b64_json`) |
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
+| `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
 
 Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `speech`, `transcription`). A reranker is
-listed with `rerank` alone (its `kind` is `rerank`), never as a chat model. For a language, embedding or reranking
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `speech`, `transcription`, `stems`). A reranker is
+listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
+alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `context_length`, the longest
 context it was trained for, and, for an embedding model, `dimensions`, the width of its vectors:
 
@@ -232,6 +234,60 @@ give text without word times, are refused (`fornax transcribe --model qwen3-asr-
 whisper doesn't know is a 400 naming `language`, and audio too long to resample to whisper's 16 kHz a 400 naming
 `file`, as fornax-api's in-process transcriber refuses them.
 
+### Stems
+
+`POST /v1/audio/stems` splits a song into its stems with a [stems.cpp](/docs/guides/stem-separation/) model such as
+HTDemucs. It takes its file the way `/v1/audio/transcriptions` does, multipart:
+
+```bash
+fornax server -m thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf
+curl http://127.0.0.1:54154/v1/audio/stems -F file=@song.wav -F model=thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf
+```
+
+```json
+{"model": "thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf", "sample_rate": 44100, "channels": 2,
+ "stems": {"drums": "UklGR...", "bass": "UklGR...", "other": "UklGR...", "vocals": "UklGR..."}}
+```
+
+Each stem is a base64 16-bit WAV of the song's sample rate and length, named as the model names it and in the model's
+order: `drums`, `bass`, `other`, `vocals` for HTDemucs, then `guitar` and `piano` for `htdemucs_6s`. `sample_rate` is
+the file's (the model runs at 44.1 kHz, and its stems come back at the file's rate) and `channels` is 2: the stems are
+stereo, a mono file's with each side the same. Decode one with `base64 -d`, or in Python:
+
+```python
+import base64, requests
+r = requests.post("http://127.0.0.1:54154/v1/audio/stems", files={"file": open("song.wav", "rb")},
+                  data={"model": "thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf"}).json()
+for name, wav in r["stems"].items():
+    open(f"song-{name}.wav", "wb").write(base64.b64decode(wav))
+```
+
+- `file` is a WAV at 8 to 384 kHz, of at most 15 minutes, and above 48 kHz of at most as many samples as 15 minutes
+  at 48 kHz (the stems are made at the file's rate); a longer one is a 400 on `file` that names the limit, and is
+  refused before the model loads, so split it (or resample it to 48 kHz) first. A file larger than the body limit
+  (64 MB, `maxBodyBytes`; about 6 minutes of 44.1 kHz 16-bit stereo) is a 413.
+- `model` is a stems.cpp GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
+  `--allow-downloads`. A request that names none gets the first one the server was started with; with none, the request
+  must name one, as no stems model is downloaded by default. Any other kind of model is a `400` on `model`, as a stems
+  model is on every other route.
+- `response_format` is `wav`, the default and, for now, the only one: the server has no FLAC or MP3 encoder yet, and
+  another value is a 400 on `response_format`. The field is there so that compressed formats can be added: once they
+  are, they are the way to keep a reply small.
+
+A reply is large: base64 is 4/3 of the bytes, and each stem is as large as the song as a WAV, so four stems of a
+4-minute 44.1 kHz stereo song (about 42 MB as a WAV) come to about 226 MB. The server writes the stems out as it
+encodes them, one at a time, and splits one song at a time (others wait with their bytes, which the
+[buffering limit](#limits) counts); a client should read the reply as a stream if it can, rather than whole. As
+it is sent before it is all made, a reply that fails partway (the server out of memory for a stem) can't become an
+error status: the server closes the connection before the reply's end instead, so a client sees a broken reply, never
+JSON cut short that looks whole. The
+separation itself runs as [Stem separation](/docs/guides/stem-separation/) describes: one deterministic pass, with
+HTDemucs' own overlap (`DemucsModel.Options` isn't taken by the route).
+
+A request for a stems model that isn't loaded loads it, or is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
+any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a stems model too.
+
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
@@ -346,7 +402,7 @@ By default (`--load on-request`) a request that names a model on disk but not lo
 to make room. A host that shares the machine with other work (a desktop app) can start the server with
 `--load explicit` (`.loading(LocalRuntime.Loading.EXPLICIT)`) so that no client quietly loads a 20 GB model: only
 `POST /v1/models/{id}/load` and `/pin` load one then, and the `-m` models still load at start. A request for a model
-that isn't loaded, of any kind (chat, embeddings, reranking, images, speech, transcription), is a `409` and loads nothing:
+that isn't loaded, of any kind (chat, embeddings, reranking, images, speech, transcription, stems), is a `409` and loads nothing:
 
 ```json
 {"error": {"message": "qwen3-4b is not loaded; load it first (it needs 2.5 GB). This server loads a model only when told to: POST /v1/models/{id}/load or /pin",
@@ -382,12 +438,14 @@ and one with slots batches there. The
 
 The `-m` models are downloaded first if need be (after the port is taken, so a port in use or a bad `--host` is said
 before any download) and loaded before the server starts answering. The first chat model
-answers a request that names none. A reference or path is loaded for reranking when its GGUF header says it is a
+answers a request that names none. A reference or path is loaded for stem separation when its GGUF header is
+stems.cpp's (it has `stems.model`, as HTDemucs' has), for reranking when its header says it is a
 reranker (its pooling type is rank, as Qwen3-Reranker's is), for embeddings when it says it is an embedding model (its
 pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat when it says otherwise (a
 chat model's has none). A header that doesn't say (no pooling type) leaves it to the name: one with "embed" in it is
 loaded for embeddings, any other for chat. Only a header says a GGUF is a reranker, as llama.cpp reranks by it alone;
-the name (its file or repository name, with "rerank" in it) says so only until a reference is downloaded.
+the name (its file or repository name, with "rerank" in it) says so only until a reference is downloaded, as a name
+with "demucs" in it says a GGUF is for stem separation.
 
 ## Options
 
@@ -491,6 +549,9 @@ for the body):
 - speech: 4096 characters
 - transcription: a WAV at 8 to 384 kHz (the body limit is about 35 minutes of 16 kHz 16-bit mono). Decoded, a WAV
   is several times its size, so one is decoded at a time, while it is transcribed; others wait with just their bytes
+- stems: a WAV at 8 to 384 kHz, of at most 15 minutes, and above 48 kHz as many samples as 15 minutes at 48 kHz (the
+  body limit is about 6 minutes of 44.1 kHz 16-bit stereo). One song is decoded, separated and sent at a time; others
+  wait with just their bytes
 
 A request's body is read whole before it waits for its model, and kept until it is answered. So that many at once
 can't fill the heap, the bodies held at once are limited to 256 MB in all (`maxBufferedBytes`, at least
