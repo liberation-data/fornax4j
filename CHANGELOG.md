@@ -1,5 +1,318 @@
 # Changelog
 
+## 0.3.7 (2026-12-08)
+
+Fornax4j Server reranks (`POST /v1/rerank`), splits songs into stems (`/v1/audio/stems`), makes songs
+(`/v1/audio/songs`), downloads models on request, and lists what loading each model takes. fornax-api, in preview,
+loads, unloads, pins and downloads models, in-process and on a server alike, with typed errors and each download's
+error. Fornax4j Studio with a Fornax4j Server lists, downloads, loads and pins the server's models and runs them there.
+Every catalogue model declares what it can do, a new Models page lists them with measured memory and speed, and
+DeepSeek-R1's distills join the catalogue. Song sets are sized for what making a song holds, and song, rerank and image
+requests are bounded before any work.
+
+### Behaviour changes
+
+- **fornax-api's `ModelInfo` has more components** (`state`, `residentBytes`, `pinned`, `sizeBytes`, `diskBytes`,
+  `downloadError`), so a record pattern on it no longer compiles, and a loaded model's `ModelInfo` no longer equals
+  `new ModelInfo(id, capabilities)`: compare `id()` and `capabilities()`. fornax-api is a preview. See fornax-api below.
+- **Rerankers, stem-separation models and song sets are no longer listed as chat models.** Each is its own use, with
+  its own `kind` (`rerank`, `stems`, `song`), and every other route refuses it with a 400 on `model`. See Fixes.
+- **`/v1/images/generations` replies chunked**, with no `Content-Length`; the JSON is the same. See Fornax4j Server.
+- **Song sets claim more of the memory budget**: `ace-step` about 17 GiB, `ace-step-turbo` 11.9 GiB, `yue2` 13.2 GiB,
+  their files and what making the longest song holds. A `--budget-gb` that held a set beside other models may now
+  unload them, or refuse the set. See Fixes.
+- **Songs refuse what they can't take, before any work.** A `prompt` over 2048 characters is a 400 on `prompt`; a song
+  whose text doesn't fit the set's language model is a 400 `context_length_exceeded`, not a 500. In Java,
+  `AceStepModel` and `Yue2Model` throw `ContextFullException`, an `IllegalArgumentException`, where they threw an
+  `IllegalStateException`, and `Yue2Provider` refuses a request past its bounds with an `IllegalArgumentException`.
+- **`/v1/rerank` takes a `query` of at most 32768 characters**; a query too long for the context is a 400 on `query`,
+  not `documents`.
+- **`catalog.json`'s `schemaVersion` is 2**: each model's `engine` is `{id, name, module}`.
+
+### fornax-api (preview)
+
+- fornax-api loads, unloads and pins models ([#397](https://github.com/liberation-data/fornax4j/issues/397)):
+  `Fornax.load(id)`, `unload(id)`, `pin(id)` and `unpin(id)`, in-process and on a Fornax4j Server alike (there through
+  its model routes, with the configured key), each answering with the model as `models()` lists it. `ModelInfo` now has
+  each model's `state` (`LOADED`, `LOADING`, `NOT_LOADED`), `residentBytes` and `pinned`; `new ModelInfo(id,
+  capabilities)` is one not loaded. A break, as fornax-api is a preview: a record pattern on `ModelInfo`
+  (`case ModelInfo(var id, var capabilities)`) no longer compiles, and `equals` compares the three too, so a
+  `ModelInfo` of a loaded model no longer equals `new ModelInfo(id, capabilities)`: compare `id()` and
+  `capabilities()` for the model alone. A server's errors are typed by status and code: `UnknownModelException` (404
+  `model_not_found`), `ModelRefusedException` (a 400 on `model`), `NoRoomException` (409 `insufficient_memory`, with
+  `holders()` and the figures) and `NotLoadedException` (409 `model_not_loaded`, with `sizeBytes()`), new in
+  fornax-api and still the `IllegalArgumentException` or `IllegalStateException` they were; fornax-core's
+  `UnknownModelException` and `ModelRefusedException` are fornax-api's. The server's `insufficient_memory` body gains
+  `needed_bytes`, `available_bytes` and `holders` (each `id`, `resident_bytes`, `pinned`, `in_use`). A load or pin of a
+  model on disk that nothing can be asked of (an image set that edits a picture) is refused in-process as on a server.
+  For this, `LocalProvider` has `manage(id, action)` and `LocalProvider.Action` (which replaces the server's own),
+  `LocalRuntime` has `manage(name, action, check)` (what the server's routes and the in-process providers both run)
+  and `info`. fornax-core's `NoRoomException` is fornax-api's, so a call that doesn't fit fails in-process with
+  fornax-api's type, as on a server, and still with fornax-core's. As `ModelPool` throws it, its `model()` (beside
+  `key()`) and `holders()` are pool keys; `told()` gives it with models named by id (`qwen3-4b`, not `CHAT:qwen3-4b`),
+  as fornax-api's in-process calls throw it. Its `Holder` is fornax-api's (`id`, not `key`).
+- fornax-api's `Fornax.download` fails with `HubAccessDeniedException` (an `IllegalStateException`) when Hugging Face
+  won't give the downloader the repo, gated or private past its access: a Fornax4j Server's `hub_access_denied`,
+  refused or in its listing's `state.error`, and the same in-process. Fornax Studio says so with a reason of its own,
+  `SERVER_ACCESS`, and asks for the model to be installed on the server.
+- fornax-api's `ModelInfo` says why a model's last download failed: `downloadError()`, a `ModelInfo.DownloadError`
+  with its `code` (`insufficient_disk`, `hub_access_denied`, `model_not_found`, ...), its `message`, and `failure(id)`,
+  the exception a download fails with for it ([#489](https://github.com/liberation-data/fornax4j/issues/489)). It is
+  the same in-process and from a server (its `state.error`), for every client that lists, not only the one that started
+  the download, so a failed download is no longer listed as if its model were there. Such a model is `NOT_LOADED`. The
+  error is gone once the model's next download starts or the model is on disk, and a cancelled download leaves none.
+  In-process, `Fornax.models()` now lists a failed download's model, as a server does.
+
+### Fornax4j Server
+
+- Fornax4j Server reranks: `POST /v1/rerank` ([#441](https://github.com/liberation-data/fornax4j/issues/441)), in the
+  shape llama-server, Jina and Cohere use, so their clients work unchanged: `model`, `query`, `documents` (strings, or
+  objects with a `text` string) and `top_n` in; `results` (each document's `index` and `relevance_score`, best first) and
+  `usage` (`prompt_tokens`, `total_tokens`) out. `top_n` keeps the best n (all by default, and all for an n past the
+  documents; 0 or less is a 400). At most 1000 documents (Cohere's limit); an empty `documents` or `query` is a 400 on
+  that field. The model is a reranker GGUF by reference or path (the first one the server was started with answers a
+  request that names none; there is no default otherwise, as no reranker is downloaded by default), run by llama.cpp
+  (not `--engine jitllm`); a chat or embedding model is a 400 on `model`. It loads, pins and is refused like any model:
+  `model_not_loaded` under `--load explicit`, `insufficient_memory` when it doesn't fit. `usage` counts the tokens the
+  reranker read: each query and document pair whole, in its prompt template.
+- Fornax4j Server splits songs into stems: `POST /v1/audio/stems` ([#442](https://github.com/liberation-data/fornax4j/issues/442)).
+  It takes its file as `/v1/audio/transcriptions` does, multipart: `file`, a WAV at 8 to 384 kHz of at most 15 minutes,
+  and above 48 kHz at most as many samples as 15 minutes at 48 kHz (longer is a 400 on `file` naming the limit, before
+  the model loads; larger than the body limit, a 413); `model`, a
+  stems.cpp GGUF by reference or path, such as `thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf` (the first one the
+  server was started with answers a request that names none; there is no default otherwise); and `response_format`,
+  `wav` only for now, as nothing in Fornax4j encodes FLAC or MP3 yet (another value is a 400 on `response_format`). The
+  reply is `{"model", "sample_rate", "channels", "stems"}`: each stem by the model's name for it (`drums`, `bass`,
+  `other`, `vocals`; `guitar` and `piano` too for htdemucs_6s), in the model's order, as a base64 16-bit WAV at the
+  file's rate and length, and `channels` 2. The stems are written out as they are encoded, one at a time, and one song
+  is separated at a time. It loads, pins and is refused like any model: `model_not_loaded` under `--load explicit`,
+  `insufficient_memory` when it doesn't fit; any other kind of model is a 400 on `model`, as a stems model is on every
+  other route. fornax-demucs has an in-process provider, `DemucsProvider`, so `Fornax.open()` lists and pools stems
+  models too; fornax-cli depends on fornax-demucs, and `fornax info` lists its library. A reply that fails once it has
+  begun ends with the connection closed before the reply's end, so a client sees an error, not JSON cut short.
+- Fornax4j Server makes songs: `POST /v1/audio/songs` ([#443](https://github.com/liberation-data/fornax4j/issues/443)),
+  Fornax4j's own route (OpenAI has none). It takes JSON: `model`, a catalogue song set (`ace-step-turbo`, `ace-step`,
+  `ace-step-xl-turbo`, `ace-step-xl` or `yue2`; the first one the server was started with answers a request that names
+  none, and there is no default otherwise); `prompt`, the song's style; and, each optional, `lyrics` (at most 8192
+  characters; left out, a set with a lyric LM writes its own and a turbo set without one makes an instrumental),
+  `duration` (whole seconds, 1 to 600, 30 by default), `seed` (0 to 4294967295, random by default), `steps` (1 to 100,
+  the set's own by default) and `response_format` (`wav` only for now, as nothing in Fornax4j encodes FLAC or MP3
+  yet). Each value past its bound is a 400 on its own parameter, before any model loads. The reply is
+  `{"model", "response_format", "sample_rate", "channels", "duration", "seed", "audio"}`: the song as a base64 16-bit
+  stereo WAV at 48 kHz, written out as it is encoded, and the seed it was made with. One song is made at a time, and
+  the request waits for it (the server never times out a reply). It loads, pins and is refused like any model:
+  `model_not_loaded` under `--load explicit`, `insufficient_memory` when it doesn't fit; any other kind of model is a
+  400 on `model`, as a song model is on every other route. fornax-acestep and fornax-yue2 have in-process providers,
+  `AceStepProvider` and `Yue2Provider`, so `Fornax.open()` lists and pools song models too (with the `SONG` trait, which
+  has no interface yet), and `fornax server -m ace-step` is no longer refused.
+- Fornax4j Server downloads a model on request ([#462](https://github.com/liberation-data/fornax4j/issues/462)):
+  `POST /v1/models/{id}/download` fetches a catalogue alias, an `org/name:TAG` reference or `org/name@<commit>:TAG` to
+  the server's cache in the background, by `fornax pull`'s names and file checks, and doesn't load it: a `202` with the
+  model as listed, downloading, or a `200` for one on disk already. `GET /v1/models` lists it with `state.status`
+  `downloading`, `progress`, `downloaded_bytes` and `total_bytes`, and, after a failure, `state.error` (`code`,
+  `message`) until the next download. One download per model (a second request joins it), two at once (more wait),
+  the free disk checked first (`409 insufficient_disk`); the Hub's refusals are their own codes (`model_not_found`,
+  `hub_access_denied`, `checksum_mismatch`, ...). `DELETE /v1/models/{id}/download` stops it and deletes its partial
+  files. A model downloaded so is served after, without `--allow-downloads`. `--no-download-route`
+  (`.downloadRoute(false)`) turns the route off (`404 download_route_off`), and `/health` says `"downloads"`.
+  fornax-api has `Fornax.download(id, progress)`, in-process and against a server alike: a `Download` with the
+  model's `result()` and `cancel()`, `DownloadProgress`, `NoDiskSpaceException`, `ModelInfo.State.DOWNLOADING`, and
+  `LocalProvider.download` (default null) for providers. fornax-core has `Downloads`, `FornaxHub.checkDisk` (now
+  public) and `FornaxHub.discardPartial`, and `LocalRuntime.download`.
+- Fornax4j Server lists what loading each model takes ([#463](https://github.com/liberation-data/fornax4j/issues/463)):
+  every `GET /v1/models` entry, and `GET /v1/models/{id}`, has `size_bytes`, what a load would claim of `--budget-gb`
+  (its files, and a language model's KV cache for `--ctx` and `--parallel` slots), and `disk_bytes`, its files, for
+  each model on disk, loaded or not, so a client can order models by size or warn that one won't fit before loading it.
+  `size_bytes` is the figure the `insufficient_memory` and `model_not_loaded` 409s use: one computation sizes a load
+  and the listing (`LocalModels.sizeBytes`). Worked out without loading or downloading anything, the KV cache from the
+  GGUF's header once a file (read again once the file changes); left out for a model not wholly on disk (downloading,
+  or an `-m` model not pulled yet) or one whose header can't be read. fornax-api's `ModelInfo` gains `sizeBytes` and
+  `diskBytes` (-1 where not known), in-process and from a server alike. fornax-core has `LocalRuntime.sizes` and
+  `Sizes`, `Leases.sizeBytes`, and `LocalModels.sizeBytes`, `diskBytes` and `onDiskWithFiles`.
+- `/v1/images/generations` now streams its reply as the stems route does: chunked, with no `Content-Length`
+  header ([#442](https://github.com/liberation-data/fornax4j/issues/442)). The JSON is the same. A client that reads
+  `Content-Length` to size its buffer must read to the end of the reply instead (HTTP clients that handle chunked
+  replies, as Java's, OpenAI's and curl do, need no change). A reply that fails once it has begun ends with the
+  connection closed before its end, so a client sees an error, not JSON cut short.
+
+### Fornax4j Studio's backend
+
+- Fornax4j Studio, with a Fornax4j Server, lists the server's models and runs them there, not this computer's cache
+  ([fornax-studio#90](https://github.com/liberation-data/fornax-studio/issues/90)). `GET /api/models` gives each model
+  the server serves for chat, and for vision where it sees, with its state there: loaded, downloading (with its
+  progress while Studio follows the download), or a failed download with its code and the server's words. Chat, tools
+  and inspect run a listed model on the server; one still downloading, or whose download failed, is refused, saying so.
+  Get models reads a set's state and failure from the server's listing, whoever started its download. A server's
+  error text is always shown under its name.
+- Fornax4j Studio, with a Fornax4j Server, loads, unloads and pins models on the server
+  ([#502](https://github.com/liberation-data/fornax4j/issues/502),
+  [fornax-studio#96](https://github.com/liberation-data/fornax-studio/issues/96)), through fornax-api's `Fornax.load`,
+  `unload`, `pin` and `unpin`, in place of the 409 it answered: `POST /api/models/load` and `/unload` (`{"id": "*"}`
+  too, pinned ones with `includePinned`) and the new `/api/models/pin` and `/unpin`, by the server's own name for the
+  model. The server's semantics hold: a load is strict, an unload waits for the model's requests and unpins it. A load
+  still under way after three and a half minutes is answered as `underway`, and goes on there. `GET /api/placement`
+  says `"load": "server"` where the server's health says how it loads, and `"off"` for a server older than its model
+  routes, whose loads are then a 409 `off_on_server`. The server's refusals are a 409 with a code
+  (`insufficient_memory`, `model_not_found`, `model_refused`, `server_refused`) and its words under its name; a model
+  it lists downloading or failed is refused as `model_not_ready`.
+- Fornax Studio's Get models downloads to a Fornax4j Server's disk
+  ([fornax-studio#83](https://github.com/liberation-data/fornax-studio/issues/83)): with a server, the studio
+  backend's catalogue, plan, pull and cancel routes go through the server's download route instead of refusing, behind
+  one seam (`ModelDownloads`: `Pulls` here, `ServerDownloads` there). The catalogue lists the chat and vision sets as
+  the server has them, a pull takes a set's id or a Hugging Face reference and streams the server's progress, cancel
+  stops it there, and a refusal comes with a `reason` and words that name the server. A server whose `/health` doesn't
+  say `"downloads": true` turns it off (`features.pull` is `off`, its routes a `409` with `"code": "off_on_server"`).
+- Fornax Studio adds a model by its Hugging Face reference or huggingface.co page
+  ([fornax-studio#87](https://github.com/liberation-data/fornax-studio/issues/87)): the studio backend's
+  `/api/models/lookup` says, before anything downloads, which files the reference picks and their size, the licence as
+  the model's card states it (or none), whether the repo is gated and its architecture, and refuses a repo with no GGUF
+  or an architecture the pinned llama.cpp doesn't run (`422`, `NOT_GGUF` or `ARCHITECTURE`). Studio shows that, and
+  downloads only once the person ticks that they accept the licence, which is never ticked for them. Plan and pull take
+  the reference here as on a server, and `/api/catalogue`'s `following` lists the references being downloaded.
+- Fornax Studio no longer says a public repo is gated when Hugging Face refuses the token sent for it
+  ([#490](https://github.com/liberation-data/fornax4j/issues/490)). The Hub answers a mistyped, expired or revoked token
+  with a 401 even for a public repo; when the repo's public card says it isn't gated, the studio backend's
+  `/api/models/lookup` and `/api/models/plan` now refuse with `reason` `TOKEN_REFUSED`, saying which token was refused
+  (the one Studio keeps, or `HF_TOKEN` or the hf login) and to replace, forget or remove it, instead of `ACCESS_DENIED`
+  with terms to accept. `FornaxHub.sendsToken()` says whether a hub sends a token at all.
+- Fornax Studio's backend reads at most 512 KiB of a model's card from the Hugging Face Hub, and the Hub's file list
+  is read to 4 MiB at most ([#501](https://github.com/liberation-data/fornax4j/issues/501)). A card over the limit is
+  not read: `/api/models/lookup` states no licence and says why in its new `cardUnreadable` field (which also gives the
+  reason for any other card that can't be read), and a token refusal stays `ACCESS_DENIED`. A file list over the limit
+  fails with `HubException` (reason `PROTOCOL`).
+
+### Catalogue and website
+
+- Every catalogue model declares what it can do ([#399](https://github.com/liberation-data/fornax4j/issues/399)), and
+  a catalogue chat model is listed with that, downloaded or not (`GET /v1/models`, `Fornax.models()`): its template's
+  `tools`, `generic_tools` and `thinking`, which `CatalogueTraitsIT` checks against the real GGUFs, and what no file
+  says: `ocr` (PaddleOCR-VL, GLM-OCR, LightOnOCR-2, OCRia-1), `translation` (Hy-MT3) and `audio_input` (Gemma 4 E4B).
+  Before, a catalogue model listed `tools` and `thinking` only once downloaded, and none of the other three. A request
+  with tools and a response schema to one that calls tools through the generic format is refused before it downloads,
+  not after. Its template is no longer read to list it, so listing only catalogue models doesn't load the engine
+  library. `ModelCatalog.declared(set)` gives a set's; `withoutTraits(set)` is now what a template could give that the
+  set doesn't declare. With `--engine jitllm`, which runs no tools, they still aren't listed.
+- `ModelSet` has a `capabilities()` component: what the catalogue says a model can do, known before it is downloaded
+  (`withCapabilities(...)`; empty where it says nothing, as for a model pulled by its repo). The catalogue's entries
+  declare them ([#399](https://github.com/liberation-data/fornax4j/issues/399); see the next entry). `Capability` has
+  `OCR` and `TRANSLATION` for models made to read pages or to translate. The constructor without capabilities is
+  kept.
+- The catalogue has DeepSeek-R1's distills ([#470](https://github.com/liberation-data/fornax4j/issues/470)):
+  `deepseek-r1-8b` (DeepSeek-R1-0528-Qwen3-8B), `deepseek-r1-14b` and `deepseek-r1-32b` (R1-Distill-Qwen), each
+  Q4_K_M from unsloth, pinned with its hash, and MIT. Each is `LlamaModel.Weights` too. They reason before every answer,
+  whatever `thinking` says, though they list `THINKING` (whose Javadoc now says that not every such model can be told
+  not to), and call tools. `DeepSeekIT` checks each against llama.cpp's llama-server, which
+  `scripts/chat-reference.sh` asks, and tests the `deepseek2` architecture on DeepSeek-V2-Lite-Chat, which
+  `scripts/test-models.sh` now downloads.
+- A model split across files is fetched and found whole ([#483](https://github.com/liberation-data/fornax4j/pull/483)):
+  `LlamaModel.Weights.downloaded()` and `downloadCommand()` cover every part of a split GGUF, then its mmproj, and
+  Studio's Inspect window takes each preset's files and license from the catalogue, so a split model is available only
+  once every part is here. The Models page and the language models guide say that a model not in the catalogue runs by
+  reference (`fornax pull <org>/<repo>:<quant>`), its licence the user's to accept.
+- A [Models page](https://fornax4j.org/docs/models/) lists every catalogue model, with its traits, download size,
+  memory to run (measured where it has been, else estimated from the download), license, Hugging Face repo and
+  pinned commit, and a copyable `fornax pull`, with search and filters
+  ([#421](https://github.com/liberation-data/fornax4j/issues/421)). The landing page's "What runs on Fornax4j" shows
+  featured models by trait. Both are built from `website/src/data/catalog.json`, which `./gradlew syncCatalog` writes
+  from `ModelCatalog`, with each model's `capabilities()` in the server's spelling. The same task writes the
+  catalogue lists in the README, the Downloading models guide and the reference, so a catalogue change no longer
+  means editing them by hand; `CatalogPageTest` fails while any of them is stale.
+- Measured memory and speed for the catalogue's models ([#421](https://github.com/liberation-data/fornax4j/issues/421)):
+  peak RSS and GPU memory, load time, and chat, image or audio throughput for 36 models on an AMD Strix Halo (Vulkan
+  and HIP) and an Apple M2 Max (Metal), with each figure's caveats, on the site's new Catalogue measurements page and
+  in `website/src/data/catalogue-benchmarks.json`. A test checks that every model in it is in the catalogue.
+- The landing page's models section has a search box beside the trait control, which filters the cards as you type
+  and takes the search to the Models page (`/docs/models/?q=…`), and every model card, there and on the Models page,
+  has a badge naming its engine, linking to that engine's tile in a now compact Engines strip
+  ([#477](https://github.com/liberation-data/fornax4j/issues/477)). `catalog.json` gives each model's `engine` as
+  `{id, name, module}`, so its `schemaVersion` is 2.
+
+### Fixes
+
+- A reranker (a GGUF whose header's pooling type is rank, such as Qwen3-Reranker) was listed and run as a chat
+  model ([#441](https://github.com/liberation-data/fornax4j/issues/441)). It is now its own use, `Capability.RERANK`:
+  `GET /v1/models` and `Fornax.models()` list it with `rerank` (its `kind` `rerank`) and no longer with `chat`, so a
+  client looking for chat models never picks it (the catalogue has no rerankers, and Studio's own list of chat models
+  already left them out); fornax-llama's provider loads it in
+  `Mode.RERANK`; the chat and embeddings routes, and `Fornax.open(...).as(Chat.class)`, refuse it (a 400 on `model`), as
+  `/v1/rerank` refuses a chat or embedding model. A reference not downloaded yet, with no header to read, is a reranker
+  when its repository or file name says "rerank"; a GGUF whose header has no rank pooling isn't one, whatever its name,
+  as llama.cpp couldn't rerank with it. `LocalModels.USES` has `RERANK`; `GgufHeader` has `reranker(Path)`; `internal.JsonChat` has
+  `rerank`; `LlamaModel` has `reranking(query, documents)`, the scores with the tokens they took (`Reranking`).
+- A stem-separation model (a stems.cpp GGUF, such as HTDemucs) was listed as a chat model, though
+  `Capability.STEMS` was there to say what it is ([#442](https://github.com/liberation-data/fornax4j/issues/442)). It
+  is now its own use: `GET /v1/models` and `Fornax.models()` list it with `stems` (its `kind` `stems`), the other
+  routes refuse it (a 400 on `model`), and Studio leaves it out of its chat models. A GGUF's header says so by its
+  `stems.model` key (`GgufHeader.stems`), whatever its name; before a reference is downloaded, with no header to read,
+  its repository or file name saying "demucs" does.
+- A song set was listed with no capabilities and refused by `fornax server`, though `Capability.SONG` was there to
+  say what it is ([#443](https://github.com/liberation-data/fornax4j/issues/443)). It is now its own use: `GET
+  /v1/models` and `Fornax.models()` list it with `song` (its `kind` `song`). Two engine modules run songs, each its own
+  sets, so an in-process provider may now be made for some engines' sets alone (`InProcessProvider`'s constructor with
+  `engines`), and the runtime's loads go to the provider for a set's engine.
+- A song set (ACE-Step's, YuE2's) was admitted to the memory pool, and listed in `size_bytes` (`GET /v1/models`,
+  `ModelInfo.sizeBytes()`), at its files alone, while making a song takes 1.4–2 times that, so a song started beside
+  other loaded models could take the machine past its free-memory floor
+  ([#485](https://github.com/liberation-data/fornax4j/issues/485)). fornax-acestep's and fornax-yue2's providers now
+  count what generating holds besides the weights, for the longest song (600 seconds) and lyrics (8192 characters) the
+  server takes, worked out from the files' headers: the lyric LM's KV cache and a prefill of its whole context, the
+  lyric encoder's activations (for lyrics as long as the lyric LM's context, in a set with one), the DiT's or the NAR's
+  activations, the DiT's attention masks (over the song, and over the song by the lyrics) and the tensors its graph
+  keeps, the VAE's decode of a tile and the song's samples.
+  `ace-step` is sized at about 16.5 GiB (its files are 7.6 GiB), `ace-step-turbo` at 11.4 GiB, `yue2` at 13.2 GiB (#494, below, raises the ACE-Step figures): at
+  least each set's measured peak, and at most 1.5 times it, for the catalogue benchmarks' 30-second songs and lyrics.
+- Fornax4j Server took a song's `prompt` (`POST /v1/audio/songs`) of any length, while a song set's working memory
+  is sized for bounded text. A `prompt` longer than 2048 characters is now a 400 on `prompt`, and ACE-Step's sets count
+  their text encoder's working memory for the longest caption, and the caption's share of the DiT's cross-attention
+  mask: `ace-step` is now sized at about 17 GiB (it was 16.5), `ace-step-turbo` at 11.9 GiB (11.4)
+  ([#494](https://github.com/liberation-data/fornax4j/pull/494)).
+- A song whose prompt and lyrics don't fit the set's language model's context (ACE-Step's lyric LM, YuE2's) was a
+  500 from Fornax4j Server; it is a 400 now, with OpenAI's `context_length_exceeded` code, as a chat prompt too long
+  is. `AceStepModel` and `Yue2Model` throw a `ContextFullException`, an `IllegalArgumentException`, for it
+  ([#494](https://github.com/liberation-data/fornax4j/pull/494)).
+- `/v1/rerank` (and `LlamaModel.rerank`) tokenized the query again for every document, and held every query and
+  document pair's tokens before checking any against the context, so a long query with many documents took time and
+  memory in proportion to the two multiplied before its 400
+  ([#495](https://github.com/liberation-data/fornax4j/pull/495)). fornax-llama now tokenizes the query once and
+  makes each pair from it, with the same tokens and scores as before; checks the query on its own first, so one too
+  long for the context is refused without tokenizing each document (a 400 on `query`, not `documents`); and checks each
+  pair as it is made, holding one at a time. The server takes a `query` of at most 32768 characters (a 400 on `query`
+  past it).
+- YuE2's song provider, the one Fornax4j Server makes `yue2` songs through, now refuses a request past the bounds
+  its working memory is sized for, before it looks the model up, so that its songs don't rely on the server alone for
+  them: a blank prompt or one longer than 2048 characters, lyrics longer than 8192 or with a NUL in them, or a length
+  outside 1 to 600 seconds is an `IllegalArgumentException` worded as the server's 400 is. The server checks the prompt
+  and lyrics with the same code ([#497](https://github.com/liberation-data/fornax4j/pull/497)).
+- A model load stuck in native code no longer keeps `fornax server` from exiting. Stopping it (Ctrl-C, a signal or
+  `--exit-on-stdin-eof`) waits at most `--shutdown-seconds` (10 by default) for the loads and calls under way, then
+  logs which model it stopped waiting for and exits; Fornax Studio's server does the same, by
+  `FORNAX_STUDIO_SHUTDOWN_SECONDS`. `ModelPool.close(Duration)` and `FornaxServer.close(Duration)` are the bounded
+  closes; `close()` still waits for a load under way, however long
+  ([#424](https://github.com/liberation-data/fornax4j/issues/424)).
+
+### Security
+
+These bound what a request can ask of an engine, before the engine runs. Their advisories are published after this
+release and will be named here then.
+
+- Image and video models (`DiffusionModel`) hold a prompt and a negative prompt to 4000 characters
+  (`Requests.MAX_IMAGE_PROMPT`, the limit `fornax server` already had), in a request and in its options, and refuse a
+  longer one with an `IllegalArgumentException` before the engine runs. `fornax image` refuses one before it loads the
+  model, and Fornax Studio's server answers one 400 on `/api/image` and `/api/video`. (fornax-sd, fornax-api,
+  fornax-cli, fornax-studio-server)
+- YuE2 (`Yue2Model.checked`) holds a request to what its engine takes (prompt, lyrics and length: #497, above), before
+  the engine runs: a replayed stream to 24576 frames (`Yue2Model.MAX_FRAMES`), `max_tokens` to 1 through 24576, and a
+  duration, `cfg_scale`, `source_start` and `source_end` to finite numbers, the duration at most 1000000 seconds. Every
+  caller checks first: `fornax server` before the song waits its turn or its model downloads, Fornax Studio's server,
+  `fornax song`, the examples and the bench. The engine checks a replayed stream's length against its context itself
+  too. (fornax-yue2, fornax-core, fornax-server, fornax-studio-server, fornax-cli)
+- ACE-Step (`AceStepModel.checked`) holds a request to what its engine takes, before the engine runs: a caption to 2048
+  characters (the server's since #494), lyrics to 8192, `audio_codes` to 3000 codes (600 seconds at 5 a second), a
+  duration to 0.04 through 600 seconds (0 leaves it to the engine), and its other numbers to finite ones, in the
+  engine's own order and words. Every caller checks first, as for YuE2. The engine sizes its text masks and its audio
+  lengths for any request it takes, and refuses a code list or a length it can't hold. (fornax-acestep, fornax-core,
+  fornax-server, fornax-studio-server, fornax-cli)
+
 ## 0.3.6 (2026-12-07)
 
 A new module, fornax-api, in preview: ask for a capability (chat, embeddings, transcription, images, speech) by model
