@@ -139,6 +139,11 @@ pool.unloadAll();             // unloads every model that isn't in use, but not 
 pool.unloadAll(true);         // pinned ones too, which it unpins
 ```
 
+Closing the pool unloads every model. `close()` first waits for each load and call under way to end, however long that
+takes: a native load can't be cancelled safely. A process about to exit can use `close(Duration)` instead, which waits
+at most that long and gives back the models still loading or in use then; it unloads them once they end, and the
+process's end frees them if they never do. Fornax4j Server stops this way.
+
 ## Isolated models
 
 A loader can return an isolated model (`() -> LlamaModel.isolated(path)`), which runs in a worker process of its own.
