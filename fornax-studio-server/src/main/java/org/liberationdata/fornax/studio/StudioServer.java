@@ -191,7 +191,7 @@ public final class StudioServer {
             String token = token(b);
             try { json(ex, 200, downloads().plan(id, token)); }
             catch (HubException e) {   // the Hub's answer (a gated repo, say) is the page's to show, not the server's failure
-                Lookups.TokenRefused refused = pulls.sendsToken(token) ? lookups.tokenRefused(e) : null;
+                Lookups.TokenRefused refused = lookups.tokenRefused(e, pulls.tokenSent(token));
                 if (refused != null) json(ex, 403, tokenRefused(downloads().id(id), refused));
                 else json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, hubFailure(downloads().id(id), e));
             }

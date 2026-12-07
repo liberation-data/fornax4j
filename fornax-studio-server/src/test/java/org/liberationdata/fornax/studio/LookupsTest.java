@@ -57,6 +57,8 @@ class LookupsTest {
     private volatile boolean missingIs401;
     /** A token the Hub doesn't take (mistyped, expired, revoked): it answers any request carrying it with 401, as huggingface.co does. */
     static final String REVOKED = "hf_revoked_test_token";
+    /** The Hub answers every file list with 401, token or none: what a public repo never gets without a token. */
+    private volatile boolean listsAre401;
 
     @BeforeEach void start() throws Exception {
         repos.put("acme/tiny-GGUF", Map.of("tiny-Q4_K_M.gguf", PullsTest.bytes(40_000, 1), "tiny-Q8_0.gguf", PullsTest.bytes(70_000, 2),
@@ -78,6 +80,7 @@ class LookupsTest {
                 String repo = api.group(1);
                 var files = repos.get(repo);
                 if (files == null) { send(ex, missingIs401 ? 401 : 404, "{}"); return; }
+                if (listsAre401 && ex.getRequestURI().getQuery() != null) { send(ex, 401, "{}"); return; }
                 boolean gated = Boolean.TRUE.equals(cards.get(repo).get("gated")) || cards.get(repo).get("gated") instanceof String;
                 // a gated repo's file list needs a token, as the Hub's does when its terms aren't accepted; its card doesn't
                 if (gated && ex.getRequestURI().getQuery() != null && !("Bearer " + TOKEN).equals(auth)) { send(ex, 403, "{}"); return; }
@@ -245,7 +248,8 @@ class LookupsTest {
         assertEquals("acme/tiny-GGUF:Q4_K_M", b.get("id"));
         assertNull(b.get("termsUrl"), "a public repo has no terms to accept: " + r.body());
         String message = b.get("message").toString();
-        assertTrue(message.contains("refused the token") && message.contains("not gated") && message.contains("forget it"), message);
+        assertTrue(message.contains("refused the token Fornax4j Studio keeps") && message.contains("not gated")
+                && message.contains("forget it"), message);
         assertEquals(message, b.get("error"));
         assertFalse(r.body().contains(REVOKED), "the token is never echoed: " + r.body());
         // planning it says the same, whether the request brings the token or the app gave it
@@ -276,10 +280,28 @@ class LookupsTest {
         var r = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
         assertEquals("ACCESS_DENIED", Json.object(r.body()).get("reason"), r.body());
         cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "mit"), "gated", false));
-        cardFails = true;   // a lookup says a repo without a readable card as not found, as before (aRepoTheHubAnswers401For...)
+        cardFails = true;
         var refused = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
         assertEquals(403, refused.statusCode(), refused.body());
         assertEquals("ACCESS_DENIED", Json.object(refused.body()).get("reason"), refused.body());
+        // a lookup says a repo without a readable card as not found, as before (aRepoTheHubAnswers401For...), token or none
+        var lookedUp = post("/api/models/lookup", Json.obj("name", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(404, lookedUp.statusCode(), lookedUp.body());
+        assertEquals("NOT_FOUND", Json.object(lookedUp.body()).get("reason"), lookedUp.body());
+    }
+
+    @Test void aRefusalWithNoTokenSentIsNeverTheTokens() throws Exception {
+        listsAre401 = true;   // the card says it isn't gated, but no token went: there is no token to blame
+        for (var r : List.of(post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M")), lookup("acme/tiny-GGUF:Q4_K_M"))) {
+            assertEquals(403, r.statusCode(), r.body());
+            assertEquals("ACCESS_DENIED", Json.object(r.body()).get("reason"), r.body());
+        }
+    }
+
+    @Test void aTokenFromHfTokenOrTheLoginIsSaidAsThatOneToRemove() {
+        String message = new Lookups.TokenRefused("acme/tiny-GGUF", URI.create("https://huggingface.co"), Lookups.TokenFrom.ENVIRONMENT).getMessage();
+        assertTrue(message.contains("the token from HF_TOKEN or your hf login") && message.contains("unset HF_TOKEN")
+                && message.contains("hf auth logout") && !message.contains("forget"), message);
     }
 
     @Test void aRepoWithoutAGgufIsRefused() throws Exception {

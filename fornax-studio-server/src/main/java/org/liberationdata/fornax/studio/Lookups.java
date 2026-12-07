@@ -82,11 +82,21 @@ final class Lookups {
     static final class TokenRefused extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
-        TokenRefused(String repo, URI endpoint) {
-            super("Hugging Face refused the token sent for " + repo + ". " + repo + " is public and not gated, so it"
+        TokenRefused(String repo, URI endpoint, TokenFrom from) {
+            super("Hugging Face refused " + (from == TokenFrom.STUDIO ? "the token Fornax4j Studio keeps" : "the token from"
+                    + " HF_TOKEN or your hf login") + ", sent for " + repo + ". " + repo + " is public and not gated, so it"
                     + " needs no token: the token itself was refused (mistyped, expired or revoked). Replace it with a read"
-                    + " token from " + endpoint + "/settings/tokens, or forget it.");
+                    + " token from " + endpoint + "/settings/tokens, or " + (from == TokenFrom.STUDIO ? "forget it."
+                    : "remove it (unset HF_TOKEN, or run `hf auth logout`)."));
         }
+    }
+
+    /** Where the token a request sent the Hub came from, which is where it is replaced or removed. */
+    enum TokenFrom {
+        /** The request's own, or the one the desktop app gave from its keychain: forgotten in Studio. */
+        STUDIO,
+        /** {@code HF_TOKEN}, or the token file {@code hf auth login} writes: unset, or logged out of. */
+        ENVIRONMENT
     }
 
     /**
@@ -113,7 +123,7 @@ final class Lookups {
             // public, so one that can't be read either is no model anybody can get here: it is said as not found.
             if (e.reason() != HubException.Reason.ACCESS_DENIED) throw e;
             Map<String, Object> card = card(ref);
-            if (token != null && ungated(card)) throw new TokenRefused(ref.repo(), endpoint);
+            if (token != null && ungated(card)) throw new TokenRefused(ref.repo(), endpoint, TokenFrom.STUDIO);
             if (card != null) throw e;
             throw new HubException(HubException.Reason.NOT_FOUND, ref.repo(), ref.repo() + ": Hugging Face has no public model by"
                     + " that name (names are case-sensitive). A private one needs a token that can read it.");
@@ -167,12 +177,13 @@ final class Lookups {
 
     /**
      * The refusal {@code e} as the token's ({@link TokenRefused}), when it is: an {@code ACCESS_DENIED}, for a request
-     * that sent a token, of a repo whose public card (read without the token, at {@code main}) says it isn't gated. Null
-     * otherwise, and when the card can't be read or doesn't say: the refusal then stands as the Hub gave it.
+     * that sent a token ({@code from}, null for none), of a repo whose public card (read without the token, at
+     * {@code main}) says it isn't gated. Null otherwise, and when the card can't be read or doesn't say: the refusal then
+     * stands as the Hub gave it.
      */
-    TokenRefused tokenRefused(HubException e) {
-        if (e.reason() != HubException.Reason.ACCESS_DENIED || e.repo() == null || endpoint == null) return null;
-        return ungated(card(e.repo(), "main")) ? new TokenRefused(e.repo(), endpoint) : null;
+    TokenRefused tokenRefused(HubException e, TokenFrom from) {
+        if (from == null || e.reason() != HubException.Reason.ACCESS_DENIED || e.repo() == null || endpoint == null) return null;
+        return ungated(card(e.repo(), "main")) ? new TokenRefused(e.repo(), endpoint, from) : null;
     }
 
     /** Whether a card says its repo isn't gated: {@code "gated": false}, as the Hub gives it for a public repo. */

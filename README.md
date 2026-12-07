@@ -615,7 +615,8 @@ A model the catalogue doesn't name is added by its Hugging Face reference (forna
 licence as the model's card states it (`null` when it doesn't), the card's link, whether the repo is gated, and its
 architecture. It refuses a gated repo the token can't read (`403`, with where its terms are), a token the Hub refuses
 for a repo whose public card says it isn't gated (`403`, `reason` `TOKEN_REFUSED`: the token is mistyped, expired or
-revoked, so it is to be replaced or forgotten; `/api/models/plan` says it the same way), a repo, revision or tag the
+revoked, so it is to be replaced, or forgotten in Studio, or for `HF_TOKEN` or the hf login, removed;
+`/api/models/plan` says it the same way), a repo, revision or tag the
 Hub doesn't have (`404`), a repo with no GGUF or one
 whose architecture llama.cpp doesn't run (`422`, `reason` `NOT_GGUF` or `ARCHITECTURE`, from the architectures of the
 llama.cpp that `native/engines.properties` pins), and a tag that matches several models (`400`, naming them). The card
