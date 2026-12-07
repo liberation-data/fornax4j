@@ -420,7 +420,7 @@ public final class CatalogPage {
         Set<Path> written = new LinkedHashSet<>();
         for (var e : expected(root, new Hub(knownFacts(read(root)), CatalogPage::fetchFromHub)).entrySet()) {
             Path p = root.resolve(e.getKey());
-            if (Files.isRegularFile(p) && Files.readString(p).equals(e.getValue())) continue;
+            if (Files.isRegularFile(p) && lf(Files.readString(p)).equals(lf(e.getValue()))) continue;
             Files.writeString(p, e.getValue());
             written.add(e.getKey());
         }

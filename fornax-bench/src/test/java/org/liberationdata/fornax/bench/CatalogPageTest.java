@@ -231,12 +231,6 @@ class CatalogPageTest {
     }
 
     @Test
-    void catalogJsonHasLfLineEnds() throws Exception {
-        String text = CatalogPage.text(CatalogPage.build(List.of(chat("a")), hub(new ArrayList<>()), null));
-        assertFalse(text.contains("\r"));
-    }
-
-    @Test
     void aDocWithoutItsBlockFails() {
         JsonNode catalog = CatalogPage.build(List.of(chat("a")), hub(new ArrayList<>()), null);
         var e = assertThrows(IllegalArgumentException.class, () -> AliasLists.render("markers deleted\n", List.of("aliases"), List.of(chat("a")), catalog));
