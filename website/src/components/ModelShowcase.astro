@@ -45,7 +45,8 @@ const first = ALL;
             <TraitControl segments={segments} selected={first} label="Models by trait" narrow="scroll" />
             <form class="find" action="/docs/models/" method="get" role="search" aria-label="Models" data-showcase-search>
                 <label for="showcase-q">Search</label>
-                <input id="showcase-q" type="search" name="q" placeholder="Name, trait or engine" autocomplete="off" enterkeyhint="search"
+                {/* the stacked placeholder by default: without script, a narrow screen hides the label and still says "Search" */}
+                <input id="showcase-q" type="search" name="q" placeholder="Search: name, trait or engine" autocomplete="off" enterkeyhint="search"
                        data-placeholder-wide="Name, trait or engine" data-placeholder-narrow="Search: name, trait or engine" />
                 <input type="hidden" name="trait" disabled data-search-trait />
             </form>
@@ -99,6 +100,8 @@ const first = ALL;
     .find input {
         flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid #9a8276; border-radius: 8px; background: #fff;
         color: var(--ink); font: inherit; font-size: 15px;
+        /* no intrinsic width: the form's 240px basis, not the input's own size, decides when the row wraps */
+        width: 0;
     }
     /* one 2px ring, the selected segment's accent, over the box's border */
     .find input:focus-visible { outline: 2px solid #a33a0c; outline-offset: -1px; border-color: #a33a0c; }
@@ -144,7 +147,6 @@ const first = ALL;
     @media (max-width: 760px) {
         .showcase { padding: 64px 0; }
         .showcase header, .tools, .all, .empty { padding: 0 16px; }
-        .find input { width: 0; }
         .strip {
             display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory;
             scroll-padding: 0 16px; padding: 4px 16px 8px; scrollbar-width: none; scroll-behavior: smooth;
