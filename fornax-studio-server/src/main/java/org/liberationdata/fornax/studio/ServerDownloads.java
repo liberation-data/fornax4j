@@ -4,6 +4,7 @@ import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
+import org.liberationdata.fornax.api.HubAccessDeniedException;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -225,10 +226,21 @@ final class ServerDownloads implements ModelDownloads {
      */
     @Override public void cancelAll() {}
 
-    /** A failure, as the page shows it: its {@code reason}, and a {@code message} that names the server. */
+    /**
+     * The reason for a download the server's Hugging Face access can't get (a gated or private repo, its
+     * {@code hub_access_denied}), as distinct from the server failing: no token given here reaches the server, so
+     * only whoever runs it can install the model there (fornax-studio#87).
+     */
+    static final String SERVER_ACCESS = "SERVER_ACCESS";
+
+    /**
+     * A failure, as the page shows it: its {@code reason} ({@code DISK_SPACE}, {@code NOT_FOUND}, {@code REFUSED},
+     * {@link #SERVER_ACCESS}, {@code INVALID} or {@code SERVER}), and a {@code message} that names the server.
+     */
     Map<String, Object> failure(String id, Throwable t) {
         String reason = switch (t) {
             case NoDiskSpaceException e -> "DISK_SPACE";
+            case HubAccessDeniedException e -> SERVER_ACCESS;
             case UnknownModelException e -> "NOT_FOUND";
             case ModelRefusedException e -> "REFUSED";
             case Placement.ServerFailure e -> "SERVER";

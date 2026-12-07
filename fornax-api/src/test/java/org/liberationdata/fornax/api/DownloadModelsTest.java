@@ -145,6 +145,15 @@ class DownloadModelsTest {
             assertInstanceOf(IllegalStateException.class, e.getCause());
             assertTrue(e.getCause().getMessage().contains("checksum_mismatch"), e.getCause().getMessage());
         }
+        polls.clear();
+        lastPoll = null;
+        poll(model("{\"status\":\"not_loaded\",\"error\":{\"code\":\"hub_access_denied\",\"message\":\"gated\"}}"));
+        try (Fornax f = remote()) {
+            var e = assertThrows(ExecutionException.class, () -> f.download(ID).result().get(30, TimeUnit.SECONDS));
+            var denied = assertInstanceOf(HubAccessDeniedException.class, e.getCause());
+            assertEquals("gated", denied.getMessage());
+            assertEquals(ID, denied.model());
+        }
     }
 
     @Test void refusalsAreTheApisExceptions() {
@@ -156,6 +165,9 @@ class DownloadModelsTest {
             reply("POST " + PATH + "/download", 404, "{\"error\":{\"message\":\"this server doesn't download models\",\"code\":\"download_route_off\"}}");
             var off = assertThrows(IllegalStateException.class, () -> f.download(ID));
             assertTrue(off.getMessage().contains("doesn't download models"), off.getMessage());
+            reply("POST " + PATH + "/download", 502, "{\"error\":{\"message\":\"access denied (HTTP 401)\",\"code\":\"hub_access_denied\"}}");
+            var denied = assertThrows(HubAccessDeniedException.class, () -> f.download(ID));
+            assertTrue(denied.getMessage().contains("access denied (HTTP 401)"), denied.getMessage());
         }
     }
 

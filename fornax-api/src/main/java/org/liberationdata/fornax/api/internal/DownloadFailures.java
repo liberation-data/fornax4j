@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.api.internal;
 
+import org.liberationdata.fornax.api.HubAccessDeniedException;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.UnknownModelException;
 
@@ -15,14 +16,17 @@ public final class DownloadFailures {
     public static final String INSUFFICIENT_DISK = "insufficient_disk";
     /** The code of a file the Hub hasn't. */
     public static final String MODEL_NOT_FOUND = "model_not_found";
+    /** The code of a repo the Hub won't give the downloader: gated or private, past the access it has. */
+    public static final String HUB_ACCESS_DENIED = "hub_access_denied";
 
     /**
      * {@link NoDiskSpaceException} for {@value #INSUFFICIENT_DISK}, {@link UnknownModelException} for
-     * {@value #MODEL_NOT_FOUND}, else an {@link IllegalStateException} with the message and code.
+     * {@value #MODEL_NOT_FOUND}, {@link HubAccessDeniedException} for {@value #HUB_ACCESS_DENIED}, else an {@link IllegalStateException} with the message and code.
      */
     public static RuntimeException of(String code, String message, String model) {
         if (INSUFFICIENT_DISK.equals(code)) return new NoDiskSpaceException(message, model);
         if (MODEL_NOT_FOUND.equals(code)) return new UnknownModelException(message);
+        if (HUB_ACCESS_DENIED.equals(code)) return new HubAccessDeniedException(message, model);
         return new IllegalStateException(code == null ? message : message + " (" + code + ")");
     }
 }

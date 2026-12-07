@@ -401,6 +401,7 @@ final class Placement implements AutoCloseable {
         if (fornax == null) throw new IllegalStateException("no server to download to");
         try { return asked(() -> fornax.download(name, progress)); }
         catch (org.liberationdata.fornax.api.NoDiskSpaceException e) { throw e; }   // its words name the model and the room
+        catch (org.liberationdata.fornax.api.HubAccessDeniedException e) { throw e; }   // the server's Hub access, not the server failing
         catch (RuntimeException e) { throw failure(e); }
     }
 
