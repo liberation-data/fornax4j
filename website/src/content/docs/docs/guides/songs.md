@@ -59,7 +59,9 @@ seeds. Save it beside the song to make it again.
 The caption is at most 2048 characters (`AceStepModel.MAX_CAPTION`) and the lyrics at most 8192
 (`AceStepModel.MAX_LYRICS`): a song's description is a few hundred, and a longer one is refused with an
 `IllegalArgumentException` before anything runs. So is a request whose `audio_codes` hold more than 3000 codes
-(`AceStepModel.MAX_AUDIO_CODES`, the longest song's 600 seconds at 5 a second).
+(`AceStepModel.MAX_AUDIO_CODES`, the longest song's 600 seconds at 5 a second), or with half a surrogate pair in a
+string. `AceStepModel.checked(requestJson)` is that check on its own, for a request to refuse before a download or a
+load; send the request it returns.
 
 ### Choices
 

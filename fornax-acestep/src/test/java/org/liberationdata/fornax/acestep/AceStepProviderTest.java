@@ -99,6 +99,38 @@ class AceStepProviderTest {
         }
     }
 
+    /**
+     * A request AceStepModel.checked refuses, as the provider builds it, is refused with checked's own message before
+     * the model is looked up or loaded, whichever refusal it is: the provider runs that one check first rather than
+     * knowing its rules. Neither a name naming nothing (no UnknownModelException) nor a catalogue set over an empty
+     * offline hub (no download or load) gets further. Half a surrogate pair is what a Songs.Request can carry past
+     * Songs.check: a caption or lyrics past their bounds is refused by Songs.check first, naming the field, and the
+     * provider writes the other keys itself.
+     */
+    @Test
+    void aRequestAceStepModelRefusesIsRefusedBeforeTheLookupOrLoad() {
+        try (var p = provider()) {
+            for (var r : new Songs.Request[] {new Songs.Request("folk\ud800", null, 1, 7, null), new Songs.Request("folk \udd1e", null, 1, 7, null),
+                    new Songs.Request("folk \udd1e\ud834", null, 1, 7, null), new Songs.Request("folk", "la\udd1e", 1, 7, null),
+                    new Songs.Request("folk", "[Verse]\n\ud800", 60, 7, 16)}) {
+                String message = assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked(AceStepProvider.request(
+                        ModelCatalog.require("ace-step-turbo"), r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()))).getMessage();
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> p.checkRequest(r)).getMessage(), "checkRequest, for the server");
+                for (String model : new String[] {"no such model", "ace-step-turbo", "ace-step"}) {
+                    var e = assertThrows(IllegalArgumentException.class, () -> p.song(model, r));
+                    assertFalse(e instanceof UnknownModelException, model);
+                    assertEquals(message, e.getMessage(), model);
+                }
+            }
+            // one it takes gets to the lookup, and a catalogue set to the offline hub's download
+            var taken = new Songs.Request("folk", "la", 1, 7, null);
+            p.checkRequest(taken);
+            p.checkRequest(new Songs.Request("folk", null, 1, 7, null));
+            assertThrows(UnknownModelException.class, () -> p.song("no such model", taken));
+            assertThrows(RuntimeException.class, () -> p.song("ace-step-turbo", taken));
+        }
+    }
+
     private static Map<?, ?> request(String set, String lyrics, Integer steps) {
         return (Map<?, ?>) Json.parse(AceStepProvider.request(ModelCatalog.require(set), "folk, \"warm\" voice", lyrics, 30, 42, steps));
     }

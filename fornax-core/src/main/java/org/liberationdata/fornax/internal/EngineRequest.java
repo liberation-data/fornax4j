@@ -13,8 +13,8 @@ import java.util.Objects;
  * so the caller checks the request {@link #parse} returns and sends what {@link #write} makes of it, in which each key
  * is there once, its escapes written out, with the value checked.
  *
- * <p>Here, in fornax-core, as more than one engine module checks its requests this way (fornax-yue2's
- * {@code Yue2Model}).
+ * <p>Here, in fornax-core, as more than one engine module checks its requests this way (fornax-acestep's
+ * {@code AceStepModel}, fornax-yue2's {@code Yue2Model}).
  *
  * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because they are several modules.
  * Don't build on it: it may change or go in any release.

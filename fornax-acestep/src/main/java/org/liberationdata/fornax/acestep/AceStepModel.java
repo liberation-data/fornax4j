@@ -7,10 +7,10 @@ import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.SingleModelEngine;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.internal.EngineRequest;
 import org.liberationdata.fornax.internal.Songs;
 
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -117,48 +117,27 @@ public final class AceStepModel implements FailableModel {
      * Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}).
      *
      * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
-     * @throws IllegalArgumentException for a request that isn't a JSON object, has a number too large for a double, or
-     *                                  whose caption is longer than {@link #MAX_CAPTION}, lyrics longer than
-     *                                  {@link #MAX_LYRICS} or audio codes more than {@link #MAX_AUDIO_CODES}, before
-     *                                  anything reaches the engine; or for another request the engine refuses
+     * @throws IllegalArgumentException for a request {@link #checked} refuses, before anything reaches the engine; and
+     *                                  for another request the engine refuses
      */
     public Result generate(String requestJson) { return result(engine.run(checked(requestJson))); }
 
     /**
-     * Refuses a caption longer than {@link #MAX_CAPTION}, for a caller that builds the request and wants it refused
-     * before anything else happens (an HTTP route, before its reply starts). {@link #generate} checks it too.
+     * Refuses a request whose {@code caption} is longer than {@link #MAX_CAPTION}, whose {@code lyrics} are longer than
+     * {@link #MAX_LYRICS}, or whose {@code audio_codes} hold more than {@link #MAX_AUDIO_CODES} codes as acestep.cpp
+     * reads them ({@link #audioCodes}). A value of a type acestep.cpp ignores (one that isn't a string) this ignores too.
      *
-     * @param caption the request's {@code caption}; one that isn't a String the engine ignores, and so does this
-     * @throws IllegalArgumentException naming {@code caption}
+     * @param request the request, parsed (each key once: acestep.cpp reads a key's first value)
+     * @throws IllegalArgumentException naming the field
      */
-    public static void checkCaption(Object caption) {
-        if (caption instanceof String s && s.length() > MAX_CAPTION)
-            throw new IllegalArgumentException(
-                    "caption can be at most " + MAX_CAPTION + " characters, not " + s.length());
-    }
-
-    /**
-     * Refuses lyrics longer than {@link #MAX_LYRICS}, as {@link #checkCaption} refuses a caption.
-     *
-     * @param lyrics the request's {@code lyrics}; ones that aren't a String the engine ignores, and so does this
-     * @throws IllegalArgumentException naming {@code lyrics}
-     */
-    public static void checkLyrics(Object lyrics) {
-        if (lyrics instanceof String s && s.length() > MAX_LYRICS)
+    private static void checkBounds(Map<?, ?> request) {
+        if (request.get("caption") instanceof String s && s.length() > MAX_CAPTION)
+            throw new IllegalArgumentException("caption can be at most " + MAX_CAPTION + " characters, not " + s.length());
+        if (request.get("lyrics") instanceof String s && s.length() > MAX_LYRICS)
             throw new IllegalArgumentException("lyrics can be at most " + MAX_LYRICS + " characters, not " + s.length());
-    }
-
-    /**
-     * Refuses more audio codes than {@link #MAX_AUDIO_CODES}, as {@link #checkCaption} refuses a caption.
-     *
-     * @param audioCodes the request's {@code audio_codes}; ones that aren't a String the engine ignores, as this does
-     * @throws IllegalArgumentException naming {@code audio_codes}
-     */
-    public static void checkAudioCodes(Object audioCodes) {
-        int n = audioCodes instanceof String s ? audioCodes(s) : 0;
-        if (n > MAX_AUDIO_CODES)
+        if (request.get("audio_codes") instanceof String s && audioCodes(s) > MAX_AUDIO_CODES)
             throw new IllegalArgumentException("audio_codes can hold at most " + MAX_AUDIO_CODES + " codes ("
-                    + Songs.MAX_SECONDS + " seconds at " + CODES_PER_SECOND + " a second), not " + n);
+                    + Songs.MAX_SECONDS + " seconds at " + CODES_PER_SECOND + " a second), not " + audioCodes(s));
     }
 
     /**
@@ -189,31 +168,27 @@ public final class AceStepModel implements FailableModel {
     }
 
     /**
-     * The request as the engine is to read it: parsed, its caption, lyrics and audio codes checked, and written again,
-     * so that the engine reads the ones checked here (acestep.cpp takes a key's first value, the parser here its last).
+     * The request as the engine is to read it, or an {@link IllegalArgumentException} saying why the engine mustn't
+     * read it: the one check of what acestep.cpp will read. The request is parsed ({@link EngineRequest}: one that
+     * isn't a JSON object, has a number too large for a double or half a surrogate pair is refused, as acestep.cpp's
+     * yyjson refuses each), its bounds checked (a {@code caption} past {@link #MAX_CAPTION}, {@code lyrics} past
+     * {@link #MAX_LYRICS}, {@code audio_codes} past {@link #MAX_AUDIO_CODES}), and written again, so that the engine
+     * reads what was checked here: each key once, as acestep.cpp reads the first and the parser here the last.
+     *
+     * <p>{@link #generate} and {@link #generateAsync} call it on every request. A caller that would do something costly
+     * first (look a model up, download or load one, start an HTTP reply) calls it before that, on the exact request it
+     * will send, and sends the string this returns. Checks of single fields (fornax-core's {@code Songs}, a route's
+     * own) are there only to name the field in a 400; they are never the only check, as only this one knows every way
+     * acestep.cpp's reading can go wrong, and a refusal added here reaches every caller.
+     *
+     * @param requestJson acestep.cpp's request JSON
+     * @return the request to send the engine: a JSON object, each key once, with the values checked
+     * @throws IllegalArgumentException naming what is wrong, or the field past its bound
      */
-    static String checked(String requestJson) {
-        if (!(Json.parse(Objects.requireNonNull(requestJson, "requestJson")) instanceof Map<?, ?> request))
-            throw new IllegalArgumentException("the request must be a JSON object");
-        checkCaption(request.get("caption"));
-        checkLyrics(request.get("lyrics"));
-        checkAudioCodes(request.get("audio_codes"));
-        finite(request);
-        return org.liberationdata.fornax.api.internal.Json.write(request);
-    }
-
-    /**
-     * Refuses a number past a double's range (1e999), which acestep.cpp's parser refuses and the writer would make
-     * null.
-     */
-    private static void finite(Object v) {
-        switch (v) {
-            case Double d when d.isInfinite() ->
-                    throw new IllegalArgumentException("a number in the request is too large: " + d);
-            case Map<?, ?> m -> m.values().forEach(AceStepModel::finite);
-            case List<?> l -> l.forEach(AceStepModel::finite);
-            case null, default -> {}
-        }
+    public static String checked(String requestJson) {
+        Map<String, Object> request = EngineRequest.parse(requestJson);
+        checkBounds(request);
+        return EngineRequest.write(request);
     }
 
     private static Result result(SingleModelEngine.Output out) { return new Result(out.audio(), out.json()); }

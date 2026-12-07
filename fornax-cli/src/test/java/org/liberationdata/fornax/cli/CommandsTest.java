@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.acestep.AceStepModel;
+import org.liberationdata.fornax.acestep.AceStepProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -173,22 +174,52 @@ class CommandsTest {
     @Test
     void songRequestsAsTheEnginesTakeThem() {
         String turbo = Song.request(ModelCatalog.require("ace-step-turbo"), "folk \"live\"", null, 10, 7);
-        assertTrue(turbo.contains("\"caption\": \"folk \\\"live\\\"\""), turbo);
-        assertTrue(turbo.contains("\"lyrics\": \"[Instrumental]\""), turbo);   // no lyric LM to write any
-        assertTrue(turbo.contains("\"duration\": 10") && turbo.contains("\"seed\": 7") && turbo.contains("\"inference_steps\": 8"), turbo);
-        assertTrue(Song.request(ModelCatalog.require("ace-step"), "folk", null, 30, 1).contains("\"lyrics\": \"\""));   // the LM writes them
-        assertTrue(Song.request(ModelCatalog.require("ace-step-turbo"), "folk", "[Verse]\nla", 30, 1).contains("\"lyrics\": \"[Verse]\\nla\""));
+        assertTrue(turbo.contains("\"caption\":\"folk \\\"live\\\"\""), turbo);
+        assertTrue(turbo.contains("\"lyrics\":\"[Instrumental]\""), turbo);   // no lyric LM to write any
+        assertTrue(turbo.contains("\"duration\":10") && turbo.contains("\"seed\":7") && turbo.contains("\"inference_steps\":8"), turbo);
+        assertEquals(AceStepModel.checked(turbo), turbo, "ACE-Step's request is the one its check returns");
+        assertTrue(Song.request(ModelCatalog.require("ace-step"), "folk", null, 30, 1).contains("\"lyrics\":\"\""));   // the LM writes them
+        assertTrue(Song.request(ModelCatalog.require("ace-step-turbo"), "folk", "[Verse]\nla", 30, 1).contains("\"lyrics\":\"[Verse]\\nla\""));
         String yue = Song.request(ModelCatalog.require("yue2"), "folk", null, 20, 3);
         assertTrue(yue.contains("\"style\":\"folk\"") && yue.contains("\"lyrics\":\"\"") && yue.contains("\"duration\":20"), yue);
         assertFalse(yue.contains("caption"), yue);
         assertEquals(Yue2Model.checked(yue), yue, "YuE2's request is the one its check returns");
-        // ACE-Step's bounds, before the set loads
+        // ACE-Step's bounds, at them
         var turboSet = ModelCatalog.require("ace-step-turbo");
-        assertEquals("caption can be at most 2048 characters, not 2049", assertThrows(IllegalArgumentException.class,
-                () -> Song.request(turboSet, "a".repeat(AceStepModel.MAX_CAPTION + 1), null, 30, 1)).getMessage());
-        assertEquals("lyrics can be at most 8192 characters, not 8193", assertThrows(IllegalArgumentException.class,
-                () -> Song.request(turboSet, "folk", "a".repeat(AceStepModel.MAX_LYRICS + 1), 30, 1)).getMessage());
         assertDoesNotThrow(() -> Song.request(turboSet, "a".repeat(AceStepModel.MAX_CAPTION), "a".repeat(AceStepModel.MAX_LYRICS), 30, 1));
+    }
+
+    /**
+     * An ACE-Step request that AceStepModel.checked refuses is refused with its message before the set downloads or
+     * loads, whichever refusal it is: the CLI runs that one check first rather than knowing its rules. A description or
+     * lyrics too long, half a surrogate pair in either (the CLI writes the request's keys itself, so a key escaped or
+     * given twice can't come from it). A request it takes goes on to the download, which the offline hub here stops.
+     */
+    @Test
+    void anAceStepRequestItsCheckRefusesIsRefusedBeforeTheDownload() throws Exception {
+        var hub = FornaxHub.builder().cacheRoot(tmp.resolve("hub")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        String[][] refused = {{"a".repeat(AceStepModel.MAX_CAPTION + 1), null}, {"folk", "a".repeat(AceStepModel.MAX_LYRICS + 1)},
+                {"folk\ud800", null}, {"folk \udd1e", null}, {"folk \udd1e\ud834", null}, {"folk", "[Verse]\nla\ud800"}, {"folk", "\udd1e"}};
+        for (String set : List.of("ace-step-turbo", "ace-step")) {
+            for (String[] r : refused) {
+                String message = assertThrows(IllegalArgumentException.class,
+                        () -> AceStepModel.checked(AceStepProvider.request(ModelCatalog.require(set), r[0], r[1], 30, 7, null))).getMessage();
+                var errs = new ByteArrayOutputStream();
+                var argv = new java.util.ArrayList<>(List.of(set, r[0], "--seed", "7", "--out", tmp.toString()));
+                if (r[1] != null) argv.addAll(List.of("--lyrics", "-"));
+                var in = new BufferedReader(new StringReader(r[1] == null ? "" : r[1]));
+                var e = assertThrows(IllegalArgumentException.class, () -> Song.run(args(Song.OPTIONS, argv.toArray(String[]::new)), hub, in,
+                        new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8), new PrintStream(errs, true, StandardCharsets.UTF_8)));
+                assertEquals(message, e.getMessage(), set + ": " + r[0]);
+                assertFalse(errs.toString(StandardCharsets.UTF_8).contains("downloading") || errs.toString(StandardCharsets.UTF_8).contains("loading"), errs.toString());
+            }
+        }
+        var errs = new ByteArrayOutputStream();
+        var offline = assertThrows(HubException.class, () -> Song.run(args(Song.OPTIONS, "ace-step-turbo", "folk", "--out", tmp.toString()), hub,
+                new BufferedReader(new StringReader("")), new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(errs, true, StandardCharsets.UTF_8)));
+        assertEquals(HubException.Reason.OFFLINE, offline.reason());
+        assertTrue(errs.toString(StandardCharsets.UTF_8).contains("[fornax] downloading ace-step-turbo"), errs.toString());
     }
 
     /**

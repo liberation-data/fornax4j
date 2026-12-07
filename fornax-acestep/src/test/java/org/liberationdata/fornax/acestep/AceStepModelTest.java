@@ -21,8 +21,6 @@ class AceStepModelTest {
         String astral = "𝄞".repeat(AceStepModel.MAX_CAPTION / 2);
         assertDoesNotThrow(() -> AceStepModel.checked(request(astral)));
         assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked(request(astral + "a")));
-        assertThrows(IllegalArgumentException.class, () -> AceStepModel.checkCaption(longest + "a"));
-        assertDoesNotThrow(() -> AceStepModel.checkCaption(longest));
     }
 
     /** acestep.cpp reads a key's first value, the parser here its last: the request is written again with the one checked. */
@@ -52,9 +50,7 @@ class AceStepModelTest {
                 () -> AceStepModel.checked("{\"caption\": \"folk\", \"lyrics\": " + Json.quote(longest + "a") + "}"));
         assertEquals("lyrics can be at most 8192 characters, not 8193", e.getMessage());
         assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"lyrics\": \"la\", \"lyrics\": " + Json.quote(longest + "a") + "}"));
-        assertThrows(IllegalArgumentException.class, () -> AceStepModel.checkLyrics(longest + "a"));
-        assertDoesNotThrow(() -> AceStepModel.checkLyrics(longest));
-        assertDoesNotThrow(() -> AceStepModel.checkLyrics(null));
+        assertDoesNotThrow(() -> AceStepModel.checked("{\"lyrics\": null}"), "lyrics that aren't a string the engine ignores");
     }
 
     /** A key is checked by the name the engine reads: escapes decoded; another case is another key, which it ignores. */
@@ -100,9 +96,9 @@ class AceStepModelTest {
                 () -> AceStepModel.checked("{\"caption\": \"folk\", \"audio_codes\": " + Json.quote(most + ",7") + "}"));
         assertEquals("audio_codes can hold at most 3000 codes (600 seconds at 5 a second), not 3001", e.getMessage());
         assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"audio_codes\": " + Json.quote(codes(224000, ", ")) + "}"));
-        assertThrows(IllegalArgumentException.class, () -> AceStepModel.checkAudioCodes(codes(AceStepModel.MAX_AUDIO_CODES + 1, " ")));
-        assertDoesNotThrow(() -> AceStepModel.checkAudioCodes(most));
-        assertDoesNotThrow(() -> AceStepModel.checkAudioCodes(null));
+        assertThrows(IllegalArgumentException.class,
+                () -> AceStepModel.checked("{\"audio_codes\": " + Json.quote(codes(AceStepModel.MAX_AUDIO_CODES + 1, " ")) + "}"));
+        assertDoesNotThrow(() -> AceStepModel.checked("{\"audio_codes\": null}"));
         // what the engine doesn't read isn't counted: past the first value that isn't one, and audio_codes not a string
         assertDoesNotThrow(() -> AceStepModel.checked("{\"audio_codes\": " + Json.quote(most + ",x," + most) + "}"));
         assertDoesNotThrow(() -> AceStepModel.checked("{\"audio_codes\": " + Json.quote(most + "\t" + most) + "}"));
@@ -145,6 +141,19 @@ class AceStepModelTest {
         for (String n : List.of("1e999", "-1e999", "[1, 1e400]", "{\"x\": 2E+310}"))
             assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"caption\": \"folk\", \"duration\": " + n + "}"), n);
         assertDoesNotThrow(() -> AceStepModel.checked("{\"duration\": 1.7976931348623157e308}"));
+    }
+
+    /**
+     * Half a surrogate pair, in a value or a key, is refused, as acestep.cpp's yyjson refuses it ("no low surrogate",
+     * "invalid high surrogate") rather than send the engine a request it can't read; a whole pair is taken.
+     */
+    @Test void halfASurrogatePairIsRefused() {
+        for (String r : List.of("{\"caption\": \"folk\\ud800\"}", "{\"lyrics\": \"\\udd1e la\"}", "{\"lyrics\": \"\\udd1e\\ud834\"}",
+                "{\"x\\ud800\": 1}", "{\"nested\": [\"\\udfff\"]}", "{\"caption\": \"folk\ud800\"}")) {
+            var e = assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked(r), r);
+            assertEquals("a string in the request has half a surrogate pair", e.getMessage(), r);
+        }
+        assertEquals("folk \ud834\udd1e", Json.get(Json.parse(AceStepModel.checked("{\"caption\": \"folk \\ud834\\udd1e\"}")), "caption"));
     }
 
     @Test void aRequestThatIsNoJsonObjectIsRefused() {

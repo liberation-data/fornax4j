@@ -1412,6 +1412,29 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A request ACE-Step's provider refuses (AceStepModel.checked: here a prompt or lyrics with half a surrogate pair) is
+     * a 400 with its message before the set is downloaded: by song as by checkSong, over an offline hub that can't
+     * download it, for a set with the lyric LM and one without. One it takes gets as far as the download, which fails.
+     */
+    @Test void aSongAceStepRefusesIsA400BeforeItsSetDownloads() throws Exception {
+        LocalProvider.Factory rest = (config, shared) -> fake = new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
+                Capability.RERANK, Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS));
+        try (var e = new ProviderEngines(settings(hub(), List.of("ace-step-turbo", "ace-step"), 0, 1, PullListener.NONE, s -> {}, false),
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of(rest, new org.liberationdata.fornax.acestep.AceStepProvider.Factory()))) {
+            for (String set : List.of("ace-step-turbo", "ace-step"))
+                for (var bad : List.of(new Songs.Request("folk\ud800", null, 1, 7, null), new Songs.Request("folk", "la\udd1e", 1, 7, null)))
+                    for (var call : List.<org.junit.jupiter.api.function.Executable>of(() -> e.song(set, bad), () -> e.checkSong(set, bad))) {
+                        ApiError refused = assertThrows(ApiError.class, call);
+                        assertEquals(400, refused.status, refused.getMessage());
+                        assertEquals("a string in the request has half a surrogate pair", refused.getMessage());
+                    }
+            e.checkSong("ace-step-turbo", SONG);
+            var taken = assertThrows(RuntimeException.class, () -> e.song("ace-step-turbo", SONG));
+            assertFalse(taken instanceof ApiError a && a.status == 400, taken.getMessage());
+        }
+    }
+
     /** A prompt past ACE-Step's caption bound is a 400 from fornax-acestep's own provider, before its model loads. */
     @Test void anAceStepPromptTooLongIsA400() throws Exception {
         downloaded("ace-step-turbo");
@@ -1436,7 +1459,7 @@ class ProviderEnginesTest {
         try (var e = sung(List.of())) {
             String over = "a".repeat(org.liberationdata.fornax.acestep.AceStepModel.MAX_CAPTION + 1);
             ace.refusal = assertThrows(IllegalArgumentException.class,
-                    () -> org.liberationdata.fornax.acestep.AceStepModel.checkCaption(over));
+                    () -> org.liberationdata.fornax.acestep.AceStepModel.checked("{\"caption\": \"" + over + "\"}"));
             ApiError refused = assertThrows(ApiError.class, () -> e.song("ace-step-turbo", SONG));
             assertEquals(400, refused.status, refused.getMessage());
             assertNull(refused.code);

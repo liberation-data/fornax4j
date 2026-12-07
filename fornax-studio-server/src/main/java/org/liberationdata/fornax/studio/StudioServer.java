@@ -605,14 +605,9 @@ public final class StudioServer {
                     "output_format", "wav16");
         }
         if (Json.dbl(ace, "duration", 0) > 600) throw new IllegalArgumentException("at most 600 seconds");
-        if (!yue2) {   // a 400 here, not an error once the stream has begun
-            AceStepModel.checkCaption(ace.get("caption"));
-            AceStepModel.checkLyrics(ace.get("lyrics"));
-            AceStepModel.checkAudioCodes(ace.get("audio_codes"));
-        }
-        // YuE2's one check of what its engine will read, on the request sent: a 400 here, not an error once the stream
-        // has begun. The duration check above only names the field.
-        String requestJson = yue2 ? Yue2Model.checked(Json.write(ace)) : Json.write(ace);
+        // The engine's one check of what it will read (YuE2's or ACE-Step's), on the request sent: a 400 here, not an
+        // error once the stream has begun. The duration check above only names the field.
+        String requestJson = yue2 ? Yue2Model.checked(Json.write(ace)) : AceStepModel.checked(Json.write(ace));
 
         try (var sse = new Sse(ex)) {
             try (var lease = leaseSaying(sse, m, Engines.Singer.class)) {

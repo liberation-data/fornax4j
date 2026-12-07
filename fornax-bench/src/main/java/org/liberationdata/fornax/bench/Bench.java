@@ -58,6 +58,7 @@ public class Bench {
 
     static void acestep(ComfyClient comfy, Path d, List<Row> rows) throws Exception {
         JsonNode req = JSON.readTree(resource("/requests/acestep-rusty.json"));
+        AceStepModel.checked(JSON.writeValueAsString(req));   // refused before either side loads; each run's, its seed set, again by generate
         String job = "ACE-Step 1.5 turbo + 4B LM, " + req.path("duration").asInt() + " s song";
         rows.add(comfySide(comfy, job, "safetensors (bf16 DiT)", d, "wav", (p, seed) -> {
             node(p, "TextEncodeAceStepAudio1.5").put("tags", req.path("caption").asText()).put("lyrics", req.path("lyrics").asText())
