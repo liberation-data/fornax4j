@@ -9,6 +9,7 @@ import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -31,6 +32,13 @@ public final class AceStepModel implements FailableModel {
      * are cut at 511 bytes), and the encoder's causal mask stays under 100 MB. A song's description is a few hundred.
      */
     public static final int MAX_CAPTION = 2048;
+
+    /**
+     * The most UTF-16 units a request's {@code lyrics} may have: a long song's words several times over, as Fornax4j
+     * Server takes them. The lyric encoder reads them whole, its mask growing with the square of their length in
+     * tokens: about 24,600 at most here, a mask of about 1.2 GB.
+     */
+    public static final int MAX_LYRICS = 8192;
 
     private final SingleModelEngine engine;
 
@@ -98,8 +106,9 @@ public final class AceStepModel implements FailableModel {
      * Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}).
      *
      * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
-     * @throws IllegalArgumentException for a request that isn't a JSON object, or whose caption is longer than
-     *                                  {@link #MAX_CAPTION}, before anything reaches the engine; or for another
+     * @throws IllegalArgumentException for a request that isn't a JSON object, has a number too large for a double, or
+     *                                  whose caption is longer than {@link #MAX_CAPTION} or lyrics longer than
+     *                                  {@link #MAX_LYRICS}, before anything reaches the engine; or for another
      *                                  request the engine refuses
      */
     public Result generate(String requestJson) { return result(engine.run(checked(requestJson))); }
@@ -117,14 +126,37 @@ public final class AceStepModel implements FailableModel {
     }
 
     /**
-     * The request as the engine is to read it: parsed, its caption checked, and written again, so that the engine reads
-     * the caption checked here (acestep.cpp takes a key's first value, the parser here its last).
+     * Refuses lyrics longer than {@link #MAX_LYRICS}, as {@link #checkCaption} refuses a caption.
+     *
+     * @param lyrics the request's {@code lyrics}; ones that aren't a String the engine ignores, and so does this
+     * @throws IllegalArgumentException naming {@code lyrics}
+     */
+    public static void checkLyrics(Object lyrics) {
+        if (lyrics instanceof String s && s.length() > MAX_LYRICS)
+            throw new IllegalArgumentException("lyrics can be at most " + MAX_LYRICS + " characters, not " + s.length());
+    }
+
+    /**
+     * The request as the engine is to read it: parsed, its caption and lyrics checked, and written again, so that the
+     * engine reads the ones checked here (acestep.cpp takes a key's first value, the parser here its last).
      */
     static String checked(String requestJson) {
         if (!(Json.parse(Objects.requireNonNull(requestJson, "requestJson")) instanceof Map<?, ?> request))
             throw new IllegalArgumentException("the request must be a JSON object");
         checkCaption(request.get("caption"));
+        checkLyrics(request.get("lyrics"));
+        finite(request);
         return org.liberationdata.fornax.api.internal.Json.write(request);
+    }
+
+    /** Refuses a number past a double's range (1e999), which acestep.cpp's parser refuses and the writer would make null. */
+    private static void finite(Object v) {
+        switch (v) {
+            case Double d when d.isInfinite() -> throw new IllegalArgumentException("a number in the request is too large: " + d);
+            case Map<?, ?> m -> m.values().forEach(AceStepModel::finite);
+            case List<?> l -> l.forEach(AceStepModel::finite);
+            case null, default -> {}
+        }
     }
 
     private static Result result(SingleModelEngine.Output out) { return new Result(out.audio(), out.json()); }

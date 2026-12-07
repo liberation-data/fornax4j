@@ -76,6 +76,7 @@ public final class AceStepProvider extends InProcessProvider implements Songs {
 
     @Override public Audio song(String model, Songs.Request r) {
         AceStepModel.checkCaption(r.prompt());   // before a model loads for it
+        AceStepModel.checkLyrics(r.lyrics());
         // a name that is no catalogue set is refused by call(), as songs take sets alone, before json is used
         String json = ModelCatalog.byName(model).map(set -> request(set, r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()))
                 .orElse(null);

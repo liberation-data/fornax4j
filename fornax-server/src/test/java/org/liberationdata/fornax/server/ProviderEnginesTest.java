@@ -1412,6 +1412,22 @@ class ProviderEnginesTest {
         }
     }
 
+    /** A prompt past ACE-Step's caption bound is a 400 from fornax-acestep's own provider, before its model loads. */
+    @Test void anAceStepPromptTooLongIsA400() throws Exception {
+        downloaded("ace-step-turbo");
+        LocalProvider.Factory rest = (config, shared) -> fake = new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
+                Capability.RERANK, Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS));
+        LocalProvider.Factory aceStep = new org.liberationdata.fornax.acestep.AceStepProvider.Factory();
+        try (var e = new ProviderEngines(settings(hub(), List.of(), 0, 1, PullListener.NONE, s -> {}, false),
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of(rest, aceStep))) {
+            int max = org.liberationdata.fornax.acestep.AceStepModel.MAX_CAPTION;
+            var r = new Songs.Request("a".repeat(max + 1), null, 1, 7, null);
+            ApiError refused = assertThrows(ApiError.class, () -> e.song("ace-step-turbo", r));
+            assertEquals(400, refused.status, refused.getMessage());
+            assertEquals("caption can be at most " + max + " characters, not " + (max + 1), refused.getMessage());
+        }
+    }
+
     /** A song set whose engine no song provider here runs is a server error naming the set and the engine. */
     @Test void aSongSetNoProviderRunsIsRefused() throws Exception {
         downloaded("ace-step-turbo");

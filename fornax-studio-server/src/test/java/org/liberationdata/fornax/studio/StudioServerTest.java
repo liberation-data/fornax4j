@@ -586,6 +586,20 @@ class StudioServerTest {
         }
     }
 
+    /** ACE-Step lyrics past AceStepModel.MAX_LYRICS are a 400 that says so, before the stream begins, either way they are sent. */
+    @Test void lyricsTooLongAreA400() throws Exception {
+        String longest = "a".repeat(AceStepModel.MAX_LYRICS), over = longest + "a";
+        for (String body : List.of("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"lyrics\": \"%s\", \"duration\": 2}",
+                "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"folk\", \"lyrics\": \"%s\", \"duration\": 2}}")) {
+            var r = call("POST", "/api/song", body.formatted(over));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("lyrics can be at most " + AceStepModel.MAX_LYRICS + " characters"), r.body());
+            var ok = call("POST", "/api/song", body.formatted(longest));
+            assertEquals(200, ok.statusCode(), ok.body());
+            assertEquals(longest, ((Map<?, ?>) event(ok.body(), "done").get("request")).get("lyrics"));
+        }
+    }
+
     /** The requests the examples send are ones Studio would take. */
     @Test void theExamplesSongRequestsSetNothingElse() throws Exception {
         Path root = Path.of(System.getProperty("user.dir"));

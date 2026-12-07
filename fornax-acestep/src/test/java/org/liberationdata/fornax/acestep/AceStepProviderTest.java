@@ -77,13 +77,16 @@ class AceStepProviderTest {
         assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> p.song("ace-step-turbo", r)).getMessage());
     }
 
-    /** A description past AceStepModel.MAX_CAPTION is refused before a model is looked for, let alone loaded. */
+    /** A description past AceStepModel.MAX_CAPTION, or lyrics past MAX_LYRICS, are refused before a model is looked for, let alone loaded. */
     @Test
     void songsRefuseACaptionTooLong() {
         try (var p = provider()) {
             var r = new Songs.Request("a".repeat(AceStepModel.MAX_CAPTION + 1), null, 1, 7, null);
             var e = assertThrows(IllegalArgumentException.class, () -> p.song("ace-step-turbo", r));
             assertTrue(e.getMessage().startsWith("caption can be at most 2048 characters"), e.getMessage());
+            var words = new Songs.Request("folk", "a".repeat(AceStepModel.MAX_LYRICS + 1), 1, 7, null);
+            var w = assertThrows(IllegalArgumentException.class, () -> p.song("ace-step-turbo", words));
+            assertTrue(w.getMessage().startsWith("lyrics can be at most 8192 characters"), w.getMessage());
         }
     }
 
