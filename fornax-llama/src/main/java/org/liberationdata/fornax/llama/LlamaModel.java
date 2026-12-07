@@ -1478,7 +1478,10 @@ public final class LlamaModel implements FailableModel {
      * Scores how well each document answers the query, as llama-server's /rerank does (the GGUF's own rerank prompt),
      * best first; {@link Scored#index()} is the document's position in documents. For Qwen3-Reranker a score is the
      * probability, 0 to 1, that the document answers the query. {@link #cancel()} stops it with a
-     * {@link CancellationException}: on CPU within the batch being computed, on a GPU after it.
+     * {@link CancellationException}: on CPU within the batch being computed, on a GPU after it. A query too long for the
+     * context with the rerank prompt around it, whatever the document, is an {@link IllegalStateException} whose message
+     * (after the code) starts {@code "query has "}, without tokenizing each document; a pair too long for it, one naming
+     * the document's input; either before any pair is scored.
      */
     public List<Scored> rerank(String query, List<String> documents) { return reranking(query, documents).scores(); }
 

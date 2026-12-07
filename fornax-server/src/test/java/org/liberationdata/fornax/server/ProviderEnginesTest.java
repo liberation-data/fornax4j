@@ -1364,6 +1364,29 @@ class ProviderEnginesTest {
             ApiError refused = assertThrows(ApiError.class, () -> e.song("yue2", SONG));
             assertEquals(400, refused.status, refused.getMessage());
             assertEquals("lyrics too long for the model's sequence", refused.getMessage());
+            assertNull(refused.code);
+        }
+    }
+
+    /**
+     * A prompt and lyrics longer than the song engine's LM's context (lm_context_full, a ContextFullException) is a 400
+     * with OpenAI's context_length_exceeded, as chat's prompt too long is, on either engine; any other failure is the
+     * engine's own, a 500.
+     */
+    @Test void aSongLongerThanTheLmsContextIsA400ContextLengthExceeded() throws Exception {
+        try (var e = sung(List.of())) {
+            for (Singer singer : List.of(ace, yue)) {
+                singer.refusal = new org.liberationdata.fornax.ContextFullException("the prompt is longer than the language model's context");
+                ApiError full = assertThrows(ApiError.class, () -> e.song(singer == ace ? "ace-step-turbo" : "yue2", SONG));
+                assertEquals(400, full.status);
+                assertEquals("context_length_exceeded", full.code);
+                assertNull(full.param, "the prompt and lyrics together: no one field");
+                assertEquals("the prompt and lyrics don't fit the model's context: the prompt is longer than the language model's context",
+                        full.getMessage());
+            }
+            var other = new IllegalStateException("fornax_yue2_run failed (rc=2): pipeline_generate failed (see stderr)");
+            yue.refusal = other;
+            assertSame(other, assertThrows(IllegalStateException.class, () -> e.song("yue2", SONG)));
         }
     }
 
@@ -1412,8 +1435,9 @@ class ProviderEnginesTest {
     }
 
     /**
-     * A pair the engine refuses is a 400 on documents with the provider's message, the engine's code in the log; with no
-     * provider that reranks (jitllm), a reranker is a 400 on model, listed with no capabilities, before anything loads.
+     * A pair the engine refuses is a 400 on documents with the provider's message, the engine's code in the log, and a
+     * query it refuses (too long for the context whatever the document) a 400 on query; with no provider that reranks
+     * (jitllm), a reranker is a 400 on model, listed with no capabilities, before anything loads.
      */
     @Test void aRerankTheEngineRefusesIsA400AndOneWithNoRerankerToo() throws Exception {
         List<String> logged = new CopyOnWriteArrayList<>();
@@ -1425,6 +1449,15 @@ class ProviderEnginesTest {
             assertEquals("documents", x.param);
             assertEquals("input is too long for the context", x.getMessage());
             assertTrue(logged.contains("rerank refused: llama rerank failed (rc=2): input is too long for the context"), logged.toString());
+            // the query refused on its own, before any document (fornax-llama's message for it): a 400 on query
+            String query = ProviderEngines.QUERY_REFUSED + "9000 tokens with the reranker's template, more than the context of 2048 "
+                    + "(raise the context size or shorten it)";
+            fake.failure = new IllegalArgumentException(query, new IllegalStateException("llama rerank failed (rc=2): " + query));
+            ApiError q = assertThrows(ApiError.class, () -> e.rerank(reranker(), "q", List.of("a")));
+            assertEquals(400, q.status);
+            assertEquals("query", q.param);
+            assertEquals(query, q.getMessage());
+            assertTrue(logged.contains("rerank refused: llama rerank failed (rc=2): " + query), logged.toString());
         }
         String reranker = gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
         LocalProvider.Factory language = (config, shared) -> fake = new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING));

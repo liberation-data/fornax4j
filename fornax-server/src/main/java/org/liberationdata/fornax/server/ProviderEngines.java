@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.Downloads;
 import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.LocalModels;
@@ -55,6 +56,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -294,7 +296,7 @@ final class ProviderEngines implements Engines {
         if (!EngineFailure.byRequest(e)) return e;
         String msg = EngineFailure.withoutCode(e);
         return EngineFailure.code(e).getAsInt() == EngineFailure.CONTEXT_EXCEEDED
-                ? new ApiError(400, "invalid_request_error", msg, "messages", "context_length_exceeded")
+                ? ApiError.contextLengthExceeded(msg, "messages")
                 : ApiError.badRequest(msg, null);
     }
 
@@ -312,20 +314,20 @@ final class ProviderEngines implements Engines {
      */
     @Override public Embeddings embed(String model, List<String> texts) {
         Found f = find(model, Capability.EMBEDDING, true);
-        return pooled("embeddings", "input", () -> embedder.embed(f.id(), texts));
+        return pooled("embeddings", refused -> "input", () -> embedder.embed(f.id(), texts));
     }
 
     /**
      * An embedding's or a reranking's call: a text the engine refused (an {@link IllegalArgumentException} caused by
-     * its own exception) is a 400 on {@code param}, its code logged as "{what} refused: ..."; any other failure as
-     * {@link #provided} tells it.
+     * its own exception) is a 400 on the field {@code param} names for the refusal, its code logged as
+     * "{what} refused: ..."; any other failure as {@link #provided} tells it.
      */
-    private <T> T pooled(String what, String param, Supplier<T> call) {
+    private <T> T pooled(String what, Function<RuntimeException, String> param, Supplier<T> call) {
         try { return call.get(); }
         catch (RuntimeException e) {
             if (e instanceof IllegalArgumentException && e.getCause() instanceof IllegalStateException engine)
                 runtime.settings().log().accept(what + " refused: " + engine.getMessage());
-            throw provided(e, param);
+            throw provided(e, param.apply(e));
         }
     }
 
@@ -342,13 +344,19 @@ final class ProviderEngines implements Engines {
      * The reranking provider's scores, found and leased as every route's model is ({@link #find}, through the
      * runtime's {@link LocalRuntime#forCall}): a model of another kind is a 400 on {@code model}, one not loaded where
      * models load only when told to a 409. A pair the engine refuses (one longer than the context) is a 400 on
-     * {@code documents}, with the engine's message without its code; the code goes to the server's log.
+     * {@code documents}, and a query it refuses (too long for the context with the template, whatever the document:
+     * fornax-llama checks it before any document) a 400 on {@code query}, each with the engine's message without its
+     * code; the code goes to the server's log.
      */
     @Override public JsonChat.Ranking rerank(String model, String query, List<String> documents) {
         if (reranker == null) checkReranker(find(model, Capability.RERANK, false).id());   // before anything is downloaded
         Found f = find(model, Capability.RERANK, true);
-        return pooled("rerank", "documents", () -> reranker.rerank(f.id(), query, documents));
+        return pooled("rerank", refused -> String.valueOf(refused.getMessage()).startsWith(QUERY_REFUSED) ? "query" : "documents",
+                () -> reranker.rerank(f.id(), query, documents));
     }
+
+    /** How fornax-llama's refusal of a rerank's query starts, where one of a pair names its input. */
+    static final String QUERY_REFUSED = "query has ";
 
     // ---- images ----
 
@@ -428,7 +436,9 @@ final class ProviderEngines implements Engines {
     /**
      * The provider for the set's engine, fornax-acestep's or fornax-yue2's, through {@link Songs}: the model found and
      * leased as every route's is ({@link #find}), so a model of another kind is a 400 on {@code model}, and one not
-     * loaded where models load only when told to a 409. A request the engine refuses is a 400.
+     * loaded where models load only when told to a 409. A request the engine refuses is a 400; one whose prompt and
+     * lyrics its LM's context can't hold ({@link ContextFullException}) has OpenAI's {@code context_length_exceeded}
+     * code, as chat's prompt too long has ({@link #songError}).
      */
     @Override public Audio song(String model, Songs.Request request) {
         Found f = find(model, Capability.SONG, true);
@@ -437,9 +447,19 @@ final class ProviderEngines implements Engines {
                 .orElseThrow(() -> new IllegalStateException(f.id() + " runs on " + engine + ", which no provider here has"));
         try { return provider.song(f.id(), request); }
         catch (RuntimeException e) {
-            RuntimeException told = provided(e, null);   // the engine's refusal of the request: no one field's
-            throw told instanceof IllegalArgumentException ? ApiError.badRequest(told.getMessage(), null) : told;
+            throw songError(provided(e, null));   // the engine's refusal of the request: no one field's
         }
+    }
+
+    /**
+     * The song engine's refusal of a request as a 400, on no one field: a prompt and lyrics longer than its LM's context
+     * ({@link ContextFullException}) with {@code context_length_exceeded}, another refusal (an
+     * {@link IllegalArgumentException}) plain. Any other failure is the engine's own.
+     */
+    static RuntimeException songError(RuntimeException e) {
+        if (e instanceof ContextFullException full)
+            return ApiError.contextLengthExceeded("the prompt and lyrics don't fit the model's context: " + full.getMessage(), null);
+        return e instanceof IllegalArgumentException ? ApiError.badRequest(e.getMessage(), null) : e;
     }
 
     /**

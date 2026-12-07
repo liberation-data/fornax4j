@@ -749,18 +749,32 @@ public final class FornaxServer implements AutoCloseable {
     static final int MAX_RERANK_DOCUMENTS = 1000;
 
     /**
+     * The longest {@code query} {@code /v1/rerank} takes, in characters (UTF-16 units, as Java counts them). It bounds
+     * the work done before the engine's own check against the context, which needs the query tokenized first: a
+     * body-sized query is refused here without that. A byte-level BPE vocab (Qwen3-Reranker's) makes at most 3 tokens
+     * of a UTF-16 unit (one a UTF-8 byte, and a unit is at most 3 bytes), so whatever its text the engine tokenizes at
+     * most about 98k tokens of query. It isn't tied to the context ({@code --ctx}): a query is a question or a passage,
+     * read with every document, and this is about 8k tokens of English, so with a context raised far past that a
+     * longer query that would fit is still refused here, and is to be shortened.
+     */
+    static final int MAX_RERANK_QUERY = 32768;
+
+    /**
      * Scores each document against the query, in the shape llama-server, Jina and Cohere use, so their clients work
      * unchanged: {@code results} best first, each its document's {@code index} and {@code relevance_score}, at most
      * {@code top_n} of them (all by default, and all for a {@code top_n} past the documents). A document is a string, or
      * an object with a {@code text} string, as Cohere's and Jina's are. No model by default: the first reranker the
      * server was started with, if any, else a request names one (none is downloaded by default). An empty document is
-     * scored (its pair with the query has tokens to read); an empty query is refused.
+     * scored (its pair with the query has tokens to read); an empty query is refused, as is one longer than
+     * {@link #MAX_RERANK_QUERY}.
      */
     private void rerank(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.RERANK));
         if (!(body.get("query") instanceof String query) || query.isBlank())
             throw ApiError.badRequest("query must be a non-empty string", "query");
+        if (query.length() > MAX_RERANK_QUERY)
+            throw ApiError.badRequest("query can be at most " + MAX_RERANK_QUERY + " characters", "query");
         Texts.noNul(query, "query");
         List<String> documents = Texts.of(body.get("documents"), "documents", MAX_RERANK_DOCUMENTS,
                 "documents must be a non-empty array of strings, or of objects with a text string", FornaxServer::documentText);
@@ -956,14 +970,16 @@ public final class FornaxServer implements AutoCloseable {
     static final int SONG_SECONDS = 30;
     /** The most characters of lyrics a song takes: {@link Songs#MAX_LYRICS}, which an ACE-Step set is sized for. */
     static final int MAX_LYRICS = Songs.MAX_LYRICS;
+    /** The most characters of a song's {@code prompt}: {@link Songs#MAX_PROMPT}, which an ACE-Step set is sized for. */
+    static final int MAX_SONG_PROMPT = Songs.MAX_PROMPT;
     /** The largest seed: yue2.cpp seeds its noise with 32 bits of it, so a larger one would make another's song. */
     static final long MAX_SONG_SEED = 0xffff_ffffL;
 
     /**
      * Makes a song: {@code model}, a catalogue song set ({@code ace-step-turbo}, {@code ace-step}, {@code yue2}, ...; no
-     * default but the first the server was started with); {@code prompt}, its style; and, each optional,
-     * {@code lyrics} (null for the set's own: its lyric LM writes them where it has one, else an instrumental),
-     * {@code duration} in whole seconds (1 to {@link #MAX_SONG_SECONDS}, {@link #SONG_SECONDS} by default),
+     * default but the first the server was started with); {@code prompt}, its style (at most {@link #MAX_SONG_PROMPT}
+     * characters); and, each optional, {@code lyrics} (at most {@link #MAX_LYRICS} characters; null for the set's own:
+     * its lyric LM writes them where it has one, else an instrumental), {@code duration} in whole seconds (1 to {@link #MAX_SONG_SECONDS}, {@link #SONG_SECONDS} by default),
      * {@code seed} (0 to {@link #MAX_SONG_SEED}, random by default), {@code steps} (1 to {@link #MAX_STEPS}, the set's
      * own by default) and {@code response_format}, {@code wav} only yet (no FLAC or MP3 encoder here). The reply is
      * {@code model}, {@code response_format}, {@code sample_rate}, {@code channels}, {@code duration} (the song's, in
@@ -987,6 +1003,8 @@ public final class FornaxServer implements AutoCloseable {
     static Songs.Request songRequest(Map<String, Object> body) {
         if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
         ProviderEngines.checkField("prompt", () -> Requests.prompt(prompt));
+        if (prompt.length() > MAX_SONG_PROMPT)
+            throw ApiError.badRequest("prompt can be at most " + MAX_SONG_PROMPT + " characters", "prompt");
         Object words = body.get("lyrics");
         if (words != null && !(words instanceof String)) throw ApiError.badRequest("lyrics must be a string", "lyrics");
         String lyrics = (String) words;

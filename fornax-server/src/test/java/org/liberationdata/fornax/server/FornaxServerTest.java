@@ -920,7 +920,8 @@ class FornaxServerTest {
     }
 
     /**
-     * At most MAX_RERANK_DOCUMENTS documents, a 400 on documents past it; a method other than POST is a 405 saying POST,
+     * At most MAX_RERANK_DOCUMENTS documents, a 400 on documents past it, and a query of at most MAX_RERANK_QUERY
+     * characters, a 400 on query past it; a method other than POST is a 405 saying POST,
      * and a preflight from an origin it doesn't allow gets no CORS headers, as for the other POST routes.
      */
     @Test void rerankHasALimitAndTakesOnlyPost() throws Exception {
@@ -930,6 +931,16 @@ class FornaxServerTest {
         assertEquals("documents", get(json(tooMany), "error", "param"));
         String most = "[" + String.join(",", java.util.Collections.nCopies(FornaxServer.MAX_RERANK_DOCUMENTS, "\"a\"")) + "]";
         assertEquals(200, post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + most + "}").statusCode());
+        // the query: at most MAX_RERANK_QUERY characters, counted as Java counts them (an é is one), a 400 on query past it
+        var longQuery = post("/v1/rerank", "{\"model\": \"s\", \"query\": \"" + "a".repeat(FornaxServer.MAX_RERANK_QUERY + 1)
+                + "\", \"documents\": [\"a\"]}");
+        assertEquals(400, longQuery.statusCode(), longQuery.body());
+        assertEquals("query", get(json(longQuery), "error", "param"));
+        assertTrue(longQuery.body().contains("at most " + FornaxServer.MAX_RERANK_QUERY), longQuery.body());
+        int asked = engines.reranked.size();
+        assertEquals(200, post("/v1/rerank", "{\"model\": \"s\", \"query\": \"" + "\u00e9".repeat(FornaxServer.MAX_RERANK_QUERY)
+                + "\", \"documents\": [\"a\"]}").statusCode());
+        assertEquals(asked + 1, engines.reranked.size(), "only the query at the limit reached the engine");
         var get = getPath("/v1/rerank");
         assertEquals(405, get.statusCode());
         assertEquals("POST", get.headers().firstValue("Allow").orElseThrow());
@@ -1428,6 +1439,7 @@ class FornaxServerTest {
         bad.put("\"prompt\": \"\"", "prompt");
         bad.put("\"prompt\": 3", "prompt");
         bad.put("\"prompt\": \"a\\u0000b\"", "prompt");
+        bad.put("\"prompt\": \"" + "a".repeat(FornaxServer.MAX_SONG_PROMPT + 1) + "\"", "prompt");
         bad.put("\"prompt\": \"x\", \"lyrics\": 3", "lyrics");
         bad.put("\"prompt\": \"x\", \"lyrics\": \"" + lyricsTooLong + "\"", "lyrics");
         bad.put("\"prompt\": \"x\", \"lyrics\": \"a\\u0000b\"", "lyrics");
@@ -1448,11 +1460,13 @@ class FornaxServerTest {
         }
         assertTrue(get(json(post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"x\", \"duration\": 601}")), "error", "message")
                 .toString().contains("at most 600"));
+        assertEquals("prompt can be at most 2048 characters", get(json(post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \""
+                + "a".repeat(FornaxServer.MAX_SONG_PROMPT + 1) + "\"}")), "error", "message"));
         assertEquals("model", get(json(post("/v1/audio/songs", "{\"prompt\": \"x\"}")), "error", "param"), "no model, and no default");
         assertEquals(List.of(), engines.sung, "no engine was asked");
 
-        var lyricsAtTheBound = post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"x\", \"duration\": 1, \"seed\": 4294967295,"
-                + " \"steps\": 100, \"lyrics\": \"" + "a".repeat(FornaxServer.MAX_LYRICS) + "\"}");
+        var lyricsAtTheBound = post("/v1/audio/songs", "{\"model\": \"ace-step\", \"prompt\": \"" + "b".repeat(FornaxServer.MAX_SONG_PROMPT)
+                + "\", \"duration\": 1, \"seed\": 4294967295, \"steps\": 100, \"lyrics\": \"" + "a".repeat(FornaxServer.MAX_LYRICS) + "\"}");
         assertEquals(200, lyricsAtTheBound.statusCode(), "each bound itself is allowed");
 
         var chat = post("/v1/audio/songs", "{\"model\": \"qwen3-4b\", \"prompt\": \"x\"}");

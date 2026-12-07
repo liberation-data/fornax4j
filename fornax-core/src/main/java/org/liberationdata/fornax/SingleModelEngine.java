@@ -98,13 +98,16 @@ public final class SingleModelEngine implements FailableModel {
     private final MemorySegment handle;
     private final ModelThread thread;
     private final String info;
+    /** The engine's return code for a prompt longer than its language model's context, or 0 for none ({@link #open}). */
+    private final int contextFull;
     /** What its run said when a computation in it failed part-way (DEAD), or its close when that kept its memory. */
     private volatile String failure;
     private volatile boolean kept;
 
-    private SingleModelEngine(Bindings fn, MemorySegment handle, String threadName) {
+    private SingleModelEngine(Bindings fn, MemorySegment handle, String threadName, int contextFull) {
         this.fn = fn;
         this.handle = handle;
+        this.contextFull = contextFull;
         String i;
         try { i = NativeLibrary.string((MemorySegment) fn.info().invokeExact(handle)); } catch (Throwable t) { throw new RuntimeException(t); }
         this.info = i == null ? "{}" : i;
@@ -132,6 +135,16 @@ public final class SingleModelEngine implements FailableModel {
      * model doesn't load, and an {@link UnsatisfiedLinkError} when the library isn't there.
      */
     public static SingleModelEngine open(String library, String prefix, String configJson, String threadName) {
+        return open(library, prefix, configJson, threadName, 0);
+    }
+
+    /**
+     * {@link #open(String, String, String, String)} for an engine with a language model that refuses a prompt longer
+     * than its context with its own return code, contextFull (fornax_acestep.cpp's and fornax_yue2.cpp's 6, for
+     * {@code lm_context_full}): a run that returns it throws a {@link ContextFullException}, the request's fault, rather
+     * than an {@link IllegalStateException}.
+     */
+    public static SingleModelEngine open(String library, String prefix, String configJson, String threadName, int contextFull) {
         Objects.requireNonNull(configJson, "configJson");
         Bindings fn = BOUND.computeIfAbsent(library + "#" + prefix, k -> Bindings.of(library, prefix));
         MemorySegment h;
@@ -139,7 +152,7 @@ public final class SingleModelEngine implements FailableModel {
             h = (MemorySegment) fn.open().invokeExact(NativeLibrary.cString(a, configJson));
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         if (h.equals(MemorySegment.NULL)) throw new IllegalStateException(prefix + "_open: " + fn.error());
-        return new SingleModelEngine(fn, h, threadName);
+        return new SingleModelEngine(fn, h, threadName, contextFull);
     }
 
     /** The engine's description of the loaded model, as JSON: at least its output's sample_rate and channels. */
@@ -152,8 +165,9 @@ public final class SingleModelEngine implements FailableModel {
      * Runs a request on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #runAsync}).
      * input (may be null) is audio for the engine to work on; progress (may be null) hears the engine's progress, and
      * if it throws, the run is cancelled and that exception rethrown here. Throws a {@link CancellationException} after
-     * {@link #cancel}, an {@link IllegalArgumentException} for a request or input the engine refused, and an
-     * {@link IllegalStateException} for another failure, each with the engine's error.
+     * {@link #cancel}, an {@link IllegalArgumentException} for a request or input the engine refused (a
+     * {@link ContextFullException} for a prompt longer than its language model's context, where it was opened with that
+     * code), and an {@link IllegalStateException} for another failure, each with the engine's error.
      */
     public Output run(String requestJson, Audio input, Progress progress) {
         return thread.run(c -> runOn(c, requestJson, input, progress));
@@ -225,7 +239,7 @@ public final class SingleModelEngine implements FailableModel {
             call.rethrow();
             if (rc == CANCELLED) throw new CancellationException(fn.prefix() + " run cancelled");
             if (rc == INVALID) throw new IllegalArgumentException(fn.error());
-            if (rc != 0) throw failure(fn.prefix(), rc, fn.error());
+            if (rc != 0) throw failure(fn.prefix(), rc, fn.error(), contextFull);
             return result;
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
@@ -237,6 +251,15 @@ public final class SingleModelEngine implements FailableModel {
     static IllegalStateException failure(String prefix, int rc, String error) {
         if (rc == DEAD) return new ModelFailedException("the model failed (rc=" + rc + "): " + error);
         return new IllegalStateException(prefix + "_run failed (rc=" + rc + "): " + error);
+    }
+
+    /**
+     * {@link #failure(String, int, String)}, but a {@link ContextFullException} with the engine's error for
+     * {@code contextFull}, the engine's code for a prompt longer than its language model's context (0: it has none).
+     */
+    static RuntimeException failure(String prefix, int rc, String error, int contextFull) {
+        if (contextFull != 0 && rc == contextFull) return new ContextFullException(error);
+        return failure(prefix, rc, error);
     }
 
     /** The output's JSON and planes, copied to the heap, and the engine's buffers freed. */

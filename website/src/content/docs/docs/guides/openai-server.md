@@ -72,9 +72,10 @@ context it was trained for, and, for an embedding model, `dimensions`, the width
 plus the KV cache of a model with slots, or a song model's working memory), and 0 otherwise, so a host can show what is
 using the memory. `size_bytes` is what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its
 files' size: they differ for a language model with slots (`--parallel`), whose KV cache for `--ctx` and its slots
-counts too, and for a song model, whose working memory making a song of the longest `duration` (600 seconds) and
-`lyrics` (8192 characters) counts too: its lyric LM's KV cache, the engine's activations and the VAE's buffers, about
-8–10 GiB besides its files, so that `ace-step`'s 8.1 GB of files is sized at about 16.5 GiB. They are worked out
+counts too, and for a song model, whose working memory making a song of the longest `duration` (600 seconds),
+`lyrics` (8192 characters) and `prompt` (2048 characters) counts too: its lyric LM's KV cache, the encoders' and the
+engine's activations and the VAE's buffers, about 8–10 GiB besides its files, so that `ace-step`'s 8.1 GB of files is
+sized at about 17 GiB. They are worked out
 without loading anything (from the GGUFs' headers, read once a file), so a client can order models by size, or warn that one won't fit in the memory
 free, before it loads one: `size_bytes` is the figure a load is held to, and the one the `insufficient_memory`
 (`needed_bytes`) and `model_not_loaded` (`size_bytes`) 409s give. Both are left out for a model not wholly on disk
@@ -204,7 +205,12 @@ than there are documents, every document is in the results. It must be 1 or more
   `--allow-downloads`. A request that names none gets the first reranker the server was started with; with none, the
   request must name one, as no reranker is downloaded by default. A chat, vision or embedding model is a `400` on
   `model`, as a reranker is on the chat and embeddings routes. The llama.cpp engine reranks; `--engine jitllm` doesn't.
-- `query` is a non-empty string.
+- `query` is a non-empty string of up to 32768 characters (a `400` on `query` past it), a cap on the work of reading
+  it that doesn't change with the context (`--ctx`): it is about 8k tokens of English. A query too long for the
+  context with the reranker's prompt template around it, whatever the document, is a `400` on `query` too, refused
+  without tokenizing each document. (For a reranker whose template can't be split between query and document, such
+  as one with a vocabulary other than byte-level BPE, each pair is checked whole, and such a query is a `400` on
+  `documents`.)
 - `documents` is a list of up to 1000 (Cohere's limit), each a string or an object with a `text` string (Cohere's and
   Jina's form; its other fields are ignored). A document may be empty: its pair with the query is still scored. A
   query and document longer than the context (`--ctx`) together is a `400` on `documents`.
@@ -328,7 +334,8 @@ was made with: send it again, with the same request, for the same song (on the s
   any with `--allow-downloads`. A request that names none gets the first one the server was started with; with none,
   the request must name one, as no song model is downloaded by default. A song model is a set of files, so a reference
   or path is a 400 on `model`, as any other kind of model is; a song model is refused on every other route.
-- `prompt` (required) is the song's style: genre, mood, instruments, voice. It is ACE-Step's caption and YuE2's style.
+- `prompt` (required) is the song's style: genre, mood, instruments, voice, at most 2048 characters. It is ACE-Step's
+  caption and YuE2's style.
 - `lyrics` are the words to sing, with section tags such as `[Verse]` and `[Chorus]`, at most 8192 characters. Leave
   them out and a set with a lyric LM (`ace-step`, `ace-step-xl`, `yue2`) writes its own; the turbo sets without one
   (`ace-step-turbo`, `ace-step-xl-turbo`) make an instrumental. `[Instrumental]` asks any set for one.
@@ -339,7 +346,8 @@ was made with: send it again, with the same request, for the same song (on the s
   another value is a 400 on `response_format`.
 
 Each value past its bound is a 400 naming it, before any model loads; a request the engine itself refuses is a 400
-too, with its reason. A song takes from seconds to minutes, by the
+too, with its reason, and one whose prompt and lyrics don't fit the set's language model's context has the code
+`context_length_exceeded`, as a chat prompt too long has. A song takes from seconds to minutes, by the
 model, its length and the machine, and the request waits for it: the server never times out a reply, so give the
 client a long timeout. One song is made and sent at a time; other song requests wait. YuE2's weights are CC BY-NC 4.0:
 no commercial use of them or of what they make.
@@ -666,7 +674,7 @@ for the body):
 - chat: images of up to 67 megapixels in all; 4 `stop` sequences of up to 256 characters each; the reply is at most
   the context (`--ctx`), less the prompt
 - embeddings: 2048 inputs, each within the context
-- rerank: 1000 documents, each within the context together with the query
+- rerank: a query of 32768 characters; 1000 documents, each within the context together with the query
 - images: 4 megapixels each, 8 a request, 100 steps
 - speech: 4096 characters
 - transcription: a WAV at 8 to 384 kHz (the body limit is about 35 minutes of 16 kHz 16-bit mono). Decoded, a WAV
@@ -674,7 +682,8 @@ for the body):
 - stems: a WAV at 8 to 384 kHz, of at most 15 minutes, and above 48 kHz as many samples as 15 minutes at 48 kHz (the
   body limit is about 6 minutes of 44.1 kHz 16-bit stereo). One song is decoded, separated and sent at a time; others
   wait with just their bytes
-- songs: 600 seconds, 100 steps, 8192 characters of lyrics; one song is made and sent at a time
+- songs: 600 seconds, 100 steps, 8192 characters of lyrics, 2048 characters of prompt; one song is made and sent at a
+  time
 
 A request's body is read whole before it waits for its model, and kept until it is answered. So that many at once
 can't fill the heap, the bodies held at once are limited to 256 MB in all (`maxBufferedBytes`, at least

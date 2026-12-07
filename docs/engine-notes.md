@@ -34,7 +34,9 @@ int          P_close(void * h);                             // 0, or FORNAX_ENGI
 `SingleModelEngine` does the parts every engine needs: one call at a time on the model's own thread (`ModelThread`),
 cancelling from any thread, copying the planar audio in and out and freeing the engine's buffers, mapping
 `FORNAX_ENGINE_CANCELLED`, `FORNAX_ENGINE_INVALID` and `FORNAX_ENGINE_DEAD` (a computation that failed part-way, after
-which the model refuses every run: `native/fornax_failed.h`) to Java's exceptions, and a progress listener that can't throw
+which the model refuses every run: `native/fornax_failed.h`) to Java's exceptions (and, for an engine opened with its
+code for a prompt longer than its language model's context, ACE-Step's and YuE2's 6 for `lm_context_full`, that code
+to a `ContextFullException`, the request's fault), and a progress listener that can't throw
 into the engine's frames. An engine's Java class is then its typed API over `run` (`AceStepModel.generate`,
 `DemucsModel.separate`), and its shim is `open` and `run` over the engine's own API (`run` inside `fornax_failed::guarded_compute`, `close`
 inside `guarded_close`), with
