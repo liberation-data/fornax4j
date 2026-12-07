@@ -46,9 +46,10 @@ import java.util.function.UnaryOperator;
  * code, never by their words: a 404 {@code model_not_found} is {@link UnknownModelException}, a 400 on {@code model}
  * {@link ModelRefusedException}, any other 400 or 404 {@link IllegalArgumentException}, a 409
  * {@code insufficient_memory} {@link NoRoomException} and a 409 {@code model_not_loaded} {@link NotLoadedException}, a
- * model that failed (a 503 or an error event with code {@code model_failed}) {@link ModelFailedException} with the
- * server's message, which is the in-process one, anything else {@link IllegalStateException}, and a server that can't
- * be reached {@link UncheckedIOException}. Once the {@link Fornax} is closed, its models' calls are {@link IllegalStateException}.
+ * 401 or 403 {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
+ * or an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is
+ * the in-process one, anything else {@link IllegalStateException}, and a server that can't be reached
+ * {@link UncheckedIOException}. Once the {@link Fornax} is closed, its models' calls are {@link IllegalStateException}.
  * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process. An async
  * image isn't (OpenAI's images route has no stream), so cancelling it hangs up but leaves the server drawing.
  */
@@ -463,8 +464,8 @@ final class RemoteServer {
             throw new HubAccessDeniedException(shown + ": " + message, reply.get("id") instanceof String id ? id : null);
         if (status == 404 && DOWNLOAD_ROUTE_OFF.equals(code)) throw new IllegalStateException(shown + ": " + message);
         if (status == 400 || status == 404) throw new IllegalArgumentException(message);
-        if (status == 401 || status == 403) throw new IllegalStateException(shown + " refused the request (" + message + "): check its key "
-                + "(fornax.api.key for fornax.server, fornax.model.<id>.api.key for a model's own server)");
+        // the status alone: the server's words for a refusal are its own, and a proxy's page may be anything
+        if (status == 401 || status == 403) throw new ServerRefusedException(shown, status);
         throw new IllegalStateException(shown + ": " + message);
     }
 

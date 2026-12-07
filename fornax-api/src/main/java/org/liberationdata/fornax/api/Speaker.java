@@ -28,6 +28,7 @@ public interface Speaker extends Model {
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
      *         be sent again as it is; the same message in-process and from a server. The next call loads the model
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
+     * @throws ServerRefusedException from a Fornax4j Server that refuses the key (a 401 or 403): not tried again
      */
     Speech speak(String text, String voice, float speed);
 }

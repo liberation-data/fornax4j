@@ -282,8 +282,11 @@ The same exceptions in-process and from a server, with the same messages:
 - `NotLoadedException` (an `IllegalStateException`): a call for a model that isn't loaded, on a server started with
   `--load explicit`, which loads only what it is told to; `sizeBytes()` is what loading it takes.
 - `ModelFailedException`: the model failed part-way, usually on the GPU; not the request's fault.
-- `IllegalStateException`: a server that refuses the key (a 401, which isn't tried again: check `fornax.api.key`), or
-  fails otherwise; and calls once the `Fornax` is closed.
+- `ServerRefusedException` (an `IllegalStateException`): a server that refuses the key (a 401 or 403), from any call
+  on it, a streamed chat's included. Nothing ran, and it isn't tried again: check `fornax.api.key` (or
+  `fornax.model.<id>.api.key`). `server()` and `status()` say which server and what it answered; its message never has
+  the key, nor the server's reply.
+- `IllegalStateException`: a server that fails otherwise; and calls once the `Fornax` is closed.
 - `UncheckedIOException`: a server that can't be reached, named in the message.
 
 Not there yet: OpenAI's `stop` sequences, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, logprobs, `n`

@@ -156,6 +156,19 @@ class DownloadModelsTest {
         }
     }
 
+    /** A key refused while the download is followed (one revoked) fails its result with the refusal, not tried again. */
+    @Test void aKeyRefusedWhileFollowedFailsTheResult() throws Exception {
+        reply("POST " + PATH + "/download", 202, downloading(0, 100));
+        polls.add(new String[] {"401", "{\"error\":{\"message\":\"no such key\",\"code\":\"invalid_api_key\"}}"});
+        try (Fornax f = remote()) {
+            var e = assertThrows(ExecutionException.class, () -> f.download(ID).result().get(30, TimeUnit.SECONDS));
+            var refused = assertInstanceOf(ServerRefusedException.class, e.getCause());
+            assertEquals(401, refused.status());
+            assertFalse(refused.getMessage().contains("no such key"), refused.getMessage());
+        }
+        assertEquals(1, requests.stream().filter(r -> r.startsWith("GET ")).count(), "one poll, not tried again");
+    }
+
     @Test void refusalsAreTheApisExceptions() {
         reply("POST " + PATH + "/download", 409, "{\"error\":{\"message\":\"needs 9 GB more\",\"code\":\"insufficient_disk\",\"param\":\"model\"}}");
         try (Fornax f = remote()) {
@@ -172,9 +185,8 @@ class DownloadModelsTest {
             // a refusal of access
             for (int status : new int[] {401, 403}) for (String code : new String[] {"invalid_api_key", "hub_access_denied"}) {
                 reply("POST " + PATH + "/download", status, "{\"error\":{\"message\":\"no\",\"code\":\"" + code + "\"}}");
-                var refused = assertThrows(IllegalStateException.class, () -> f.download(ID));
-                assertFalse(refused instanceof HubAccessDeniedException, status + " " + code);
-                assertTrue(refused.getMessage().contains("check its key"), refused.getMessage());
+                var refused = assertThrows(ServerRefusedException.class, () -> f.download(ID), status + " " + code);
+                assertEquals(status, refused.status());
             }
             reply("POST " + PATH + "/download", 502, "{\"error\":{\"message\":\"slow down\",\"code\":\"hub_rate_limited\"}}");
             assertFalse(assertThrows(IllegalStateException.class, () -> f.download(ID)) instanceof HubAccessDeniedException);

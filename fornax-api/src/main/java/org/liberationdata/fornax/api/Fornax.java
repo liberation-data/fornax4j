@@ -65,6 +65,7 @@ public final class Fornax implements AutoCloseable {
      *
      * @throws UnknownModelException if no server or engine here has a model by this name
      * @throws IllegalStateException if it would run in-process and no engine module is here
+     * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      */
     public Model open(String id) {
         Objects.requireNonNull(id, "id");
@@ -111,8 +112,9 @@ public final class Fornax implements AutoCloseable {
      * default server, from the engines here. With a default server, the models a per-model setting runs in-process (or
      * on another server) aren't among them: a setting from the environment names one model, and can't be listed.
      *
+     * @throws ServerRefusedException from a default server that refuses the key (a 401 or 403)
      * @throws IllegalStateException from a default server that answers with something that isn't a list of models,
-     *         rather than taking it for none, or that refuses the key or fails
+     *         rather than taking it for none, or that fails
      * @throws java.io.UncheckedIOException for a default server that can't be reached, naming it
      */
     public List<ModelInfo> models(Capability... traits) {
@@ -132,8 +134,9 @@ public final class Fornax implements AutoCloseable {
      * @throws UnknownModelException  for a name that names nothing there, or a model not on disk
      * @throws ModelRefusedException  for a model there that nothing there runs (an image set that edits a picture)
      * @throws NoRoomException        if it doesn't fit as things are: it names the models holding the memory
+     * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      * @throws IllegalStateException  if it would run in-process and no engine module is here, from a server that
-     *                                refuses the key or fails, and as the model's load throws
+     *                                fails, and as the model's load throws
      * @throws java.io.UncheckedIOException for a server that can't be reached
      */
     public ModelInfo load(String id) { return manage(id, LocalProvider.Action.LOAD); }
@@ -144,6 +147,7 @@ public final class Fornax implements AutoCloseable {
      * again as a call would. Unloading a model not loaded does nothing.
      *
      * @throws UnknownModelException for a name that names nothing there, or a model neither in memory nor on disk
+     * @throws ServerRefusedException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo unload(String id) { return manage(id, LocalProvider.Action.UNLOAD); }
@@ -156,6 +160,7 @@ public final class Fornax implements AutoCloseable {
      * @throws NoRoomException as {@link #load} throws it, or if the pinned models with it would be over the pin cap
      * @throws UnknownModelException as {@link #load} throws it
      * @throws ModelRefusedException as {@link #load} throws it
+     * @throws ServerRefusedException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo pin(String id) { return manage(id, LocalProvider.Action.PIN); }
@@ -165,6 +170,7 @@ public final class Fornax implements AutoCloseable {
      * model not pinned does nothing. Gives it as {@link #models} lists it after.
      *
      * @throws UnknownModelException as {@link #unload} throws it
+     * @throws ServerRefusedException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo unpin(String id) { return manage(id, LocalProvider.Action.UNPIN); }
@@ -187,10 +193,11 @@ public final class Fornax implements AutoCloseable {
      * @throws ModelRefusedException  for a model there that nothing there runs
      * @throws NoDiskSpaceException   if the disk hasn't room for it
      * @throws HubAccessDeniedException if Hugging Face won't give the downloader the repo (gated or private)
+     * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      * @throws IllegalArgumentException for a path or a URL
      * @throws IllegalStateException  if it would run in-process and no engine module is here, from a server that turns
-     *                                downloads off ({@code --no-download-route}), refuses the key or fails, and as the
-     *                                Hub refuses otherwise (offline, rate limited)
+     *                                downloads off ({@code --no-download-route}) or fails, and as the Hub refuses
+     *                                otherwise (offline, rate limited)
      * @throws java.io.UncheckedIOException for a server that can't be reached
      */
     public Download download(String id, Consumer<DownloadProgress> progress) {

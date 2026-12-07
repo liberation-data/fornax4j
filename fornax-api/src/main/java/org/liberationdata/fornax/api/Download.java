@@ -34,6 +34,7 @@ public final class Download {
      * The model as {@link Fornax#models} lists it once it is on disk (not loaded: {@link Fornax#load} loads it). Fails
      * with a {@link NoDiskSpaceException} if the disk filled meanwhile, an {@link UnknownModelException} for a file the
      * Hub hasn't, a {@link HubAccessDeniedException} for a repo the Hub won't give the downloader, a
+     * {@link ServerRefusedException} for a Fornax4j Server that refuses the key meanwhile (one revoked), a
      * {@link java.util.concurrent.CancellationException} once cancelled, else an
      * {@link IllegalStateException} that says what the Hub or the disk refused.
      */
