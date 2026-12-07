@@ -262,8 +262,8 @@ class InProcessProviderTest {
         try (var p = new Echo(shared, hub())) {
             p.readsTemplates = false;
             p.template = gguf -> Set.of(Capability.TOOLS);   // every file's template calls tools
-            assertEquals(List.of(new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT)),
-                    new ModelInfo("hy-mt3-1.8b", Set.of(Capability.CHAT))), p.models());
+            assertEquals(List.of(onDisk("qwen3-0.6b", Set.of(Capability.CHAT)),
+                    onDisk("hy-mt3-1.8b", Set.of(Capability.CHAT))), p.models());
             assertEquals(Set.of(Capability.CHAT), p.open("qwen3-0.6b").capabilities(), "opened as listed");
             assertEquals(Set.of(Capability.CHAT, Capability.VISION), p.open("qwen3-vl-4b").capabilities(), "not downloaded");
             assertEquals(Set.of(Capability.CHAT), p.open(chatGguf("plain.gguf").toString()).capabilities(), "a path's file");
