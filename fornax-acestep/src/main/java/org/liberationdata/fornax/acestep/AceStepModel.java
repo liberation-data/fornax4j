@@ -41,7 +41,7 @@ public final class AceStepModel implements FailableModel {
      */
     public static final int MAX_LYRICS = Songs.MAX_LYRICS;
 
-    /** The audio codes a second of song holds: acestep.cpp's 5 Hz codes, each standing for 5 of its 25 Hz latent frames. */
+    /** The audio codes a second of song holds: acestep.cpp's 5 Hz codes, each for 5 of its 25 Hz latent frames. */
     static final int CODES_PER_SECOND = 5;
 
     /**
@@ -188,8 +188,8 @@ public final class AceStepModel implements FailableModel {
     }
 
     /**
-     * The request as the engine is to read it: parsed, its caption, lyrics and audio codes checked, and written again, so that the
-     * engine reads the ones checked here (acestep.cpp takes a key's first value, the parser here its last).
+     * The request as the engine is to read it: parsed, its caption, lyrics and audio codes checked, and written again, so
+     * that the engine reads the ones checked here (acestep.cpp takes a key's first value, the parser here its last).
      */
     static String checked(String requestJson) {
         if (!(Json.parse(Objects.requireNonNull(requestJson, "requestJson")) instanceof Map<?, ?> request))

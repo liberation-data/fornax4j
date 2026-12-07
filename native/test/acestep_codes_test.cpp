@@ -3,7 +3,7 @@
 // refuses more codes than the longest song's, ops_resolve_T refuses a T past the silence latent however the count, the
 // duration or the source would have wrapped it, the decoders refuse a latent whose samples an int can't count before
 // any tile, and each tile's span is counted in int64_t: contiguous, positive, ending at the output's end, and the old
-// int math's own for every latent an int's samples hold. Under AddressSanitizer with undefined behaviour trapping, CPU
+// int math's own for every latent of 1 to 15000 frames. Under AddressSanitizer with undefined behaviour trapping, CPU
 // only; no model is loaded and nothing large is allocated (the refusals come before any buffer is sized or weight read;
 // the spans are arithmetic alone).
 #include <climits>
@@ -127,9 +127,13 @@ int main() {
     for (int n : {0, -1, INT_MAX / 320 + 1, INT_MAX})
         CHECK(detok_ggml_decode(&detok, &code, n, nullptr) == -1);
 
-    // Every tile's span, in the tiled decoder's own loop, with tiles of the VAE's 1920 samples a frame
-    for (int64_t T_latent : {(int64_t) 600, (int64_t) 1025, (int64_t) ACE_MAX_LATENT_FRAMES, (int64_t) most, (int64_t) 1200000,
-                             (int64_t) 3000000}) {
+    // Every tile's span, in the tiled decoder's own loop, with tiles of the VAE's 1920 samples a frame (its upsampling
+    // strides are all even, each kernel twice its stride: a window of n frames decodes to exactly n x 1920), for every
+    // latent a song has, 1 to ACE_MAX_LATENT_FRAMES frames, so no core is ever empty there, and for some longer ones
+    std::vector<int64_t> lengths;
+    for (int64_t t = 1; t <= ACE_MAX_LATENT_FRAMES; t++) lengths.push_back(t);
+    for (int64_t t : {(int64_t) most, (int64_t) 1200000, (int64_t) 3000000}) lengths.push_back(t);
+    for (int64_t T_latent : lengths) {
         const int64_t total = T_latent * 1920;
         for (int chunk : {256, 512, 1024, 100})
             for (int overlap0 : {64, 16, 0}) {
