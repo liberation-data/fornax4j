@@ -4,7 +4,6 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
-import org.liberationdata.fornax.api.DownloadState;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ModelFailedException;
@@ -317,26 +316,24 @@ final class Placement implements AutoCloseable {
             requireLocal(m);
             return HERE;
         }
+        // one the server has ready, first: a failed or downloading copy is said only when there is no ready one
+        String ready = serverName(m, served.stream().filter(Placement::ready).toList(), needs);
+        if (ready != null) return new Where(ready, shown);
         String name = serverName(m, served, needs);
         if (name == null)
-            throw new InvalidServer(m.name() + " is not served by " + shown + "; nothing ran on this computer instead",
-                    MODEL_NOT_SERVED);
+            throw new InvalidServer(m.name() + " is not served by " + shown + NOTHING_RAN_HERE, MODEL_NOT_SERVED);
         ModelInfo info = served.stream().filter(s -> s.id().equals(name)).findFirst().orElseThrow();
         if (failed(info))
-            throw new InvalidServer(m.name() + "'s download on " + shown + " failed"
-                    + (info.download().message() == null ? "" : ": " + info.download().message())
-                    + "; nothing ran on this computer instead", MODEL_NOT_SERVED);
-        if (!ready(info))
-            throw new InvalidServer(m.name() + " is still downloading on " + shown + "; nothing ran on this computer instead",
-                    MODEL_NOT_SERVED);
-        return new Where(name, shown);
+            throw new InvalidServer(m.name() + "'s download on " + shown + " failed: " + info.downloadError().message()
+                    + NOTHING_RAN_HERE, MODEL_NOT_SERVED);
+        throw new InvalidServer(m.name() + " is still downloading on " + shown + NOTHING_RAN_HERE, MODEL_NOT_SERVED);
     }
 
     /** Whether the server has the model ready to run: not downloading, and its last download didn't fail. */
     static boolean ready(ModelInfo m) { return m.state() != ModelInfo.State.DOWNLOADING && !failed(m); }
 
     /** Whether the server says the model's last download failed ({@code state.error}). */
-    static boolean failed(ModelInfo m) { return m.download() != null && m.download().status() == DownloadState.Status.FAILED; }
+    static boolean failed(ModelInfo m) { return m.downloadError() != null; }
 
     /**
      * What the server serves, asked once, for {@link #place} and {@link #firstServed}; null with no server.
@@ -344,19 +341,20 @@ final class Placement implements AutoCloseable {
      * @throws ServerFailure  when the server can't be reached, refuses the key, fails, or doesn't list its models
      * @throws InvalidServer  when the server set in Settings can't be used ({@link #SERVER_UNUSABLE})
      */
-    List<ModelInfo> served() {
+    List<ModelInfo> served() { return served(askTimeout); }
+
+    /** {@link #served}, waiting at most {@code wait} for the server: the Models window's list, polled, waits less. */
+    List<ModelInfo> served(Duration wait) {
         if (problem != null)
-            throw new InvalidServer(problem + "; nothing ran on this computer instead (change the server in Settings)",
-                    SERVER_UNUSABLE);
+            throw new InvalidServer(problem + NOTHING_RAN_HERE + " (change the server in Settings)", SERVER_UNUSABLE);
         if (fornax == null) return null;
-        try { return asked(fornax::models); }
+        try { return asked(fornax::models, wait); }
         catch (RuntimeException e) {
             // Nothing the request said is in a listing: whatever goes wrong with one is the server's (a 404 from a URL
             // that isn't a Fornax4j Server's, or a reply that isn't a list), not the request's 400 nor this one's 500.
             RuntimeException f = failure(e);
             if (f instanceof ServerFailure || f instanceof CancellationException) throw f;
-            throw new ServerFailure("the server (" + shown + ") didn't list its models; nothing ran on this computer instead",
-                    e);
+            throw new ServerFailure("the server (" + shown + ") didn't list its models" + NOTHING_RAN_HERE, e);
         }
     }
 
@@ -457,20 +455,24 @@ final class Placement implements AutoCloseable {
      */
     static volatile Duration askTimeout = Duration.ofSeconds(30);
 
+    /** What a refusal of a request with a server ends with: nothing ran here instead. A listing ends without it. */
+    static final String NOTHING_RAN_HERE = "; nothing ran on this computer instead";
+
     /**
      * {@code ask}, for at most {@link #askTimeout}: then it is interrupted, which hangs up its request, and the server's
      * {@link ServerFailure}. Its own exception is thrown as it is.
      */
-    private <T> T asked(Callable<T> ask) {
+    private <T> T asked(Callable<T> ask) { return asked(ask, askTimeout); }
+
+    /** {@link #asked(Callable)}, for at most {@code wait}. */
+    private <T> T asked(Callable<T> ask, Duration wait) {
         var task = new FutureTask<>(ask);
         Thread.ofVirtual().name("fornax-studio-ask").start(task);
-        Duration wait = askTimeout;
         try {
             return task.get(wait.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             task.cancel(true);
-            throw new ServerFailure("the server (" + shown + ") didn't answer in " + wait.toSeconds()
-                    + " seconds; nothing ran on this computer instead", e);
+            throw new ServerFailure("the server (" + shown + ") didn't answer in " + wait.toSeconds() + " seconds" + NOTHING_RAN_HERE, e);
         } catch (InterruptedException e) {
             task.cancel(true);
             Thread.currentThread().interrupt();
@@ -494,7 +496,7 @@ final class Placement implements AutoCloseable {
     RuntimeException failure(RuntimeException e) {
         if (e instanceof ServerFailure) return e;
         if (e instanceof UncheckedIOException)
-            return new ServerFailure("can't reach the server (" + shown + "); nothing ran on this computer instead", e);
+            return new ServerFailure("can't reach the server (" + shown + ")" + NOTHING_RAN_HERE, e);
         if (e instanceof IllegalArgumentException || e instanceof ModelFailedException || e instanceof CancellationException)
             return e;
         String said = e.getMessage();
@@ -549,9 +551,9 @@ final class Placement implements AutoCloseable {
      */
     static String serverName(Catalog.Model m, List<ModelInfo> served, Set<Capability> needs) {
         List<ModelInfo> usable = served.stream().filter(s -> s.capabilities().containsAll(needs)).toList();
-        // the server's own name, as its listing gave it (ServerModels: chat:<name>, vision:<name>)
+        // the server's own name, as its listing gave it (ServerModels: chat:<name>, vision:<name>), case aside
         String own = m.id().substring(m.id().indexOf(':') + 1);
-        for (ModelInfo s : usable) if (s.id().equals(own)) return s.id();
+        for (ModelInfo s : usable) if (s.id().equalsIgnoreCase(own)) return s.id();
         for (String name : names(m))
             for (ModelInfo s : usable) if (s.id().equalsIgnoreCase(name)) return s.id();
         Catalog.Part gguf = m.parts().stream().filter(p -> p.role().equals("gguf")).findFirst().orElse(null);

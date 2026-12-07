@@ -22,7 +22,6 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -105,8 +104,9 @@ class PlacementRoutesTest {
         var page = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/image"))
                 .header("Origin", "https://evil.example").POST(HttpRequest.BodyPublishers.ofString("{}")).build();
         assertEquals(403, client.send(page, HttpResponse.BodyHandlers.ofString()).statusCode(), "a caller refused is still that");
-        assertEquals(Set.of("/health", "/v1/models"), Set.copyOf(remote.paths),
-                "nor was the server asked, but whether it downloads (for the placement) and its models (the Models window's list)");
+        // the server was asked whether it downloads (for the placement) and, for GET /api/models, its models: nothing else
+        assertEquals(List.of("/health", "/v1/models"), remote.paths.stream().distinct().sorted().toList(), remote.paths.toString());
+        assertEquals(1, remote.paths.stream().filter("/v1/models"::equals).count(), "its models, once, for the list alone");
     }
 
     private String chat(String model) throws Exception {

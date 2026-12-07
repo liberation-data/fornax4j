@@ -581,7 +581,10 @@ tool-calling demo and Inspect run a model on the server when it serves it (by th
 or `qwen3-vl-4b`, or the Hugging Face reference the server was started with); each reply says where it ran (`ranOn`),
 and a load on the server streams the same status as a load here. With a server, `GET /api/models` lists the server's
 models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): each it serves for chat as `chat:<name>`,
-and each that also sees as `vision:<name>` too, with `"server"` set and `cacheRoot` null. A model downloading there is
+and each that also sees, as `vision:<name>` too, where `<name>` is the catalogue's id for a set or vision preset it
+serves (`qwen3-4b`, `qwen3-vl-4b`, whatever its spelling) and else the server's own name; `"server"` is set and
+`cacheRoot` null. Each listing asks the server, waiting at most five seconds; Load and Unload aren't supported with a
+server, so its models are loaded there. A model downloading there is
 listed with `"download": {"state": "downloading", "progress"}` (the progress while Studio follows the download, else
 null), one whose last download failed with `{"state": "failed", "code", "message"}`, the server's, and neither is
 `available`; chat and Inspect refuse them (`409`, `model_not_served`, saying which). A model the server has and this

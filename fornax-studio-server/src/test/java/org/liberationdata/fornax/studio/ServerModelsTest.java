@@ -10,6 +10,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.EnumSet;
@@ -40,7 +41,8 @@ class ServerModelsTest {
 
     @BeforeEach void start() throws Exception {
         remote = new StubFornaxServer();
-        remote.served = Map.of("qwen3-0.6b", List.of("chat"), SERVER_ONLY, List.of("chat"), "qwen3-vl-4b", List.of("chat", "vision"),
+        // the catalogue's sets as a server may spell them: by their names, case aside
+        remote.served = Map.of("Qwen3-0.6B", List.of("chat"), SERVER_ONLY, List.of("chat"), "Qwen3-VL-4B", List.of("chat", "vision"),
                 "some-embedder", List.of("embedding"));
         remote.downloading.put(DOWNLOADING, new long[] {250, 1000});
         remote.downloadErrors.put(FAILED, Json.obj("code", "hub_access_denied", "message", "the server's token can't read acme/failed-GGUF"));
@@ -99,7 +101,8 @@ class ServerModelsTest {
         List<Object> ids = Json.list(s, "models").stream().map(o -> ((Map<String, Object>) o).get("id")).toList();
         assertEquals(List.of("chat:" + DOWNLOADING, "chat:" + FAILED, "chat:" + SERVER_ONLY, "chat:qwen3-0.6b",
                 "chat:qwen3-vl-4b", "vision:qwen3-vl-4b"), ids.stream().map(String::valueOf).sorted().toList(),
-                "a model the server serves for chat, and one that also sees as a vision model too; not its embedder");
+                "a model the server serves for chat, and one that also sees, as a vision model too; not its embedder; a"
+                        + " catalogue set by its own id, whatever the server's spelling, as the page's presets name it");
 
         var qwen = listed("chat:qwen3-0.6b");
         assertEquals("chat", qwen.get("kind"));
@@ -157,7 +160,45 @@ class ServerModelsTest {
         assertTrue(s.contains("\"ranOn\":\"" + remote.url() + "\""), s);
         assertEquals(SERVER_ONLY, remote.chats.getLast().get("model"), "the server's own name");
         assertTrue(chat("chat:qwen3-0.6b").contains("event: done"));
-        assertEquals("qwen3-0.6b", remote.chats.getLast().get("model"));
+        assertEquals("Qwen3-0.6B", remote.chats.getLast().get("model"), "a catalogue set by the server's spelling of it");
+    }
+
+    /** A model of this computer's catalogue, by its id, runs on the server by the server's name for it, as before #90. */
+    @Test void aModelOfThisComputersCatalogueStillRunsOnTheServer() throws Exception {
+        Path p = dir.resolve("hub").resolve("models--Qwen--Qwen3-0.6B-GGUF").resolve("snapshots")
+                .resolve(CatalogTest.pinned("Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", "abc")).resolve("Qwen3-0.6B-Q8_0.gguf");
+        Files.createDirectories(p.getParent());
+        Files.write(p, new byte[100]);
+        assertTrue(chat("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf").contains("event: done"));
+        assertEquals("Qwen3-0.6B", remote.chats.getLast().get("model"));
+    }
+
+    /** Inspect runs a vision model the server lists, by the id the list gives it, on the server. */
+    @Test void inspectRunsAListedVisionModelThere() throws Exception {
+        var png = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png);
+        String url = "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(png.toByteArray());
+        String s = call("POST", "/api/inspect", Json.write(Json.obj("model", "vision:qwen3-vl-4b", "prompt", "What is it?", "image", url))).body();
+        assertTrue(s.contains("event: done") && s.contains("\"ranOn\":\"" + remote.url() + "\""), s);
+        assertEquals("Qwen3-VL-4B", remote.chats.getLast().get("model"));
+    }
+
+    /** The list waits only briefly for a server slow to answer: the page polls it, and says why it is empty. */
+    @Test void aServerSlowToListIsGivenUpOnQuickly() throws Exception {
+        Duration was = Placement.checkTimeout;
+        Placement.checkTimeout = Duration.ofMillis(500);
+        try {
+            remote.hangList = true;
+            long t0 = System.nanoTime();
+            var s = status();
+            assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5), "answered in " + (System.nanoTime() - t0) / 1e9 + " s");
+            assertEquals(List.of(), s.get("models"));
+            String problem = String.valueOf(s.get("problem"));
+            assertTrue(problem.contains("didn't answer") && problem.contains(remote.url()), problem);
+            assertFalse(problem.contains("nothing ran"), "a list isn't a run: " + problem);
+        } finally {
+            Placement.checkTimeout = was;
+        }
     }
 
     @Test void aModelDownloadingOrFailedOnTheServerIsRefusedAndNothingRuns() throws Exception {
@@ -172,9 +213,14 @@ class ServerModelsTest {
     }
 
     @Test void aModelNotListedOrOfAnotherKindIsRefused() throws Exception {
-        for (String model : List.of("chat:nobody/nothing-GGUF:Q4_K_M", "vision:" + SERVER_ONLY, "qwen3-0.6b", "chat:")) {
-            var r = call("POST", "/api/chat", Json.write(Json.obj("model", model, "messages", List.of(Json.obj("role", "user", "content", "Hi")))));
-            assertTrue(r.statusCode() == 400 || r.statusCode() == 409, model + ": " + r.statusCode() + " " + r.body());
+        // listed by no name the server has: not served, naming the server
+        var r = call("POST", "/api/chat", Json.write(Json.obj("model", "chat:nobody/nothing-GGUF:Q4_K_M", "messages", List.of(Json.obj("role", "user", "content", "Hi")))));
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        // not an id the list gives a chat model: the request's fault
+        for (String model : List.of("vision:" + SERVER_ONLY, "qwen3-0.6b", "chat:")) {
+            r = call("POST", "/api/chat", Json.write(Json.obj("model", model, "messages", List.of(Json.obj("role", "user", "content", "Hi")))));
+            assertEquals(400, r.statusCode(), model + ": " + r.body());
         }
         assertTrue(remote.chats.isEmpty());
     }
