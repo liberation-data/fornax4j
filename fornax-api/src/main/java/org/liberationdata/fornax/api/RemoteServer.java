@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.api;
 
 import org.liberationdata.fornax.api.internal.ChatAssembly;
+import org.liberationdata.fornax.api.internal.DownloadFailures;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
@@ -33,6 +34,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -60,7 +62,10 @@ final class RemoteServer {
 
     /** The error codes of a 404 for a model that isn't there, and the 409s for want of memory and of a load. */
     private static final String MODEL_NOT_FOUND = "model_not_found", INSUFFICIENT_MEMORY = "insufficient_memory",
-            MODEL_NOT_LOADED = "model_not_loaded";
+            MODEL_NOT_LOADED = "model_not_loaded", DOWNLOAD_ROUTE_OFF = "download_route_off";
+
+    /** How often a download under way is asked after ({@code GET /v1/models/{id}}). */
+    static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
 
     private final URI base;   // ends in /v1
     /** {@link #base} as messages show it: never its user info, query or fragment ({@link FornaxConfig#shown}). */
@@ -123,6 +128,90 @@ final class RemoteServer {
     }
 
     /**
+     * Downloads the model on the server ({@code POST /v1/models/{id}/download}), with this server's key: done at once
+     * for its 200 (on disk already), failed at once where its answer already says why (a download that failed before
+     * the server answered), else followed by asking for the model ({@code GET /v1/models/{id}}) every
+     * {@link #DOWNLOAD_POLL} on a virtual thread, {@code progress} told what its listing says, until it is no longer
+     * downloading: then done, or failed as its {@code state.error} says ({@link DownloadFailures}). Cancelling it is a
+     * {@code DELETE /v1/models/{id}/download}, which stops the server's download and deletes its partial files. A
+     * {@code progress} that throws is told no more, as in-process: its failure isn't the download's.
+     */
+    Download download(String id, Consumer<DownloadProgress> listener) {
+        Consumer<DownloadProgress> progress = untilItThrows(listener);
+        var req = request(modelPath(id) + "/download").POST(HttpRequest.BodyPublishers.noBody()).build();
+        Map<String, Object> started = Json.map(json(req));
+        ModelInfo m = info(started);
+        if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a model");
+        var result = new CompletableFuture<ModelInfo>();
+        RuntimeException failed = failure(started, m.id());   // it failed before the server answered
+        if (failed != null) result.completeExceptionally(failed);
+        else if (m.state() != ModelInfo.State.DOWNLOADING) return Download.done(m);
+        else {
+            tell(progress, m.id(), started);
+            Thread.ofVirtual().name("fornax-download-" + m.id()).start(() -> follow(m.id(), progress, result));
+        }
+        return new Download(m.id(), result, () -> {
+            // cancelled before the DELETE, so a poll that sees the download stopped by it doesn't take it for done
+            result.completeExceptionally(new CancellationException(m.id() + "'s download was cancelled"));
+            json(request(modelPath(m.id()) + "/download").DELETE().build());
+        });
+    }
+
+    /** What a model's listing says its last download failed with ({@code state.error}), else null. */
+    private static RuntimeException failure(Map<String, Object> listed, String id) {
+        Map<String, Object> error = Json.map(Json.get(listed, "state", "error"));
+        if (error == null) return null;
+        return DownloadFailures.of(error.get("code") instanceof String c ? c : null,
+                error.get("message") instanceof String msg ? msg : id + "'s download failed", id);
+    }
+
+    /** Asks after a download under way until it is done, failed or cancelled, or this is closed. */
+    private void follow(String id, Consumer<DownloadProgress> progress, CompletableFuture<ModelInfo> result) {
+        try {
+            while (!result.isDone()) {
+                Thread.sleep(DOWNLOAD_POLL);
+                Map<String, Object> listed;
+                try { listed = Json.map(json(get(modelPath(id)))); }
+                catch (UnknownModelException gone) {   // stopped by another client, and nothing of it on disk to list
+                    result.completeExceptionally(new CancellationException(id + "'s download was cancelled"));
+                    return;
+                }
+                ModelInfo m = info(listed);
+                if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a model");
+                RuntimeException failed = failure(listed, id);
+                if (failed != null) { result.completeExceptionally(failed); return; }
+                if (m.state() != ModelInfo.State.DOWNLOADING) { result.complete(m); return; }
+                tell(progress, id, listed);
+            }
+        } catch (InterruptedException e) {
+            result.completeExceptionally(new CancellationException("interrupted while following " + id + "'s download"));
+        } catch (RuntimeException e) {
+            result.completeExceptionally(e);
+        }
+    }
+
+    /**
+     * {@code progress}, told no more once it throws: the download goes on, and its result is the server's, as an
+     * in-process download's is ({@code Downloads}), rather than failing for its listener, or, on the caller's thread,
+     * leaving a download started on the server with no {@link Download} to cancel it.
+     */
+    private static Consumer<DownloadProgress> untilItThrows(Consumer<DownloadProgress> progress) {
+        var threw = new AtomicBoolean();
+        return p -> {
+            if (threw.get()) return;
+            try { progress.accept(p); }
+            catch (RuntimeException e) { threw.set(true); }
+        };
+    }
+
+    /** Tells {@code progress} what a listing of a model downloading says. */
+    private static void tell(Consumer<DownloadProgress> progress, String id, Map<String, Object> listed) {
+        Object done = Json.get(listed, "state", "downloaded_bytes"), total = Json.get(listed, "state", "total_bytes");
+        progress.accept(new DownloadProgress(id, done instanceof Number n ? n.longValue() : -1,
+                total instanceof Number n ? n.longValue() : -1));
+    }
+
+    /**
      * The server's models. A reply that isn't a list of them, or a list with an entry that isn't a model (one with an
      * id), is the server's fault, not a list of none or fewer: an app that runs here what a server doesn't serve would
      * otherwise run here what the server may serve, as if the server had answered.
@@ -150,6 +239,7 @@ final class RemoteServer {
         ModelInfo.State state = switch (Json.get(m, "state", "status") instanceof String s ? s : "") {
             case "loaded" -> ModelInfo.State.LOADED;
             case "loading" -> ModelInfo.State.LOADING;
+            case "downloading" -> ModelInfo.State.DOWNLOADING;
             case "not_loaded" -> ModelInfo.State.NOT_LOADED;
             default -> Boolean.TRUE.equals(m.get("loaded")) ? ModelInfo.State.LOADED : ModelInfo.State.NOT_LOADED;
         };
@@ -353,6 +443,9 @@ final class RemoteServer {
         if (status == 409 && INSUFFICIENT_MEMORY.equals(code)) throw noRoom(message, reply);
         if (status == 409 && MODEL_NOT_LOADED.equals(code))
             throw new NotLoadedException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("size_bytes")));
+        if (status == 409 && DownloadFailures.INSUFFICIENT_DISK.equals(code))
+            throw new NoDiskSpaceException(message, reply.get("id") instanceof String id ? id : null);
+        if (status == 404 && DOWNLOAD_ROUTE_OFF.equals(code)) throw new IllegalStateException(shown + ": " + message);
         if (status == 400 || status == 404) throw new IllegalArgumentException(message);
         if (status == 401 || status == 403) throw new IllegalStateException(shown + " refused the request (" + message + "): check its key "
                 + "(fornax.api.key for fornax.server, fornax.model.<id>.api.key for a model's own server)");

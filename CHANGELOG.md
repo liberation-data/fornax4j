@@ -22,6 +22,20 @@
   /v1/models` and `Fornax.models()` list it with `song` (its `kind` `song`). Two engine modules run songs, each its own
   sets, so an in-process provider may now be made for some engines' sets alone (`InProcessProvider`'s constructor with
   `engines`), and the runtime's loads go to the provider for a set's engine.
+- Fornax4j Server downloads a model on request ([#462](https://github.com/liberation-data/fornax4j/issues/462)):
+  `POST /v1/models/{id}/download` fetches a catalogue alias, an `org/name:TAG` reference or `org/name@<commit>:TAG` to
+  the server's cache in the background, by `fornax pull`'s names and file checks, and doesn't load it: a `202` with the
+  model as listed, downloading, or a `200` for one on disk already. `GET /v1/models` lists it with `state.status`
+  `downloading`, `progress`, `downloaded_bytes` and `total_bytes`, and, after a failure, `state.error` (`code`,
+  `message`) until the next download. One download per model (a second request joins it), two at once (more wait),
+  the free disk checked first (`409 insufficient_disk`); the Hub's refusals are their own codes (`model_not_found`,
+  `hub_access_denied`, `checksum_mismatch`, ...). `DELETE /v1/models/{id}/download` stops it and deletes its partial
+  files. A model downloaded so is served after, without `--allow-downloads`. `--no-download-route`
+  (`.downloadRoute(false)`) turns the route off (`404 download_route_off`), and `/health` says `"downloads"`.
+  fornax-api has `Fornax.download(id, progress)`, in-process and against a server alike: a `Download` with the
+  model's `result()` and `cancel()`, `DownloadProgress`, `NoDiskSpaceException`, `ModelInfo.State.DOWNLOADING`, and
+  `LocalProvider.download` (default null) for providers. fornax-core has `Downloads`, `FornaxHub.checkDisk` (now
+  public) and `FornaxHub.discardPartial`, and `LocalRuntime.download`.
 - Fornax4j Server splits songs into stems: `POST /v1/audio/stems` ([#442](https://github.com/liberation-data/fornax4j/issues/442)).
   It takes its file as `/v1/audio/transcriptions` does, multipart: `file`, a WAV at 8 to 384 kHz of at most 15 minutes,
   and above 48 kHz at most as many samples as 15 minutes at 48 kHz (longer is a 400 on `file` naming the limit, before
@@ -88,6 +102,11 @@
   fornax-api's type, as on a server, and still with fornax-core's. As `ModelPool` throws it, its `model()` (beside
   `key()`) and `holders()` are pool keys; `told()` gives it with models named by id (`qwen3-4b`, not `CHAT:qwen3-4b`),
   as fornax-api's in-process calls throw it. Its `Holder` is fornax-api's (`id`, not `key`).
+- `ModelSet` has a `capabilities()` component: what the catalogue says a model can do, known before it is downloaded
+  (`withCapabilities(...)`; empty where it says nothing, as for a model pulled by its repo). The catalogue's entries
+  declare them in a later change ([#399](https://github.com/liberation-data/fornax4j/issues/399)). `Capability` has
+  `OCR` and `TRANSLATION` for models made to read pages or to translate. The constructor without capabilities is
+  kept.
 
 ## 0.3.6 (2026-12-07)
 

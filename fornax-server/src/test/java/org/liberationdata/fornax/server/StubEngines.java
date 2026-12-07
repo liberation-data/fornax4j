@@ -262,6 +262,29 @@ class StubEngines implements Engines {
         return new Listed(model, "chat", State.LOADED, ModelFacts.NONE, List.of("chat"), 2500, action == LocalProvider.Action.PIN);
     }
 
+    /** What the download routes asked: "DOWNLOAD x" or "CANCEL x". */
+    final List<String> downloads = new CopyOnWriteArrayList<>();
+    /** What the next download throws, if anything. */
+    volatile RuntimeException downloadFails;
+
+    /**
+     * Records it: "qwen3-4b", listed, is on disk (a 200); any other starts, listed as downloading 40 of 100 bytes;
+     * "missing" names nothing.
+     */
+    @Override public Download download(String model) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        RuntimeException fails = downloadFails;
+        if (fails != null) throw fails;
+        downloads.add("DOWNLOAD " + model);
+        if (model.equals("qwen3-4b")) return new Download(models().getFirst(), false);
+        return new Download(new Listed(model, "chat", State.downloading(0.4, 40, 100), ModelFacts.NONE, List.of("chat"), 0, false), true);
+    }
+
+    @Override public Listed cancelDownload(String model) {
+        downloads.add("CANCEL " + model);
+        return new Listed(model, "chat", State.NOT_LOADED, ModelFacts.NONE, List.of("chat"), 0, false);
+    }
+
     @Override public boolean pinned(String model) { return false; }
 
     @Override public String canonical(String model) { return model; }

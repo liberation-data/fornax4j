@@ -87,6 +87,20 @@ public interface LocalProvider extends AutoCloseable {
     default ModelInfo manage(String id, Action action) { return null; }
 
     /**
+     * Downloads the model by this name to the cache in the background, if it is one this provider runs, telling
+     * {@code progress} how far it has got on the downloading thread; or joins its download under way. Null if it isn't
+     * one this provider runs (for {@code Fornax} to ask the next provider), which is all a provider that downloads
+     * nothing need say. Nothing is loaded.
+     *
+     * @throws IllegalArgumentException                             for a path, a URL, or a model it can't run
+     * @throws org.liberationdata.fornax.api.UnknownModelException  for a reference the Hub hasn't
+     * @throws org.liberationdata.fornax.api.NoDiskSpaceException   when the disk hasn't room for it
+     * @throws IllegalStateException                                as the Hub refuses (a gated repo, offline)
+     */
+    default org.liberationdata.fornax.api.Download download(String id,
+            java.util.function.Consumer<org.liberationdata.fornax.api.DownloadProgress> progress) { return null; }
+
+    /**
      * Cuts off its calls under way and frees what it holds itself; models it keeps in its {@link Shared} state (the
      * pool) are unloaded when {@code Fornax.close()} closes that, after every provider.
      */

@@ -8,10 +8,13 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
@@ -177,6 +180,8 @@ public final class LocalRuntime implements AutoCloseable {
     private final Settings settings;
     private final ModelPool pool;
     private final LocalModels models;
+    /** The downloads asked for ({@link #download}), into its hub's cache. */
+    private final Downloads downloads = new Downloads(Downloads.DEFAULT_AT_ONCE);
     /**
      * Platform threads: one waits for a lease (the model may be loading, or in another call) and then for the engine,
      * and on JDK 22 and 23 a virtual thread waiting on a monitor pins its carrier.
@@ -507,7 +512,46 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */
     @Override public void close() {
+        downloads.close();
         executor.shutdownNow();
         pool.close();
     }
+
+    // ---- downloads asked for ----
+
+    /**
+     * Downloads the model a name names into its hub's cache, in the background, without loading it ({@link Downloads}):
+     * a catalogue alias, an embedding model known by name, or an {@code org/name[@revision][:TAG]} reference, by
+     * {@code fornax pull}'s rules ({@link LocalModels#downloadable}); or joins its download under way. Once on disk, the
+     * model is served as if this were started with it ({@link LocalModels#requested}), downloads allowed or not: asking
+     * is the consent a request that quietly fetched a model wouldn't have.
+     *
+     * @return the download, or null when the model is on disk already (and is served from now on)
+     * @throws IllegalArgumentException for a path or a URL
+     * @throws UnknownModelException    for a name that names no model, or a reference that isn't on the Hub
+     * @throws IOException              as the hub's plan throws: {@link HubException} for too little disk
+     *                                  ({@code DISK_SPACE}), a gated repo, offline
+     */
+    public Downloads.Download download(String name) throws IOException {
+        ModelSet set = models.downloadable(name);
+        // served once on disk, before the download ends: a client following it never finds the model gone in between
+        Downloads.Download d = downloads.start(set, settings.hub(), s -> models.requested(s.id()));
+        if (d == null) models.requested(set.id());
+        return d;
+    }
+
+    /**
+     * The id a download of this name goes by ({@link #download}'s set's), without asking the Hub: a catalogue alias's
+     * set's id, an embedding model's name, a reference as written canonically; else the name.
+     */
+    public String downloadId(String name) {
+        String n = name.strip();
+        var alias = ModelCatalog.byName(n);
+        if (alias.isPresent()) return alias.get().id();
+        if (settings.embeddings().keySet().stream().anyMatch(n::equalsIgnoreCase)) return models.canonical(n, Capability.EMBEDDING);
+        return ModelRef.tryParse(n).map(ModelRef::toString).orElse(n);
+    }
+
+    /** The downloads asked for here: those under way, and the last failure of each that failed. */
+    public Downloads downloads() { return downloads; }
 }

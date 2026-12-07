@@ -70,6 +70,9 @@ import java.util.function.Consumer;
  *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
  *       unpinned ({@link LocalProvider.Action}); the pins saved in the {@link Builder#dataDir}, if any, and restored at
  *       start, before the models it starts with</li>
+ *   <li>{@code POST /v1/models/{id}/download} and {@code DELETE /v1/models/{id}/download}: a model downloaded to the
+ *       cache in the background, by {@code fornax pull}'s names and checks, its progress in {@code GET /v1/models};
+ *       or its download stopped, its partial files deleted ({@link Builder#downloadRoute})</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
  *       Jina and Cohere use ({@code query}, {@code documents}, {@code top_n}; {@code results} of {@code index} and
@@ -138,6 +141,8 @@ public final class FornaxServer implements AutoCloseable {
     private final Engines engines;
     /** Whether a request loads the model it names, or only the model routes load one: what {@code /health} says. */
     private final LocalRuntime.Loading loading;
+    /** Whether {@code POST /v1/models/{id}/download} downloads ({@link Builder#downloadRoute}). */
+    private final boolean downloadRoute;
     private final Guard guard;
     private final Consumer<String> log;
     private final long maxBody;
@@ -165,6 +170,7 @@ public final class FornaxServer implements AutoCloseable {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
         this.loading = b.loading;
+        this.downloadRoute = b.downloadRoute;
         this.pins = b.dataDir == null ? null : new SavedPins(b.dataDir, log);
         // a bad keys file: before the port is taken
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys(b.apiKey, b.keysFile, log, b.nanos));
@@ -287,10 +293,16 @@ public final class FornaxServer implements AutoCloseable {
 
     private Route route(String method, String path) {
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
-        if (path.equals("/health")) return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading))) : null;
+        if (path.equals("/health"))
+            return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading), "downloads", downloadRoute)) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
+            if (rest.endsWith("/download") && rest.length() > "/download".length()) {
+                String id = rest.substring(0, rest.length() - "/download".length());
+                if (post) return ex -> download(ex, id);
+                if (method.equals("DELETE")) return ex -> cancelDownload(ex, id);
+            }
             LocalProvider.Action action = action(method, rest);
             if (action != null) return ex -> manage(ex, rest.substring(0, rest.lastIndexOf('/')), action);
             return get ? ex -> model(ex, rest) : null;
@@ -373,12 +385,12 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * The methods a path takes, for a 405's {@code Allow}: a model's {@code /load} and {@code /unload} take POST, its
-     * {@code /pin} POST and DELETE, beside the GET every path under {@code /v1/models} takes.
+     * {@code /pin} and {@code /download} POST and DELETE, beside the GET every path under {@code /v1/models} takes.
      */
     static String allowed(String path) {
         if (path.startsWith("/v1/models/") && path.lastIndexOf('/') > "/v1/models/".length() - 1) {
             if (path.endsWith("/load") || path.endsWith("/unload")) return "GET, HEAD, POST";
-            if (path.endsWith("/pin")) return "GET, HEAD, POST, DELETE";
+            if (path.endsWith("/pin") || path.endsWith("/download")) return "GET, HEAD, POST, DELETE";
         }
         return path.equals("/health") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST";
     }
@@ -605,17 +617,53 @@ public final class FornaxServer implements AutoCloseable {
         json(ex, 200, listed(m));
     }
 
+    /**
+     * Downloads a model to the server's cache in the background ({@link Engines#download}): a 202 with the model as
+     * {@code GET /v1/models} lists it, downloading, while it runs (asking again joins it); a 200 as listed, and nothing
+     * downloaded, for one on disk. The listing says how far it has got, and why it failed if it does. Refused as
+     * {@link ApiError#download} says, the free disk checked before it starts ({@code insufficient_disk}).
+     */
+    private void download(HttpExchange ex, String id) throws IOException {
+        if (!downloadRoute) throw routeOff();
+        Engines.Download d = engines.download(id);
+        json(ex, d.underway() ? 202 : 200, listed(d.model()));
+    }
+
+    /**
+     * Stops a model's download and deletes its partial files ({@link Engines#cancelDownload}), and answers with the
+     * model as listed after: a 200 whether or not one was under way.
+     */
+    private void cancelDownload(HttpExchange ex, String id) throws IOException {
+        if (!downloadRoute) throw routeOff();
+        json(ex, 200, listed(engines.cancelDownload(id)));
+    }
+
+    private static ApiError routeOff() {
+        return new ApiError(404, "invalid_request_error", "this server doesn't download models: it was started with "
+                + "--no-download-route, as its host manages them", null, "download_route_off");
+    }
+
     /** How {@code /health} and {@code fornax server --load} name a loading: {@code on-request} or {@code explicit}. */
     static String loadWord(LocalRuntime.Loading loading) {
         return loading.name().toLowerCase(Locale.ROOT).replace('_', '-');
     }
 
-    /** {"status": "loaded" | "loading" | "not_loaded"}, with "progress" while loading where the engine says how far. */
+    /**
+     * {"status": "loaded" | "loading" | "downloading" | "not_loaded"}, with "progress" while loading or downloading
+     * where it is known how far, a download's "downloaded_bytes" and "total_bytes" where known, and, after a download
+     * failed, "error": {"code", "message"} until the model's next download.
+     */
     static Map<String, Object> stateJson(Engines.State s) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", s.status().name().toLowerCase(java.util.Locale.ROOT));
-        if (s.status() == Engines.Status.LOADING && !Double.isNaN(s.progress()))
+        boolean moving = s.status() == Engines.Status.LOADING || s.status() == Engines.Status.DOWNLOADING;
+        if (moving && !Double.isNaN(s.progress()))
             out.put("progress", Math.round(Math.clamp(s.progress(), 0.0, 1.0) * 1000) / 1000.0);
+        if (s.status() == Engines.Status.DOWNLOADING) {
+            if (s.downloadedBytes() >= 0) out.put("downloaded_bytes", s.downloadedBytes());
+            if (s.totalBytes() >= 0) out.put("total_bytes", s.totalBytes());
+        }
+        if (s.error() != null) out.put("error", Json.obj("code", s.error().code(), "message", s.error().message()));
         return out;
     }
 
@@ -1159,6 +1207,7 @@ public final class FornaxServer implements AutoCloseable {
         private long maxBodyBytes = 64L << 20;
         private long maxBufferedBytes = 256L << 20;
         private boolean allowDownloads;
+        private boolean downloadRoute = true;
         private LocalRuntime.Loading loading = LocalRuntime.Loading.ON_REQUEST;
         private LanguageEngine languageEngine = LanguageEngine.LLAMA_CPP;
         private Preloading preloading;
@@ -1307,6 +1356,15 @@ public final class FornaxServer implements AutoCloseable {
          * already downloaded, as anyone who can call the server could otherwise fill its disk).
          */
         public Builder allowDownloads(boolean allow) { this.allowDownloads = allow; return this; }
+
+        /**
+         * Whether a client may download a model to the server's cache with {@code POST /v1/models/{id}/download}
+         * (default true): off for a host that manages its models another way, where the route answers 404
+         * ({@code download_route_off}) and {@code /health} says {@code "downloads": false}. Unlike
+         * {@link #allowDownloads}, which lets any request fetch the model it names unasked, the route is an explicit
+         * action, keyed as the other model routes are.
+         */
+        public Builder downloadRoute(boolean on) { this.downloadRoute = on; return this; }
 
         /**
          * Whether a request loads the model it names (default {@link LocalRuntime.Loading#ON_REQUEST}), or only

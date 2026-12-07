@@ -1,10 +1,15 @@
 package org.liberationdata.fornax.hub;
 
+import org.liberationdata.fornax.api.Capability;
+
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A model as Fornax loads it: a named set of files, each in a role. An image model is not one file but a diffusion model,
@@ -21,9 +26,12 @@ import java.util.Optional;
  *                vision models ({@link ModelCatalog#ONNX_COMMUNITY_LICENSE}); null otherwise
  * @param gated   whether a repo it comes from asks you to accept its terms first, so pulling it needs a token
  * @param aliases other names it is known by (Fornax Studio's ids, such as {@code "image:flux2-klein"})
+ * @param capabilities what the catalogue says the model can do, known before it is downloaded, so a listing can show it
+ *                and a request it can't serve is refused before a download; empty where the catalogue doesn't say
+ *                (a model pulled by its repo). In {@link Capability}'s order.
  */
 public record ModelSet(String id, Kind kind, String title, String engine, List<Part> parts, String license,
-                       boolean gated, List<String> aliases) {
+                       boolean gated, List<String> aliases, Set<Capability> capabilities) {
 
     /**
      * What a model makes. {@link #noun()} names a kind in words, the same way wherever Fornax names one (the CLI, the
@@ -154,34 +162,53 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         Objects.requireNonNull(engine, "engine");
         parts = List.copyOf(parts);
         aliases = List.copyOf(aliases);
+        capabilities = Collections.unmodifiableSet(capabilities.isEmpty() ? EnumSet.noneOf(Capability.class)
+                : EnumSet.copyOf(capabilities));
         if (parts.isEmpty()) throw new IllegalArgumentException(id + " has no parts");
         if (parts.stream().map(Part::role).distinct().count() != parts.size())
             throw new IllegalArgumentException(id + " has two parts in the same role");
     }
 
-    /** A set with no license note, not gated, and no aliases; see {@link #withLicense}, {@link #withGated} and {@link #withAliases}. */
-    public static ModelSet of(String id, Kind kind, String title, String engine, Part... parts) {
-        return new ModelSet(id, kind, title, engine, List.of(parts), null, false, List.of());
+    /** A set the catalogue declares no {@link #capabilities} for, as before they were declared. */
+    public ModelSet(String id, Kind kind, String title, String engine, List<Part> parts, String license, boolean gated,
+                    List<String> aliases) {
+        this(id, kind, title, engine, parts, license, gated, aliases, Set.of());
     }
 
-    public ModelSet withLicense(String license) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases); }
+    /**
+     * A set with no license note, not gated, no aliases and no capabilities; see {@link #withLicense},
+     * {@link #withGated}, {@link #withAliases} and {@link #withCapabilities}.
+     */
+    public static ModelSet of(String id, Kind kind, String title, String engine, Part... parts) {
+        return new ModelSet(id, kind, title, engine, List.of(parts), null, false, List.of(), Set.of());
+    }
 
-    public ModelSet withGated(boolean gated) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases); }
+    public ModelSet withLicense(String license) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities); }
 
-    public ModelSet withAliases(String... aliases) { return new ModelSet(id, kind, title, engine, parts, license, gated, List.of(aliases)); }
+    public ModelSet withGated(boolean gated) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities); }
+
+    public ModelSet withAliases(String... aliases) { return new ModelSet(id, kind, title, engine, parts, license, gated, List.of(aliases), capabilities); }
+
+    /** This set with these capabilities in place of its own; a capability named twice is listed once. */
+    public ModelSet withCapabilities(Capability... capabilities) {
+        Set<Capability> declared = EnumSet.noneOf(Capability.class);
+        Collections.addAll(declared, capabilities);
+        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, declared);
+    }
 
     /** The part in {@code role}. */
     public Optional<Part> part(String role) { return parts.stream().filter(p -> p.role().equals(role)).findFirst(); }
 
     /**
      * The same model without one of its parts, as a set of its own: LTX-2.5 without its audio VAE makes silent video
-     * and needs less memory. The id and title get the suffixes; aliases are dropped, since they name the whole set.
+     * and needs less memory. The id and title get the suffixes; aliases are dropped, since they name the whole set, and
+     * the capabilities kept.
      */
     public ModelSet without(String role, String idSuffix, String titleSuffix) {
         if (part(role).isEmpty()) throw new IllegalArgumentException(id + " has no " + role);
         List<Part> rest = new ArrayList<>(parts);
         rest.removeIf(p -> p.role().equals(role));
-        return new ModelSet(id + idSuffix, kind, title + titleSuffix, engine, rest, license, gated, List.of());
+        return new ModelSet(id + idSuffix, kind, title + titleSuffix, engine, rest, license, gated, List.of(), capabilities);
     }
 
     /** Whether {@code name} is this set's id or one of its aliases, ignoring case. */

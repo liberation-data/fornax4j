@@ -46,6 +46,7 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/models/{id}/load` | loads a model on disk ahead of its first request ([below](#load-unload-and-pin)) |
 | `POST /v1/models/{id}/unload` | unloads it once its requests are done, and unpins it |
 | `POST /v1/models/{id}/pin`, `DELETE /v1/models/{id}/pin` | keeps it loaded, or lets it go |
+| `POST /v1/models/{id}/download`, `DELETE /v1/models/{id}/download` | downloads a model to the server's cache, or stops it ([below](#downloading-a-model)) |
 | `POST /v1/embeddings` | embeddings, as floats or base64 |
 | `POST /v1/rerank` | documents scored against a query by a reranker, best first ([below](#rerank)) |
 | `POST /v1/images/generations` | images, as base64 PNGs (`b64_json`) |
@@ -71,7 +72,7 @@ context it was trained for, and, for an embedding model, `dimensions`, the width
 plus the KV cache of a model with slots), and 0 otherwise, so a host can show what is using the memory. `pinned` says
 whether it is [pinned](#load-unload-and-pin).
 
-`state.status` is `loaded`, `loading` or `not_loaded`. A model is `loading` from when any request, or the server's
+`state.status` is `loaded`, `loading`, `downloading` ([below](#downloading-a-model)) or `not_loaded`. A model is `loading` from when any request, or the server's
 start, begins to load it, so an app can show a load that another client started. While a language or embedding model
 loads, `state.progress` says how far it has got, from 0 to 1, as llama.cpp reports it; the other engines don't say, and
 it is left out for them, as it is for a model loaded in a worker process (`-Dfornax.isolation=process`). `loaded` is `true` exactly when `state.status` is `loaded`, kept for the clients that read it.
@@ -94,8 +95,9 @@ check, so the server's own JVM doesn't load the library to list models ([isolati
 `capabilities` are empty for a model this server lists but can't run a
 request on: `qwen-image-edit`, which needs a picture to edit, and a vision model with `--engine jitllm`.
 
-`GET /health` answers `{"status": "ok", "load": "on-request"}`: `load` is how models load
-([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`. Errors are OpenAI's: the HTTP status and
+`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true}`: `load` is how models load
+([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, and `downloads` whether a client
+may [download a model](#downloading-a-model). Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
@@ -340,7 +342,8 @@ A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guid
 already downloaded (`fornax pull`). So are `qwen3-embedding-0.6b` and `bge-m3` once downloaded, which `fornax pull`
 does by their references, not those names: `fornax pull Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf`
 and `fornax pull ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf`. Any other is refused with a 404 (`model_not_found`, whose message says how to
-allow it), so that whoever can call the server can't make it download many gigabytes. `--allow-downloads`
+allow it), so that a request naming a model can't quietly make the server download many gigabytes (a client can
+still [download a model](#downloading-a-model) on purpose, unless `--no-download-route`). `--allow-downloads`
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
 or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is
 ([trusting a model file](/docs/guides/models/#trusting-a-model-file)): with `--allow-downloads` and callers you don't
@@ -442,6 +445,63 @@ place for an application's data: `~/Library/Application Support` on macOS, `%LOC
 `$XDG_DATA_HOME` (`~/.local/share`) on Linux. In Java, `.dataDir(path)` sets it; without one (the builder's default)
 nothing is saved, and pins last until the server stops.
 
+### Downloading a model
+
+`POST /v1/models/{id}/download` downloads a model to the server's model cache in the background, and doesn't load it,
+so that a client (an app that embeds the server, or Fornax4j Studio connected to it) can offer to get a model without
+anyone running `fornax pull` on the server's machine. It takes what `fornax pull` takes: a catalogue alias, an
+`org/name:TAG` reference or `org/name@<commit>:TAG` (never a path or a URL), with the same file checks (the sha256 a
+reference pins too). Like the other model routes, it takes no body and needs the server's key. It answers `202` with
+the model as `GET /v1/models` lists it, downloading; a model on disk already is a `200`, and nothing is downloaded.
+`--allow-downloads` isn't needed: the route is an explicit, keyed action, not a request quietly fetching the model it
+names, and a model downloaded so is served after, as an `-m` model is (until the server stops). A catalogue model no
+route here serves (an image set that edits a picture), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
+`404` (`model_not_found`), before anything is downloaded.
+
+While it runs, the listing says how far it has got, so one poll of `GET /v1/models` shows every download:
+
+```json
+{"id": "qwen3-4b", "object": "model", "kind": "chat", "loaded": false,
+ "state": {"status": "downloading", "progress": 0.42, "downloaded_bytes": 1063256064, "total_bytes": 2497281120},
+ "resident_bytes": 0, "pinned": false, "capabilities": ["chat"]}
+```
+
+The bytes count only the files still missing (a model partly downloaded resumes where it was), and are left out where
+not known yet. Once it is done the model is `not_loaded`; one that failed says why in `state.error`, until its next
+download (the `202` itself says so for one that failed before the server answered):
+
+```json
+"state": {"status": "not_loaded", "error": {"code": "checksum_mismatch", "message": "..."}}
+```
+
+One model downloads once at a time: a second `POST` joins the download under way. Two download at once; more wait
+their turn, listed as downloading from what is on disk already. Before it starts, the free disk is checked against what it will download
+(less the reserve Fornax keeps free), and a model that doesn't fit is a `409`, with nothing downloaded:
+
+```json
+{"error": {"message": "qwen3-4b needs 2.3 GB more in hub, which has 1.1 GB free. Free some space, evict a model, or point HF_HUB_CACHE at a bigger disk.",
+  "type": "invalid_request_error", "param": "model", "code": "insufficient_disk"}}
+```
+
+The Hub's refusals are its codes: a reference the Hub hasn't is a `404` (`model_not_found`); a gated repo the server's
+token can't read, a rate limit, a hash that doesn't match, or a Hub that can't be reached is a `502`
+(`hub_access_denied`, `hub_rate_limited`, `checksum_mismatch`, `hub_unreachable`, `hub_error`); a server with
+`HF_HUB_OFFLINE` set is a `503` (`hub_offline`); and a cache it can't write a `500` (`cache_not_writable`). A failure
+after it started gives the same code in `state.error`. Messages never name the server's directories.
+
+`DELETE /v1/models/{id}/download` stops the download and deletes its partial files (those a failed download left
+too), and answers `200` with the model as listed after, whether or not one was under way (a path, which nothing
+downloads to, is a `400`).
+
+A host that manages models another way starts the server with `--no-download-route` (`.downloadRoute(false)`): both
+routes are then a `404` (`download_route_off`), and `/health` says `"downloads": false` (else `true`), so a client
+can hide its "get this model" before anyone asks. fornax-api's `Fornax.download` calls this route when `fornax.server`
+names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-model)).
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/download
+```
+
 ### Loading only when told to: `--load explicit`
 
 By default (`--load on-request`) a request that names a model on disk but not loaded loads it, unloading idle models
@@ -524,6 +584,8 @@ fornax server [-m MODEL]... [options]
   --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
                        models and catalogue models already downloaded); with --load explicit, any model
                        on disk, as nothing is downloaded then but the -m models
+  --no-download-route  refuse POST /v1/models/ID/download (404): for a host that manages its models
+                       another way
   --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                        stdin, which closes when that program ends, however it ends. A terminal,
                        /dev/null or a file as stdin is refused (Linux and macOS)

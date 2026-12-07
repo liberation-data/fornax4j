@@ -240,7 +240,7 @@ fornax server --host 0.0.0.0 --keys ~/.config/fornax/keys  # reachable from othe
 schemas, images for a vision model), models, embeddings, images, speech, transcription, stem separation and songs. Point an OpenAI client's
 base URL at it. The `-m` models are downloaded if need be and loaded first; a request may also name a catalogue
 model already downloaded, which is loaded on first use and kept loaded within `--budget-gb`. Any other is refused
-(404) unless `--allow-downloads` lets requests name any model, downloaded on first use. It listens on 127.0.0.1 only, and refuses web
+(404) unless `--allow-downloads` lets requests name any model, downloaded on first use. A client may also download a model to the server's cache with `POST /v1/models/ID/download` ([downloading a model](/docs/guides/openai-server/#downloading-a-model)), unless `--no-download-route` turns that off. It listens on 127.0.0.1 only, and refuses web
 pages unless `--cors` allows their origin. `fornax server keys add|revoke|list` manages the named keys that `--keys`
 takes (or `--api-key K`, one key you choose). With `--exit-on-stdin-eof`, it stops when its stdin ends, for an app
 that starts it as a child process with a pipe to its stdin ([run it as a child

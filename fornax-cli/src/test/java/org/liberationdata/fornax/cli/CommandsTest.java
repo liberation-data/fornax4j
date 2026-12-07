@@ -338,7 +338,12 @@ class CommandsTest {
         assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
         assertEquals(2, run("server", "--exit-on-stdin-eof=yes"));
         assertTrue(err.toString().contains("--exit-on-stdin-eof doesn't take a value"), err.toString());
+        assertEquals(2, run("server", "--no-download-route", "--port", "70000"));   // a flag too
+        assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
+        assertEquals(2, run("server", "--no-download-route=yes"));
+        assertTrue(err.toString().contains("--no-download-route doesn't take a value"), err.toString());
         assertEquals(0, run("server", "--help"));
+        assertTrue(out.toString().contains("--no-download-route  refuse POST /v1/models/ID/download"), out.toString());
         assertTrue(out.toString().contains("--allow-downloads"), out.toString());
         assertTrue(out.toString().contains("--exit-on-stdin-eof  stop when stdin ends"), out.toString());
         assertTrue(out.toString().contains("--load WHEN          on-request (default)"), out.toString());
