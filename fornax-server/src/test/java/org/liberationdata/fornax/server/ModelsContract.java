@@ -113,6 +113,8 @@ abstract class ModelsContract {
         long n = 0;
         try {
             if (id.equals(odd().toString())) return Files.size(odd());
+            if (id.equals(reranker().toString())) return Files.size(reranker());
+            if (id.equals(separator().toString())) return Files.size(separator());
             for (var p : ModelCatalog.require(id).parts()) n += Files.size(dir.resolve("models").resolve(p.primary().file()));
         } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         return n;
@@ -235,7 +237,7 @@ abstract class ModelsContract {
     @Test void aRerankerLoadsAndPinsAsItsOwnUse() {
         String id = reranker().toString();
         ModelInfo pinned = fornax.pin(id);
-        assertEquals(new ModelInfo(id, Set.of(Capability.RERANK), ModelInfo.State.LOADED, pinned.residentBytes(), true), pinned);
+        assertEquals(new ModelInfo(id, Set.of(Capability.RERANK), ModelInfo.State.LOADED, size(id), size(id), disk(id), true), pinned);
         assertTrue(pinned.residentBytes() >= 300 * MB, pinned.toString());
         assertEquals(pinned, listed().get(id));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
@@ -247,7 +249,7 @@ abstract class ModelsContract {
     @Test void aStemsModelLoadsAndPinsAsItsOwnUse() {
         String id = separator().toString();
         ModelInfo pinned = fornax.pin(id);
-        assertEquals(new ModelInfo(id, Set.of(Capability.STEMS), ModelInfo.State.LOADED, pinned.residentBytes(), true), pinned);
+        assertEquals(new ModelInfo(id, Set.of(Capability.STEMS), ModelInfo.State.LOADED, size(id), size(id), disk(id), true), pinned);
         assertEquals(pinned, listed().get(id));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
         assertEquals(ModelInfo.State.LOADED, fornax.load(id).state());
