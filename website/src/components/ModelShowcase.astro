@@ -33,7 +33,7 @@ const first = segments[0].id;
             const cards = featuredIn(catalog, s.id);
             return (
                 <div class="trait-panel" data-panel={s.id} hidden={s.id !== first}>
-                    <ul class="strip" aria-label={`${s.label} models`}>
+                    <ul class="strip" aria-label={`${s.label} models`} tabindex="0">
                         {cards.map((m) => (
                             <li class="model">
                                 <h3>{m.title}</h3>
@@ -136,7 +136,7 @@ const first = segments[0].id;
         const current = () => panels.find((p) => !p.hidden) ?? panels[0];
 
         /** The layout the dots were built for: a panel, its pages and cards to a page. Rebuilt only when it changes. */
-        let built = { panel: null as HTMLElement | null, pages: 0, perPage: 0 };
+        let built = { panel: null as HTMLElement | null, pages: 0, perPage: 0, step: 0 };
         let teardown = () => {};
 
         /** The page dots of one panel's strip, for its width, kept in step with its scroll. */
@@ -213,19 +213,19 @@ const first = segments[0].id;
             const step = cards.length > 1 ? cards[1].offsetLeft - cards[0].offsetLeft : strip.clientWidth;
             const perPage = scrolls ? Math.max(1, Math.floor((strip.clientWidth - 16) / step + 0.1)) : 0;
             const pages = scrolls ? pageCount(cards.length, perPage) : 0;
-            if (built.panel === panel && built.pages === pages && built.perPage === perPage) return;
+            if (built.panel === panel && built.pages === pages && built.perPage === perPage && built.step === step) return;
             teardown();
             teardown = () => {};
             for (const p of panels) if (p !== panel) p.querySelector<HTMLElement>('.dots')!.hidden = true;
             const box = panel.querySelector<HTMLElement>('.dots')!;
-            built = { panel, pages, perPage };
+            built = { panel, pages, perPage, step };
             if (!scrolls) {
                 box.hidden = true;
                 box.replaceChildren();
                 strip.removeAttribute('tabindex');
                 return;
             }
-            // The strip scrolls by keyboard too, once it is a scroller.
+            // The strip scrolls by keyboard too (focusable in the markup, for a phone without script).
             strip.tabIndex = 0;
             teardown = dots(panel, pages, perPage, step);
         };

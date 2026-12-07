@@ -76,9 +76,9 @@ public final class CatalogPage {
 
     /**
      * The models the landing page shows, in the order it shows them: each segment takes the first six of these it has
-     * (src/lib/catalog.ts), so a model featured for one trait may show under another it has too. The vision-language
-     * models that chat are after the chat models, so they fill the chat segment only once the catalogue says they
-     * chat.
+     * (src/lib/catalog.ts), so a model featured for one trait may show under another it has too. The six chat models
+     * come first, so the chat segment keeps them when the vision-language models that chat join it (#399 part 2);
+     * those show under vision.
      */
     static final List<String> FEATURED = List.of(
             "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3-0.6b", "hy-mt3-7b", "gpt-oss-120b",

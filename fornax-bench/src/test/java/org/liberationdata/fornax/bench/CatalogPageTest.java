@@ -130,6 +130,13 @@ class CatalogPageTest {
     }
 
     @Test
+    void aFileTheHubDoesntListFails() {
+        var hub = new CatalogPage.Hub(Map.of(), key -> new CatalogPage.RepoFacts("mit", Map.of("other.gguf", 1L)));
+        var e = assertThrows(IllegalStateException.class, () -> hub.size(chat("a").parts().getFirst().primary()));
+        assertTrue(e.getMessage().contains("has no a.gguf"), e.getMessage());
+    }
+
+    @Test
     void aRepoWhoseCardStatesNoLicenseTakesTheOriginalsWhereKnown() {
         var known = Map.of("ggml-org/GLM-OCR-GGUF@main", new CatalogPage.RepoFacts(null, Map.of("g.gguf", 1L)),
                 "org/x@main", new CatalogPage.RepoFacts(null, Map.of("x.gguf", 1L)));
@@ -209,6 +216,7 @@ class CatalogPageTest {
         JsonNode catalog = CatalogPage.build(List.of(chat("a")), hub(new ArrayList<>()), null);
         assertThrows(IllegalArgumentException.class, () -> AliasLists.render("<!-- catalogue:nope -->\n<!-- /catalogue:nope -->", List.of(), List.of(chat("a")), catalog));
         assertThrows(IllegalArgumentException.class, () -> AliasLists.render("<!-- catalogue:aliases -->\n", List.of(), List.of(chat("a")), catalog));
+        assertThrows(IllegalArgumentException.class, () -> AliasLists.render("<!-- catalogue:aliases", List.of(), List.of(chat("a")), catalog));
     }
 
     @Test
