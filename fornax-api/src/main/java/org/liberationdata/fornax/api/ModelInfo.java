@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.api;
 
+import org.liberationdata.fornax.api.internal.DownloadFailures;
+
 import java.util.Objects;
 import java.util.Set;
 
@@ -28,10 +30,20 @@ import java.util.Set;
  *                      couldn't honour yet (its model wasn't on disk when it started) as pinned, so from a server a
  *                      model may be pinned and {@link State#NOT_LOADED}: it loads as a pin once it can. In-process,
  *                      pins last as long as the {@code Fornax}, so a pinned model is always loading or loaded.
- * @param download      STAND-IN for fornax4j#489: its last download's failure ({@code state.error}), else null
+ * @param downloadError STAND-IN for fornax4j#489, in the shape it confirmed: its last download's failure
+ *                      ({@code state.error}), else null
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
-                        long diskBytes, boolean pinned, DownloadState download) {
+                        long diskBytes, boolean pinned, DownloadError downloadError) {
+
+    /**
+     * STAND-IN for fornax4j#489: why a model's last download failed, as a Fornax4j Server lists it: its stable
+     * {@code code} ({@code insufficient_disk}, {@code hub_access_denied}, ...) and its words.
+     */
+    public record DownloadError(String code, String message) {
+        /** The failure as the exception a download of {@code model} fails with ({@link DownloadFailures#of}). */
+        public RuntimeException failure(String model) { return DownloadFailures.of(code, message, model); }
+    }
 
     /**
      * Whether a model is loaded now, being loaded (by a call, or by {@link Fornax#load}), being downloaded

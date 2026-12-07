@@ -246,8 +246,9 @@ final class RemoteServer {
         };
         // STAND-IN for fornax4j#489: the listing's state.error
         Map<String, Object> error = Json.map(Json.get(m, "state", "error"));
-        DownloadState download = error == null ? null : new DownloadState(DownloadState.Status.FAILED,
-                error.get("code") instanceof String c ? c : null, error.get("message") instanceof String msg ? msg : null);
+        ModelInfo.DownloadError download = error == null ? null : new ModelInfo.DownloadError(
+                error.get("code") instanceof String c ? c : "download_failed",
+                error.get("message") instanceof String msg ? msg : id + "'s download failed");
         return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), size(m.get("size_bytes")),
                 size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), download);
     }
