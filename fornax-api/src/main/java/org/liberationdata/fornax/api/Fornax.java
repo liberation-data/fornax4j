@@ -66,6 +66,9 @@ public final class Fornax implements AutoCloseable {
      * @throws UnknownModelException if no server or engine here has a model by this name
      * @throws IllegalStateException if it would run in-process and no engine module is here
      * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
+     * @throws ServerFailedException from a server that fails otherwise, in its own words
+     * @throws UnexpectedReplyException from a server that answers with something that isn't JSON
+     * @throws ServerUnreachableException for a server that can't be reached, naming it
      */
     public Model open(String id) {
         Objects.requireNonNull(id, "id");
@@ -113,9 +116,10 @@ public final class Fornax implements AutoCloseable {
      * on another server) aren't among them: a setting from the environment names one model, and can't be listed.
      *
      * @throws ServerRefusedException from a default server that refuses the key (a 401 or 403)
-     * @throws IllegalStateException from a default server that answers with something that isn't a list of models,
-     *         rather than taking it for none, or that fails
-     * @throws java.io.UncheckedIOException for a default server that can't be reached, naming it
+     * @throws ServerFailedException from a default server that fails, in its own words
+     * @throws UnexpectedReplyException from a default server that answers with something that isn't a list of models,
+     *         rather than taking it for none
+     * @throws ServerUnreachableException for a default server that can't be reached, naming it
      */
     public List<ModelInfo> models(Capability... traits) {
         Set<Capability> want = traits.length == 0 ? EnumSet.noneOf(Capability.class) : EnumSet.copyOf(Arrays.asList(traits));
@@ -135,9 +139,11 @@ public final class Fornax implements AutoCloseable {
      * @throws ModelRefusedException  for a model there that nothing there runs (a reranker where nothing reranks)
      * @throws NoRoomException        if it doesn't fit as things are: it names the models holding the memory
      * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
-     * @throws IllegalStateException  if it would run in-process and no engine module is here, from a server that
-     *                                fails, and as the model's load throws
-     * @throws java.io.UncheckedIOException for a server that can't be reached
+     * @throws ServerFailedException  from a server that fails otherwise, in its own words
+     * @throws UnexpectedReplyException from a server that answers with something that isn't a model
+     * @throws ServerUnreachableException for a server that can't be reached
+     * @throws IllegalStateException  if it would run in-process and no engine module is here, and as the model's load
+     *                                throws
      */
     public ModelInfo load(String id) { return manage(id, LocalProvider.Action.LOAD); }
 
@@ -148,6 +154,9 @@ public final class Fornax implements AutoCloseable {
      *
      * @throws UnknownModelException for a name that names nothing there, or a model neither in memory nor on disk
      * @throws ServerRefusedException as {@link #load} throws it
+     * @throws ServerFailedException as {@link #load} throws it
+     * @throws UnexpectedReplyException as {@link #load} throws it
+     * @throws ServerUnreachableException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo unload(String id) { return manage(id, LocalProvider.Action.UNLOAD); }
@@ -161,6 +170,9 @@ public final class Fornax implements AutoCloseable {
      * @throws UnknownModelException as {@link #load} throws it
      * @throws ModelRefusedException as {@link #load} throws it
      * @throws ServerRefusedException as {@link #load} throws it
+     * @throws ServerFailedException as {@link #load} throws it
+     * @throws UnexpectedReplyException as {@link #load} throws it
+     * @throws ServerUnreachableException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo pin(String id) { return manage(id, LocalProvider.Action.PIN); }
@@ -171,6 +183,9 @@ public final class Fornax implements AutoCloseable {
      *
      * @throws UnknownModelException as {@link #unload} throws it
      * @throws ServerRefusedException as {@link #load} throws it
+     * @throws ServerFailedException as {@link #load} throws it
+     * @throws UnexpectedReplyException as {@link #load} throws it
+     * @throws ServerUnreachableException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo unpin(String id) { return manage(id, LocalProvider.Action.UNPIN); }
@@ -195,10 +210,12 @@ public final class Fornax implements AutoCloseable {
      * @throws HubAccessDeniedException if Hugging Face won't give the downloader the repo (gated or private)
      * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      * @throws IllegalArgumentException for a path or a URL
-     * @throws IllegalStateException  if it would run in-process and no engine module is here, from a server that turns
-     *                                downloads off ({@code --no-download-route}) or fails, and as the Hub refuses
+     * @throws ServerFailedException  from a server that turns downloads off ({@code --no-download-route}, its
+     *                                {@code download_route_off}) or fails otherwise, in its own words
+     * @throws UnexpectedReplyException from a server that answers with something that isn't a model
+     * @throws ServerUnreachableException for a server that can't be reached
+     * @throws IllegalStateException  if it would run in-process and no engine module is here, and as the Hub refuses
      *                                otherwise (offline, rate limited)
-     * @throws java.io.UncheckedIOException for a server that can't be reached
      */
     public Download download(String id, Consumer<DownloadProgress> progress) {
         Objects.requireNonNull(id, "id");

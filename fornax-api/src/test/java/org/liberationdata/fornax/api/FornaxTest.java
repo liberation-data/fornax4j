@@ -62,6 +62,13 @@ class FornaxTest {
         if (auth != null) seen.put("auth", auth);
         if ("Bearer wrong".equals(auth)) { send(ex, 401, "{\"error\":{\"message\":\"no such key\",\"type\":\"invalid_request_error\"}}"); return; }
         if ("Bearer barred".equals(auth)) { send(ex, 403, "<html>a proxy's page: no such key</html>"); return; }
+        // a server that fails every call in its own words, a proxy's page for a bad gateway, and a success that isn't JSON
+        if ("Bearer failing".equals(auth)) { send(ex, 500, FAILING); return; }
+        if ("Bearer proxied".equals(auth)) { send(ex, 502, "<html>a proxy's page: bad gateway</html>"); return; }
+        if ("Bearer garbling".equals(auth)) {
+            send(ex, 200, path.equals("/v1/chat/completions") && seen.get(path).contains("\"stream\":true") ? "data: <html>\n\n" : "<html>");
+            return;
+        }
         // a failed model, as Fornax4j Server answers for one: a 503, code model_failed (in a JSON body or a form field)
         if (!path.startsWith("/v1/models") && seen.get(path).contains("gpu-")) {
             String message = seen.get(path).contains("gpu-lost")
@@ -177,6 +184,9 @@ class FornaxTest {
         try (var out = ex.getResponseBody()) { out.write(bytes); }
     }
 
+    static final String FAILING = "{\"error\":{\"message\":\"the disk is on fire\",\"type\":\"server_error\","
+            + "\"code\":\"disk_fire\"}}";
+
     static final String REFUSED = "{\"error\":{\"message\":\"kokoro has no voice x; its voices: af_heart\","
             + "\"type\":\"invalid_request_error\",\"param\":\"voice\"}}";
 
@@ -235,8 +245,8 @@ class FornaxTest {
             assertEquals("no model gone here", status.getCause().getMessage());
             var server = assertThrows(ExecutionException.class,
                     () -> fornax.chat("midstream").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
-            assertInstanceOf(IllegalStateException.class, server.getCause(), "an error event mid-stream");
-            assertTrue(server.getCause().getMessage().endsWith(": out of memory"), server.getCause().getMessage());
+            var failed = assertInstanceOf(ServerFailedException.class, server.getCause(), "an error event mid-stream");
+            assertEquals(url + "/v1: out of memory", failed.getMessage());
             var request = assertThrows(ExecutionException.class,
                     () -> fornax.chat("badmid").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
             assertInstanceOf(IllegalArgumentException.class, request.getCause());
@@ -305,8 +315,8 @@ class FornaxTest {
             assertEquals(new Reply("Rayleigh", "stop", 12, 3), server.events(stream(sse)));
             assertEquals(new Reply("", "length", 0, 0), server.events(stream(
                     "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")), "no content");
-            var e = assertThrows(IllegalStateException.class, () -> server.events(stream("data: {not json\n\ndata: [DONE]\n\n")));
-            assertTrue(e.getMessage().contains("streamed something that isn't JSON"), e.getMessage());
+            var e = assertThrows(UnexpectedReplyException.class, () -> server.events(stream("data: {not json\n\ndata: [DONE]\n\n")));
+            assertTrue(e.getMessage().startsWith(url + "/v1 streamed something that isn't JSON"), e.getMessage());
         } finally { server.close(); }
     }
 
@@ -316,8 +326,10 @@ class FornaxTest {
     void aStreamThatEndsBeforeDoneIsALostConnectionNotAShortAnswer() {
         try (Fornax fornax = remote()) {
             var e = assertThrows(ExecutionException.class, () -> fornax.chat("cut").chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
-            assertInstanceOf(UncheckedIOException.class, e.getCause());
-            assertTrue(e.getCause().getMessage().contains("ended before data: [DONE]"), e.getCause().getMessage());
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertEquals("lost the connection to " + url + "/v1: the reply ended before data: [DONE]", lost.getMessage());
+            assertEquals(url + "/v1", lost.server());
+            assertInstanceOf(IOException.class, lost.getCause());
         }
     }
 
@@ -410,22 +422,7 @@ class FornaxTest {
             int status = key.equals("wrong") ? 401 : 403;
             var refusing = new RemoteServer(URI.create(url.toString().replace("http://", "http://me:hunter2@")), key);
             try {
-                var m = refusing.new RemoteModel("qwen3-4b", EnumSet.allOf(Capability.class));
-                List<Message> hi = List.of(Message.user("Hi"));
-                List<Executable> calls = List.of(
-                        () -> refusing.open("qwen3-4b"),
-                        refusing::models,
-                        () -> refusing.manage("qwen3-4b", LocalProvider.Action.LOAD),
-                        () -> refusing.download("qwen3-4b", p -> {}),
-                        () -> m.chat(hi),
-                        () -> m.chat(ChatRequest.of(hi), d -> {}),   // streamed
-                        () -> unwrap(m.chatAsync(hi)),
-                        () -> m.embed(List.of("a kiln")),
-                        () -> m.transcribe(new float[16000], 16000),
-                        () -> m.generate(ImageRequest.of("a kiln")),
-                        () -> unwrap(m.generateAsync(ImageRequest.of("a kiln"))),
-                        () -> m.speak("Hi"));
-                for (Executable call : calls) {
+                for (Executable call : everyCall(refusing)) {
                     var e = assertThrows(ServerRefusedException.class, call);
                     assertEquals(url + "/v1", e.server());
                     assertEquals(status, e.status());
@@ -439,6 +436,140 @@ class FornaxTest {
         }
     }
 
+    /**
+     * Every call on a server, sync and async, each route's: its model routes, a download, and each capability's call,
+     * a streamed chat's (sync, and async) among them. The model is opened with every trait, so nothing is refused first.
+     */
+    private static List<Executable> everyCall(RemoteServer server) {
+        var m = server.new RemoteModel("qwen3-4b", EnumSet.allOf(Capability.class));
+        List<Message> hi = List.of(Message.user("Hi"));
+        return List.of(
+                () -> server.open("qwen3-4b"),
+                server::models,
+                () -> server.manage("qwen3-4b", LocalProvider.Action.LOAD),
+                () -> server.download("qwen3-4b", p -> {}),
+                () -> m.chat(hi),
+                () -> m.chat(ChatRequest.of(hi), d -> {}),   // streamed
+                () -> unwrap(m.chatAsync(hi)),
+                () -> m.embed(List.of("a kiln")),
+                () -> m.transcribe(new float[16000], 16000),
+                () -> m.generate(ImageRequest.of("a kiln")),
+                () -> unwrap(m.generateAsync(ImageRequest.of("a kiln"))),
+                () -> m.speak("Hi"));
+    }
+
+    /** A server with a password in its URL, as {@link #aRefusedKeyIsServerRefusedExceptionFromEveryCall} has one. */
+    private RemoteServer withPassword(String key) {
+        return new RemoteServer(URI.create(url.toString().replace("http://", "http://me:hunter2@")), key);
+    }
+
+    /**
+     * A server's own error (a 500 in its JSON, or a proxy's 502 page) is {@link ServerFailedException} from every call:
+     * the server as shown, the status, the code and the server's words, each apart; a page that isn't its JSON error
+     * gives no words, and is never repeated. Today's message is kept: the server, then the words or the status.
+     */
+    @Test
+    void aServersOwnErrorIsServerFailedExceptionFromEveryCall() throws Exception {
+        for (String key : List.of("failing", "proxied")) {
+            boolean json = key.equals("failing");
+            var failing = withPassword(key);
+            try {
+                for (Executable call : everyCall(failing)) {
+                    var e = assertThrows(ServerFailedException.class, call);
+                    assertEquals(url + "/v1", e.server());
+                    assertEquals(json ? 500 : 502, e.status());
+                    assertEquals(json ? "disk_fire" : null, e.code());
+                    assertEquals(json ? "the disk is on fire" : null, e.serverMessage());
+                    assertEquals(url + "/v1: " + (json ? "the disk is on fire" : "HTTP 502"), e.getMessage());
+                    assertFalse(e.getMessage().contains("proxy"), "a page isn't repeated");
+                    assertNoPassword(e);
+                }
+            } finally {
+                failing.close();
+            }
+        }
+    }
+
+    /** An error event in a streamed chat is {@link ServerFailedException} too, sync and async, its status the stream's 200. */
+    @Test
+    void anErrorEventMidStreamIsServerFailedException() throws Exception {
+        var server = withPassword("k1");
+        try {
+            var m = server.new RemoteModel("midstream", EnumSet.of(Capability.CHAT));
+            List<Message> hi = List.of(Message.user("Hi"));
+            for (Executable call : List.<Executable>of(() -> m.chat(ChatRequest.of(hi), d -> {}), () -> unwrap(m.chatAsync(hi)))) {
+                var e = assertThrows(ServerFailedException.class, call);
+                assertEquals(url + "/v1", e.server());
+                assertEquals(ServerFailedException.IN_STREAM, e.status());
+                assertEquals(200, e.status());
+                assertNull(e.code(), "its code is null");
+                assertEquals("out of memory", e.serverMessage());
+                assertEquals(url + "/v1: out of memory", e.getMessage());
+                assertNoPassword(e);
+            }
+        } finally {
+            server.close();
+        }
+    }
+
+    /**
+     * A success that isn't what was asked for (not JSON, a stream's event that isn't, speech that isn't a WAV) is
+     * {@link UnexpectedReplyException} from every call, in fornax-api's words naming the server as shown, never the
+     * body's.
+     */
+    @Test
+    void aReplyThatIsntWhatWasAskedIsUnexpectedReplyExceptionFromEveryCall() throws Exception {
+        var garbling = withPassword("garbling");
+        try {
+            for (Executable call : everyCall(garbling)) {
+                var e = assertThrows(UnexpectedReplyException.class, call);
+                assertEquals(url + "/v1", e.server());
+                assertTrue(e.getMessage().startsWith(url + "/v1 answered with something that isn't ")
+                        || e.getMessage().startsWith(url + "/v1 streamed something that isn't JSON: "), e.getMessage());
+                assertFalse(e.getMessage().contains("<html>"), e.getMessage());
+                assertNoPassword(e);
+            }
+        } finally {
+            garbling.close();
+        }
+    }
+
+    /**
+     * A server that can't be reached is {@link ServerUnreachableException} from every call, sync and async: the server
+     * as shown, and the I/O failure as its cause; one lost part-way through a stream is too.
+     */
+    @Test
+    void anUnreachableServerIsServerUnreachableExceptionFromEveryCall() throws Exception {
+        int closed;
+        try (var socket = new java.net.ServerSocket(0)) { closed = socket.getLocalPort(); }
+        var unreachable = new RemoteServer(URI.create("http://me:hunter2@127.0.0.1:" + closed), "k1");
+        try {
+            for (Executable call : everyCall(unreachable)) {
+                var e = assertThrows(ServerUnreachableException.class, call);
+                assertEquals("http://127.0.0.1:" + closed + "/v1", e.server());
+                assertTrue(e.getMessage().startsWith("can't connect to http://127.0.0.1:" + closed + "/v1"), e.getMessage());
+                assertInstanceOf(java.net.ConnectException.class, e.getCause());
+                assertInstanceOf(UncheckedIOException.class, e, "as before");
+                assertNoPassword(e);
+            }
+        } finally {
+            unreachable.close();
+        }
+        var cut = withPassword("k1");
+        try {
+            var m = cut.new RemoteModel("cut", EnumSet.of(Capability.CHAT));
+            List<Message> hi = List.of(Message.user("Hi"));
+            for (Executable call : List.<Executable>of(() -> m.chat(ChatRequest.of(hi), d -> {}), () -> unwrap(m.chatAsync(hi)))) {
+                var e = assertThrows(ServerUnreachableException.class, call);
+                assertEquals(url + "/v1", e.server());
+                assertEquals("lost the connection to " + url + "/v1: the reply ended before data: [DONE]", e.getMessage());
+                assertNoPassword(e);
+            }
+        } finally {
+            cut.close();
+        }
+    }
+
     /** What a future fails with, as it is. */
     private static void unwrap(Future<?> future) throws Throwable {
         try { future.get(10, TimeUnit.SECONDS); }
@@ -449,8 +580,9 @@ class FornaxTest {
     void anUnreachableServerSaysWhichOne() {
         server.stop(0);
         try (Fornax fornax = remote()) {
-            var e = assertThrows(UncheckedIOException.class, () -> fornax.open("qwen3-4b"));
+            var e = assertThrows(ServerUnreachableException.class, () -> fornax.open("qwen3-4b"));
             assertTrue(e.getMessage().contains(url + "/v1"), e.getMessage());
+            assertEquals(url + "/v1", e.server());
         }
     }
 
@@ -537,8 +669,9 @@ class FornaxTest {
                 for (String reply : List.of("{}", "[]", "null", "{\"data\": 5}", "{\"data\": [5]}",
                         "{\"data\": [{\"id\": \"a\"}, {\"name\": \"b\"}]}")) {
                     body.set(reply);
-                    var e = assertThrows(IllegalStateException.class, fornax::models, reply);
+                    var e = assertThrows(UnexpectedReplyException.class, fornax::models, reply);
                     assertEquals(bUrl + "/v1 answered with something that isn't a list of models", e.getMessage());
+                    assertEquals(bUrl + "/v1", e.server());
                 }
                 body.set("{\"data\": []}");
                 assertEquals(List.of(), fornax.models());
@@ -706,8 +839,10 @@ class FornaxTest {
         try (var socket = new java.net.ServerSocket(0)) { closed = socket.getLocalPort(); }
         var unreachable = new RemoteServer(URI.create("http://me:hunter2@127.0.0.1:" + closed + "/?token=hunter2"), null);
         try {
-            var e = assertThrows(UncheckedIOException.class, unreachable::models);
+            var e = assertThrows(ServerUnreachableException.class, unreachable::models);
             assertTrue(e.getMessage().startsWith("can't connect to http://127.0.0.1:" + closed + "/"), e.getMessage());
+            assertTrue(e.getMessage().startsWith("can't connect to " + e.server()), e.server());
+            assertFalse(e.server().contains("hunter2"), e.server());
             assertNoPassword(e);
         } finally {
             unreachable.close();
@@ -757,13 +892,19 @@ class FornaxTest {
         }
     }
 
+    /** A body that isn't the server's JSON error is the status alone, never repeated; one that isn't JSON at all, fornax-api's words. */
     @Test
-    void aServerThatFailsOrAnswersWithoutJsonIsAnIllegalState() {
+    void aServerThatFailsOrAnswersWithoutJsonIsTyped() {
         try (Fornax fornax = remote()) {
-            var e = assertThrows(IllegalStateException.class, () -> fornax.open("broken"));
+            var e = assertThrows(ServerFailedException.class, () -> fornax.open("broken"));
             assertEquals(url + "/v1: HTTP 500", e.getMessage());
-            var g = assertThrows(IllegalStateException.class, () -> fornax.open("garbled"));
-            assertTrue(g.getMessage().contains("isn't JSON"), g.getMessage());
+            assertEquals(500, e.status());
+            assertNull(e.code());
+            assertNull(e.serverMessage(), "oops isn't the server's JSON error");
+            assertInstanceOf(IllegalStateException.class, e, "as before");
+            var g = assertThrows(UnexpectedReplyException.class, () -> fornax.open("garbled"));
+            assertTrue(g.getMessage().startsWith(url + "/v1 answered with something that isn't JSON: "), g.getMessage());
+            assertFalse(g.getMessage().contains("<html>"), "not the body itself");
         }
     }
 
@@ -772,11 +913,11 @@ class FornaxTest {
         try (Fornax fornax = remote()) {
             Chat chat = fornax.chat("qwen3-4b");
             server.stop(0);
-            var e = assertThrows(UncheckedIOException.class, () -> chat.chat(List.of(Message.user("hi"))));
+            var e = assertThrows(ServerUnreachableException.class, () -> chat.chat(List.of(Message.user("hi"))));
             assertTrue(e.getMessage().startsWith("can't connect to " + url + "/v1"), e.getMessage());
             var a = assertThrows(ExecutionException.class,
                     () -> chat.chatAsync(List.of(Message.user("hi"))).get(10, TimeUnit.SECONDS));
-            assertInstanceOf(UncheckedIOException.class, a.getCause());
+            assertInstanceOf(ServerUnreachableException.class, a.getCause());
         }
     }
 
@@ -787,13 +928,13 @@ class FornaxTest {
             ImageMaker maker = fornax.imageMaker("flux2-klein");
             Speaker speaker = fornax.speaker("kokoro");
             server.stop(0);
-            var e = assertThrows(UncheckedIOException.class, () -> maker.generate("a kiln"));
+            var e = assertThrows(ServerUnreachableException.class, () -> maker.generate("a kiln"));
             assertTrue(e.getMessage().startsWith("can't connect to " + url + "/v1"), e.getMessage());
             var a = assertThrows(ExecutionException.class,
                     () -> maker.generateAsync(ImageRequest.of("a kiln")).get(10, TimeUnit.SECONDS));
-            assertInstanceOf(UncheckedIOException.class, a.getCause());
+            assertInstanceOf(ServerUnreachableException.class, a.getCause());
             assertTrue(a.getCause().getMessage().startsWith("can't connect to " + url + "/v1"), a.getCause().getMessage());
-            var s = assertThrows(UncheckedIOException.class, () -> speaker.speak("Hi"));
+            var s = assertThrows(ServerUnreachableException.class, () -> speaker.speak("Hi"));
             assertTrue(s.getMessage().startsWith("can't connect to " + url + "/v1"), s.getMessage());
         }
     }
@@ -1022,11 +1163,11 @@ class FornaxTest {
     @Test
     void anImageThatIsntAPngIsTheServersFault() {
         try (Fornax fornax = remote()) {
-            var e = assertThrows(IllegalStateException.class, () -> fornax.imageMaker("garbled-image").generate("a kiln"));
+            var e = assertThrows(UnexpectedReplyException.class, () -> fornax.imageMaker("garbled-image").generate("a kiln"));
             assertTrue(e.getMessage().endsWith("answered with an image that isn't a PNG"), e.getMessage());
-            var url = assertThrows(IllegalStateException.class, () -> fornax.imageMaker("url-image").generate("a kiln"));
+            var url = assertThrows(UnexpectedReplyException.class, () -> fornax.imageMaker("url-image").generate("a kiln"));
             assertTrue(url.getMessage().endsWith("answered with an image that isn't b64_json"), url.getMessage());
-            var b64 = assertThrows(IllegalStateException.class, () -> fornax.imageMaker("bad-base64").generate("a kiln"));
+            var b64 = assertThrows(UnexpectedReplyException.class, () -> fornax.imageMaker("bad-base64").generate("a kiln"));
             assertTrue(b64.getMessage().contains("answered with an image that isn't base64: "), b64.getMessage());
         }
     }
@@ -1036,18 +1177,18 @@ class FornaxTest {
     void imagesOtherThanTheNAskedForAreTheServersFault() throws Exception {
         try (Fornax fornax = remote()) {
             for (String model : List.of("no-images", "not-an-object", "images-not-a-list")) {
-                var e = assertThrows(IllegalStateException.class, () -> fornax.imageMaker(model).generate("a kiln"), model);
+                var e = assertThrows(UnexpectedReplyException.class, () -> fornax.imageMaker(model).generate("a kiln"), model);
                 assertTrue(e.getMessage().endsWith("answered with no images"), e.getMessage());
             }
-            var shortOne = assertThrows(IllegalStateException.class,
+            var shortOne = assertThrows(UnexpectedReplyException.class,
                     () -> fornax.imageMaker("short-images").generate(ImageRequest.of("a kiln").withN(3)));
             assertTrue(shortOne.getMessage().endsWith("answered with 2 of the 3 images asked for"), shortOne.getMessage());
-            var extra = assertThrows(IllegalStateException.class,
+            var extra = assertThrows(UnexpectedReplyException.class,
                     () -> fornax.imageMaker("extra-images").generate(ImageRequest.of("a kiln").withN(2)));
             assertTrue(extra.getMessage().endsWith("answered with 3 images, not the 2 asked for"), extra.getMessage());
             var async = assertThrows(ExecutionException.class, () -> fornax.imageMaker("short-images")
                     .generateAsync(ImageRequest.of("a kiln").withN(2)).get(10, TimeUnit.SECONDS));
-            assertInstanceOf(IllegalStateException.class, async.getCause());
+            assertInstanceOf(UnexpectedReplyException.class, async.getCause());
             assertTrue(async.getCause().getMessage().endsWith("answered with 1 of the 2 images asked for"), async.getCause().getMessage());
             assertEquals(3, fornax.imageMaker("flux2-klein").generate(ImageRequest.of("a kiln").withN(3)).size());
         }
@@ -1056,7 +1197,7 @@ class FornaxTest {
     @Test
     void speechThatIsntAWavIsTheServersFault() {
         try (Fornax fornax = remote()) {
-            var e = assertThrows(IllegalStateException.class, () -> fornax.speaker("garbled-image").speak("Hi"));
+            var e = assertThrows(UnexpectedReplyException.class, () -> fornax.speaker("garbled-image").speak("Hi"));
             assertTrue(e.getMessage().endsWith("answered with something that isn't speech: not a WAV file"), e.getMessage());
         }
     }

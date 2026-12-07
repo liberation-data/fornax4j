@@ -24,8 +24,10 @@ public interface ImageMaker extends Model {
      *         be sent again as it is; the same message in-process and from a server. The next call loads the model
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
      * @throws ServerRefusedException from a Fornax4j Server that refuses the key (a 401 or 403): not tried again
-     * @throws IllegalStateException from a Fornax4j Server that answers with other than the {@code n} images asked for
-     *         (fewer or more: what came isn't the answer, so none of it is handed back), or with one that isn't a PNG
+     * @throws ServerFailedException from a Fornax4j Server that fails the request otherwise, its words its own
+     * @throws UnexpectedReplyException from a Fornax4j Server that answers with other than the {@code n} images asked
+     *         for (fewer or more: what came isn't the answer, so none of it is handed back), or with one that isn't a PNG
+     * @throws ServerUnreachableException for a Fornax4j Server that can't be reached, or is lost during the call
      */
     List<Image> generate(ImageRequest request);
 

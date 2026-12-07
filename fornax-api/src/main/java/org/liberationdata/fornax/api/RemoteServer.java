@@ -14,7 +14,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
-import java.net.ConnectException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -48,8 +47,13 @@ import java.util.function.UnaryOperator;
  * {@code insufficient_memory} {@link NoRoomException} and a 409 {@code model_not_loaded} {@link NotLoadedException}, a
  * 401 or 403 {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
  * or an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is
- * the in-process one, anything else {@link IllegalStateException}, and a server that can't be reached
- * {@link UncheckedIOException}. Once the {@link Fornax} is closed, its models' calls are {@link IllegalStateException}.
+ * the in-process one, and an error event of type {@code invalid_request_error} {@link IllegalArgumentException}. Any
+ * other error of the server's (another status, a 404 {@code download_route_off}, another error event) is
+ * {@link ServerFailedException}, carrying its status, code and words; a success that isn't what was asked for (not
+ * JSON, not a model, not the images or the speech asked for) {@link UnexpectedReplyException}, in this client's words;
+ * and a server that can't be reached, or is lost during a call, {@link ServerUnreachableException} (an
+ * {@link UncheckedIOException}). Each names the server as {@link #shown} has it. Once the {@link Fornax} is closed, its
+ * models' calls, and calls it cut off, are a plain {@link IllegalStateException}.
  * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process. An async
  * image isn't (OpenAI's images route has no stream), so cancelling it hangs up but leaves the server drawing.
  */
@@ -124,7 +128,7 @@ final class RemoteServer {
         var req = request(path).method(action == LocalProvider.Action.UNPIN ? "DELETE" : "POST",
                 HttpRequest.BodyPublishers.noBody()).build();
         ModelInfo m = info(Json.map(json(req)));
-        if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a model");
+        if (m == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a model");
         return m;
     }
 
@@ -142,7 +146,7 @@ final class RemoteServer {
         var req = request(modelPath(id) + "/download").POST(HttpRequest.BodyPublishers.noBody()).build();
         Map<String, Object> started = Json.map(json(req));
         ModelInfo m = info(started);
-        if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a model");
+        if (m == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a model");
         var result = new CompletableFuture<ModelInfo>();
         RuntimeException failed = failure(started, m.id());   // it failed before the server answered
         if (failed != null) result.completeExceptionally(failed);
@@ -187,7 +191,7 @@ final class RemoteServer {
                     return;
                 }
                 ModelInfo m = info(listed);
-                if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a model");
+                if (m == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a model");
                 RuntimeException failed = failure(listed, id);
                 if (failed != null) { result.completeExceptionally(failed); return; }
                 if (m.state() != ModelInfo.State.DOWNLOADING) { result.complete(m); return; }
@@ -229,10 +233,10 @@ final class RemoteServer {
     List<ModelInfo> models() {
         List<ModelInfo> out = new ArrayList<>();
         List<Object> data = Json.list(Json.get(json(get("models")), "data"));
-        if (data == null) throw new IllegalStateException(shown + " answered with something that isn't a list of models");
+        if (data == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a list of models");
         for (Object o : data) {
             ModelInfo m = info(Json.map(o));
-            if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a list of models");
+            if (m == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a list of models");
             out.add(m);
         }
         return out;
@@ -405,13 +409,15 @@ final class RemoteServer {
             if (data.equals("[DONE]")) return into.reply();
             Map<String, Object> chunk;
             try { chunk = Json.map(Json.parse(data)); }
-            catch (IllegalArgumentException e) { throw new IllegalStateException(shown + " streamed something that isn't JSON: " + e.getMessage()); }
+            catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "streamed something that isn't JSON: " + e.getMessage()); }
             if (chunk == null) continue;
             if (chunk.get("error") instanceof Map<?, ?> error) {
-                String message = error.get("message") instanceof String m ? m : "an error mid-stream";
+                String said = error.get("message") instanceof String m ? m : null;
+                String message = said != null ? said : "an error mid-stream";
                 if (MODEL_FAILED.equals(error.get("code"))) throw new ModelFailedException(message);
                 if ("invalid_request_error".equals(error.get("type"))) throw new IllegalArgumentException(message);
-                throw new IllegalStateException(shown + ": " + message);
+                throw new ServerFailedException(shown, ServerFailedException.IN_STREAM,
+                        error.get("code") instanceof String c ? c : null, said);
             }
             Object delta = Json.get(chunk, "choices", 0, "delta");
             if (Json.get(delta, "reasoning_content") instanceof String thought) into.reasoning(thought);
@@ -430,10 +436,10 @@ final class RemoteServer {
         try { in.close(); } catch (IOException ignored) { /* closing it is all that is asked */ }
     }
 
+    /** A server that can't be reached, or was lost: {@link ServerUnreachableException}, unless this is closed. */
     private RuntimeException unreachable(IOException e) {
         if (closed) return new IllegalStateException("this Fornax is closed", e);
-        String what = e instanceof ConnectException ? "can't connect to " : "lost the connection to ";
-        return new UncheckedIOException(what + shown + (e.getMessage() == null ? "" : ": " + e.getMessage()), e);
+        return new ServerUnreachableException(shown, e);
     }
 
     private Object reply(HttpResponse<String> res) { return reply(res.statusCode(), res.body()); }
@@ -442,15 +448,16 @@ final class RemoteServer {
     private Object reply(int status, String body) {
         if (status / 100 == 2) {
             try { return Json.parse(body); }
-            catch (IllegalArgumentException e) { throw new IllegalStateException(shown + " answered with something that isn't JSON: " + e.getMessage()); }
+            catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "answered with something that isn't JSON: " + e.getMessage()); }
         }
-        String message = "HTTP " + status;
+        String said = null;   // the server's own words, where it gave them
         Map<String, Object> reply = null, error = null;
         try {
             reply = Json.map(Json.parse(body));
             error = reply == null ? null : Json.map(reply.get("error"));
-            if (error != null && error.get("message") instanceof String m) message = m;
+            if (error != null && error.get("message") instanceof String m) said = m;
         } catch (RuntimeException notJson) { /* the status says it */ }
+        String message = said != null ? said : "HTTP " + status;
         Object code = error == null ? null : error.get("code");
         if (status == 503 && MODEL_FAILED.equals(code)) throw new ModelFailedException(message);
         if (status == 404 && MODEL_NOT_FOUND.equals(code)) throw new UnknownModelException(message);
@@ -462,11 +469,11 @@ final class RemoteServer {
             throw new NoDiskSpaceException(message, reply.get("id") instanceof String id ? id : null);
         if (status == 502 && DownloadFailures.HUB_ACCESS_DENIED.equals(code))
             throw new HubAccessDeniedException(shown + ": " + message, reply.get("id") instanceof String id ? id : null);
-        if (status == 404 && DOWNLOAD_ROUTE_OFF.equals(code)) throw new IllegalStateException(shown + ": " + message);
+        if (status == 404 && DOWNLOAD_ROUTE_OFF.equals(code)) throw new ServerFailedException(shown, status, DOWNLOAD_ROUTE_OFF, said);
         if (status == 400 || status == 404) throw new IllegalArgumentException(message);
         // the status alone: the server's words for a refusal are its own, and a proxy's page may be anything
         if (status == 401 || status == 403) throw new ServerRefusedException(shown, status);
-        throw new IllegalStateException(shown + ": " + message);
+        throw new ServerFailedException(shown, status, code instanceof String c ? c : null, said);
     }
 
     /**
@@ -622,7 +629,7 @@ final class RemoteServer {
             byte[] wav = bytes(post("audio/speech", body));
             try { return Wav.speech(wav); }
             catch (IllegalArgumentException e) {
-                throw new IllegalStateException(shown + " answered with something that isn't speech: " + e.getMessage());
+                throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + e.getMessage());
             }
         }
     }
@@ -637,17 +644,17 @@ final class RemoteServer {
         Map<String, Object> reply = Json.map(json);
         List<Object> data = reply == null ? null : Json.list(reply.get("data"));
         int count = data == null ? 0 : data.size();
-        if (count != n) throw new IllegalStateException(shown + " answered with " + (count == 0 ? "no images"
+        if (count != n) throw new UnexpectedReplyException(shown, "answered with " + (count == 0 ? "no images"
                 : count < n ? count + " of the " + n + " images asked for" : count + " images, not the " + n + " asked for"));
         List<Image> out = new ArrayList<>();
         for (Object o : data) {
             Map<String, Object> image = Json.map(o);
             if (image == null || !(image.get("b64_json") instanceof String b64))
-                throw new IllegalStateException(shown + " answered with an image that isn't b64_json");
+                throw new UnexpectedReplyException(shown, "answered with an image that isn't b64_json");
             byte[] png;
             try { png = Base64.getDecoder().decode(b64); }
             catch (IllegalArgumentException e) {
-                throw new IllegalStateException(shown + " answered with an image that isn't base64: " + e.getMessage());
+                throw new UnexpectedReplyException(shown, "answered with an image that isn't base64: " + e.getMessage());
             }
             out.add(png(png));
         }
@@ -657,7 +664,7 @@ final class RemoteServer {
     /** A PNG with its size, from its header ({@link Image#of}): the server sends no size of its own for each image. */
     private Image png(byte[] png) {
         try { return Image.of(png); }
-        catch (IllegalArgumentException e) { throw new IllegalStateException(shown + " answered with an image that isn't a PNG"); }
+        catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "answered with an image that isn't a PNG"); }
     }
 
 
