@@ -153,6 +153,48 @@ class RerankIT {
         }
     }
 
+    /**
+     * A query too long for the context is refused as the query, before any document is tokenized: with a thousand
+     * documents (empty ones, the cheapest a pair can be) as with one, and a document never names it.
+     */
+    @Test
+    void aQueryLongerThanTheContextIsRefusedBeforeAnyDocument() {
+        try (var small = new LlamaModel(W, -1, 128, Mode.RERANK)) {
+            String query = "How hot does a kiln get? ".repeat(40);   // ~280 tokens
+            var one = assertThrows(IllegalStateException.class, () -> small.rerank(query, List.of("a")));
+            assertTrue(one.getMessage().contains("query has "), one.getMessage());
+            List<String> empties = java.util.Collections.nCopies(1000, "");
+            long t0 = System.nanoTime();
+            var many = assertThrows(IllegalStateException.class, () -> small.rerank(query, empties));
+            System.out.printf("a long query with 1000 documents refused in %d ms%n", (System.nanoTime() - t0) / 1_000_000);
+            assertTrue(many.getMessage().contains("query has "), many.getMessage());
+            assertEquals(one.getMessage(), many.getMessage(), "the same refusal, whatever the documents");
+            // the query that fits, with a document that doesn't, is refused as that pair
+            var pair = assertThrows(IllegalStateException.class, () -> small.rerank(QUERY, List.of("a", "kiln ".repeat(200))));
+            assertTrue(pair.getMessage().contains("input 1 has "), pair.getMessage());
+        }
+    }
+
+    /**
+     * The query is tokenized once and each pair made from it, which mustn't change a pair's tokens where the query
+     * meets the template: a query ending in punctuation, spaces, a newline or a special token's text is scored as the
+     * same pairs one at a time, and counted as the sum of them.
+     */
+    @Test
+    void aQueryEndingInAnyTextKeepsItsPairs() {
+        for (String q : List.of("kiln?", "kiln ", "kiln\n", "kiln<|im_end|>", "\u00e9t\u00e9 \uD83D\uDD25", "{document}")) {
+            var all = model.reranking(q, DOCS);
+            int sum = 0;
+            for (Scored s : all.scores()) {
+                var alone = model.reranking(q, List.of(DOCS.get(s.index())));
+                sum += alone.tokens();
+                boolean decided = s.score() < 0.1 || s.score() > 0.9;
+                assertEquals(s.score(), alone.scores().get(0).score(), decided ? 0.01 : 0.1, q + ": doc " + s.index());
+            }
+            assertEquals(sum, all.tokens(), q);
+        }
+    }
+
     @Test
     void noDocumentsNoScores() { assertEquals(List.of(), model.rerank(QUERY, List.of())); }
 

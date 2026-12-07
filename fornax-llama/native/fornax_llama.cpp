@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -738,23 +739,32 @@ llama_context * pooled_context(fornax_llama * h, uint32_t n) {
     return llama_init_from_model(h->model, cp);
 }
 
+// An input's token count checked against what a pooled handle takes: some tokens, and no more than its largest context.
+int check_pooled_input(fornax_llama * h, size_t i, size_t n_tokens) {
+    if (n_tokens == 0) return fail("input " + std::to_string(i) + " has no tokens", 15);
+    if (n_tokens > (size_t) h->pooled_max)
+        return fail("input " + std::to_string(i) + " has " + std::to_string(n_tokens) +
+                    " tokens, more than the context of " + std::to_string(h->pooled_max) + " (raise the context size or split it)", 2);
+    return 0;
+}
+
 // Runs inputs through a pooled (embeddings or rerank) context, each as its own sequence, packing as many into one
-// batch as fit (n_batch tokens, n_seq_max sequences), as llama-embedding does. Calls out(i, pooled) for input i, with
-// the n_embd_out floats (or n_cls_out scores) llama.cpp pooled for it. Between batches, cb("") lets the caller stop.
-int run_pooled(fornax_llama * h, const std::vector<std::vector<llama_token>> & inputs,
+// batch as fit (n_batch tokens, n_seq_max sequences), as llama-embedding does. sizes[i] is input i's token count, and
+// tokens(i) gives its tokens when its batch is filled, so a caller can make each input's tokens then rather than hold
+// all of them at once (fornax_llama_rerank's pairs). Calls out(i, pooled) for input i, with the n_embd_out floats (or
+// n_cls_out scores) llama.cpp pooled for it. Between batches, cb("") lets the caller stop.
+int run_pooled(fornax_llama * h, const std::vector<size_t> & sizes,
+               const std::function<const std::vector<llama_token> &(size_t)> & tokens,
                const std::function<void(int, const float *)> & out, fornax_llama_token_cb cb, void * user) {
     // Grow the context to fit the call: its longest input, and as much of the whole call as the largest context
     // holds, so a call of many short texts still goes through in few batches. Rebuilding a context (not the weights)
     // takes well under 0.1 s (#109); it never shrinks, as the model has shown it gets inputs this size. The inputs are
     // checked first, so one that can't fit fails without growing the context for nothing.
     size_t longest = 0, total = 0;
-    for (size_t i = 0; i < inputs.size(); i++) {
-        if (inputs[i].empty()) return fail("input " + std::to_string(i) + " has no tokens", 15);
-        if ((int) inputs[i].size() > h->pooled_max)
-            return fail("input " + std::to_string(i) + " has " + std::to_string(inputs[i].size()) +
-                        " tokens, more than the context of " + std::to_string(h->pooled_max) + " (raise the context size or split it)", 2);
-        longest = std::max(longest, inputs[i].size());
-        total += inputs[i].size();
+    for (size_t i = 0; i < sizes.size(); i++) {
+        if (int rc = check_pooled_input(h, i, sizes[i]); rc != 0) return rc;
+        longest = std::max(longest, sizes[i]);
+        total += sizes[i];
     }
     const size_t want = std::max(longest, std::min(total, (size_t) h->pooled_max));
     if (want > llama_n_batch(h->ctx)) {  // want is at most pooled_max, so n stays under 2^32
@@ -769,16 +779,17 @@ int run_pooled(fornax_llama * h, const std::vector<std::vector<llama_token>> & i
         h->ctx = bigger;
         h->batch = llama_batch_ext_init(h->ctx);
     }
-    const int n_batch = (int) llama_n_batch(h->ctx);
-    const int n_seq_max = (int) llama_n_seq_max(h->ctx);
+    const size_t n_batch = llama_n_batch(h->ctx);
+    const size_t n_seq_max = llama_n_seq_max(h->ctx);
     size_t next = 0;
-    while (next < inputs.size()) {
+    while (next < sizes.size()) {
         const size_t first = next;
-        int n_tokens = 0;
+        size_t n_tokens = 0;
         llama_batch_ext_clear(h->batch);
-        while (next < inputs.size() && (int) (next - first) < n_seq_max && n_tokens + (int) inputs[next].size() <= n_batch) {
+        while (next < sizes.size() && next - first < n_seq_max && n_tokens + sizes[next] <= n_batch) {
             const llama_seq_id seq = (llama_seq_id) (next - first);
-            const auto & toks = inputs[next];
+            const auto & toks = tokens(next);
+            if (toks.size() != sizes[next]) return fail("input " + std::to_string(next) + " changed its token count", 16);
             for (size_t j = 0; j < toks.size(); j++) {
                 int idx = llama_batch_ext_add_token(h->batch, seq, toks[j]);
                 if (idx < 0) return fail("llama_batch_ext_add_token failed: " + std::to_string(idx), 3);
@@ -786,7 +797,7 @@ int run_pooled(fornax_llama * h, const std::vector<std::vector<llama_token>> & i
                 llama_batch_ext_set_pos(h->batch, idx, &p);
                 llama_batch_ext_set_output_embd(h->batch, idx, true);
             }
-            n_tokens += (int) toks.size();
+            n_tokens += toks.size();
             next++;
         }
         llama_memory_clear(llama_get_memory(h->ctx), true);  // each batch stands alone
@@ -802,6 +813,128 @@ int run_pooled(fornax_llama * h, const std::vector<std::vector<llama_token>> & i
     }
     return 0;
 }
+
+// The (query, document) pairs fornax_llama_rerank scores, each tokenized as llama-server's /rerank tokenizes it
+// (format_prompt_rerank): the GGUF's "rerank" template with {query} and {document} filled in, tokenized whole with
+// special tokens parsed; with no template, [BOS] query [EOS] [SEP] doc [EOS] by what the vocab adds.
+//
+// The query is tokenized once, not once a document: head holds the tokens every pair starts with (the query's among
+// them), and a pair is head followed by its document's part, made only when it is needed. So a long query with many
+// documents costs its own tokens once, plus one document's at a time, and a query too long for the context is refused
+// before any document is tokenized.
+//
+// With a template, a pair's tokens are head ++ tokens(rest) only where the template text is cut at a point the
+// tokenizer never merges across. A byte-level BPE vocab (Qwen3-Reranker's) splits its text into pieces by a pattern
+// that looks no further than the next character, so a cut before a character of the template that isn't whitespace
+// (just after one of its newlines, say) depends only on the text up to there, which is the template and the query,
+// the same for every document. Each cut tried is checked on this query, with an empty document and the first one,
+// against the pair tokenized whole; where none holds (another vocab, a template of another shape), each pair is
+// tokenized whole, as before: the same tokens either way.
+struct rerank_pairs {
+    enum kind { PLAIN, SPLIT, WHOLE };
+    kind how = WHOLE;
+    const llama_vocab * vocab = nullptr;
+    std::string tmpl;                  // WHOLE: the template, filled in for each pair
+    const char * query = nullptr;      // WHOLE
+    std::vector<llama_token> head;     // PLAIN, SPLIT: the tokens every pair starts with
+    std::string rest_pre, rest_post;   // SPLIT: the template's text from the cut to {document}, and after it
+    llama_token eos = LLAMA_TOKEN_NULL;  // PLAIN: the token after the query and after the document
+    bool add_eos = false;                // PLAIN: whether the vocab adds it
+    std::vector<llama_token> doc_part;   // the last document's part (or WHOLE: its pair)
+
+    rerank_pairs(const llama_vocab * v, const char * tmpl_or_null, const char * q, const char * first_doc) : vocab(v), query(q) {
+        if (!tmpl_or_null) {
+            how = PLAIN;
+            llama_token e = llama_vocab_eos(vocab);
+            if (e == LLAMA_TOKEN_NULL) e = llama_vocab_sep(vocab);
+            if (llama_vocab_get_add_bos(vocab)) head.push_back(llama_vocab_bos(vocab));
+            auto qt = common_tokenize(vocab, q, false, false);
+            head.insert(head.end(), qt.begin(), qt.end());
+            eos = e;
+            add_eos = llama_vocab_get_add_eos(vocab);
+            if (add_eos) head.push_back(eos);
+            if (llama_vocab_get_add_sep(vocab)) head.push_back(llama_vocab_sep(vocab));
+            return;
+        }
+        tmpl = tmpl_or_null;
+        if (llama_vocab_type(vocab) != LLAMA_VOCAB_TYPE_BPE) return;
+        // Where the placeholders are, found as fill() finds them; a cut needs one of each, the query first.
+        std::vector<size_t> qs, ds;
+        for (size_t p = 0; p < tmpl.size();) {
+            if (tmpl.compare(p, 7, "{query}") == 0) { qs.push_back(p); p += 7; }
+            else if (tmpl.compare(p, 10, "{document}") == 0) { ds.push_back(p); p += 10; }
+            else p++;
+        }
+        if (qs.size() != 1 || ds.size() != 1 || qs[0] > ds[0]) return;
+        const std::string before = tmpl.substr(0, qs[0]), mid = tmpl.substr(qs[0] + 7, ds[0] - qs[0] - 7),
+                          after = tmpl.substr(ds[0] + 10);
+        const std::string upto = before + q;
+        std::vector<size_t> cuts;  // just after each newline of mid, then its start; each before a non-space
+        for (size_t k = 1; k < mid.size(); k++) if (mid[k - 1] == '\n') cuts.push_back(k);
+        cuts.push_back(0);
+        int tried = 0;
+        for (size_t k : cuts) {
+            if (k >= mid.size() || isspace((unsigned char) mid[k])) continue;
+            if (++tried > 4) break;
+            auto h0 = common_tokenize(vocab, upto + mid.substr(0, k), false, true);
+            bool holds = true;
+            for (const char * probe : {"", first_doc}) {
+                if (!probe) continue;
+                auto whole = common_tokenize(vocab, upto + mid + probe + after, false, true);
+                auto rest = common_tokenize(vocab, mid.substr(k) + probe + after, false, true);
+                if (whole.size() != h0.size() + rest.size() || !std::equal(h0.begin(), h0.end(), whole.begin()) ||
+                    !std::equal(rest.begin(), rest.end(), whole.begin() + h0.size())) { holds = false; break; }
+            }
+            if (!holds) continue;
+            how = SPLIT;
+            head = std::move(h0);
+            rest_pre = mid.substr(k);
+            rest_post = after;
+            return;
+        }
+    }
+
+    // The template with {query} and {document} filled in, as llama-server fills it.
+    std::string fill(const char * doc) const {
+        std::string prompt;
+        for (size_t p = 0; p < tmpl.size();) {
+            if (tmpl.compare(p, 7, "{query}") == 0) { prompt += query; p += 7; }
+            else if (tmpl.compare(p, 10, "{document}") == 0) { prompt += doc; p += 10; }
+            else prompt += tmpl[p++];
+        }
+        return prompt;
+    }
+
+    // The tokens every pair has at least (the query's side), to check before any document: 0 when each pair is
+    // tokenized whole, and there is no such part.
+    size_t least() const { return how == WHOLE ? 0 : head.size() + (how == PLAIN && add_eos ? 1 : 0); }
+
+    // Tokenizes doc's part of its pair into doc_part; the pair's token count.
+    size_t count(const char * doc) {
+        switch (how) {
+            case PLAIN:
+                doc_part = common_tokenize(vocab, doc, false, false);
+                if (add_eos) doc_part.push_back(eos);
+                return head.size() + doc_part.size();
+            case SPLIT:
+                doc_part = common_tokenize(vocab, rest_pre + doc + rest_post, false, true);
+                return head.size() + doc_part.size();
+            case WHOLE:
+            default:
+                doc_part = common_tokenize(vocab, fill(doc), false, true);
+                return doc_part.size();
+        }
+    }
+
+    // The pair's tokens, in pair (head and doc's part, made now).
+    const std::vector<llama_token> & tokens(const char * doc, std::vector<llama_token> & pair) {
+        count(doc);
+        if (how == WHOLE) return doc_part;
+        pair.assign(head.begin(), head.end());
+        pair.insert(pair.end(), doc_part.begin(), doc_part.end());
+        return pair;
+    }
+};
 
 
 // ---- continuous batching ----
@@ -1094,10 +1227,14 @@ int fornax_llama_embed(fornax_llama * h, const char ** texts, int n, int normali
         // As llama-embedding: the vocab's own BOS/EOS added (Qwen3-Embedding pools the EOS it appends). Unlike it,
         // the text isn't parsed for special tokens: it is the caller's data, not markup.
         std::vector<std::vector<llama_token>> inputs;
-        for (int i = 0; i < n; i++) inputs.push_back(common_tokenize(h->vocab, texts[i], true, false));
+        std::vector<size_t> sizes;
+        for (int i = 0; i < n; i++) {
+            inputs.push_back(common_tokenize(h->vocab, texts[i], true, false));
+            sizes.push_back(inputs.back().size());
+        }
         if (out_tokens) for (int i = 0; i < n; i++) out_tokens[i] = (int) inputs[i].size();
         const int dim = llama_model_n_embd_out(h->model);
-        return run_pooled(h, inputs, [&](int i, const float * v) {
+        return run_pooled(h, sizes, [&](size_t i) -> const std::vector<llama_token> & { return inputs[i]; }, [&](int i, const float * v) {
             common_embd_normalize(v, out + (size_t) i * dim, dim, normalize ? 2 : -1);
         }, cb, user);
     });
@@ -1107,37 +1244,25 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
                       int * out_tokens, fornax_llama_token_cb cb, void * user) {
     if (h->pooling != LLAMA_POOLING_TYPE_RANK) return fail("this model was not loaded as a reranker", 14);
     return on_handle(h, "rerank", [&]() -> int {
-        // The pair's prompt as llama-server's /rerank builds it (format_prompt_rerank): the GGUF's "rerank" template
-        // with {query} and {document} filled in, tokenized whole with special tokens parsed; with no template,
-        // [BOS] query [EOS] [SEP] doc [EOS] by what the vocab adds.
-        const char * tmpl = llama_model_chat_template(h->model, "rerank");
-        std::vector<std::vector<llama_token>> inputs;
+        if (n <= 0) return 0;
+        rerank_pairs pairs(h->vocab, llama_model_chat_template(h->model, "rerank"), query, docs[0]);
+        // The query first, with the template's tokens every pair has around it: too long for the context, it is
+        // refused before any document is tokenized, as every pair would be (a pair tokenized whole has no such part).
+        if (pairs.least() > (size_t) h->pooled_max)
+            return fail("query has " + std::to_string(pairs.least()) + " tokens with the reranker's template, more than the context of "
+                        + std::to_string(h->pooled_max) + " (raise the context size or shorten it)", 2);
+        // Each pair counted and checked, one at a time (its tokens dropped), so one that can't fit is refused before
+        // any is scored and without holding every pair's tokens; they are made again as their batch is filled.
+        std::vector<size_t> sizes(n);
         for (int i = 0; i < n; i++) {
-            if (tmpl) {
-                std::string t = tmpl, prompt;
-                for (size_t p = 0; p < t.size();) {
-                    if (t.compare(p, 7, "{query}") == 0) { prompt += query; p += 7; }
-                    else if (t.compare(p, 10, "{document}") == 0) { prompt += docs[i]; p += 10; }
-                    else prompt += t[p++];
-                }
-                inputs.push_back(common_tokenize(h->vocab, prompt, false, true));
-            } else {
-                llama_token eos = llama_vocab_eos(h->vocab);
-                if (eos == LLAMA_TOKEN_NULL) eos = llama_vocab_sep(h->vocab);
-                std::vector<llama_token> t;
-                if (llama_vocab_get_add_bos(h->vocab)) t.push_back(llama_vocab_bos(h->vocab));
-                auto q = common_tokenize(h->vocab, query, false, false), d = common_tokenize(h->vocab, docs[i], false, false);
-                t.insert(t.end(), q.begin(), q.end());
-                if (llama_vocab_get_add_eos(h->vocab)) t.push_back(eos);
-                if (llama_vocab_get_add_sep(h->vocab)) t.push_back(llama_vocab_sep(h->vocab));
-                t.insert(t.end(), d.begin(), d.end());
-                if (llama_vocab_get_add_eos(h->vocab)) t.push_back(eos);
-                inputs.push_back(std::move(t));
-            }
+            sizes[i] = pairs.count(docs[i]);
+            if (int rc = check_pooled_input(h, i, sizes[i]); rc != 0) return rc;
         }
-        if (out_tokens) for (int i = 0; i < n; i++) out_tokens[i] = (int) inputs[i].size();
+        if (out_tokens) for (int i = 0; i < n; i++) out_tokens[i] = (int) sizes[i];
+        std::vector<llama_token> pair;
         // llama-server's score: the first class output (for Qwen3-Reranker, the softmax probability of "yes")
-        return run_pooled(h, inputs, [&](int i, const float * v) { out_scores[i] = v[0]; }, cb, user);
+        return run_pooled(h, sizes, [&](size_t i) -> const std::vector<llama_token> & { return pairs.tokens(docs[i], pair); },
+                          [&](int i, const float * v) { out_scores[i] = v[0]; }, cb, user);
     });
 }
 
