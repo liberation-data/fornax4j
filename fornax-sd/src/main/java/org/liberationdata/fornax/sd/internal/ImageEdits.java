@@ -29,11 +29,13 @@ public interface ImageEdits {
      * down first, keeping its shape.
      *
      * @throws IllegalArgumentException as {@link org.liberationdata.fornax.api.ImageMaker#generate} throws for the
-     *                                  request, and before anything is loaded for a set that edits nothing, no images,
-     *                                  or more than the set takes
+     *                                  request, and before anything is loaded for a name no catalogue set has
+     *                                  ({@link org.liberationdata.fornax.hub.ModelCatalog#require}), a set that edits
+     *                                  nothing, no images, or more than the set takes
      *                                  ({@link org.liberationdata.fornax.hub.ModelCatalog#maxRefImages}); and as the
-     *                                  provider's calls throw: {@code ModelRefusedException} for a model the
-     *                                  lookup refuses, {@code UnknownModelException} for one not here
+     *                                  provider's calls throw: {@code ModelRefusedException} for a set the lookup
+     *                                  refuses, {@code UnknownModelException} for one it doesn't serve (one not
+     *                                  downloaded, where it may not download)
      * @throws IllegalStateException    "this Fornax is closed", once the provider is closed or it cut the call off
      */
     List<Image> edit(String model, ImageRequest request, List<BufferedImage> images);

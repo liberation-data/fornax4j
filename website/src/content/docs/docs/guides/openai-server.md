@@ -734,8 +734,10 @@ for the body):
 - rerank: a query of 32768 characters; 1000 documents, each within the context together with the query
 - images: 4 megapixels each, 8 a request, 100 steps; a prompt of up to 4000 characters, as OpenAI's
 - image edits: as images, and each file sent a PNG or JPEG of at most 50 MB and 16 megapixels, as many as the model
-  takes (3 or 4); one edit is decoded and run at a time, others wait with just their bytes, and an edit refused for
-  its model, its images or its mask is refused before it waits
+  takes (3 or 4); one edit is decoded and run at a time, others wait with just their bytes. An edit refused for its
+  fields, its prompt, its model, its number of images, its mask, or a file's type, bytes or pixels (read from its
+  header) is refused before it waits; a file whose header reads but whose image doesn't decode is refused only in its
+  turn, as it is decoded then
 - speech: 4096 characters
 - transcription: a WAV at 8 to 384 kHz (the body limit is about 35 minutes of 16 kHz 16-bit mono). Decoded, a WAV
   is several times its size, so one is decoded at a time, while it is transcribed; others wait with just their bytes

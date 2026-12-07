@@ -933,9 +933,11 @@ public final class FornaxServer implements AutoCloseable {
      * every model yet: none takes one); {@code model} (no default but the first edit model the server was started
      * with); and {@code n}, {@code size} ({@code auto}, the default, is the first image's, within the size limits), and
      * Fornax4j's {@code seed}, {@code steps} and {@code cfg_scale}, checked as {@code /v1/images/generations} checks
-     * them ({@link #imageJob}). The reply is as that route's: PNGs as {@code b64_json}. Every refusal, the model's
-     * and what it takes included ({@link Engines#checkEdit}), comes before the request waits its turn: one edit at a
-     * time decodes its images and runs; others wait with their bytes.
+     * them ({@link #imageJob}). The reply is as that route's: PNGs as {@code b64_json}. One edit at a time decodes its
+     * images and runs; others wait with their bytes. The fields, the prompt, the model and what it takes, the number of
+     * images and the mask ({@link Engines#checkEdit}), and each file's type, bytes and pixels (from its header) are
+     * refused before the request waits its turn; a file whose header reads but whose image doesn't decode is refused
+     * only in its turn, as it is decoded there.
      */
     private void edits(HttpExchange ex) throws IOException {
         var parts = Multipart.all(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex));

@@ -112,6 +112,11 @@ class DiffusionProviderTest {
                     () -> p.edit("qwen-image-edit", request, List.of(image, image, image, image))).getMessage());
             assertEquals("flux2-klein takes at most 4 reference images, not 5", assertThrows(IllegalArgumentException.class,
                     () -> p.edit("flux2-klein", request, List.of(image, image, image, image, image))).getMessage());
+            var unknown = assertThrows(IllegalArgumentException.class, () -> p.edit("no-such-model", request, List.of(image)));
+            assertTrue(unknown.getMessage().startsWith("No model set named no-such-model"), unknown.getMessage());
+            // at each set's most, taken (ModelCatalog.maxRefImages)
+            ImageGeneration.checkRefImages(ModelCatalog.require("qwen-image-edit"), 3);
+            ImageGeneration.checkRefImages(ModelCatalog.require("flux2-klein"), 4);
             assertEquals("steps can be at most 100", assertThrows(IllegalArgumentException.class,
                     () -> p.edit("qwen-image-edit", request.withSteps(101), List.of(image))).getMessage());
             var file = assertThrows(IllegalArgumentException.class,

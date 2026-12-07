@@ -1198,6 +1198,29 @@ class FornaxServerTest {
     }
 
     /**
+     * Each edit limit takes a request exactly at it: as many images as the model takes (3, 4), a file of exactly
+     * MAX_EDIT_IMAGE_BYTES, and one of exactly MAX_EDIT_IMAGE_PIXELS (4096 x 4096); a column more is refused.
+     */
+    @Test void anEditExactlyAtEachLimitIsTaken() throws Exception {
+        byte[] png = picture("png", 64, 64);
+        for (var most : List.of(java.util.Map.entry("qwen-image-edit", 3), java.util.Map.entry("flux2-klein", 4))) {
+            List<FormPart> parts = new ArrayList<>(List.of(FormPart.field("model", most.getKey()), FormPart.field("prompt", "p")));
+            for (int i = 0; i < most.getValue(); i++) parts.add(FormPart.file("image", png));
+            var r = edit(parts.toArray(FormPart[]::new));
+            assertEquals(200, r.statusCode(), most.getKey() + ": " + r.body());
+        }
+        byte[] largest = java.util.Arrays.copyOf(png, FornaxServer.MAX_EDIT_IMAGE_BYTES);   // its header, then zeros
+        assertEquals(64, ImageFile.of("image", new Multipart.Part("image", "a.png", largest)).width());
+        for (int width : List.of(4096, 4097)) {
+            var out = new java.io.ByteArrayOutputStream();
+            ImageIO.write(new java.awt.image.BufferedImage(width, 4096, java.awt.image.BufferedImage.TYPE_BYTE_BINARY), "png", out);
+            var part = new Multipart.Part("image", "a.png", out.toByteArray());
+            if (width == 4096) assertEquals(FornaxServer.MAX_EDIT_IMAGE_PIXELS, (long) ImageFile.of("image", part).width() * 4096);
+            else assertEquals("image", assertThrows(ApiError.class, () -> ImageFile.of("image", part)).param);
+        }
+    }
+
+    /**
      * The speech a request gets is the WAV the engine's audio made, byte for byte, as when the server wrote that audio
      * itself (Audio.wav()): the speaker gives it as the samples that WAV holds (TtsProvider: Wav.speech), and the route
      * writes them back exactly (Wav.stereo16). Full scale, past it, and every step between.

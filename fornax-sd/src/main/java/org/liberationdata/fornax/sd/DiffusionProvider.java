@@ -75,11 +75,9 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
      */
     @Override public List<Image> edit(String model, ImageRequest request, List<BufferedImage> images) {
         List<DiffusionModel.Request> drawn = requests(model, request);
-        ModelSet set = ModelCatalog.byName(model).orElse(null);
-        if (set != null) {   // else the lookup's refusal, as a draw's
-            ImageGeneration.checkEdits(set);
-            ImageGeneration.checkRefImages(set, images.size());
-        }
+        ModelSet set = ModelCatalog.require(model);   // a catalogue set: requests() refused any other name
+        ImageGeneration.checkEdits(set);
+        ImageGeneration.checkRefImages(set, images.size());
         List<BufferedImage> refs = images.stream().map(ImageGeneration::reference).toList();
         List<DiffusionModel.Request> requests = drawn.stream().map(r -> r.withRefImages(refs)).toList();
         return call(model, Capability.IMAGE, (DiffusionModel m) -> draw(m, requests));
