@@ -11,6 +11,8 @@ import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.sd.internal.ImageEdits;
 
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
@@ -25,12 +27,13 @@ import java.util.concurrent.CompletionException;
  * fornax-api's images in-process, through stable-diffusion.cpp: with fornax-sd on the classpath, {@code Fornax.open()}
  * runs a catalogue image set ({@code flux2-klein}, {@code z-image-turbo}, ...) as an {@link ImageMaker}. Sets load, and
  * requests are drawn, as Fornax4j Server does it ({@link ImageGeneration}), so the two give the same PNGs; a set that
- * edits an image (Qwen-Image-Edit) has no {@link Capability#IMAGE} trait here or there ({@link InProcessProvider} has the
- * rest: names, downloads, the pool, closing).
+ * needs an image to edit (Qwen-Image-Edit) has no {@link Capability#IMAGE} trait here or there, only
+ * {@link Capability#IMAGE_EDIT}, which fornax-api has no interface for yet: Fornax4j Server edits through this provider
+ * ({@link ImageEdits}), in the same pool ({@link InProcessProvider} has the rest: names, downloads, the pool, closing).
  *
  * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}; use it through {@code Fornax}.
  */
-public final class DiffusionProvider extends InProcessProvider {
+public final class DiffusionProvider extends InProcessProvider implements ImageEdits {
 
     /** Makes the provider for a {@code Fornax}: registered in {@code META-INF/services}. */
     public static final class Factory implements LocalProvider.Factory {
@@ -43,7 +46,7 @@ public final class DiffusionProvider extends InProcessProvider {
     }
 
     DiffusionProvider(Shared shared) {
-        super(shared, EnumSet.of(Capability.IMAGE));
+        super(shared, EnumSet.of(Capability.IMAGE, Capability.IMAGE_EDIT));
     }
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
@@ -63,6 +66,33 @@ public final class DiffusionProvider extends InProcessProvider {
                 seed, r.n());
     }
 
+    /**
+     * Each image drawn with all of {@code images} as its references, scaled down where larger than an image the set
+     * makes ({@link ImageGeneration#reference}); the set, and how many images it takes, checked before anything loads.
+     * As an image request, leased under {@link Capability#IMAGE}: one model loaded draws and edits alike.
+     */
+    @Override public List<Image> edit(String model, ImageRequest request, List<BufferedImage> images) {
+        ModelSet set = ModelCatalog.byName(model).orElse(null);
+        if (set != null) {   // else the lookup's refusal, as a draw's
+            ImageGeneration.checkEdits(set);
+            ImageGeneration.checkRefImages(set, images.size());
+        }
+        List<BufferedImage> refs = images.stream().map(ImageGeneration::reference).toList();
+        List<DiffusionModel.Request> requests = requests(model, request).stream().map(r -> r.withRefImages(refs))
+                .toList();
+        return call(model, Capability.IMAGE, (DiffusionModel m) -> draw(m, requests));
+    }
+
+    /** The images, one after another, as PNGs; refused between them once closed: close() stops only the one running. */
+    private List<Image> draw(DiffusionModel m, List<DiffusionModel.Request> requests) {
+        List<Image> out = new ArrayList<>();
+        for (var r : requests) {
+            checkOpen();
+            out.addAll(images(m.generate(r)));
+        }
+        return out;
+    }
+
     private static List<Image> images(List<BufferedImage> drawn) {
         List<Image> out = new ArrayList<>();
         for (BufferedImage b : drawn) out.add(new Image(ImageGeneration.png(b), b.getWidth(), b.getHeight()));
@@ -76,14 +106,7 @@ public final class DiffusionProvider extends InProcessProvider {
         @Override public List<Image> generate(ImageRequest request) {
             need(Capability.IMAGE);
             List<DiffusionModel.Request> requests = requests(id(), request);
-            return call(id(), Capability.IMAGE, (DiffusionModel m) -> {
-                List<Image> out = new ArrayList<>();
-                for (var r : requests) {
-                    checkOpen();   // closed between images: close() stopped only the one under way
-                    out.addAll(images(m.generate(r)));
-                }
-                return out;
-            });
+            return call(id(), Capability.IMAGE, (DiffusionModel m) -> draw(m, requests));
         }
 
         /**

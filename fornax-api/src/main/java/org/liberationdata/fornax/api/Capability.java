@@ -53,7 +53,11 @@ public enum Capability {
     SPEECH(Speaker.class, "fornax-tts"),
     /** Draws an image from a prompt: {@link ImageMaker}. */
     IMAGE(ImageMaker.class, "fornax-sd"),
-    /** Edits an image it is given. */
+    /**
+     * Edits the images it is given, as its prompt says: an image set that takes reference images (Qwen-Image-Edit,
+     * which needs one, and FLUX.2 [klein], which draws from a prompt alone too). A Fornax4j Server runs it at
+     * {@code POST /v1/images/edits}; there is no interface for it here yet.
+     */
     IMAGE_EDIT(null, "fornax-sd"),
     /** Makes a clip. */
     VIDEO(null, "fornax-sd"),

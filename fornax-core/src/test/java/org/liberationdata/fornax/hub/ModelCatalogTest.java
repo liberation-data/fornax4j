@@ -230,6 +230,8 @@ class ModelCatalogTest {
         for (ModelSet m : ModelCatalog.of(Kind.IMAGE)) {
             assertEquals(m.id().equals("qwen-image-edit"), ModelCatalog.needsRefImage(m), m.id());
             assertEquals(m.id().equals("qwen-image-edit") || m.id().equals("flux2-klein"), ModelCatalog.takesRefImages(m), m.id());
+            assertEquals(switch (m.id()) { case "qwen-image-edit" -> 3; case "flux2-klein" -> 4; default -> 0; },
+                    ModelCatalog.maxRefImages(m), m.id());
         }
     }
 
