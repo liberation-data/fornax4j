@@ -100,9 +100,10 @@ class ServerModelsTest {
         assertTrue(s.containsKey("budgetBytes") && s.containsKey("gpu"), "this computer's memory, as Memory shows it: " + s);
         List<Object> ids = Json.list(s, "models").stream().map(o -> ((Map<String, Object>) o).get("id")).toList();
         assertEquals(List.of("chat:" + DOWNLOADING, "chat:" + FAILED, "chat:" + SERVER_ONLY, "chat:qwen3-0.6b",
-                "chat:qwen3-vl-4b", "vision:qwen3-vl-4b"), ids.stream().map(String::valueOf).sorted().toList(),
-                "a model the server serves for chat, and one that also sees, as a vision model too; not its embedder; a"
-                        + " catalogue set by its own id, whatever the server's spelling, as the page's presets name it");
+                "chat:qwen3-vl-4b", "embedding:some-embedder", "vision:qwen3-vl-4b"), ids.stream().map(String::valueOf).sorted().toList(),
+                "a model the server serves for chat, and one that also sees, as a vision model too; its embedder, as an"
+                        + " embedding model; a catalogue set by its own id, whatever the server's spelling, as the page's"
+                        + " presets name it");
 
         var qwen = listed("chat:qwen3-0.6b");
         assertEquals("chat", qwen.get("kind"));
@@ -112,6 +113,11 @@ class ServerModelsTest {
         assertNull(qwen.get("download"));
         assertEquals(0.7, ((Number) ((Map<String, Object>) qwen.get("defaults")).get("temperature")).doubleValue());
         assertEquals(SERVER_ONLY, listed("chat:" + SERVER_ONLY).get("name"), "a reference by its name");
+        var embedder = listed("embedding:some-embedder");
+        assertEquals("embedding", embedder.get("kind"), "the server's embedder, to load there for its other clients");
+        assertEquals("some-embedder", embedder.get("name"));
+        assertEquals(true, embedder.get("available"));
+        assertEquals(Map.of(), embedder.get("defaults"), "nothing here generates with it");
         var vision = listed("vision:qwen3-vl-4b");
         assertEquals("Qwen3-VL 4B", vision.get("name"), "a vision preset's name and settings");
         assertEquals(0.0, ((Number) ((Map<String, Object>) vision.get("defaults")).get("temperature")).doubleValue());
@@ -286,8 +292,8 @@ class ServerModelsTest {
         var r = call("POST", "/api/chat", Json.write(Json.obj("model", "chat:nobody/nothing-GGUF:Q4_K_M", "messages", List.of(Json.obj("role", "user", "content", "Hi")))));
         assertEquals(409, r.statusCode(), r.body());
         assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
-        // not an id the list gives a chat model: the request's fault
-        for (String model : List.of("vision:" + SERVER_ONLY, "qwen3-0.6b", "chat:")) {
+        // not an id the list gives a chat model (an embedder is listed to load, not to chat with): the request's fault
+        for (String model : List.of("vision:" + SERVER_ONLY, "qwen3-0.6b", "chat:", "embedding:some-embedder")) {
             r = call("POST", "/api/chat", Json.write(Json.obj("model", model, "messages", List.of(Json.obj("role", "user", "content", "Hi")))));
             assertEquals(400, r.statusCode(), model + ": " + r.body());
         }
