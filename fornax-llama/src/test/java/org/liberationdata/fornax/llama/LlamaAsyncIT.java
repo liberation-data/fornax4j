@@ -78,7 +78,9 @@ class LlamaAsyncIT {
 
         String text() { synchronized (items) { return String.join("", items); } }
 
-        void await() throws InterruptedException { assertTrue(done.await(60, TimeUnit.SECONDS), "never completed"); }
+        void await() throws InterruptedException { await(60); }
+
+        void await(long seconds) throws InterruptedException { assertTrue(done.await(seconds, TimeUnit.SECONDS), "never completed"); }
     }
 
     static Throwable cause(CompletableFuture<?> f) {
@@ -150,17 +152,23 @@ class LlamaAsyncIT {
         Result plain = model.chatAsync(COUNT, GREEDY.withMaxTokens(96)).get(60, TimeUnit.SECONDS);
         long plainMs = (System.nanoTime() - t0) / 1_000_000;
 
-        var slow = new Pieces(Long.MAX_VALUE, 100, -1);  // 100 ms a piece: ~10 s to consume what takes ~2 s to generate
+        // a piece takes the subscriber 5 times as long as the engine took to generate one, on any backend (#491): it
+        // can't keep up, however fast or slow generation is here
+        long sleepMs = Math.max(20, 5 * plainMs / Math.max(1, plain.generatedTokens()));
+        var slow = new Pieces(Long.MAX_VALUE, sleepMs, -1);
         t0 = System.nanoTime();
         Result r = model.chatAsync(COUNT, GREEDY.withMaxTokens(96), slow).get(60, TimeUnit.SECONDS);
         long streamedMs = (System.nanoTime() - t0) / 1_000_000;
         int consumedAtEnd = slow.items.size();
-        System.out.printf("plain %d ms, with a slow subscriber %d ms; %d of %d pieces consumed when it finished%n",
-                plainMs, streamedMs, consumedAtEnd, r.generatedTokens());
+        System.out.printf("plain %d ms; %d ms with a subscriber taking %d ms a piece, %d of %d pieces consumed when it finished%n",
+                plainMs, streamedMs, sleepMs, consumedAtEnd, r.generatedTokens());
         assertEquals(plain.text(), r.text());
-        assertTrue(streamedMs < plainMs * 1.5 + 500, "the slow subscriber slowed it: " + streamedMs + " ms vs " + plainMs);
+        // paced by the subscriber it would take the subscriber's time for every piece; well under half of that, it wasn't
+        // (relative to the subscriber's pace, not the plain run's time, so other load on a shared CPU doesn't fail it)
+        long pacedMs = r.generatedTokens() * sleepMs;
+        assertTrue(streamedMs < pacedMs / 2, "the slow subscriber slowed it: " + streamedMs + " ms, paced " + pacedMs + " ms");
         assertTrue(consumedAtEnd < r.generatedTokens() / 2, "the subscriber kept up, so this proves nothing");
-        slow.await();
+        slow.await(60 + r.generatedTokens() * sleepMs / 1000);   // what it has left to consume, at its pace
         assertEquals(r.text(), slow.text(), "every piece arrived in the end");
     }
 
