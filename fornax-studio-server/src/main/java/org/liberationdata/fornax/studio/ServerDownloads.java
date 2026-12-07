@@ -30,8 +30,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * bytes it has of the bytes it needs, the rate worked out here. A refusal names the server, as every other failure of
  * the server does ({@link Placement#failure}), with a {@code reason} for the page: {@code DISK_SPACE} (no room on the
  * server's disk), {@code NOT_FOUND} (a name the server, or the Hub, hasn't), {@code REFUSED} (a model nothing on the
- * server runs), {@code INVALID} (a name it doesn't take), or {@code SERVER} (it can't be reached, refused the key, or
- * failed, the Hub's refusals among them, which the server's own token meets).
+ * server runs), {@link #SERVER_ACCESS} (a gated or private repo the server's own Hugging Face access can't read),
+ * {@code INVALID} (a name it doesn't take), or {@code SERVER} (it can't be reached, refused the key, or failed, the
+ * Hub's other refusals among them).
  *
  * <p>A download belongs to the server: closing Get models, or the studio stopping, stops following it, never the
  * download; only {@link #cancel} does, which deletes its partial files there.
