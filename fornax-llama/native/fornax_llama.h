@@ -127,9 +127,10 @@ int fornax_llama_embed(fornax_llama * h, const char ** texts, int n, int normali
 // the GGUF's "rerank" prompt template with {query} and {document} filled in. For Qwen3-Reranker a score is the
 // probability (0 to 1) that the document answers the query. out_tokens, if not NULL, gets each pair's token count (n
 // ints: the query, the document and the template's own tokens, as the model reads them), as a usage report counts them.
-// The query is tokenized once for every pair. One too long for the context with the template around it, whatever the
-// document, fails (rc 2) with a message that starts "query has", before any document is tokenized; a pair too long
-// fails (rc 2) naming its input, before any pair is scored.
+// The query is tokenized once for every pair (with no template, or where the template can be cut after the query:
+// Qwen3-Reranker's). There, one too long for the context with the template around it, whatever the document, fails
+// (rc 2) with a message that starts "query has", before any document but the first (tokenized to check the cut) is
+// tokenized; a pair too long fails (rc 2) naming its input, before any pair is scored.
 int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs, int n, float * out_scores,
                       int * out_tokens, fornax_llama_token_cb cb, void * user);
 

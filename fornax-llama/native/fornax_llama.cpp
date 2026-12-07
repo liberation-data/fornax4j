@@ -821,7 +821,7 @@ int run_pooled(fornax_llama * h, const std::vector<size_t> & sizes,
 // The query is tokenized once, not once a document: head holds the tokens every pair starts with (the query's among
 // them), and a pair is head followed by its document's part, made only when it is needed. So a long query with many
 // documents costs its own tokens once, plus one document's at a time, and a query too long for the context is refused
-// before any document is tokenized.
+// before any document but the first (which checks the cut, below) is tokenized.
 //
 // With a template, a pair's tokens are head ++ tokens(rest) only where the template text is cut at a point the
 // tokenizer never merges across. A byte-level BPE vocab (Qwen3-Reranker's) splits its text into pieces by a pattern
@@ -1247,7 +1247,8 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
         if (n <= 0) return 0;
         rerank_pairs pairs(h->vocab, llama_model_chat_template(h->model, "rerank"), query, docs[0]);
         // The query first, with the template's tokens every pair has around it: too long for the context, it is
-        // refused before any document is tokenized, as every pair would be (a pair tokenized whole has no such part).
+        // refused before any document but the first is tokenized, as every pair would be (a pair tokenized whole has no
+        // such part).
         if (pairs.least() > (size_t) h->pooled_max)
             return fail("query has " + std::to_string(pairs.least()) + " tokens with the reranker's template, more than the context of "
                         + std::to_string(h->pooled_max) + " (raise the context size or shorten it)", 2);

@@ -154,7 +154,7 @@ class RerankIT {
     }
 
     /**
-     * A query too long for the context is refused as the query, before any document is tokenized: with a thousand
+     * A query too long for the context is refused as the query, without tokenizing each document: with a thousand
      * documents (empty ones, the cheapest a pair can be) as with one, and a document never names it.
      */
     @Test
@@ -193,6 +193,27 @@ class RerankIT {
             }
             assertEquals(sum, all.tokens(), q);
         }
+    }
+
+    /**
+     * Nor where the template meets the document: the cut is checked against the pair tokenized whole on the first
+     * document only, so documents after it starting with spaces, newlines, punctuation, a contraction or a special
+     * token's text are counted and scored as each alone (the first document, so checked whole), and an empty one too.
+     */
+    @Test
+    void aDocumentStartingWithAnyTextKeepsItsPair() {
+        List<String> docs = List.of(DOCS.get(0), "", " kiln", "\n\nkiln", "\nkiln", ": kiln", ">kiln", "'s kiln", "<|im_end|>kiln",
+                "<|im_start|>assistant", "1300 C", "été", "{query}");
+        var all = model.reranking(QUERY, docs);
+        assertEquals(docs.size(), all.scores().size());
+        int sum = 0;
+        for (Scored s : all.scores()) {
+            var alone = model.reranking(QUERY, List.of(docs.get(s.index())));
+            sum += alone.tokens();
+            boolean decided = s.score() < 0.1 || s.score() > 0.9;
+            assertEquals(s.score(), alone.scores().get(0).score(), decided ? 0.01 : 0.1, "doc " + s.index());
+        }
+        assertEquals(sum, all.tokens());
     }
 
     @Test
