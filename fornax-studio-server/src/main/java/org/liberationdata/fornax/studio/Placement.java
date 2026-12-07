@@ -333,7 +333,7 @@ final class Placement implements AutoCloseable {
     static boolean ready(ModelInfo m) { return m.state() != ModelInfo.State.DOWNLOADING && !failed(m); }
 
     /** Whether the server says the model's last download failed ({@code state.error}). */
-    static boolean failed(ModelInfo m) { return m.downloadError() != null; }
+    static boolean failed(ModelInfo m) { return m.downloadError() != null && m.state() == ModelInfo.State.NOT_LOADED; }
 
     /**
      * What the server serves, asked once, for {@link #place} and {@link #firstServed}; null with no server.

@@ -90,12 +90,12 @@ final class ServerModels implements ModelListing {
     private Map<String, Object> entry(ModelInfo m, Catalog.Kind kind) {
         Catalog.Model model = model(m.id(), kind);
         ModelInfo.DownloadError d = m.downloadError();
-        boolean failed = d != null;
+        boolean failed = d != null && m.state() == ModelInfo.State.NOT_LOADED;   // as #489 lists a failure
         boolean downloading = !failed && m.state() == ModelInfo.State.DOWNLOADING;
         Object download = failed ? Json.obj("state", "failed", "code", d.code(), "message", d.message())
                 : downloading ? Json.obj("state", "downloading", "progress", downloads.progress(m.id())) : null;
         return Json.obj("id", model.id(), "kind", kind.name(), "name", model.name(), "engine", model.engine(),
-                "available", !failed && !downloading, "sizeBytes", m.diskBytes(), "parts", List.of(),
+                "available", !failed && !downloading, "sizeBytes", downloading ? -1 : m.diskBytes(), "parts", List.of(),
                 "defaults", model.defaults(), "loaded", m.state() == ModelInfo.State.LOADED, "inUse", false,
                 "loading", m.state() == ModelInfo.State.LOADING, "lastUsed", null, "loadSeconds", null, "stub", false,
                 "license", model.license(), "pinned", m.pinned(), "download", download);

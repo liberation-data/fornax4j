@@ -180,7 +180,9 @@ final class ServerDownloads implements ModelDownloads {
      * it ({@link #pull}: a catalogue set by its id, a reference as written); null when it doesn't, or nothing has come.
      */
     Map<String, Object> progress(String served) {
-        Follow f = active.get(served);
+        // by the server's spelling, case aside: a reference added as one spelling may be listed in another
+        Follow f = active.entrySet().stream().filter(e -> e.getKey().equalsIgnoreCase(served)).map(Map.Entry::getValue)
+                .findFirst().orElse(null);
         ModelSet s = f == null ? set(served) : null;
         if (s != null) f = active.get(s.id());
         return f == null ? null : f.last;

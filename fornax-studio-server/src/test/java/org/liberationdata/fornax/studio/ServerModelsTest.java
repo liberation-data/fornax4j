@@ -124,6 +124,7 @@ class ServerModelsTest {
         var d = (Map<String, Object>) downloading.get("download");
         assertEquals("downloading", d.get("state"));
         assertNull(d.get("progress"), "the studio doesn't follow a download another client started until it is watched");
+        assertEquals(-1L, ((Number) downloading.get("sizeBytes")).longValue(), "its size isn't known until it is all there");
 
         var failed = listed("chat:" + FAILED);
         assertEquals(false, failed.get("available"));

@@ -442,6 +442,16 @@ class PlacementTest {
         }
     }
 
+    /** A failure is a model not loaded with its download's error, as the server lists one: an error beside a loaded model isn't. */
+    @Test void aDownloadFailedIsAnErrorOnAModelNotLoaded() {
+        Set<Capability> chat = Set.of(Capability.CHAT);
+        var error = new ModelInfo.DownloadError("download_failed", "x");
+        assertTrue(Placement.failed(new ModelInfo("m", chat, ModelInfo.State.NOT_LOADED, 0, -1, -1, false, error)));
+        assertFalse(Placement.failed(new ModelInfo("m", chat, ModelInfo.State.LOADED, 1, 1, 1, false, error)));
+        assertTrue(Placement.ready(new ModelInfo("m", chat, ModelInfo.State.LOADED, 1, 1, 1, false, error)));
+        assertFalse(Placement.failed(new ModelInfo("m", chat)));
+    }
+
     /** What fills Inspect's schema on a server is the first of the candidates it has ready, not one downloading or failed. */
     @Test void theFirstServedSkipsAModelDownloadingOrFailed() {
         Set<Capability> chat = Set.of(Capability.CHAT);
