@@ -792,6 +792,24 @@ class FornaxServerTest {
                 FornaxServer.stateJson(Engines.State.NOT_LOADED.failed(new Engines.Failure("checksum_mismatch", "bad bytes"))));
     }
 
+    /**
+     * A model in a download's state has no sizes, even where its files on disk gave some (a download finishing as the
+     * listing reads it): its files aren't all its own yet. In any other state, a failed download's included, it keeps
+     * them.
+     */
+    @Test void aModelBeingDownloadedHasNoSizes() {
+        var sized = new Engines.Listed("m", "chat", Engines.State.NOT_LOADED, org.liberationdata.fornax.hub.ModelFacts.NONE,
+                List.of("chat"), 0, 2500, 2300, true);
+        var downloading = sized.with(Engines.State.downloading(0.5, 5, 10));
+        assertEquals(List.of(-1L, -1L), List.of(downloading.sizeBytes(), downloading.diskBytes()));
+        assertEquals(Engines.Status.DOWNLOADING, downloading.state().status());
+        assertTrue(downloading.pinned());
+        var failed = sized.with(Engines.State.NOT_LOADED.failed(new Engines.Failure("checksum_mismatch", "bad bytes")));
+        assertEquals(List.of(2500L, 2300L), List.of(failed.sizeBytes(), failed.diskBytes()));
+        var loaded = sized.with(Engines.State.LOADED);
+        assertEquals(List.of(2500L, 2300L), List.of(loaded.sizeBytes(), loaded.diskBytes()));
+    }
+
     /** A map with its whole numbers as longs, as the parser may give them as ints. */
     @SuppressWarnings("unchecked")
     static Map<String, Object> longs(Object o) {

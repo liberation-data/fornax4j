@@ -186,7 +186,7 @@ that budget (`sizeBytes()`: its files, and a language model's KV cache for its s
 (`diskBytes()`), and whether it is `pinned()`. The sizes are there for a model not loaded too, worked out without
 loading it, so an app can order models by size or warn that one won't fit before it tries: `sizeBytes()` is the figure
 a load is held to, the one a `NoRoomException` (`needed()`) or `NotLoadedException` (`sizeBytes()`) names. Both are
--1 for a model not wholly on disk (being downloaded). In-process they
+-1 for a model not wholly on disk (being downloaded), or one whose header can't be read. In-process they
 act on the `Fornax`'s own pool; with `fornax.server` they call the server's model routes with your key
 (`POST /v1/models/{id}/load`, and the rest: see the [server guide](/docs/guides/openai-server/#load-unload-and-pin)).
 The two behave alike.
