@@ -8,7 +8,6 @@ import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelFailedException;
-import org.liberationdata.fornax.api.ModelInfo;
 
 import java.util.List;
 import java.util.Set;
@@ -63,7 +62,8 @@ abstract class EmbedderContract {
     /** Listed by the name it was opened with, and with the traits it opens with, wherever it runs. */
     @Test
     void isListedAsItOpens() {
-        assertTrue(fornax().models(Capability.EMBEDDING).contains(new ModelInfo(Sides.EMBEDDING, Set.of(Capability.EMBEDDING))),
+        assertTrue(fornax().models(Capability.EMBEDDING).stream().anyMatch(m -> m.id().equals(Sides.EMBEDDING)
+                && m.capabilities().equals(Set.of(Capability.EMBEDDING))),
                 fornax().models().toString());
         assertEquals(Set.of(Capability.EMBEDDING), fornax().open(Sides.EMBEDDING).capabilities());
     }

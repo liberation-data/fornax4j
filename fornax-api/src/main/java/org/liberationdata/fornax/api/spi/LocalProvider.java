@@ -58,6 +58,35 @@ public interface LocalProvider extends AutoCloseable {
     List<ModelInfo> models();
 
     /**
+     * What {@link #manage} does to a model already on disk: {@code Fornax}'s {@code load}, {@code unload}, {@code pin}
+     * and {@code unpin}, and a Fornax4j Server's {@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}
+     * and {@code DELETE /v1/models/{id}/pin}.
+     */
+    enum Action {
+        /** Loads it unless it is loaded, with nothing unloaded to make room. */
+        LOAD,
+        /** Unloads it once the calls running on it are done, and unpins it. */
+        UNLOAD,
+        /** Loads it as {@link #LOAD} does unless it is loaded, and keeps it loaded: never unloaded to make room or idle. */
+        PIN,
+        /** Lets a pinned model go: it stays loaded, and is unloaded as any other is. */
+        UNPIN
+    }
+
+    /**
+     * Does {@code action} to the model by this name, if it is one this provider runs, and gives it as {@link #models}
+     * lists it after; null if it isn't (for {@code Fornax} to ask the next provider), which is all a provider that
+     * keeps no models loaded need say. Nothing is downloaded.
+     *
+     * @throws org.liberationdata.fornax.api.UnknownModelException  for a model not on disk (nor, to unload or unpin, in
+     *                                                              memory)
+     * @throws org.liberationdata.fornax.api.ModelRefusedException  for one it can't run
+     * @throws org.liberationdata.fornax.api.NoRoomException        for a load or pin that doesn't fit as things are, or
+     *                                                              a pin over the pin cap
+     */
+    default ModelInfo manage(String id, Action action) { return null; }
+
+    /**
      * Cuts off its calls under way and frees what it holds itself; models it keeps in its {@link Shared} state (the
      * pool) are unloaded when {@code Fornax.close()} closes that, after every provider.
      */

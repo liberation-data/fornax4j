@@ -56,9 +56,13 @@ final class Sides {
     /** Every model in this process, through the engine modules' providers. */
     static Fornax inProcess() { return Fornax.open(FornaxConfig.local()); }
 
-    /** A Fornax4j Server in this process on a free port, started with the model (loaded now), as a test's fixture. */
+    /**
+     * A Fornax4j Server in this process on a free port, started with the model (loaded now), as a test's fixture. Its
+     * budget holds the largest of them, {@link #IMAGE} (11.6 GB): a load over the budget is refused where the machine
+     * can't keep its free-memory floor beside it, as on a 32 GB Mac, so a fixture's model must fit within it.
+     */
     static FornaxServer server(String model) throws Exception {
-        return FornaxServer.builder().port(0).model(model).budgetBytes(8L << 30).log(s -> {}).build().start();
+        return FornaxServer.builder().port(0).model(model).budgetBytes(16L << 30).log(s -> {}).build().start();
     }
 
     /** Every model on that server, through fornax-api's client. */

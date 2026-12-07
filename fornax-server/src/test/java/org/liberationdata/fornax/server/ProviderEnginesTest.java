@@ -495,7 +495,7 @@ class ProviderEnginesTest {
     @Test void jitllmRefusesToLoadOrPinABertEmbeddingModel() throws Exception {
         String bert = gguf("multi.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
         try (var e = jitllm(false, bert)) {
-            for (var action : List.of(Engines.Action.LOAD, Engines.Action.PIN)) {
+            for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {
                 ApiError refused = assertThrows(ApiError.class, () -> e.manage(bert, action), action.toString());
                 assertEquals(400, refused.status);
                 assertEquals("model", refused.param);
@@ -1204,7 +1204,7 @@ class ProviderEnginesTest {
             assertEquals("model", refused.param);
             assertTrue(refused.getMessage().contains("doesn't rerank"), refused.getMessage());
             assertEquals(List.of(), e.models().stream().filter(m -> m.id().equals(reranker)).findFirst().orElseThrow().capabilities());
-            for (var action : List.of(Engines.Action.LOAD, Engines.Action.PIN)) {   // the model routes too
+            for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {   // the model routes too
                 ApiError routed = assertThrows(ApiError.class, () -> e.manage(reranker, action));
                 assertEquals(400, routed.status, action.toString());
                 assertEquals("model", routed.param, action.toString());

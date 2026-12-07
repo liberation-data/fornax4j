@@ -5,6 +5,7 @@ import org.liberationdata.fornax.internal.WarmListener;
 
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
@@ -340,6 +341,91 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws IllegalStateException for a model whose use no provider here runs
      */
     public void pin(Found f) { leases(f.id(), f.use()).pin(f, loadedLog(f)); }
+
+    /**
+     * Does {@code action} to the model by this name, as a Fornax4j Server's model routes and fornax-api's
+     * {@code Fornax.load}, {@code unload}, {@code pin} and {@code unpin} in-process all do, so the two can't differ: a
+     * load or pin takes only a model already downloaded ({@link LocalModels#findDownloaded}) that something can be asked
+     * of here, checked by {@code check} first (a server's refusal of one no route of its runs, in its words), and goes
+     * through {@link #load} or {@link #pin}, strictly; an
+     * unload or unpin takes one in memory as well, and goes to the pool ({@link ModelPool#unload}, which waits for the
+     * model's calls to finish, and {@link ModelPool#unpin}). Nothing is downloaded.
+     *
+     * @return the model found, for the caller to list as it lists models
+     * @throws UnknownModelException  for a name that names nothing here, or a model not on disk (nor, to unload or
+     *                                unpin, in memory)
+     * @throws ModelRefusedException  for a model nothing can be asked of here, and for one the lookup or its
+     *                                provider's load refuses (another kind, a file that isn't a GGUF, an architecture
+     *                                the engine doesn't run): an {@link IllegalArgumentException} from either, as a
+     *                                call's lease takes it
+     * @throws NoRoomException        for a load or pin that doesn't fit as things are, or a pin over the pin cap
+     * @throws IllegalStateException  for a model whose use no provider here runs
+     * @throws RuntimeException       as {@code check} throws, and as the provider's load throws
+     */
+    public Found manage(String name, LocalProvider.Action action, Consumer<Found> check) {
+        Objects.requireNonNull(action, "action");
+        Capability use = models.use(name);
+        try {
+            Found f = switch (action) {
+                case LOAD, PIN -> models.findDownloaded(name, use);
+                case UNLOAD, UNPIN -> inMemoryOrDownloaded(name, use);
+            };
+            switch (action) {
+                case LOAD -> { runnable(f, check); load(f); }
+                case PIN -> { runnable(f, check); pin(f); }
+                case UNLOAD -> pool.unload(f.key());
+                case UNPIN -> pool.unpin(f.key());
+            }
+            return f;
+        } catch (IllegalArgumentException e) {
+            if (e instanceof org.liberationdata.fornax.api.UnknownModelException
+                    || e instanceof org.liberationdata.fornax.api.ModelRefusedException) throw e;
+            throw new ModelRefusedException(e);
+        }
+    }
+
+    /**
+     * Refuses to load a model nothing can be asked of here (an image set that edits a picture, which has no traits:
+     * {@link LocalModels#traits}), as loading it would only hold memory; after {@code check}, whose refusal, if any, is
+     * the caller's own wording of it.
+     */
+    private static void runnable(Found f, Consumer<Found> check) {
+        check.accept(f);
+        if (LocalModels.traits(f.use(), f.set()).isEmpty())
+            throw new IllegalArgumentException(f.id() + " can't be asked for anything here, so loading it would only hold memory");
+    }
+
+    /** The model, if it is loaded, loading or pinned; else only if it is on disk ({@link LocalModels#findDownloaded}). */
+    private Found inMemoryOrDownloaded(String name, Capability use) {
+        Found f = models.find(name, use, false);
+        ModelPool.Entry e = entry(f.key());
+        return e != null && (e.loaded() || e.loading() || e.pinned()) ? f : models.findDownloaded(name, use);
+    }
+
+    /** The pool's entry for this key, or null if it isn't there (not loaded). */
+    private ModelPool.Entry entry(String key) {
+        return pool.entries().stream().filter(e -> e.key().equals(key)).findFirst().orElse(null);
+    }
+
+    /**
+     * The model as fornax-api lists it, its state, resident bytes and pin from the pool now: what {@link #manage}'s
+     * callers in-process give after it.
+     */
+    public ModelInfo info(String id, Capability use, Set<Capability> traits) {
+        return info(id, traits, entry(LocalModels.key(use, id)));
+    }
+
+    /**
+     * The model as fornax-api lists it, from its pool entry ({@code null} for none: not loaded), as a Fornax4j Server
+     * lists it too. A model loading holds its size of the budget already, as the pool counts it (and a refusal names it
+     * holding it), so its resident bytes are that size, not 0.
+     */
+    public static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e) {
+        ModelInfo.State state = e == null ? ModelInfo.State.NOT_LOADED : e.loaded() ? ModelInfo.State.LOADED
+                : e.loading() ? ModelInfo.State.LOADING : ModelInfo.State.NOT_LOADED;
+        return new ModelInfo(id, traits, state, state == ModelInfo.State.NOT_LOADED ? 0 : e.sizeBytes(),
+                e != null && e.pinned());
+    }
 
     /** Logs "loaded ... in ...s" once a load it is told of is done, as {@link #warm} logs each. */
     private LoadListener loadedLog(Found f) {

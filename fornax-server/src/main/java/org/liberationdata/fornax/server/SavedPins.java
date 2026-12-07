@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.api.spi.LocalProvider;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -85,7 +87,7 @@ final class SavedPins {
         for (String name : saved) {
             String id;
             try {
-                id = engines.manage(name, Engines.Action.PIN).id();
+                id = engines.manage(name, LocalProvider.Action.PIN).id();
                 log.accept("pinned " + id + " again, as saved in " + file);
             } catch (RuntimeException | Error e) {   // as a route's: an Error (a native library that won't link) too
                 if (closed) return;   // nothing saved: the file keeps every pin, for the next start
@@ -104,10 +106,10 @@ final class SavedPins {
      * unload removes it, each as the pool has it pinned now; and saves the pins if they changed, or the route was a pin or
      * an unpin (which saves the whole set again after a save that failed). A load changes no pin.
      */
-    synchronized void changed(Engines engines, String id, Engines.Action action) {
-        if (action == Engines.Action.LOAD) return;
+    synchronized void changed(Engines engines, String id, LocalProvider.Action action) {
+        if (action == LocalProvider.Action.LOAD) return;
         boolean changed = engines.pinned(id) ? ids.add(id) : ids.remove(id);
-        if (changed || action != Engines.Action.UNLOAD) save();
+        if (changed || action != LocalProvider.Action.UNLOAD) save();
     }
 
     /**
@@ -118,8 +120,8 @@ final class SavedPins {
      *
      * @return whether it removed the model, so that the route can answer that it is unpinned
      */
-    synchronized boolean failed(Engines engines, String name, Engines.Action action) {
-        if (closed || action == Engines.Action.LOAD || action == Engines.Action.PIN) return false;
+    synchronized boolean failed(Engines engines, String name, LocalProvider.Action action) {
+        if (closed || action == LocalProvider.Action.LOAD || action == LocalProvider.Action.PIN) return false;
         String id = engines.canonical(name);
         if (engines.pinned(id) || !(ids.remove(id) | ids.remove(name))) return false;
         save();
@@ -149,7 +151,7 @@ final class SavedPins {
         for (var m : engines.models()) {
             if (closed) return;
             if (m.state().status() == Engines.Status.NOT_LOADED || m.pinned() || !saved(m.id())) continue;
-            try { changed(engines, engines.manage(m.id(), Engines.Action.PIN).id(), Engines.Action.PIN); }
+            try { changed(engines, engines.manage(m.id(), LocalProvider.Action.PIN).id(), LocalProvider.Action.PIN); }
             catch (RuntimeException e) {
                 throw new IllegalStateException(m.id() + " is saved as pinned, so it loads only as a pin, and it can't be "
                         + "pinned: " + e.getMessage(), e);

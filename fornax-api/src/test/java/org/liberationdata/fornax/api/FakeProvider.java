@@ -59,6 +59,17 @@ public final class FakeProvider implements LocalProvider {
 
     @Override public List<ModelInfo> models() { return List.of(new ModelInfo(model, Set.of(Capability.CHAT))); }
 
+    /** What {@link #manage} was asked, in order: "LOAD echo". */
+    static final List<String> managed = new CopyOnWriteArrayList<>();
+
+    /** Its own model as a load, an unload, a pin or an unpin leaves it (pinned by a pin alone); null for any other. */
+    @Override public ModelInfo manage(String id, Action action) {
+        if (!id.equals(model)) return null;
+        managed.add(action + " " + id);
+        return new ModelInfo(id, Set.of(Capability.CHAT), action == Action.UNLOAD ? ModelInfo.State.NOT_LOADED
+                : ModelInfo.State.LOADED, action == Action.UNLOAD ? 0 : 42, action == Action.PIN);
+    }
+
     @Override public void close() {
         closed.incrementAndGet();
         events.add("provider " + model);
