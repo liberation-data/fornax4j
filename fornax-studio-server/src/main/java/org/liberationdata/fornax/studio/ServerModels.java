@@ -50,17 +50,22 @@ final class ServerModels implements ModelListing {
             status.put("models", List.of());
             return status;
         }
-        Map<String, Object> models = new LinkedHashMap<>();   // by id: one entry each, should the server list a name twice
+        // by id: one entry each, should the server list one model by two names, the ready one where there is one, as
+        // Placement.place runs the ready copy
+        Map<String, Map<String, Object>> models = new LinkedHashMap<>();
         for (ModelInfo m : served == null ? List.<ModelInfo>of() : served) {
             if (!m.capabilities().contains(Capability.CHAT)) continue;   // nothing else runs on a server from Studio
-            var chat = entry(m, Catalog.Kind.chat);
-            models.putIfAbsent((String) chat.get("id"), chat);
-            if (!m.capabilities().contains(Capability.VISION)) continue;
-            var vision = entry(m, Catalog.Kind.vision);
-            models.putIfAbsent((String) vision.get("id"), vision);
+            add(models, entry(m, Catalog.Kind.chat));
+            if (m.capabilities().contains(Capability.VISION)) add(models, entry(m, Catalog.Kind.vision));
         }
         status.put("models", List.copyOf(models.values()));
         return status;
+    }
+
+    /** {@code entry} by its id, unless an entry of that id is there already and available while this one isn't. */
+    private static void add(Map<String, Map<String, Object>> models, Map<String, Object> entry) {
+        models.merge((String) entry.get("id"), entry,
+                (was, now) -> Boolean.TRUE.equals(was.get("available")) || !Boolean.TRUE.equals(now.get("available")) ? was : now);
     }
 
     /** A request's refusal said of the list: nothing was asked to run, so it doesn't say nothing ran. */
@@ -90,8 +95,8 @@ final class ServerModels implements ModelListing {
     private Map<String, Object> entry(ModelInfo m, Catalog.Kind kind) {
         Catalog.Model model = model(m.id(), kind);
         ModelInfo.DownloadError d = m.downloadError();
-        boolean failed = d != null && m.state() == ModelInfo.State.NOT_LOADED;   // as #489 lists a failure
-        boolean downloading = !failed && m.state() == ModelInfo.State.DOWNLOADING;
+        boolean failed = Placement.failed(m);
+        boolean downloading = !failed && !Placement.ready(m);
         Object download = failed ? Json.obj("state", "failed", "code", d.code(), "message", d.message())
                 : downloading ? Json.obj("state", "downloading", "progress", downloads.progress(m.id())) : null;
         return Json.obj("id", model.id(), "kind", kind.name(), "name", model.name(), "engine", model.engine(),

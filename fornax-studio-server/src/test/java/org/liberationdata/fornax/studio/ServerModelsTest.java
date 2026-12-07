@@ -213,6 +213,39 @@ class ServerModelsTest {
         assertTrue(remote.chats.isEmpty(), "nothing asked of the server");
     }
 
+    /** One model the server lists by two names is one row, the ready copy's, as a request runs that copy. */
+    @Test void aModelListedTwiceIsTheReadyCopysRow() throws Exception {
+        remote.listBody = Json.write(Json.obj("object", "list", "data", List.of(
+                Json.obj("id", "qwen3-0.6b", "object", "model", "capabilities", List.of("chat"),
+                        "state", Json.obj("status", "not_loaded", "error", Json.obj("code", "hub_error", "message", "x"))),
+                Json.obj("id", "Qwen3-0.6B", "object", "model", "capabilities", List.of("chat"), "state", Json.obj("status", "not_loaded")))));
+        var rows = Json.list(status(), "models");
+        assertEquals(1, rows.size(), rows.toString());
+        assertEquals(true, listed("chat:qwen3-0.6b").get("available"));
+        assertNull(listed("chat:qwen3-0.6b").get("download"));
+        assertTrue(chat("chat:qwen3-0.6b").contains("event: done"));
+        assertEquals("Qwen3-0.6B", remote.chats.getLast().get("model"));
+    }
+
+    /** A server set in Settings that can't be used lists nothing, saying why and where to change it, and isn't asked. */
+    @Test void aSettingsServerThatCantBeUsedListsNothingWithWhy() throws Exception {
+        Map<String, String> env = Map.of("FORNAX_SERVER", remote.url() + "/?k=fxk_secret", Placement.MARKER, "settings");
+        serve(Placement.of(env::get));
+        var s = status();
+        assertEquals(List.of(), s.get("models"));
+        assertNull(s.get("cacheRoot"));
+        assertEquals(Placement.CHECK_URL_PARTS + " (change the server in Settings)", s.get("problem"));
+        assertFalse(remote.paths.contains("/v1/models"), remote.paths.toString());
+    }
+
+    /** The tool-calling demo runs a model only the server has, by the id the list gives it. */
+    @Test void theToolsDemoRunsAListedModelThere() throws Exception {
+        String s = call("POST", "/api/chat/tools", Json.write(Json.obj("model", "chat:" + SERVER_ONLY,
+                "messages", List.of(Json.obj("role", "user", "content", "Hi"))))).body();
+        assertTrue(s.contains("event: done"), s);
+        assertEquals(SERVER_ONLY, remote.chats.getLast().get("model"));
+    }
+
     @Test void aModelNotListedOrOfAnotherKindIsRefused() throws Exception {
         // listed by no name the server has: not served, naming the server
         var r = call("POST", "/api/chat", Json.write(Json.obj("model", "chat:nobody/nothing-GGUF:Q4_K_M", "messages", List.of(Json.obj("role", "user", "content", "Hi")))));

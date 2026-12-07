@@ -14,9 +14,11 @@ interface ModelListing {
     /**
      * The models and the memory: {@code models} (each with {@code id}, {@code kind}, {@code name}, {@code engine},
      * {@code available}, {@code sizeBytes}, {@code parts}, {@code defaults}, {@code loaded}, {@code inUse},
-     * {@code loading}, {@code lastUsed}, {@code loadSeconds}, {@code stub}, {@code license}), with this computer's
-     * {@code budgetBytes}, {@code loadedBytes}, {@code gpu} and {@code stubs}; {@code cacheRoot} for this computer's
-     * side, {@code server} for a server's.
+     * {@code loading}, {@code lastUsed}, {@code loadSeconds}, {@code stub}, {@code license}, {@code pinned}; on a
+     * server's side also {@code download}: null, {@code {state: downloading, progress}} or {@code {state: failed, code,
+     * message}}), with this computer's {@code budgetBytes}, {@code loadedBytes}, {@code gpu} and {@code stubs};
+     * {@code cacheRoot} for this computer's side; {@code server} for a server's, with {@code problem} when it couldn't
+     * be asked (its models then empty).
      */
     Map<String, Object> status();
 
