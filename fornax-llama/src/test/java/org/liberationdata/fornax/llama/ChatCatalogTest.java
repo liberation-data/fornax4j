@@ -17,6 +17,8 @@ class ChatCatalogTest {
         Map<String, Weights> sets = Map.ofEntries(Map.entry("qwen3-4b", Weights.QWEN3_4B), Map.entry("gpt-oss-120b", Weights.GPT_OSS_120B),
                 Map.entry("gpt-oss-20b", Weights.GPT_OSS_20B),
                 Map.entry("qwen3-coder-30b", Weights.QWEN3_CODER_30B),
+                Map.entry("deepseek-r1-8b", Weights.DEEPSEEK_R1_8B), Map.entry("deepseek-r1-14b", Weights.DEEPSEEK_R1_14B),
+                Map.entry("deepseek-r1-32b", Weights.DEEPSEEK_R1_32B),
                 Map.entry("hy-mt3-1.8b", Weights.HY_MT3_1_8B), Map.entry("hy-mt3-7b", Weights.HY_MT3_7B),
                 Map.entry("qwen3-vl-4b", Weights.QWEN3_VL_4B), Map.entry("paddleocr-vl", Weights.PADDLEOCR_VL),
                 Map.entry("glm-ocr", Weights.GLM_OCR), Map.entry("lightonocr-2-1b", Weights.LIGHTONOCR_2_1B),

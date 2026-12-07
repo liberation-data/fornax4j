@@ -34,6 +34,7 @@ class ListingStartsNoBackendTest {
     void listingLoadsTheLibraryAndStartsNoBackend() throws Exception {
         String out = listInAChild();
         assertTrue(out.contains("after: library=true backend=false"), "loaded to read the template, no backend: " + out);
+        assertFalse(kvSized(out), "one slot: sized by its file alone, no KV cache asked for: " + out);
     }
 
     /**
@@ -54,6 +55,49 @@ class ListingStartsNoBackendTest {
         assertTrue(out.contains("after: library=false"), "read in the helper, not here: " + out);
     }
 
+    /**
+     * With slots, a listing sizes each chat model with its KV cache ({@code size_bytes}), read from the header through
+     * the library: still no backend started.
+     */
+    @Test
+    void listingWithSlotsSizesTheKvCacheAndStartsNoBackend() throws Exception {
+        String out = listInAChild("-Dfornax.test.parallel=2");
+        assertTrue(kvSized(out), "its KV cache asked for: " + out);
+        assertTrue(out.contains("after: library=true backend=false"), "no backend to size it: " + out);
+    }
+
+    /** With slots and fornax.isolation=process, the listing's KV sizing is read in the helper: no library here. */
+    @Test
+    void underProcessIsolationListingWithSlotsLeavesTheLibraryOutOfThisJvm() throws Exception {
+        String out = listInAChild("-Dfornax.isolation=process", "-Dfornax.test.parallel=2");
+        assertTrue(kvSized(out), "its KV cache asked for: " + out);
+        assertTrue(out.contains("after: library=false"), "read in the helper, not here: " + out);
+    }
+
+    /**
+     * Whether the listing's {@code size_bytes} isn't its files' alone, and if not, that it is its files and the KV cache
+     * its header says for the listing's slots ({@link #HEADER}: F16 keys and values in every layer, as the engine
+     * estimates), exactly what a load would claim of the budget.
+     */
+    private static boolean kvSized(String out) {
+        String line = out.lines().filter(l -> l.startsWith("sized: ")).findFirst().orElseThrow(() -> new AssertionError(out));
+        String[] n = line.substring("sized: ".length()).split(" disk: ");
+        long sized = Long.parseLong(n[0]), disk = Long.parseLong(n[1]);
+        assertTrue(disk > 0, "on disk, so its files sized: " + out);
+        if (sized == disk) return false;
+        long tokens = Long.parseLong(out.lines().filter(l -> l.startsWith("kv tokens: ")).findFirst()
+                .orElseThrow(() -> new AssertionError(out)).substring("kv tokens: ".length()));
+        assertEquals(disk + 28 * tokens * 8 * (128 + 128) * 2, sized, "its files and its slots' KV cache: " + out);
+        return true;
+    }
+
+    /**
+     * A GGUF header with what the engine sizes a KV cache by: qwen3-0.6b's, without its template (so ChatML) or tensors.
+     */
+    private static final Object[] HEADER = {"general.architecture", "qwen3", "qwen3.block_count", 28L,
+            "qwen3.embedding_length", 1024L, "qwen3.attention.head_count", 16L, "qwen3.attention.head_count_kv", 8L,
+            "qwen3.attention.key_length", 128L, "qwen3.attention.value_length", 128L};
+
     /** Lists the models in a child JVM with {@code jvmArgs}, and checks what both kinds of listing share. */
     private String listInAChild(String... jvmArgs) throws Exception {
         String libs = System.getProperty("fornax.library.path");
@@ -63,7 +107,7 @@ class ListingStartsNoBackendTest {
         Files.createDirectories(dir.resolve("models"));
         String file = ModelCatalog.require("qwen3-0.6b").parts().stream().filter(p -> p.role().equals("gguf")).findFirst()
                 .orElseThrow().primary().file();
-        Files.write(dir.resolve("models").resolve(file), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        Files.write(dir.resolve("models").resolve(file), GgufHeaderTest.gguf(HEADER));
 
         List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED", "-Dfornax.library.path=" + libs, "-Dfornax.allowCpu=true"));
@@ -90,7 +134,12 @@ class ListingStartsNoBackendTest {
             FornaxHub hub = FornaxHub.builder().cacheRoot(Path.of(args[0], "hf"))
                     .modelFolders(new ModelFolders(List.of(Path.of(args[0], "models")))).offline(true).token(null).build();
             try (var shared = new SharedState()) {
-                shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+                var d = LocalRuntime.Settings.defaults(hub);
+                int parallel = Integer.getInteger("fornax.test.parallel", 1);   // above 1: a chat model's KV cache sized
+                var settings = parallel == 1 ? d : new LocalRuntime.Settings(d.hub(), d.budgetBytes(), d.idleTimeout(),
+                        d.contextSize(), parallel, d.models(), d.allowDownloads(), d.embeddings(), d.embeddingSha256(),
+                        d.wording(), d.pulls(), d.log());
+                shared.get(LocalRuntime.class, () -> new LocalRuntime(settings));
                 try (var provider = new LlamaProvider(shared)) {
                     System.out.println("before: library=" + libraryLoaded());
                     long t0 = System.nanoTime();
@@ -99,6 +148,8 @@ class ListingStartsNoBackendTest {
                     provider.models();
                     long t2 = System.nanoTime();
                     System.out.println("listed: " + listed);
+                    System.out.println("kv tokens: " + settings.contextSize() * parallel);
+                    System.out.println("sized: " + listed.getFirst().sizeBytes() + " disk: " + listed.getFirst().diskBytes());
                     System.out.printf("first listing %.1f ms (the library's load included), second %.2f ms%n",
                             (t1 - t0) / 1e6, (t2 - t1) / 1e6);
                     if (Boolean.getBoolean("fornax.test.kvSizing")) {

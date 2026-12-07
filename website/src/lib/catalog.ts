@@ -5,12 +5,14 @@
  */
 
 export interface Segment { id: string; label: string; count: number }
+/** The native engine that runs a model (`id` as the catalogue spells it, `name` for people) and the module that binds it. */
+export interface Engine { id: string; name: string; module: string }
 export interface Model {
     id: string;
     aliases: string[];
     title: string;
     kind: string;
-    engine: string;
+    engine: Engine;
     line: string;
     capabilities: string[];
     segments: string[];
@@ -27,9 +29,29 @@ export interface Catalog { segments: Segment[]; featured: string[]; models: Mode
 /** The segments with models in them, in the catalogue's order: an empty one (no model declares tools yet) isn't offered. */
 export const shownSegments = (c: Catalog): Segment[] => c.segments.filter((s) => s.count > 0);
 
-/** The landing page's cards for a segment: the featured models it has, in the featured order, at most `n`. */
+/** The featured models a segment has, in the featured order, at most `n`: what the landing page shows without a search. */
 export const featuredIn = (c: Catalog, segment: string, n = 6): Model[] =>
     c.featured.map((id) => c.models.find((m) => m.id === id)).filter((m): m is Model => !!m && m.segments.includes(segment)).slice(0, n);
+
+/**
+ * A segment's models in the order the landing page offers them: its featured ones in the featured order, then the
+ * rest in the catalogue's. The page renders them all and shows `showcase`'s pick.
+ */
+export const rankedIn = (c: Catalog, segment: string): Model[] => {
+    const inIt = c.models.filter((m) => m.segments.includes(segment));
+    const featured = featuredIn(c, segment, Infinity);
+    return [...featured, ...inIt.filter((m) => !featured.includes(m))];
+};
+
+/**
+ * Which of a panel's cards (in `rankedIn`'s order) the landing page shows for a search: with no words, the featured
+ * ones, at most `n`; with words, the first `n` that have them all, featured or not. `matched` counts every match.
+ */
+export const showcase = (cards: { featured: boolean; text: string }[], query: string, n = 6): { shown: number[]; matched: number } => {
+    const searching = query.trim() !== '';
+    const hits = cards.map((c, i) => ((searching ? hasWords(c.text, query) : c.featured) ? i : -1)).filter((i) => i >= 0);
+    return { shown: hits.slice(0, n), matched: searching ? hits.length : cards.length };
+};
 
 /** Bytes as the Hub shows them (decimal): "640 MB", "2.5 GB", "63 GB". */
 export const formatBytes = (b: number): string => {
@@ -87,18 +109,32 @@ export interface Filter { segment?: string; query?: string; traits?: string[]; s
 /** What a filter looks at in a model: the page keeps these on each entry's data attributes. */
 export interface Facets { segments: string[]; capabilities: string[]; size: string; license: string; text: string }
 
-/** The text a search looks in: id, other names, title, line, kind, engine and repo. */
+/** The text a search looks in: id, other names, title, line, kind, traits, engine, module and repo. */
 export const searchText = (m: Model): string =>
-    [m.id, ...m.aliases, m.title, m.line, m.kind, m.engine, m.hf.repo].join(' ').toLowerCase();
+    [m.id, ...m.aliases, m.title, m.line, m.kind, ...m.segments, ...m.capabilities.map(traitLabel), m.engine.id, m.engine.name, m.engine.module, m.hf.repo]
+        .join(' ').toLowerCase();
+
+/** Every word of `query` is in `text` (lower case): a search's rule, on the Models page and the landing page. */
+export const hasWords = (text: string, query: string): boolean =>
+    query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => text.includes(w));
 
 export const facets = (m: Model): Facets => ({
     segments: m.segments, capabilities: m.capabilities, size: sizeBand(m.downloadBytes), license: m.license.name ?? 'none', text: searchText(m),
 });
 
+/**
+ * The Models page's trait and search from its URL (?trait=vision&q=qwen), as the landing page's "See all" links and its
+ * search send them: a trait the page doesn't offer is all of them.
+ */
+export const filterFromUrl = (search: string, traits: Iterable<string>): { segment: string; query: string } => {
+    const params = new URLSearchParams(search);
+    const trait = params.get('trait') ?? '';
+    return { segment: new Set(traits).has(trait) ? trait : 'all', query: params.get('q') ?? '' };
+};
+
 export const matches = (m: Facets, f: Filter): boolean => {
     if (f.segment && f.segment !== 'all' && !m.segments.includes(f.segment)) return false;
-    const words = (f.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.every((w) => m.text.includes(w))) return false;
+    if (!hasWords(m.text, f.query ?? '')) return false;
     if (f.traits?.length && !f.traits.every((t) => m.capabilities.includes(t))) return false;
     if (f.sizes?.length && !f.sizes.includes(m.size)) return false;
     if (f.licenses?.length && !f.licenses.includes(m.license)) return false;

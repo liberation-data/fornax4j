@@ -8,6 +8,7 @@ import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
+import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
@@ -214,12 +215,45 @@ class StubEngines implements Engines {
         return Stems.of(stemNames, stems);
     }
 
-    /** flux2-klein's state in the listing: a test sets it to show a load. */
+    /** What song was asked: the model and its checked request. */
+    final List<String> sung = new CopyOnWriteArrayList<>();
+    /** Thrown by song, or null for none: a pool that won't load the model, or won't load it now. */
+    volatile RuntimeException songFailure;
+    /** Songs being made now, the most at once, and how long each takes. */
+    final java.util.concurrent.atomic.AtomicInteger singing = new java.util.concurrent.atomic.AtomicInteger(), mostSinging = new java.util.concurrent.atomic.AtomicInteger();
+    volatile long songMillis;
+
+    /**
+     * A song at 48 kHz, as the engines make them, of the request's seconds: its left side ramps up and its right down,
+     * so a test can tell them apart. "missing" names nothing; "qwen3-4b" is a chat model, a 400 on model as the lookup
+     * refuses one.
+     */
+    @Override public Audio song(String model, Songs.Request r) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        if (model.equals("qwen3-4b")) throw ApiError.badRequest("qwen3-4b isn't a song model (it is for chat)", "model");
+        if (songFailure != null) throw songFailure;
+        mostSinging.accumulateAndGet(singing.incrementAndGet(), Math::max);
+        try { Thread.sleep(songMillis); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        finally { singing.decrementAndGet(); }
+        models.add(model);
+        sung.add(model + "|" + r);
+        int n = r.seconds() * 48_000;
+        float[] l = new float[n], right = new float[n];
+        for (int i = 0; i < n; i++) { l[i] = (float) i / n; right[i] = 1 - (float) i / n; }
+        return new Audio(l, right, 48_000);
+    }
+
+    /**
+     * flux2-klein's state in the listing: a test sets it to show a load. Its sizes aren't known (as for a model not
+     * wholly on disk), qwen3-4b's are: 2500 bytes of the budget, 2300 on disk.
+     */
     volatile State kleinState = State.NOT_LOADED;
 
     @Override public List<Listed> models() {
-        return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768), List.of("chat"), 2500, false),
-                new Listed("flux2-klein", "image", kleinState, ModelFacts.NONE, List.of("image"), 0, false));
+        return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768), List.of("chat"), 2500, 2500,
+                        2300, false),
+                new Listed("flux2-klein", "image", kleinState, ModelFacts.NONE, List.of("image"), 0, -1, -1, false));
     }
 
     /** What the model routes asked: "PIN qwen3-4b". */
@@ -229,7 +263,8 @@ class StubEngines implements Engines {
     @Override public Listed manage(String model, LocalProvider.Action action) {
         if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
         managed.add(action + " " + model);
-        return new Listed(model, "chat", State.LOADED, ModelFacts.NONE, List.of("chat"), 2500, action == LocalProvider.Action.PIN);
+        return new Listed(model, "chat", State.LOADED, ModelFacts.NONE, List.of("chat"), 2500, 2500, 2300,
+                action == LocalProvider.Action.PIN);
     }
 
     /** What the download routes asked: "DOWNLOAD x" or "CANCEL x". */
@@ -247,12 +282,13 @@ class StubEngines implements Engines {
         if (fails != null) throw fails;
         downloads.add("DOWNLOAD " + model);
         if (model.equals("qwen3-4b")) return new Download(models().getFirst(), false);
-        return new Download(new Listed(model, "chat", State.downloading(0.4, 40, 100), ModelFacts.NONE, List.of("chat"), 0, false), true);
+        return new Download(new Listed(model, "chat", State.downloading(0.4, 40, 100), ModelFacts.NONE, List.of("chat"), 0, -1, -1,
+                false), true);
     }
 
     @Override public Listed cancelDownload(String model) {
         downloads.add("CANCEL " + model);
-        return new Listed(model, "chat", State.NOT_LOADED, ModelFacts.NONE, List.of("chat"), 0, false);
+        return new Listed(model, "chat", State.NOT_LOADED, ModelFacts.NONE, List.of("chat"), 0, -1, -1, false);
     }
 
     @Override public boolean pinned(String model) { return false; }

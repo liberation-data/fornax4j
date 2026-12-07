@@ -144,7 +144,9 @@ class InProcessProviderTest {
             assertEquals(ModelInfo.State.LOADED, pinned.state());
             assertEquals(List.of(pinned), p.models());
             ModelInfo unloaded = p.manage(path, LocalProvider.Action.UNLOAD);
-            assertEquals(new ModelInfo(path, Set.of(Capability.CHAT)), unloaded, "unloaded, and so unpinned");
+            long bytes = Files.size(Path.of(path));
+            assertEquals(new ModelInfo(path, Set.of(Capability.CHAT), ModelInfo.State.NOT_LOADED, 0, bytes, bytes, false),
+                    unloaded, "unloaded, and so unpinned; its sizes as listed still");
             assertTrue(p.loaded.getFirst().closed);
             assertEquals(1, p.loaded.size(), "nothing loaded for it");
         }
@@ -191,6 +193,16 @@ class InProcessProviderTest {
         Files.write(r.resolve("snapshots/" + commit + "/" + file), new byte[] {0});
     }
 
+    /** A model listed on disk and not loaded, of {@code bytes} (its files: nothing besides them here). */
+    static ModelInfo onDisk(String id, Set<Capability> traits, long bytes) {
+        return new ModelInfo(id, traits, ModelInfo.State.NOT_LOADED, 0, bytes, bytes, false);
+    }
+
+    /** A catalogue model {@link #downloaded} here, a byte a file, not loaded. */
+    static ModelInfo onDisk(String id, Set<Capability> traits) {
+        return onDisk(id, traits, ModelCatalog.byName(id).orElseThrow().parts().size());
+    }
+
     /** What it would run without a download, with the traits a server lists them with; nothing loaded to list them. */
     @Test
     void listsTheDownloadedModelsItRunsAndTheEmbeddingsItKnowsByName() throws Exception {
@@ -199,9 +211,9 @@ class InProcessProviderTest {
         downloaded("whisper-base.en");   // another engine's
         cached("org/tiny-embedding-GGUF", "c".repeat(40), "tiny.gguf");
         try (var p = new Echo(shared, hub())) {
-            assertEquals(List.of(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT)),
-                    new ModelInfo("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
-                    new ModelInfo("tiny-embedding", Set.of(Capability.EMBEDDING))), p.models());
+            assertEquals(List.of(onDisk("qwen3-4b", Set.of(Capability.CHAT)),
+                    onDisk("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
+                    onDisk("tiny-embedding", Set.of(Capability.EMBEDDING), 1)), p.models());
             assertTrue(p.loaded.isEmpty());
         }
     }
@@ -223,9 +235,9 @@ class InProcessProviderTest {
         cached("org/tiny-embedding-GGUF", "c".repeat(40), "tiny.gguf");
         try (var p = new Echo(shared, hub())) {
             p.template = InProcessProviderTest::qwen3Template;
-            var qwen = new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING));
-            assertEquals(List.of(qwen, new ModelInfo("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
-                    new ModelInfo("tiny-embedding", Set.of(Capability.EMBEDDING))), p.models());
+            var qwen = onDisk("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING));
+            assertEquals(List.of(qwen, onDisk("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
+                    onDisk("tiny-embedding", Set.of(Capability.EMBEDDING), 1)), p.models());
             assertEquals(qwen.capabilities(), p.open("qwen3-0.6b").capabilities(), "opened as listed");
             p.template = gguf -> Set.of(Capability.TOOLS);   // every file's template calls tools
             assertEquals(Set.of(Capability.EMBEDDING), p.open("tiny-embedding").capabilities(), "only a chat model's");
@@ -259,7 +271,7 @@ class InProcessProviderTest {
         try (var p = new Echo(shared, hub())) {
             p.template = InProcessProviderTest::qwen3Template;
             Set<Capability> tools = Set.of(Capability.CHAT, Capability.TOOLS);
-            assertEquals(List.of(new ModelInfo("qwen3-4b", tools)), p.models());
+            assertEquals(List.of(onDisk("qwen3-4b", tools)), p.models());
             assertEquals(tools, p.open("qwen3-4b").capabilities(), "opened as listed");
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
                     p.open(chatGguf("Qwen3-4B-Instruct-2507-Q4_K_M.gguf").toString()).capabilities(), "by its path");

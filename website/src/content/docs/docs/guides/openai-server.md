@@ -53,9 +53,10 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 | `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
+| `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 
-Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `speech`, `transcription`, `stems`). A reranker is
+Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `speech`, `transcription`, `stems`, `song`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `context_length`, the longest
@@ -63,13 +64,19 @@ context it was trained for, and, for an embedding model, `dimensions`, the width
 
 ```json
 {"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "kind": "embedding",
- "loaded": false, "state": {"status": "not_loaded"}, "resident_bytes": 0, "pinned": false, "dimensions": 1024,
- "context_length": 32768, "capabilities": ["embedding"]}
+ "loaded": false, "state": {"status": "not_loaded"}, "resident_bytes": 0, "size_bytes": 639153184,
+ "disk_bytes": 639153184, "pinned": false, "dimensions": 1024, "context_length": 32768, "capabilities": ["embedding"]}
 ```
 
 `resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,
-plus the KV cache of a model with slots), and 0 otherwise, so a host can show what is using the memory. `pinned` says
-whether it is [pinned](#load-unload-and-pin).
+plus the KV cache of a model with slots), and 0 otherwise, so a host can show what is using the memory. `size_bytes` is
+what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its files' size: they differ for a
+language model with slots (`--parallel`), whose KV cache for `--ctx` and its slots counts too. They are worked out
+without loading anything (the KV cache from the GGUF's header, read once a file), so a client can order models by size,
+or warn that one won't fit in the memory free, before it loads one: `size_bytes` is the figure a load is held to, and
+the one the `insufficient_memory` (`needed_bytes`) and `model_not_loaded` (`size_bytes`) 409s give. Both are left out
+for a model not wholly on disk (being downloaded, or one started with `-m` that isn't downloaded yet), and for one
+whose header can't be read. `pinned` says whether it is [pinned](#load-unload-and-pin).
 
 `state.status` is `loaded`, `loading`, `downloading` ([below](#downloading-a-model)) or `not_loaded`. A model is `loading` from when any request, or the server's
 start, begins to load it, so an app can show a load that another client started. While a language or embedding model
@@ -83,6 +90,7 @@ when its chat template has a tool-call format (or has none: see `generic_tools` 
 template accepts thinking on or off (`enable_thinking`), as llama.cpp reads the template from the GGUF's header, without loading the model. That is what
 the template takes, not always what the model does, so where Fornax4j's catalogue knows better it says so: `qwen3-4b`
 (Qwen3 4B Instruct 2507) has a template that takes `enable_thinking` but never thinks, so it doesn't list `thinking`.
+The DeepSeek-R1 distills list `thinking`, as llama.cpp reads their templates, but reason whatever `enable_thinking` says.
 Any other GGUF lists what llama.cpp says. They are listed once the GGUF is downloaded: until then a model isn't known to call tools, so their absence doesn't mean it can't. With
 `--engine jitllm`, which runs no tools, they aren't listed. A model whose template has no tool-call format lists
 `tools` and `generic_tools`: Fornax4j calls its tools through a generic format of its own (see
@@ -290,6 +298,51 @@ A request for a stems model that isn't loaded loads it, or is refused with `mode
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
 any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a stems model too.
 
+### Songs
+
+`POST /v1/audio/songs` makes a song with one of the catalogue's [song models](/docs/guides/songs/): ACE-Step 1.5
+(`ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`) or YuE2 (`yue2`). OpenAI has no such route, so this
+one is Fornax4j's own:
+
+```bash
+fornax pull ace-step
+fornax server -m ace-step
+curl http://127.0.0.1:54154/v1/audio/songs -H 'Content-Type: application/json' \
+  -d '{"model": "ace-step", "prompt": "upbeat acoustic folk, guitar and fiddle, warm male vocal", "duration": 60, "seed": 42}'
+```
+
+```json
+{"model": "ace-step", "response_format": "wav", "sample_rate": 48000, "channels": 2, "duration": 60.0, "seed": 42,
+ "audio": "UklGR..."}
+```
+
+`audio` is the song as a base64 16-bit stereo WAV at 48 kHz, `duration` its length in seconds, and `seed` the one it
+was made with: send it again, with the same request, for the same song (on the same machine and backend).
+
+- `model` is a catalogue song set, by its name or alias: one the server was started with (`-m`), a downloaded one, or
+  any with `--allow-downloads`. A request that names none gets the first one the server was started with; with none,
+  the request must name one, as no song model is downloaded by default. A song model is a set of files, so a reference
+  or path is a 400 on `model`, as any other kind of model is; a song model is refused on every other route.
+- `prompt` (required) is the song's style: genre, mood, instruments, voice. It is ACE-Step's caption and YuE2's style.
+- `lyrics` are the words to sing, with section tags such as `[Verse]` and `[Chorus]`, at most 8192 characters. Leave
+  them out and a set with a lyric LM (`ace-step`, `ace-step-xl`, `yue2`) writes its own; the turbo sets without one
+  (`ace-step-turbo`, `ace-step-xl-turbo`) make an instrumental. `[Instrumental]` asks any set for one.
+- `duration` is the length in whole seconds, 1 to 600 (acestep.cpp's own limit); 30 by default, as `fornax song`'s.
+- `seed` is 0 to 4294967295 (yue2.cpp seeds its noise with 32 bits); random by default, and given back either way.
+- `steps` is the diffusion steps, 1 to 100; by default the set's own (8 for ACE-Step's turbo DiT, yue2.cpp's for YuE2).
+- `response_format` is `wav`, the default and, for now, the only one: the server has no FLAC or MP3 encoder yet, and
+  another value is a 400 on `response_format`.
+
+Each value past its bound is a 400 naming it, before any model loads; a request the engine itself refuses is a 400
+too, with its reason. A song takes from seconds to minutes, by the
+model, its length and the machine, and the request waits for it: the server never times out a reply, so give the
+client a long timeout. One song is made and sent at a time; other song requests wait. YuE2's weights are CC BY-NC 4.0:
+no commercial use of them or of what they make.
+
+A request for a song model that isn't loaded loads it, or is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
+any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a song model too.
+
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
@@ -420,6 +473,8 @@ While it runs, the listing says how far it has got, so one poll of `GET /v1/mode
  "resident_bytes": 0, "pinned": false, "capabilities": ["chat"]}
 ```
 
+It has no `size_bytes` or `disk_bytes` until it is done: its files aren't all there to size.
+
 The bytes count only the files still missing (a model partly downloaded resumes where it was), and are left out where
 not known yet. Once it is done the model is `not_loaded`; one that failed says why in `state.error`, until its next
 download (the `202` itself says so for one that failed before the server answered):
@@ -462,7 +517,7 @@ By default (`--load on-request`) a request that names a model on disk but not lo
 to make room. A host that shares the machine with other work (a desktop app) can start the server with
 `--load explicit` (`.loading(LocalRuntime.Loading.EXPLICIT)`) so that no client quietly loads a 20 GB model: only
 `POST /v1/models/{id}/load` and `/pin` load one then, and the `-m` models still load at start. A request for a model
-that isn't loaded, of any kind (chat, embeddings, reranking, images, speech, transcription, stems), is a `409` and loads nothing:
+that isn't loaded, of any kind (chat, embeddings, reranking, images, speech, transcription, stems, songs), is a `409` and loads nothing:
 
 ```json
 {"error": {"message": "qwen3-4b is not loaded; load it first (it needs 2.5 GB). This server loads a model only when told to: POST /v1/models/{id}/load or /pin",
@@ -471,7 +526,7 @@ that isn't loaded, of any kind (chat, embeddings, reranking, images, speech, tra
 ```
 
 `size_bytes` is what loading it takes of `--budget-gb` (the `resident_bytes` it will have), for a host weighing
-whether to load it. Like `insufficient_memory`, the 409 has `x-should-retry: false`, so OpenAI's SDKs don't send it
+whether to load it: the same as its `size_bytes` in `GET /v1/models`. Like `insufficient_memory`, the 409 has `x-should-retry: false`, so OpenAI's SDKs don't send it
 again by themselves. A model loaded or pinned answers as ever. A request for a model that a `/load` or `/pin` is
 loading waits for that load and runs on it, or, if the load fails, is refused. Once a model is unloaded (with
 `/unload`, after `--idle-minutes`, or after it failed), requests for it are refused again until it is loaded.
@@ -614,6 +669,7 @@ for the body):
 - stems: a WAV at 8 to 384 kHz, of at most 15 minutes, and above 48 kHz as many samples as 15 minutes at 48 kHz (the
   body limit is about 6 minutes of 44.1 kHz 16-bit stereo). One song is decoded, separated and sent at a time; others
   wait with just their bytes
+- songs: 600 seconds, 100 steps, 8192 characters of lyrics; one song is made and sent at a time
 
 A request's body is read whole before it waits for its model, and kept until it is answered. So that many at once
 can't fill the heap, the bodies held at once are limited to 256 MB in all (`maxBufferedBytes`, at least

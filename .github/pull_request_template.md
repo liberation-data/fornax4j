@@ -11,6 +11,7 @@ Closes #
 ## Checklist
 
 - [ ] Tests for the new behaviour (a bug fix has a test that failed before it)
+- [ ] A changelog fragment, `changelog.d/<number>.<kind>.md` (see `changelog.d/README.md`), if it changes shipped code
 - [ ] Docs updated: Javadoc, README, and the guide under `website/src/content/docs/`
 - [ ] Performance claims come with numbers and the command that produced them
 - [ ] No new runtime dependency in `fornax-api`, `fornax-core` or an engine module

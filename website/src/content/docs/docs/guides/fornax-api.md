@@ -141,7 +141,8 @@ skips that check, so your JVM doesn't load the library to list models ([isolatio
 
 `THINKING` among them says its chat template accepts thinking on or off (`withThinking`), as llama.cpp reads the
 template, except where Fornax4j's catalogue knows better: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that takes
-it, but the model never thinks, so it isn't listed. Any other GGUF has what llama.cpp says.
+it, but the model never thinks, so it isn't listed. The DeepSeek-R1 distills (`deepseek-r1-8b` and the rest) list it,
+as llama.cpp reads their templates, but reason whatever `withThinking` says. Any other GGUF has what llama.cpp says.
 
 ## A reply that follows a JSON schema
 
@@ -181,7 +182,12 @@ A model loads on its first call, and may be unloaded to make room for another or
 manages memory itself (a desktop app sharing the machine) does that explicitly: `load(id)` loads a model ahead of its
 first call, `pin(id)` keeps it loaded until `unpin(id)` or `unload(id)`, and `unload(id)` frees it once its running
 calls are done. Each answers with the model as `models()` lists it after: its `state()` (`LOADED`, `LOADING`,
-`DOWNLOADING` or `NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`) and whether it is `pinned()`. In-process they
+`DOWNLOADING` or `NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`), what loading it takes of
+that budget (`sizeBytes()`: its files, and a language model's KV cache for its slots) and its files' bytes on disk
+(`diskBytes()`), and whether it is `pinned()`. The sizes are there for a model not loaded too, worked out without
+loading it, so an app can order models by size or warn that one won't fit before it tries: `sizeBytes()` is the figure
+a load is held to, the one a `NoRoomException` (`needed()`) or `NotLoadedException` (`sizeBytes()`) names. Both are
+-1 for a model not wholly on disk (being downloaded), or one whose header can't be read. In-process they
 act on the `Fornax`'s own pool; with `fornax.server` they call the server's model routes with your key
 (`POST /v1/models/{id}/load`, and the rest: see the [server guide](/docs/guides/openai-server/#load-unload-and-pin)).
 The two behave alike.
@@ -200,6 +206,9 @@ try {
 fornax.pin("qwen3-embedding-0.6b");          // kept loaded until it is unpinned or unloaded
 for (ModelInfo m : fornax.models())
     System.out.printf("%s: %s, %d MB%s%n", m.id(), m.state(), m.residentBytes() >> 20, m.pinned() ? ", pinned" : "");
+long spare = 8L << 30;                       // what the app can give a model
+for (ModelInfo m : fornax.models())          // what a load would take, known before it: -1 if not all on disk
+    if (m.state() == ModelInfo.State.NOT_LOADED && m.sizeBytes() > spare) System.out.println(m.id() + " won't fit");
 fornax.unload("qwen3-4b");                   // once its running calls are done; unpins it too
 ```
 

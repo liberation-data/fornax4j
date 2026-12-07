@@ -43,6 +43,8 @@ abstract class ModelsContract {
     static final String CHAT = "qwen3-0.6b", IMAGE = "flux2-klein", SPEECH = "kokoro", TRANSCRIPTION = "whisper-base.en";
     /** An image set that edits a picture, on disk too: nothing can be asked of it here. */
     static final String EDIT = "qwen-image-edit";
+    /** A song set, on disk too. */
+    static final String SONG = "ace-step-turbo";
 
     @TempDir Path dir;
     Fornax fornax;
@@ -65,7 +67,7 @@ abstract class ModelsContract {
         Path meminfo = dir.resolve("machine/proc/meminfo");
         Files.createDirectories(meminfo.getParent());
         Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (6L << 20) + " kB\n");
-        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT))
+        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT, SONG))
             for (var p : ModelCatalog.require(id).parts()) {
                 Path f = dir.resolve("models").resolve(p.primary().file());
                 Files.createDirectories(f.getParent());
@@ -108,6 +110,21 @@ abstract class ModelsContract {
         f.extra = found -> 300 * MB;
     }
 
+    /** The bytes of a catalogue model's files on disk here, or of the model by {@link #odd} path's. */
+    long disk(String id) {
+        long n = 0;
+        try {
+            if (id.equals(odd().toString())) return Files.size(odd());
+            if (id.equals(reranker().toString())) return Files.size(reranker());
+            if (id.equals(separator().toString())) return Files.size(separator());
+            for (var p : ModelCatalog.require(id).parts()) n += Files.size(dir.resolve("models").resolve(p.primary().file()));
+        } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        return n;
+    }
+
+    /** What loading a model on disk here takes of the budget: its files, and the 300 MB besides ({@link #made}). */
+    long size(String id) { return disk(id) + 300 * MB; }
+
     /** The listing, by id. */
     Map<String, ModelInfo> listed() {
         return fornax.models().stream().collect(Collectors.toMap(ModelInfo::id, Function.identity()));
@@ -135,7 +152,7 @@ abstract class ModelsContract {
     @Test void unloadFreesTheModel() {
         fornax.load(CHAT);
         ModelInfo m = fornax.unload(CHAT);
-        assertEquals(new ModelInfo(CHAT, m.capabilities(), ModelInfo.State.NOT_LOADED, 0, false), m);
+        assertEquals(new ModelInfo(CHAT, m.capabilities(), ModelInfo.State.NOT_LOADED, 0, size(CHAT), disk(CHAT), false), m);
         assertEquals(m, listed().get(CHAT));
         assertEquals(m, fornax.unload(CHAT), "not loaded: nothing to do");
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
@@ -199,7 +216,8 @@ abstract class ModelsContract {
         fake.loadFailure = new IllegalArgumentException(said);
         assertEquals(said, assertThrows(ModelRefusedException.class, () -> fornax.load(CHAT)).getMessage());
         assertEquals(said, assertThrows(ModelRefusedException.class, () -> fornax.pin(CHAT)).getMessage());
-        assertEquals(new ModelInfo(CHAT, listed().get(CHAT).capabilities()), listed().get(CHAT));
+        assertEquals(new ModelInfo(CHAT, listed().get(CHAT).capabilities(), ModelInfo.State.NOT_LOADED, 0, size(CHAT),
+                disk(CHAT), false), listed().get(CHAT));
         assertEquals(List.of(), fake.loaded);
     }
 
@@ -209,6 +227,8 @@ abstract class ModelsContract {
         ModelInfo pinned = fornax.pin(id);
         assertEquals(id, pinned.id());
         assertTrue(pinned.pinned());
+        assertEquals(size(id), pinned.sizeBytes(), "sized by its file too");
+        assertEquals(disk(id), pinned.diskBytes());
         assertEquals(pinned, listed().get(id));
         assertFalse(fornax.unpin(id).pinned());
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
@@ -219,7 +239,7 @@ abstract class ModelsContract {
     @Test void aRerankerLoadsAndPinsAsItsOwnUse() {
         String id = reranker().toString();
         ModelInfo pinned = fornax.pin(id);
-        assertEquals(new ModelInfo(id, Set.of(Capability.RERANK), ModelInfo.State.LOADED, pinned.residentBytes(), true), pinned);
+        assertEquals(new ModelInfo(id, Set.of(Capability.RERANK), ModelInfo.State.LOADED, size(id), size(id), disk(id), true), pinned);
         assertTrue(pinned.residentBytes() >= 300 * MB, pinned.toString());
         assertEquals(pinned, listed().get(id));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
@@ -231,11 +251,21 @@ abstract class ModelsContract {
     @Test void aStemsModelLoadsAndPinsAsItsOwnUse() {
         String id = separator().toString();
         ModelInfo pinned = fornax.pin(id);
-        assertEquals(new ModelInfo(id, Set.of(Capability.STEMS), ModelInfo.State.LOADED, pinned.residentBytes(), true), pinned);
+        assertEquals(new ModelInfo(id, Set.of(Capability.STEMS), ModelInfo.State.LOADED, size(id), size(id), disk(id), true), pinned);
         assertEquals(pinned, listed().get(id));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
         assertEquals(ModelInfo.State.LOADED, fornax.load(id).state());
         assertEquals(List.of("STEMS:" + id, "STEMS:" + id), fake.loaded);
+    }
+
+    /** A song set loads and pins as its own use, listed with {@code SONG} alone. */
+    @Test void aSongSetLoadsAndPinsAsItsOwnUse() {
+        ModelInfo pinned = fornax.pin(SONG);
+        assertEquals(new ModelInfo(SONG, Set.of(Capability.SONG), ModelInfo.State.LOADED, size(SONG), size(SONG), disk(SONG), true), pinned);
+        assertEquals(pinned, listed().get(SONG));
+        assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(SONG).state());
+        assertEquals(ModelInfo.State.LOADED, fornax.load(SONG).state());
+        assertEquals(List.of("SONG:" + SONG, "SONG:" + SONG), fake.loaded);
     }
 
     /**
@@ -255,6 +285,7 @@ abstract class ModelsContract {
             assertTrue(e.getMessage().contains(h.id() + " (loaded, "), e.getMessage());
         }
         assertTrue(e.getMessage().startsWith(TRANSCRIPTION + " needs "), e.getMessage());
+        assertEquals(listed().get(TRANSCRIPTION).sizeBytes(), e.needed(), "what the listing said it would take");
         assertFalse(e.getMessage().contains("CHAT:"), "named by id, not pool key: " + e.getMessage());
         assertEquals(ModelInfo.State.NOT_LOADED, listed().get(TRANSCRIPTION).state());
         for (String m : List.of(CHAT, IMAGE, SPEECH)) assertEquals(ModelInfo.State.LOADED, listed().get(m).state(), "nothing unloaded for it");
@@ -297,8 +328,50 @@ abstract class ModelsContract {
         assertEquals(ModelInfo.State.LOADED, image.state());
         assertTrue(image.residentBytes() >= 300 * MB);
         ModelInfo speech = listed.get(SPEECH);
-        assertEquals(new ModelInfo(SPEECH, speech.capabilities(), ModelInfo.State.NOT_LOADED, 0, false), speech);
+        assertEquals(new ModelInfo(SPEECH, speech.capabilities(), ModelInfo.State.NOT_LOADED, 0, size(SPEECH), disk(SPEECH),
+                false), speech);
         assertEquals(Set.of(Capability.SPEECH), speech.capabilities());
         assertEquals(Set.of(Capability.IMAGE), image.capabilities());
+    }
+
+    /**
+     * The listing says what loading each model on disk takes of the budget and its files' bytes, loaded or not: a
+     * catalogue set's files all counted (an image model's several), and what the provider counts besides
+     * (a language model's KV cache), so that a caller can order models by size and see what won't fit before a load. A
+     * loaded model's size is what it holds.
+     */
+    @Test void theListingSaysEachModelsSizeLoadedOrNot() {
+        ModelInfo chat = fornax.load(CHAT);
+        Map<String, ModelInfo> listed = listed();
+        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION)) {
+            assertEquals(size(id), listed.get(id).sizeBytes(), id);
+            assertEquals(disk(id), listed.get(id).diskBytes(), id);
+        }
+        assertEquals(chat.residentBytes(), listed.get(CHAT).sizeBytes(), "loaded: what it holds");
+        assertEquals(chat.sizeBytes(), listed.get(CHAT).sizeBytes(), "the load's answer says it too");
+        assertTrue(ModelCatalog.require(IMAGE).parts().size() > 1, "a set of several files");
+    }
+
+    /**
+     * What a model takes besides its files is its provider's to say, per model: an image or speech model's provider
+     * counts nothing besides, a language model's its KV cache, and the listing gives each its own.
+     */
+    @Test void aModelsSizeIsWhatItsProviderCountsBesidesItsFiles() {
+        fornax.models();   // the provider made, in-process on first use
+        fake.extra = found -> found.use() == Capability.CHAT ? 300 * MB : 0;
+        Map<String, ModelInfo> listed = listed();
+        assertEquals(disk(CHAT) + 300 * MB, listed.get(CHAT).sizeBytes());
+        for (String id : List.of(IMAGE, SPEECH)) assertEquals(disk(id), listed.get(id).sizeBytes(), id);
+        assertEquals(disk(IMAGE), fornax.load(IMAGE).residentBytes(), "as loading it takes");
+    }
+
+    /** A model that can't be sized without a load (its provider can't read it) is listed without sizes, not refused. */
+    @Test void aModelThatCantBeSizedIsListedWithoutSizes() {
+        fornax.models();
+        fake.extra = found -> { throw new IllegalStateException("its header can't be read"); };
+        ModelInfo chat = listed().get(CHAT);
+        assertEquals(-1, chat.sizeBytes());
+        assertEquals(-1, chat.diskBytes());
+        assertEquals(ModelInfo.State.NOT_LOADED, chat.state());
     }
 }

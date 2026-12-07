@@ -126,6 +126,9 @@ class FornaxApi {
         fornax.pin("qwen3-embedding-0.6b");          // kept loaded until it is unpinned or unloaded
         for (ModelInfo m : fornax.models())
             System.out.printf("%s: %s, %d MB%s%n", m.id(), m.state(), m.residentBytes() >> 20, m.pinned() ? ", pinned" : "");
+        long spare = 8L << 30;                       // what the app can give a model
+        for (ModelInfo m : fornax.models())          // what a load would take, known before it: -1 if not all on disk
+            if (m.state() == ModelInfo.State.NOT_LOADED && m.sizeBytes() > spare) System.out.println(m.id() + " won't fit");
         fornax.unload("qwen3-4b");                   // once its running calls are done; unpins it too
         // --8<-- [end:models]
     }

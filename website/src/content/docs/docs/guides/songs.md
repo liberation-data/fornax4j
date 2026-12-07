@@ -112,6 +112,12 @@ The last two constructor arguments are `keepLoaded`, as for ACE-Step, and `maxSe
 (0 is its full 24,576). The result has the audio, the resolved request and the ABC score. On the 8060S, YuE2 3B
 (Q8_0) made a 60 s song in about 60 s.
 
+## Over HTTP
+
+[Fornax4j Server](/docs/guides/openai-server/#songs) makes songs too: `POST /v1/audio/songs` with a catalogue song set
+(`-m ace-step`, or `yue2`), a `prompt` for the style and, optionally, `lyrics`, `duration`, `seed` and `steps` answers
+with the song as a base64 WAV and the seed it used.
+
 ## Try it
 
 ```sh

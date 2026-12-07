@@ -1,0 +1,104 @@
+package org.liberationdata.fornax.acestep;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Json;
+import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.ModelRefusedException;
+import org.liberationdata.fornax.UnknownModelException;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.internal.SharedState;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelSet.Kind;
+import org.liberationdata.fornax.internal.Songs;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.ServiceLoader;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** acestep.cpp's request as fornax song and Fornax4j Server send it, and the provider, without a model or the engine. */
+class AceStepProviderTest {
+    @TempDir Path dir;
+    /** The state a Fornax would give its providers, closed after them. */
+    final SharedState shared = new SharedState();
+
+    @AfterEach
+    void closeShared() { shared.close(); }
+
+    AceStepProvider provider() {
+        // the runtime a Fornax's first provider makes, but over an offline hub of the test's own
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+        return new AceStepProvider(shared);
+    }
+
+    @Test
+    void isFoundThroughServiceLoader() {
+        assertTrue(ServiceLoader.load(LocalProvider.Factory.class).stream().anyMatch(p -> p.type() == AceStepProvider.Factory.class));
+    }
+
+    /** Every catalogue song set of acestep.cpp's, by the engine name the catalogue gives it, and no other model: YuE2's is fornax-yue2's. */
+    @Test
+    void opensAceStepsSongSetsOnly() {
+        try (var p = provider()) {
+            assertEquals(Set.of(Capability.SONG), p.capabilities());
+            assertEquals(Set.of("acestep.cpp"), p.engines());
+            assertEquals(Set.of(Capability.SONG), p.open("ace-step-turbo").capabilities());
+            for (var set : ModelCatalog.all())
+                if (set.kind() == Kind.SONG) assertEquals(set.engine().equals("acestep.cpp"), p.open(set.id()) != null, set.id());
+            assertNull(p.open("yue2"));
+            assertNull(p.open("qwen3-4b"));
+            assertNull(p.open("no such model"));
+        }
+    }
+
+    /**
+     * A song is found for song generation: YuE2's set, a model of another kind and a path (a song is a set of files) are
+     * refused by the lookup before anything is downloaded, a name naming nothing too, and a closed provider refuses the call.
+     */
+    @Test
+    void songsRefuseWhatIsntAnAceStepSet() throws Exception {
+        var r = new Songs.Request("folk", null, 1, 7, null);
+        var p = provider();
+        assertEquals("yue2 runs on yue2.cpp, not on acestep.cpp", assertThrows(ModelRefusedException.class, () -> p.song("yue2", r)).getMessage());
+        assertThrows(ModelRefusedException.class, () -> p.song("qwen3-4b", r));
+        var path = assertThrows(ModelRefusedException.class, () -> p.song(Files.write(dir.resolve("song.gguf"), new byte[] {1}).toString(), r));
+        assertTrue(path.getMessage().contains("needs several files"), path.getMessage());
+        assertThrows(UnknownModelException.class, () -> p.song("no such model", r));
+        p.close();
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> p.song("ace-step-turbo", r)).getMessage());
+    }
+
+    private static Map<?, ?> request(String set, String lyrics, Integer steps) {
+        return (Map<?, ?>) Json.parse(AceStepProvider.request(ModelCatalog.require(set), "folk, \"warm\" voice", lyrics, 30, 42, steps));
+    }
+
+    /** The request's caption, length and seed (both the DiT's and the LM's), with the turbo DiT's 8 steps unless asked. */
+    @Test void carriesTheRequestWithTheTurboStepsByDefault() {
+        var r = request("ace-step", "[Verse] la", null);
+        assertEquals("folk, \"warm\" voice", r.get("caption"));
+        assertEquals("[Verse] la", r.get("lyrics"));
+        assertEquals(30L, r.get("duration"));
+        assertEquals(42L, r.get("seed"));
+        assertEquals(42L, r.get("lm_seed"));
+        assertEquals((long) AceStepProvider.STEPS, r.get("inference_steps"));
+        assertEquals(20L, request("ace-step", null, 20).get("inference_steps"));
+    }
+
+    /** No lyrics: a set with the lyric LM writes its own (an empty string asks it to); one without makes an instrumental. */
+    @Test void noLyricsAreTheLmsOrAnInstrumental() {
+        assertEquals("", request("ace-step", null, null).get("lyrics"));
+        assertEquals("", request("ace-step-xl", null, null).get("lyrics"));
+        assertEquals("[Instrumental]", request("ace-step-turbo", null, null).get("lyrics"));
+        assertEquals("[Instrumental]", request("ace-step-xl-turbo", null, null).get("lyrics"));
+        assertEquals("[Chorus] oh", request("ace-step-turbo", "[Chorus] oh", null).get("lyrics"), "given lyrics are sung");
+    }
+}
