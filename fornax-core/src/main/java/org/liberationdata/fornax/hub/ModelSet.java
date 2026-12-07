@@ -202,7 +202,9 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
     /**
      * The same model without one of its parts, as a set of its own: LTX-2.5 without its audio VAE makes silent video
      * and needs less memory. The id and title get the suffixes; aliases are dropped, since they name the whole set, and
-     * the capabilities kept.
+     * the capabilities kept, as dropping a part such as an audio VAE leaves what the model does: a caller dropping one a
+     * trait needs (a vision set's mmproj) gives it its own with {@link #withCapabilities}. Such a set isn't the
+     * catalogue's, so {@link ModelCatalog#declared} gives it none either way.
      */
     public ModelSet without(String role, String idSuffix, String titleSuffix) {
         if (part(role).isEmpty()) throw new IllegalArgumentException(id + " has no " + role);

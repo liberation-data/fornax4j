@@ -131,16 +131,57 @@ class ModelCatalogTest {
 
     /**
      * Qwen3 4B Instruct 2507's template takes thinking, but the model doesn't think; the catalogue's other chat models
-     * that llama.cpp says think do. A set that isn't the catalogue's, even under its id, isn't known.
+     * that llama.cpp says think do. withoutTraits is what a template could give that the catalogue doesn't declare. A
+     * set that isn't the catalogue's, even under its id, isn't known.
      */
     @Test void onlyTheCataloguesQwen3Instruct2507IsKnownNotToThink() {
-        assertEquals(Set.of(Capability.THINKING), ModelCatalog.withoutTraits(ModelCatalog.require("qwen3-4b")));
-        for (String id : List.of("qwen3-0.6b", "gpt-oss-120b", "qwen3-vl-4b", "ocria-1", "qwen3.5-4b", "gemma4-26b",
-                "inkling-2-mini"))
-            assertEquals(Set.of(), ModelCatalog.withoutTraits(ModelCatalog.require(id)), id);
+        assertTrue(ModelCatalog.withoutTraits(ModelCatalog.require("qwen3-4b")).contains(Capability.THINKING));
+        for (String id : List.of("qwen3-0.6b", "gpt-oss-120b", "ocria-1", "qwen3.5-4b", "gemma4-26b", "inkling-2-mini"))
+            assertFalse(ModelCatalog.withoutTraits(ModelCatalog.require(id)).contains(Capability.THINKING), id);
+        assertEquals(Set.of(Capability.GENERIC_TOOLS, Capability.THINKING),
+                ModelCatalog.withoutTraits(ModelCatalog.require("qwen3-4b")));
+        assertEquals(Set.of(Capability.THINKING), ModelCatalog.withoutTraits(ModelCatalog.require("hy-mt3-7b")));
+        assertEquals(Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.THINKING),
+                ModelCatalog.withoutTraits(ModelCatalog.require("kokoro")), "a speech model calls no tools");
         ModelSet qwen = ModelCatalog.require("qwen3-4b");
         var lookalike = ModelSet.of(qwen.id(), Kind.CHAT, qwen.title(), qwen.engine(), Part.of("gguf", "someone/else", "q.gguf"));
         assertEquals(Set.of(), ModelCatalog.withoutTraits(lookalike), "not the catalogue's set");
+        assertEquals(Set.of(), ModelCatalog.declared(lookalike.withCapabilities(Capability.CHAT)), "not the catalogue's set");
+    }
+
+    /**
+     * Every set declares what it can do, by its kind: a chat or vision set chats, a vision set reads images, an OCR or
+     * translation model is a chat model, and every other kind declares its own use, or none for a voice activity
+     * detector. A set made from one (without a part) isn't the catalogue's.
+     */
+    @Test void everySetDeclaresWhatItsKindDoes() {
+        for (ModelSet m : ModelCatalog.all()) {
+            Set<Capability> c = ModelCatalog.declared(m);
+            assertEquals(c, m.capabilities(), m.id());
+            switch (m.kind()) {
+                case CHAT -> assertTrue(c.contains(Capability.CHAT) && !c.contains(Capability.VISION), m.id() + " " + c);
+                case VISION -> assertTrue(c.containsAll(Set.of(Capability.CHAT, Capability.VISION)), m.id() + " " + c);
+                case SPEECH -> assertEquals(Set.of(Capability.SPEECH), c, m.id());
+                case TRANSCRIPTION -> assertEquals(Set.of(Capability.TRANSCRIPTION), c, m.id());
+                case IMAGE -> assertEquals(ModelCatalog.needsRefImage(m) ? Set.of(Capability.IMAGE_EDIT)
+                        : ModelCatalog.takesRefImages(m) ? Set.of(Capability.IMAGE, Capability.IMAGE_EDIT)
+                        : Set.of(Capability.IMAGE), c, m.id());
+                case SONG -> assertEquals(Set.of(Capability.SONG), c, m.id());
+                case VIDEO -> assertEquals(Set.of(Capability.VIDEO), c, m.id());
+                case DETECTION -> assertEquals(Set.of(Capability.DETECTION), c, m.id());
+                case SEGMENTATION -> assertEquals(Set.of(Capability.SEGMENTATION), c, m.id());
+                case VAD -> assertEquals(Set.of(), c, m.id());
+            }
+            if (c.contains(Capability.OCR)) assertTrue(c.contains(Capability.VISION), m.id());
+            if (c.contains(Capability.GENERIC_TOOLS)) assertTrue(c.contains(Capability.TOOLS), m.id());
+            // so fornax-llama refuses none tools: only a response schema with them, where the generic format calls them
+            if (c.contains(Capability.CHAT)) assertTrue(c.contains(Capability.TOOLS), m.id() + " calls tools");
+        }
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.TRANSLATION),
+                ModelCatalog.require("hy-mt3-1.8b").capabilities());
+        assertTrue(ModelCatalog.require("gemma4-e4b").capabilities().contains(Capability.AUDIO_INPUT));
+        ModelSet ltx = ModelCatalog.require("ltx-2.5-distilled");
+        assertEquals(Set.of(), ModelCatalog.declared(ltx.without("audio_vae", "+silent", " (no audio)")));
     }
 
     @Test void licensesThatLimitUseAreSaid() {

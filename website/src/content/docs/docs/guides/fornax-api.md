@@ -126,8 +126,9 @@ System.out.println(reply.text());
 A call's arguments are the JSON the model wrote, as a string: parse them with the JSON library you use. Each call has
 an id of its own, unique in the conversation, for the `tool` message that answers it.
 
-A model that can call tools has `TOOLS` among its `capabilities()` (in `Fornax.models()` too), once its GGUF is
-downloaded: its chat template has a tool-call format, or has none and Fornax4j calls the tools through a generic
+A model that can call tools has `TOOLS` among its `capabilities()` (in `Fornax.models()` too): a catalogue model
+before it is downloaded, as the catalogue declares it, and any other once its GGUF is. Its chat template has a tool-call
+format, or has none and Fornax4j calls the tools through a generic
 format of its own, when it has `GENERIC_TOOLS` too. There the reply is held to a JSON schema of a call to one of the
 tools or an answer, so it does less than a template's own format: one tool call a turn, the answer delivered in one
 piece at the end rather than streamed, and no `withResponseSchema` with tools (an `IllegalArgumentException`). A

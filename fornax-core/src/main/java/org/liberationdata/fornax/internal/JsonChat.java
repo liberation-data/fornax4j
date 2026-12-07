@@ -82,6 +82,12 @@ public interface JsonChat {
     default Set<Capability> templateTraits(Path gguf) { return Set.of(); }
 
     /**
+     * Whether this engine reads chat templates as llama.cpp does ({@link #templateTraits}), so a catalogue chat model
+     * lists the traits the catalogue declares for it ({@code LocalModels.declares}). False by default (jitllm).
+     */
+    default boolean readsTemplates() { return false; }
+
+    /**
      * The engine's reply to an OpenAI-style chat request: {@code {"message": {"role", "content", "reasoning_content",
      * "tool_calls"}, "finish_reason", "usage"}}, the model found for chat whatever its name says. Call {@link #check}
      * first: this doesn't look at the request's images.

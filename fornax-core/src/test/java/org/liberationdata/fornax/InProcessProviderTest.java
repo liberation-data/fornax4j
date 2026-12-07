@@ -83,11 +83,12 @@ class InProcessProviderTest {
         }
     }
 
+    /** A catalogue model has the traits the catalogue declares for it, any other those its kind gives. */
     @Test
     void aModelHasTheTraitsItsKindGives() throws Exception {
         try (var p = new Echo(shared, hub())) {
-            assertEquals(Set.of(Capability.CHAT), p.open("qwen3-4b").capabilities());
-            assertEquals(Set.of(Capability.CHAT, Capability.VISION), p.open("qwen3-vl-4b").capabilities());
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), p.open("qwen3-4b").capabilities());
+            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS), p.open("qwen3-vl-4b").capabilities());
             assertEquals(Set.of(Capability.CHAT), p.open(chatGguf("model.gguf").toString()).capabilities());
             Model e = p.open(embeddingGguf("bge-m3.gguf").toString());
             assertEquals(Set.of(Capability.EMBEDDING), e.capabilities(), "an embedding GGUF, by its header");
@@ -211,8 +212,8 @@ class InProcessProviderTest {
         downloaded("whisper-base.en");   // another engine's
         cached("org/tiny-embedding-GGUF", "c".repeat(40), "tiny.gguf");
         try (var p = new Echo(shared, hub())) {
-            assertEquals(List.of(onDisk("qwen3-4b", Set.of(Capability.CHAT)),
-                    onDisk("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
+            assertEquals(List.of(onDisk("qwen3-4b", Set.of(Capability.CHAT, Capability.TOOLS)),
+                    onDisk("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS)),
                     onDisk("tiny-embedding", Set.of(Capability.EMBEDDING), 1)), p.models());
             assertTrue(p.loaded.isEmpty());
         }
@@ -225,8 +226,10 @@ class InProcessProviderTest {
     }
 
     /**
-     * A chat model lists what its template can do once its GGUF is here, as a server lists it, and is opened with the
-     * same traits; nothing is loaded to read it. A model that isn't for chat gets none of it, whatever its file holds.
+     * A chat model that isn't the catalogue's lists what its template can do once its GGUF is here, as a server lists
+     * it, and is opened with the same traits; nothing is loaded to read it. A catalogue model lists what the catalogue
+     * declares, whatever its file's template says, and its file isn't read. A model that isn't for chat gets none of
+     * it, whatever its file holds.
      */
     @Test
     void aChatModelListsWhatItsTemplateCanDo() throws Exception {
@@ -234,16 +237,16 @@ class InProcessProviderTest {
         downloaded("qwen3-vl-4b");
         cached("org/tiny-embedding-GGUF", "c".repeat(40), "tiny.gguf");
         try (var p = new Echo(shared, hub())) {
-            p.template = InProcessProviderTest::qwen3Template;
+            p.template = gguf -> Set.of();   // no file's template says anything
             var qwen = onDisk("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING));
-            assertEquals(List.of(qwen, onDisk("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION)),
-                    onDisk("tiny-embedding", Set.of(Capability.EMBEDDING), 1)), p.models());
+            assertEquals(List.of(qwen, onDisk("qwen3-vl-4b", Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS)),
+                    onDisk("tiny-embedding", Set.of(Capability.EMBEDDING), 1)), p.models(), "as the catalogue declares");
             assertEquals(qwen.capabilities(), p.open("qwen3-0.6b").capabilities(), "opened as listed");
+            assertEquals(List.of(), p.templatesRead, "a catalogue model's file isn't read");
             p.template = gguf -> Set.of(Capability.TOOLS);   // every file's template calls tools
             assertEquals(Set.of(Capability.EMBEDDING), p.open("tiny-embedding").capabilities(), "only a chat model's");
-            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS), p.open("qwen3-vl-4b").capabilities());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), p.open(chatGguf("plain.gguf").toString()).capabilities(),
-                    "a path's file too");
+                    "a path's file is read");
             assertTrue(p.loaded.isEmpty(), "read from the files, not the loaded models");
         }
     }
@@ -279,17 +282,20 @@ class InProcessProviderTest {
     }
 
     /**
-     * A chat model opened before it is downloaded has no template to read yet: its traits are read again on each call
-     * until its GGUF is here (its first chat downloads it), so it says TOOLS from then on, and not read after that.
+     * A chat model opened before it is downloaded has no template to read yet: a reference's traits are read again on
+     * each call until its GGUF is here (its first chat downloads it), so it says TOOLS from then on, and not read after
+     * that. A catalogue model has the catalogue's from the start, and nothing to read.
      */
     @Test
     void aModelOpenedBeforeItsDownloadReadsItsTemplateOnceItIsHere() throws Exception {
         try (var p = new Echo(shared, hub())) {
             p.template = InProcessProviderTest::qwen3Template;
-            Model m = p.open("qwen3-0.6b");
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), p.open("qwen3-0.6b").capabilities(),
+                    "a catalogue model, not downloaded: as the catalogue declares");
+            Model m = p.open("org/Qwen3-Chat-GGUF:Q4_K_M");
             assertEquals(Set.of(Capability.CHAT), m.capabilities(), "not downloaded: only what its kind gives");
             assertTrue(p.templatesRead.isEmpty(), "no file to read");
-            downloaded("qwen3-0.6b");
+            cached("org/Qwen3-Chat-GGUF", "d".repeat(40), "Qwen3-Chat-Q4_K_M.gguf");
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), m.capabilities(), "here now");
             int read = p.templatesRead.size();
             p.template = gguf -> Set.of();
@@ -899,6 +905,9 @@ class InProcessProviderTest {
             templatesRead.add(gguf);
             return template.apply(gguf);
         }
+
+        /** As llama.cpp's provider: a catalogue chat model has what the catalogue declares. */
+        @Override public boolean readsTemplates() { return true; }
 
         @Override protected long extraBytes(Found found) { return extraBytes; }
 

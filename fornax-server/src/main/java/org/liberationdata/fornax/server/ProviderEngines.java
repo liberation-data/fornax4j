@@ -638,7 +638,7 @@ final class ProviderEngines implements Engines {
      */
     private List<String> capabilities(String id, Capability use) {
         ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
-        Set<Capability> traits = models.traits(id, use, set, chats::templateTraits);
+        Set<Capability> traits = models.traits(id, use, set, chats.readsTemplates() ? chats::templateTraits : null);
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
         if (traits.contains(Capability.RERANK) && reranker == null) return List.of();   // as checkReranker() refuses
         return traits.stream().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
