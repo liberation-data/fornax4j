@@ -37,6 +37,12 @@ interface ModelDownloads {
      */
     void pull(String name, String token, Sse sse);
 
+    /**
+     * The downloads under way that aren't a catalogue set's (Hugging Face references), by id: the page watches them
+     * again when it opens, as it does a set listed as downloading.
+     */
+    List<String> following();
+
     /** Stops {@code name}'s download, if one is under way; whether one was. */
     boolean cancel(String name);
 

@@ -186,10 +186,11 @@ public final class Fornax implements AutoCloseable {
      * @throws UnknownModelException  for a name that names nothing there, or a reference the Hub hasn't
      * @throws ModelRefusedException  for a model there that nothing there runs
      * @throws NoDiskSpaceException   if the disk hasn't room for it
+     * @throws HubAccessDeniedException if Hugging Face won't give the downloader the repo (gated or private)
      * @throws IllegalArgumentException for a path or a URL
      * @throws IllegalStateException  if it would run in-process and no engine module is here, from a server that turns
      *                                downloads off ({@code --no-download-route}), refuses the key or fails, and as the
-     *                                Hub refuses (a gated repo, offline)
+     *                                Hub refuses otherwise (offline, rate limited)
      * @throws java.io.UncheckedIOException for a server that can't be reached
      */
     public Download download(String id, Consumer<DownloadProgress> progress) {

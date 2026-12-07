@@ -270,13 +270,33 @@ class ServerDownloadsTest {
         assertEquals("INVALID", event(pullAsync("someone/Odd-GGUF").get(10, TimeUnit.SECONDS), "error").get("reason"));
     }
 
+    /**
+     * A repo the server's Hugging Face access can't read (gated, or unauthorised) is the server's access, not the server
+     * failing: a reason of its own, even when this computer's lookup could read the repo. A server that refuses the
+     * studio's own key is still the server's failure.
+     */
+    @Test void aRepoTheServersAccessCantReadIsItsOwnReason() throws Exception {
+        remote.downloadStatus = 502;
+        remote.downloadBody = "{\"error\": {\"message\": \"someone/Gated-GGUF: access denied (HTTP 401)\", "
+                + "\"type\": \"server_error\", \"code\": \"hub_access_denied\"}}";
+        var e = event(pullAsync("someone/Gated-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M").get(10, TimeUnit.SECONDS), "error");
+        assertEquals(ServerDownloads.SERVER_ACCESS, e.get("reason"));
+        assertEquals(remote.url(), e.get("server"));
+        assertTrue(((String) e.get("message")).contains("access denied"), e.toString());
+
+        remote.downloadStatus = 401;
+        remote.downloadBody = "{\"error\": {\"message\": \"Invalid API key\", \"code\": \"invalid_api_key\"}}";
+        assertEquals("SERVER", event(pullAsync("someone/Gated-GGUF:Q4_K_M").get(10, TimeUnit.SECONDS), "error").get("reason"));
+    }
+
     /** A download that fails once it has started says why, as the server's listing does. */
     @Test void aFailureAfterTheStartSaysWhy() throws Exception {
         var stream = pullAsync("qwen3-4b");
         await(() -> remote.downloads.contains("POST qwen3-4b"), "the download route");
         remote.finish("qwen3-4b", "hub_access_denied", "the Hub refused the server's token");
         var e = event(stream.get(10, TimeUnit.SECONDS), "error");
-        assertEquals("SERVER", e.get("reason"));
+        // the server's Hugging Face access, not the server failing: a reason of its own
+        assertEquals(ServerDownloads.SERVER_ACCESS, e.get("reason"));
         assertTrue(((String) e.get("message")).contains("the Hub refused the server's token"), e.toString());
         assertTrue(((String) e.get("message")).contains(remote.url()), e.toString());
         // the server still lists it (not loaded, with its error), but nothing of it is there to run
@@ -311,10 +331,13 @@ class ServerDownloadsTest {
     @Test void aReferenceGoesToTheServerAndNothingElseDoes() throws Exception {
         var stream = pullAsync("someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M");
         await(() -> !remote.downloads.isEmpty(), "the download route");
+        // a page that opens again watches it: the catalogue lists it as followed, as it lists a set as downloading
+        assertEquals(List.of("someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M"),
+                Json.object(call("GET", "/api/catalogue", null).body()).get("following"));
         remote.finish("someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M", null, null);
         event(stream.get(10, TimeUnit.SECONDS), "done");
         assertEquals(List.of("POST someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M"), remote.downloads);
-        for (String bad : List.of("https://huggingface.co/someone/Some-Model-GGUF", "/tmp/model.gguf", "a/b/c", ""))
+        for (String bad : List.of("https://huggingface.co/someone/Some-Model-GGUF", "/tmp/model.gguf", "a/b/c", "", "../..", "someone/.."))
             assertEquals(400, call("POST", "/api/models/pull", Json.write(Json.obj("id", bad))).statusCode(), bad);
         assertEquals(1, remote.downloads.size(), "none of them reached the server");
     }

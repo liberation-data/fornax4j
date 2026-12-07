@@ -390,6 +390,8 @@ final class Placement implements AutoCloseable {
      * @throws ServerFailure   when the server can't be reached, refuses the key, or fails ({@link #failure})
      * @throws RuntimeException fornax-api's refusals as they are, the server named in their words where it isn't:
      *                         {@link org.liberationdata.fornax.api.NoDiskSpaceException} (no room on its disk),
+     *                         {@link org.liberationdata.fornax.api.HubAccessDeniedException} (a repo its Hugging Face
+     *                         access can't read),
      *                         {@link org.liberationdata.fornax.api.UnknownModelException} (a name it, or the Hub,
      *                         hasn't), {@link org.liberationdata.fornax.api.ModelRefusedException} (one nothing there
      *                         runs) and {@link IllegalArgumentException} (a path or a URL)
@@ -401,6 +403,7 @@ final class Placement implements AutoCloseable {
         if (fornax == null) throw new IllegalStateException("no server to download to");
         try { return asked(() -> fornax.download(name, progress)); }
         catch (org.liberationdata.fornax.api.NoDiskSpaceException e) { throw e; }   // its words name the model and the room
+        catch (org.liberationdata.fornax.api.HubAccessDeniedException e) { throw e; }   // the server's Hub access, not the server failing
         catch (RuntimeException e) { throw failure(e); }
     }
 

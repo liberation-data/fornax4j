@@ -2,11 +2,11 @@ package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
+import org.liberationdata.fornax.api.HubAccessDeniedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.UnknownModelException;
-import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
 
 import java.util.ArrayList;
@@ -30,8 +30,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * bytes it has of the bytes it needs, the rate worked out here. A refusal names the server, as every other failure of
  * the server does ({@link Placement#failure}), with a {@code reason} for the page: {@code DISK_SPACE} (no room on the
  * server's disk), {@code NOT_FOUND} (a name the server, or the Hub, hasn't), {@code REFUSED} (a model nothing on the
- * server runs), {@code INVALID} (a name it doesn't take), or {@code SERVER} (it can't be reached, refused the key, or
- * failed, the Hub's refusals among them, which the server's own token meets).
+ * server runs), {@link #SERVER_ACCESS} (a gated or private repo the server's own Hugging Face access can't read),
+ * {@code INVALID} (a name it doesn't take), or {@code SERVER} (it can't be reached, refused the key, or failed, the
+ * Hub's other refusals among them).
  *
  * <p>A download belongs to the server: closing Get models, or the studio stopping, stops following it, never the
  * download; only {@link #cancel} does, which deletes its partial files there.
@@ -74,8 +75,7 @@ final class ServerDownloads implements ModelDownloads {
         if (s != null && !KINDS.contains(s.kind()))
             throw new IllegalArgumentException(s.id() + " isn't got on a server: Studio runs only chat and vision models there");
         if (s != null) return s.id();
-        return ModelRef.tryParse(name).map(ModelRef::toString).orElseThrow(() ->
-                new IllegalArgumentException("no model set named " + name.strip() + ", and not a Hugging Face reference (org/name[@revision][:TAG])"));
+        return Pulls.reference(name).toString();
     }
 
     private ModelSet set(String name) {
@@ -170,6 +170,11 @@ final class ServerDownloads implements ModelDownloads {
         }
     }
 
+    /** The references this studio follows downloading on the server (a catalogue set's download is in its listing). */
+    @Override public List<String> following() {
+        return active.keySet().stream().filter(id -> set(id) == null).sorted().toList();
+    }
+
     /** Tells the watchers how far the server has got, in the events' shape, with the rate since the first bytes seen. */
     private static void progress(String id, Follow f, DownloadProgress p) {
         long done = p.downloadedBytes(), total = p.totalBytes(), now = System.nanoTime();
@@ -222,10 +227,21 @@ final class ServerDownloads implements ModelDownloads {
      */
     @Override public void cancelAll() {}
 
-    /** A failure, as the page shows it: its {@code reason}, and a {@code message} that names the server. */
+    /**
+     * The reason for a download the server's Hugging Face access can't get (a gated or private repo, its
+     * {@code hub_access_denied}), as distinct from the server failing: no token given here reaches the server, so
+     * only whoever runs it can install the model there (fornax-studio#87).
+     */
+    static final String SERVER_ACCESS = "SERVER_ACCESS";
+
+    /**
+     * A failure, as the page shows it: its {@code reason} ({@code DISK_SPACE}, {@code NOT_FOUND}, {@code REFUSED},
+     * {@link #SERVER_ACCESS}, {@code INVALID} or {@code SERVER}), and a {@code message} that names the server.
+     */
     Map<String, Object> failure(String id, Throwable t) {
         String reason = switch (t) {
             case NoDiskSpaceException e -> "DISK_SPACE";
+            case HubAccessDeniedException e -> SERVER_ACCESS;
             case UnknownModelException e -> "NOT_FOUND";
             case ModelRefusedException e -> "REFUSED";
             case Placement.ServerFailure e -> "SERVER";

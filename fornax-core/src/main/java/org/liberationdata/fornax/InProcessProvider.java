@@ -260,7 +260,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * {@code POST /v1/models/{id}/download} does, if it is one of the uses this provider runs; else null, as
      * {@link #open} gives. Its failures are fornax-api's, as a server's are, by the same codes
      * ({@link Downloads#code}): a disk without room a {@link org.liberationdata.fornax.api.NoDiskSpaceException}, a
-     * file the Hub hasn't an {@link UnknownModelException}, the Hub's other refusals an {@link IllegalStateException}.
+     * file the Hub hasn't an {@link UnknownModelException}, a gated or private repo the token can't read a
+     * {@link org.liberationdata.fornax.api.HubAccessDeniedException}, the Hub's other refusals an
+     * {@link IllegalStateException}.
      *
      * @throws IllegalStateException if this provider is closed
      */
