@@ -2,6 +2,7 @@ package org.liberationdata.fornax;
 
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -251,17 +252,14 @@ public final class LocalModels {
      *                                  that isn't a GGUF), or a use not among {@link #USES}
      * @throws UncheckedIOException     when the Hub or the disk fails
      */
-    public Found find(String model, Capability use, boolean fetch) { return find(model, use, fetch, fetch); }
-
-    /** {@link #find}, keeping what it found with its files only if {@code keep}. */
-    private Found find(String model, Capability use, boolean fetch, boolean keep) {
+    public Found find(String model, Capability use, boolean fetch) {
         if (!USES.contains(use))
             throw new IllegalArgumentException(use + " isn't a use a model is found for; those are " + USES);
         String name = canonical(model, use);
         Found known = found.get(key(use, name));   // a name found once needs no hub (nor its progress line) again
         if (known != null) return known;
         Found f = locate(name, use, fetch);
-        if (keep) found.put(key(use, name), f);
+        if (fetch) found.put(key(use, name), f);
         return f;
     }
 
@@ -357,7 +355,9 @@ public final class LocalModels {
     /**
      * The model a name names, for use, with its files, if they are on disk, found as {@link #findDownloaded} finds it
      * (so sized as a load sizes it) but not kept: a listing that sizes every model on disk leaves what a later load or
-     * {@link #downloaded} finds as it was. Empty for one not wholly on disk. Nothing is fetched.
+     * {@link #downloaded} finds as it was. Empty for one not wholly on disk. Its files are read from the disk alone,
+     * never through {@link #find}'s fetch, so a file gone between a listing's {@link #here} and this (deleted, evicted)
+     * makes the model unsized, never a download: a listing must not be able to start one.
      *
      * @throws UnknownModelException    for a name that names nothing here, or that this doesn't serve
      * @throws IllegalArgumentException as {@link #find} throws it
@@ -366,7 +366,23 @@ public final class LocalModels {
     public Optional<Found> onDiskWithFiles(String model, Capability use) {
         Found f = find(model, use, false);
         if (!f.files().isEmpty()) return Optional.of(f);
-        return downloaded(model, use) ? Optional.of(find(model, use, true, false)) : Optional.empty();
+        return filesOnDisk(f).map(files -> new Found(f.key(), f.id(), use, files, f.set()));
+    }
+
+    /**
+     * The files a model found without them ({@link #find} without {@code fetch}) would be found with, by the same
+     * roles, if every one is on disk; else empty. From the disk alone, as {@link #downloaded} checks it.
+     */
+    private Optional<Map<String, Path>> filesOnDisk(Found f) {
+        if (f.set() != null) {
+            var status = hub.status(f.set());
+            return status.available() ? Optional.of(status.paths()) : Optional.empty();
+        }
+        Optional<Path> file = f.use() == Capability.EMBEDDING && embeddings.containsKey(f.id()) ? embeddingFile(f.id())
+                : onDisk(f.id());
+        if (f.use() == Capability.TRANSCRIPTION) return file.map(p -> Map.of("model", p));
+        // as locate refuses a reference's file that isn't a GGUF: a load would, so it has no size to list
+        return file.filter(p -> GgufFiles.isGguf(p.getFileName().toString())).map(p -> Map.of("gguf", p));
     }
 
     /**

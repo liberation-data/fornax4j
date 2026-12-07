@@ -369,6 +369,84 @@ class LocalModelsTest {
         }
     }
 
+    /**
+     * What a listing sizes never asks the Hub, online with downloads allowed: a catalogue model, a reference (whisper's
+     * file for transcription, nothing for chat, which takes only a GGUF) and an embedding model known by name are found
+     * with their files from the disk alone, and not kept. Files that come and go meanwhile (deleted, evicted, pulled
+     * again) make a model unsized for that listing, never a download, whenever they go.
+     */
+    @Test void onDiskWithFilesNeverAsksTheHub() throws Exception {
+        var asked = new AtomicInteger();
+        var fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        fake.createContext("/", x -> { asked.incrementAndGet(); x.sendResponseHeaders(500, -1); x.close(); });
+        fake.start();
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(false).endpoint(java.net.URI.create("http://127.0.0.1:" + fake.getAddress().getPort()))
+                .retryDelay(java.time.Duration.ofMillis(1)).build();
+        var stop = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread churn = null;
+        try {
+            Map<String, Path> qwen = new java.util.LinkedHashMap<>();
+            for (var p : ModelCatalog.require("qwen3-0.6b").parts()) {
+                Path f = dir.resolve("models").resolve(p.primary().file());
+                Files.createDirectories(f.getParent());
+                qwen.put(p.role(), Files.write(f, new byte[] {0}));
+            }
+            String commit = "c".repeat(40);
+            Path repo = dir.resolve("hf/models--someone--some-model-GGUF");
+            Files.createDirectories(repo.resolve("snapshots/" + commit));
+            Files.createDirectories(repo.resolve("refs"));
+            Files.writeString(repo.resolve("refs/main"), commit);
+            Path file = Files.write(repo.resolve("snapshots/" + commit + "/some-model-Q4_K_M.gguf"), new byte[] {0});
+            String whisper = "someone/some-model-GGUF:ggml-tiny.bin";
+            Path bin = Files.write(repo.resolve("snapshots/" + commit + "/ggml-tiny.bin"), new byte[] {0});
+            Path embed = Files.write(dir.resolve("models/tiny-embed-Q8_0.gguf"), new byte[] {0});
+            var m = models(hub, new ModelPool(1L << 30, null), true);
+
+            assertEquals(qwen, m.onDiskWithFiles("qwen3-0.6b", Capability.CHAT).orElseThrow().files());
+            assertEquals(Map.of("gguf", file), m.onDiskWithFiles(REF, Capability.CHAT).orElseThrow().files());
+            assertEquals(Map.of("model", bin), m.onDiskWithFiles(whisper, Capability.TRANSCRIPTION).orElseThrow().files());
+            assertEquals(Optional.empty(), m.onDiskWithFiles(whisper, Capability.CHAT), "not a GGUF: a load refuses it");
+            assertEquals(Map.of("gguf", embed), m.onDiskWithFiles("tiny-embed", Capability.EMBEDDING).orElseThrow().files());
+            assertEquals(Optional.empty(), m.found(Capability.CHAT, "qwen3-0.6b"), "not kept");
+            assertEquals(Optional.empty(), m.found(Capability.CHAT, REF), "not kept");
+
+            Path churned = qwen.get("gguf");
+            churn = Thread.ofPlatform().start(() -> {   // gone and back, over and over, as the listings run
+                try {
+                    while (!stop.get()) {
+                        Files.deleteIfExists(churned);
+                        Files.deleteIfExists(file);
+                        Thread.onSpinWait();
+                        Files.write(churned, new byte[] {0});
+                        Files.write(file, new byte[] {0});
+                    }
+                } catch (IOException e) { throw new UncheckedIOException(e); }
+            });
+            for (int i = 0; i < 500; i++) {
+                try {   // a file gone as it is sized is the disk failing, which the listing leaves unsized too
+                    m.onDiskWithFiles("qwen3-0.6b", Capability.CHAT).ifPresent(f -> assertEquals(qwen, f.files()));
+                    m.onDiskWithFiles(REF, Capability.CHAT).ifPresent(f -> assertEquals(Map.of("gguf", file), f.files()));
+                } catch (UncheckedIOException gone) { /* as LocalRuntime.sizes takes it */ }
+            }
+            stop.set(true);
+            churn.join();
+            Files.delete(churned);
+            Files.delete(file);
+            Files.delete(bin);
+            Files.delete(embed);
+            assertEquals(Optional.empty(), m.onDiskWithFiles("qwen3-0.6b", Capability.CHAT), "gone");
+            assertEquals(Optional.empty(), m.onDiskWithFiles(REF, Capability.CHAT), "gone");
+            assertEquals(Optional.empty(), m.onDiskWithFiles(whisper, Capability.TRANSCRIPTION), "gone");
+            assertEquals(Optional.empty(), m.onDiskWithFiles("tiny-embed", Capability.EMBEDDING), "gone");
+            assertEquals(0, asked.get(), "the Hub was asked");
+        } finally {
+            stop.set(true);
+            if (churn != null) churn.join();
+            fake.stop(0);
+        }
+    }
+
     /** A catalogue model already downloaded is found with its files, and nothing is downloaded for it. */
     @Test void aDownloadedCatalogueModelIsFoundWithItsFiles() throws Exception {
         var set = ModelCatalog.require("qwen3-0.6b");

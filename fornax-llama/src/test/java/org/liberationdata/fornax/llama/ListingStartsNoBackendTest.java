@@ -34,6 +34,7 @@ class ListingStartsNoBackendTest {
     void listingLoadsTheLibraryAndStartsNoBackend() throws Exception {
         String out = listInAChild();
         assertTrue(out.contains("after: library=true backend=false"), "loaded to read the template, no backend: " + out);
+        assertFalse(kvSized(out), "one slot: sized by its file alone, no KV cache asked for: " + out);
     }
 
     /**
@@ -61,7 +62,7 @@ class ListingStartsNoBackendTest {
     @Test
     void listingWithSlotsSizesTheKvCacheAndStartsNoBackend() throws Exception {
         String out = listInAChild("-Dfornax.test.parallel=2");
-        assertTrue(out.contains("sized: "), out);
+        assertTrue(kvSized(out), "its KV cache asked for: " + out);
         assertTrue(out.contains("after: library=true backend=false"), "no backend to size it: " + out);
     }
 
@@ -69,8 +70,19 @@ class ListingStartsNoBackendTest {
     @Test
     void underProcessIsolationListingWithSlotsLeavesTheLibraryOutOfThisJvm() throws Exception {
         String out = listInAChild("-Dfornax.isolation=process", "-Dfornax.test.parallel=2");
-        assertTrue(out.contains("sized: "), out);
+        assertTrue(kvSized(out), "its KV cache asked for: " + out);
         assertTrue(out.contains("after: library=false"), "read in the helper, not here: " + out);
+    }
+
+    /**
+     * Whether the listing's {@code size_bytes} isn't its files' alone: the KV cache was asked for, and either added
+     * (a header it could size) or left the size unknown (-1, the made-up header has too little to size a cache by).
+     */
+    private static boolean kvSized(String out) {
+        String line = out.lines().filter(l -> l.startsWith("sized: ")).findFirst().orElseThrow(() -> new AssertionError(out));
+        String[] n = line.substring("sized: ".length()).split(" disk: ");
+        assertTrue(Long.parseLong(n[1]) > 0, "on disk, so its files sized: " + out);
+        return Long.parseLong(n[0]) != Long.parseLong(n[1]);
     }
 
     /** Lists the models in a child JVM with {@code jvmArgs}, and checks what both kinds of listing share. */
@@ -124,7 +136,7 @@ class ListingStartsNoBackendTest {
                     long t2 = System.nanoTime();
                     System.out.println("listed: " + listed);
                     // -1 where the made-up header has too little to size a cache by: still read, through the library
-                    System.out.println("sized: " + listed.getFirst().sizeBytes());
+                    System.out.println("sized: " + listed.getFirst().sizeBytes() + " disk: " + listed.getFirst().diskBytes());
                     System.out.printf("first listing %.1f ms (the library's load included), second %.2f ms%n",
                             (t1 - t0) / 1e6, (t2 - t1) / 1e6);
                     if (Boolean.getBoolean("fornax.test.kvSizing")) {
