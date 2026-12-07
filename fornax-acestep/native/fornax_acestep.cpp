@@ -10,6 +10,7 @@
 #include "model-store.h"
 #include "pipeline-lm.h"
 #include "pipeline-synth.h"
+#include "pipeline-synth-ops.h"
 #include "weight-ctx.h"
 #include "request.h"
 #include "task-types.h"
@@ -43,9 +44,12 @@ void release(fornax_acestep * h) {
 
 bool cancelled(void * h) { return static_cast<fornax_acestep *>(h)->cancel.load(std::memory_order_relaxed); }
 // Why acestep.cpp can't take these numbers, or "": it checks none of them. It turns the duration into an int (25 frames a
-// second), and 600 s is the most its latents hold; under a frame of time there is nothing to diffuse.
+// second), and 600 s is the most its latents hold; under a frame of time there is nothing to diffuse. The audio codes are
+// 5 a second of that song, counted by the engine's own reader (ops_count_audio_codes, native/patches/acestep.cpp/0030).
 std::string bad_request(const AceRequest & r) {
     if (!std::isfinite(r.duration) || r.duration > 600) return "duration must be at most 600 seconds (0 leaves it to the engine)";
+    if (ops_count_audio_codes(r.audio_codes, ACE_MAX_AUDIO_CODES) > ACE_MAX_AUDIO_CODES)
+        return "audio_codes can hold at most " + std::to_string(ACE_MAX_AUDIO_CODES) + " codes (600 seconds at 5 a second)";
     if (r.duration > 0 && r.duration < 0.04f) return "duration must be at least 0.04 seconds (0 leaves it to the engine)";
     if (!std::isfinite(r.lm_temperature) || !std::isfinite(r.lm_top_p) || !std::isfinite(r.lm_cfg_scale))
         return "lm_temperature, lm_top_p and lm_cfg_scale must be numbers";
