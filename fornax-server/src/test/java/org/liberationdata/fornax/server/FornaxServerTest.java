@@ -1441,6 +1441,10 @@ class FornaxServerTest {
         bad.put("\"prompt\": \"x\", \"seed\": -1", "seed");
         bad.put("\"prompt\": \"x\", \"seed\": 4294967296", "seed");
         bad.put("\"prompt\": \"x\", \"seed\": \"7\"", "seed");
+        // several bad fields: the first in the order prompt, lyrics, then the rest is the one named
+        bad.put("\"prompt\": \"" + "a".repeat(FornaxServer.MAX_SONG_PROMPT + 1) + "\", \"lyrics\": 3, \"duration\": 0", "prompt");
+        bad.put("\"prompt\": \"x\", \"lyrics\": \"" + lyricsTooLong + "\", \"duration\": 0, \"steps\": 0", "lyrics");
+        bad.put("\"prompt\": \"x\", \"lyrics\": \"a\\u0000b\", \"duration\": 0", "lyrics");
         for (String format : List.of("flac", "mp3", "WAV", "")) bad.put("\"prompt\": \"x\", \"response_format\": \"" + format + "\"", "response_format");
         for (var b : bad.entrySet()) {
             var r = post("/v1/audio/songs", "{\"model\": \"ace-step\", " + b.getKey() + "}");
