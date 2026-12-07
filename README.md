@@ -586,11 +586,20 @@ its JSON schema is the first vision model the server serves, downloaded here or 
 downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
 (provided, or set in Settings, usable or not), what has no remote path yet (images, songs, video, transcription,
-loading, unloading and pinning models, downloading them, and setting the Hugging Face token) isn't supported: its route
+loading, unloading and pinning models, and setting the Hugging Face token) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
-before reading the request, and it never runs on this computer instead. `GET /api/placement`'s `features` says, for
+before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
+through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`
+lists the chat and vision sets as the server has them, `/api/models/pull` takes one of those sets' ids or a Hugging Face reference
+(`org/name[@revision][:TAG]`, never a URL or a path) and streams the server's progress, `/api/models/pull/cancel` stops
+the download there (which deletes its partial files), and a refusal's `reason` (`DISK_SPACE`, `NOT_FOUND`, `REFUSED`,
+`SERVER_ACCESS` for a repo the server's own Hugging Face access can't read, `INVALID` or `SERVER`) comes with a
+message that names the server. A server whose `/health` says `"downloads": false`
+(`--no-download-route`), or doesn't say (one older than the route), turns this off: `pull` is `off`, and its routes
+answer `409` with `"code": "off_on_server"`. `GET /api/placement`'s `features` says, for
 each of `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, whether
-it runs on the `server`, runs `local`ly, or is `unsupported`; the page goes by it rather than deciding for itself.
+it runs on the `server`, runs `local`ly, is `unsupported`, or is `off` on the server; the page goes by it rather than
+deciding for itself.
 Reading (`GET /api/models`, `/api/catalogue`, `/api/hub`, `/api/outputs/…`) stays open. `POST /api/placement/check` (`{"url", "key"}`) asks the server
 being saved in Settings for its models (`<url>/v1/models`, and nothing else) before the app restarts the backend with
 it, and says whether it answered, refused the key, or how many models it serves, warning of plain http to another
@@ -600,6 +609,16 @@ server is provided (a 409 with `"code": "server_provided"`), as Settings can't c
 processes.
 A model the memory budget has no room for on this computer is `409 {"error", "code": "insufficient_memory"}`, its
 words naming the models that hold the memory.
+
+A model the catalogue doesn't name is added by its Hugging Face reference (fornax-studio#87). `/api/models/lookup`
+`{name}` says what the Hub has for it before anything downloads: the files the reference picks and their sizes, the
+licence as the model's card states it (`null` when it doesn't), the card's link, whether the repo is gated, and its
+architecture. It refuses a gated repo the token can't read (`403`, with where its terms are), a repo, revision or tag the
+Hub doesn't have (`404`), a repo with no GGUF or one
+whose architecture llama.cpp doesn't run (`422`, `reason` `NOT_GGUF` or `ARCHITECTURE`, from the architectures of the
+llama.cpp that `native/engines.properties` pins), and a tag that matches several models (`400`, naming them). The card
+is read without the token. `/api/models/plan` and `/api/models/pull` take the same reference, here or on a server, and
+`/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them.
 
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's
 error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server's environment.

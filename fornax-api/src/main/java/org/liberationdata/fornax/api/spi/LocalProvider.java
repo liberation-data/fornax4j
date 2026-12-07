@@ -95,7 +95,8 @@ public interface LocalProvider extends AutoCloseable {
      * @throws IllegalArgumentException                             for a path, a URL, or a model it can't run
      * @throws org.liberationdata.fornax.api.UnknownModelException  for a reference the Hub hasn't
      * @throws org.liberationdata.fornax.api.NoDiskSpaceException   when the disk hasn't room for it
-     * @throws IllegalStateException                                as the Hub refuses (a gated repo, offline)
+     * @throws org.liberationdata.fornax.api.HubAccessDeniedException for a gated or private repo the token can't read
+     * @throws IllegalStateException                                as the Hub refuses otherwise (offline)
      */
     default org.liberationdata.fornax.api.Download download(String id,
             java.util.function.Consumer<org.liberationdata.fornax.api.DownloadProgress> progress) { return null; }

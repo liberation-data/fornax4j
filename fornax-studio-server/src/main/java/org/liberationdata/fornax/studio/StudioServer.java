@@ -60,10 +60,11 @@ import java.util.regex.Pattern;
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
- * GET  /api/catalogue              Fornax's model sets: what of each is on disk, licence, gated, downloading
- * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}); 403 (reason, termsUrl) for a gated repo, 502 for another answer from the Hub
- * POST /api/models/pull  {id, token?}   downloads it (start, progress, done | cancelled | error), or watches its download
- * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume
+ * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), licence, gated, downloading; and following, the references being downloaded
+ * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, 502 for another answer from the Hub
+ * POST /api/models/lookup  {name, token?}   a Hugging Face reference's files, size, licence (as its card states it, or null), gated and architecture ({@link Lookups#lookup}); 403 gated, 404 no such repo or revision, 422 (reason NOT_GGUF or ARCHITECTURE) one Studio wouldn't run, 400 not a reference or a tag that matches several models
+ * POST /api/models/pull  {id, token?}   downloads it (id: a set's, or a Hugging Face reference, org/name[@revision][:TAG]) (start, progress, done | cancelled | error), or watches its download
+ * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
  * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features"} ({@link Placement#status}, {@link Features})
@@ -80,9 +81,11 @@ import java.util.regex.Pattern;
  * can't be used (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer)
  * leaves the backend running, the status saying why, and those requests a 409 naming the problem
  * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
- * server, usable or not, what has no remote path yet (images, songs, video, transcription, loading models, downloading
- * them, setting the hub token) is refused at its route as {@linkplain Features not supported}, a 409, and never runs
- * here instead.
+ * server, usable or not, what has no remote path yet (images, songs, video, transcription, loading models, setting the
+ * hub token) is refused at its route as {@linkplain Features not supported}, a 409, and never runs here instead.
+ * Getting models goes to the server's disk through its download route ({@link ModelDownloads}, {@link ServerDownloads}),
+ * a catalogue id or a Hugging Face reference, and nothing downloads here; a server whose health says it doesn't download
+ * on request is a 409 with {@code "code": "off_on_server"} ({@link Features.Use#OFF}).
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
@@ -111,6 +114,10 @@ public final class StudioServer {
     private final HttpServer http;
     private final String ffmpeg;
     private final Pulls pulls;
+    /** What the Hub says of a model named by reference, before it is got (fornax-studio#87). */
+    private final Lookups lookups;
+    /** Getting models with a server: to its disk ({@link #downloads}). */
+    private final ServerDownloads serverDownloads;
     /**
      * What health says the engines are built for. Read in the background, and null until then: the app waits for health
      * at its start, and reading a hundred megabytes of libraries can take more than a second.
@@ -155,6 +162,8 @@ public final class StudioServer {
         this.ffmpeg = ffmpeg;
         this.pulls = pulls;
         this.placement = placement;
+        this.serverDownloads = new ServerDownloads(placement, pulls.sets());
+        this.lookups = new Lookups(pulls.endpoint());
         this.secret = secret == null || secret.isBlank() ? null : secret.strip().getBytes(StandardCharsets.UTF_8);
         this.http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
@@ -175,15 +184,29 @@ public final class StudioServer {
         route("/api/inspect", "POST", Feature.INSPECT, this::inspect);
         route("/api/transcribe", "POST", Feature.TRANSCRIPTION, this::transcribe);
         http.createContext("/api/outputs/", ex -> handle(ex, "GET", this::output));
-        route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", pulls.catalogue())));
+        route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", downloads().catalogue(), "following", downloads().following())));
         route("/api/models/plan", "POST", Feature.PULL, ex -> {
             var b = body(ex);
             String id = Json.str(b, "id", null);
-            try { json(ex, 200, pulls.plan(id, token(b))); }
+            try { json(ex, 200, downloads().plan(id, token(b))); }
             catch (HubException e) {   // the Hub's answer (a gated repo, say) is the page's to show, not the server's failure
-                var f = pulls.failure(pulls.set(id).id(), e);
-                f.put("error", f.get("message"));
-                json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, f);
+                json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, hubFailure(downloads().id(id), e));
+            }
+        });
+        route("/api/models/lookup", "POST", Feature.PULL, ex -> {
+            var b = body(ex);
+            String name = Json.str(b, "name", null);
+            if (name == null || name.isBlank()) throw new IllegalArgumentException("name is required");
+            try { json(ex, 200, lookups.lookup(name, pulls.tokenOr(token(b)))); }
+            catch (HubException e) {   // as for a plan: a gated repo's 403 carries where its terms are accepted
+                int status = switch (e.reason()) {
+                    case ACCESS_DENIED -> 403;
+                    case NOT_FOUND -> 404;
+                    default -> 502;
+                };
+                json(ex, status, hubFailure(Pulls.reference(name).toString(), e));
+            } catch (Lookups.Refused e) {
+                json(ex, 422, Json.obj("error", e.getMessage(), "reason", e.reason));
             }
         });
         route("/api/models/pull", "POST", Feature.PULL, this::pull);
@@ -192,7 +215,7 @@ public final class StudioServer {
             pulls.token(token(body(ex)));
             json(ex, 200, Json.obj("tokenSet", pulls.hasToken()));
         });
-        route("/api/models/pull/cancel", "POST", Feature.PULL, ex -> json(ex, 200, Json.obj("cancelled", pulls.cancel(Json.str(body(ex), "id", null)))));
+        route("/api/models/pull/cancel", "POST", Feature.PULL, ex -> json(ex, 200, Json.obj("cancelled", downloads().cancel(Json.str(body(ex), "id", null)))));
         route("/api/placement", "GET", ex -> json(ex, 200, placement.status()));
         route("/api/placement/check", "POST", ex -> {
             // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
@@ -219,6 +242,7 @@ public final class StudioServer {
     void stop() {
         http.stop(0);
         pulls.cancelAll();   // what has arrived stays, for the next pull to resume
+        serverDownloads.cancelAll();   // a download on the server goes on there
         placement.close();   // cuts off requests under way on the server
     }
 
@@ -1029,12 +1053,26 @@ public final class StudioServer {
     private void pull(HttpExchange ex) throws IOException {
         var b = body(ex);
         String id = Json.str(b, "id", null), token = token(b);
-        pulls.set(id);   // an unknown id, or a token that isn't one, is a 400, before the stream begins
+        ModelDownloads downloads = downloads();
+        downloads.id(id);   // an unknown id, or a token that isn't one, is a 400, before the stream begins
         try (var sse = new Sse(ex)) {
-            try { pulls.pull(id, token, sse); }
+            try { downloads.pull(id, token, sse); }
             catch (RuntimeException e) { sse.send("error", Json.obj("id", id, "message", message(e), "reason", "IO")); }
         }
     }
+
+    /** The Hub's refusal as the page reads it: its reason and words, under {@code error} as every route's are. */
+    private Map<String, Object> hubFailure(String id, HubException e) {
+        var f = pulls.failure(id, e);
+        f.put("error", f.get("message"));
+        return f;
+    }
+
+    /**
+     * Where models are got to: this computer's cache ({@link Pulls}), or with a server, the server's disk
+     * ({@link ServerDownloads}), nothing downloading here then, as nothing runs here ({@link Placement#onServer}).
+     */
+    private ModelDownloads downloads() { return placement.onServer() ? serverDownloads : pulls; }
 
     // ---- helpers ----
 
@@ -1219,7 +1257,7 @@ public final class StudioServer {
         } catch (NoRoomException e) {   // the pool's memory is held: its message says by what
             if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", INSUFFICIENT_MEMORY));
         } catch (Features.NotSupported e) {   // no remote path yet: the page shows the same words
-            error(ex, 409, Json.obj("error", e.getMessage(), "code", Features.NOT_SUPPORTED_CODE, "feature", e.feature.key));
+            error(ex, 409, Json.obj("error", e.getMessage(), "code", e.code, "feature", e.feature.key));
         } catch (RuntimeException | IOException | Error e) {
             System.err.println("[fornax-studio] " + ex.getRequestMethod() + " " + ex.getRequestURI() + ": " + e);
             tryJson(ex, 500, e);

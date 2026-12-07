@@ -1,0 +1,161 @@
+package org.liberationdata.fornax.studio;
+
+import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.ModelRef;
+import org.liberationdata.fornax.hub.RepoIndex;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.stream.Collectors;
+
+/**
+ * What the Hub says of a model named by reference, before anything is downloaded (fornax-studio#87): the files the
+ * reference picks and their size, read with the Hub's file list ({@link RepoIndex}, with the token a download would
+ * use), and from the repo's card the licence as it states it, whether the repo is gated, and the architecture of its
+ * GGUF. Studio shows this before a person accepts the licence and downloads.
+ *
+ * <p>The card is read without a token, and no redirect is followed: a gated repo's card is public, and nothing the
+ * person gave goes anywhere but the Hub's file list. A card that can't be read leaves the licence not stated, never
+ * guessed. A repo with no GGUF is refused ({@link #NOT_GGUF}): Studio runs GGUF models, so it would download nothing it
+ * could run, and so is one whose card names an architecture llama.cpp doesn't run ({@link #ARCHITECTURE}).
+ */
+final class Lookups {
+    /** The reason a repo without a GGUF model is refused with. */
+    static final String NOT_GGUF = "NOT_GGUF";
+    /** The reason a model whose card names an architecture the engine doesn't run is refused with. */
+    static final String ARCHITECTURE = "ARCHITECTURE";
+
+    /** The architectures llama.cpp runs at the pinned commit ({@code llama-architectures.txt}, which says how it's made). */
+    static final Set<String> ARCHITECTURES = architectures();
+
+    /** How long the card's request may take. */
+    private static final Duration CARD_TIMEOUT = Duration.ofSeconds(20);
+
+    private final URI endpoint;
+    /** The Hub's file list for a token (or none). */
+    private final BiFunction<URI, String, RepoIndex> indexes;
+    private final HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(Duration.ofSeconds(10)).build();
+
+    /** {@code endpoint}: the Hub's address, as {@link Pulls#endpoint} has it (null when it isn't usable). */
+    Lookups(URI endpoint) { this(endpoint, RepoIndex::new); }
+
+    Lookups(URI endpoint, BiFunction<URI, String, RepoIndex> indexes) {
+        this.endpoint = endpoint;
+        this.indexes = indexes;
+    }
+
+    /** A reference the Hub has, but that Studio refuses to get, with its {@link #reason}: a 422 the page shows. */
+    static final class Refused extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        final String reason;
+
+        Refused(String reason, String message) {
+            super(message);
+            this.reason = reason;
+        }
+    }
+
+    /**
+     * The reference's files, size, licence, gated and architecture: {@code id} (the reference as written), {@code repo},
+     * {@code revision}, {@code commit}, {@code files} ({@code path}, {@code size}), {@code bytesTotal} (-1 when the Hub
+     * didn't give a size), {@code cardUrl}, {@code license} (the card's {@code license}, or for {@code other} its
+     * {@code license_name}; null when the card doesn't state one), {@code licenseLink} ({@link #licenseLink}), {@code gated} and
+     * {@code architecture} (null when not stated).
+     *
+     * @throws IllegalArgumentException for a name that isn't a reference, or a tag that matches several models (naming
+     *                                  them), or with an unusable Hub address
+     * @throws HubException             as the Hub refuses the file list: {@code NOT_FOUND}, {@code ACCESS_DENIED}, ...
+     * @throws Refused                  for a repo without a GGUF model ({@link #NOT_GGUF}), or a card naming an
+     *                                  architecture llama.cpp doesn't run ({@link #ARCHITECTURE})
+     */
+    Map<String, Object> lookup(String name, String token) throws IOException {
+        ModelRef ref = Pulls.reference(name);
+        if (endpoint == null) throw new IllegalArgumentException("the Hub's address (HF_ENDPOINT) isn't usable");
+        RepoIndex.RepoInfo info;
+        try { info = indexes.apply(endpoint, token).info(ref.repo(), ref.revision() == null ? "main" : ref.revision()); }
+        catch (HubException e) {
+            // The Hub answers a name it has no public repo for as it does a gated one (401). A gated repo's card is
+            // public, so one that can't be read either is no model anybody can get here: it is said as not found.
+            if (e.reason() != HubException.Reason.ACCESS_DENIED || card(ref) != null) throw e;
+            throw new HubException(HubException.Reason.NOT_FOUND, ref.repo(), ref.repo() + ": Hugging Face has no public model by"
+                    + " that name (names are case-sensitive). A private one needs a token that can read it.");
+        }
+        List<String> paths = info.files().stream().map(RepoIndex.RepoFile::path).toList();
+        if (GgufFiles.models(paths).isEmpty())
+            throw new Refused(NOT_GGUF, ref.repo() + " has no GGUF model: Studio runs GGUF models, so there is nothing in it to get.");
+        List<Object> files = new ArrayList<>();
+        long total = 0;
+        for (String path : ref.pick(paths)) {
+            long size = info.file(path).map(RepoIndex.RepoFile::size).orElse(-1L);
+            total = total < 0 || size < 0 ? -1 : total + size;
+            files.add(Json.obj("path", path, "size", size));
+        }
+        Map<String, Object> card = card(ref);
+        Object license = Json.get(card, "cardData", "license");
+        if (license instanceof List<?> l) license = l.isEmpty() ? null : String.join(", ", l.stream().map(String::valueOf).toList());
+        if ("other".equals(license) && Json.get(card, "cardData", "license_name") instanceof String named) license = named;
+        Object link = Json.get(card, "cardData", "license_link");
+        Object gated = card == null ? null : card.get("gated");
+        Object architecture = Json.get(card, "gguf", "architecture");
+        // clip is a vision projector, which the Hub may report for a repo with one: the model beside it is what runs
+        if (architecture instanceof String a && !a.equals("clip") && !ARCHITECTURES.contains(a))
+            throw new Refused(ARCHITECTURE, ref.repo() + "'s model is a " + a + " model, which Fornax's engine (llama.cpp) doesn't run.");
+        return Json.obj("id", ref.toString(), "repo", ref.repo(), "revision", ref.revision(), "commit", info.commit(),
+                "files", files, "bytesTotal", total, "cardUrl", endpoint + "/" + ref.repo(),
+                "license", license instanceof String s && !s.isBlank() ? s : null,
+                "licenseLink", link instanceof String s ? licenseLink(s, ref.repo(), info.commit()) : null,
+                "gated", gated instanceof String || Boolean.TRUE.equals(gated),
+                "architecture", architecture instanceof String a ? a : null);
+    }
+
+    /**
+     * The card's licence link as one the page may open: a web link as it is, or a file in the repo ({@code LICENSE}, as
+     * cards often link it) as that file's page at {@code commit}; null for anything else.
+     */
+    private String licenseLink(String link, String repo, String commit) {
+        if (link.startsWith("https://") || link.startsWith("http://")) return link;
+        if (!link.matches("[\\w.-]+(/[\\w.-]+)*") || link.matches("(.*/)?\\.+(/.*)?")) return null;
+        return endpoint + "/" + repo + "/blob/" + commit + "/" + link;
+    }
+    private static Set<String> architectures() {
+        try (InputStream in = Lookups.class.getResourceAsStream("llama-architectures.txt")) {
+            if (in == null) throw new IllegalStateException("llama-architectures.txt is missing from the studio's jar");
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().map(String::strip)
+                    .filter(l -> !l.isEmpty() && !l.startsWith("#")).collect(Collectors.toUnmodifiableSet());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** The repo's card as the Hub's API gives it, or null when it can't be read: the licence is then not stated. */
+    private Map<String, Object> card(ModelRef ref) {
+        String revision = URLEncoder.encode(ref.revision() == null ? "main" : ref.revision(), StandardCharsets.UTF_8);
+        var req = HttpRequest.newBuilder(URI.create(endpoint + "/api/models/" + ref.repo() + "/revision/" + revision))
+                .header("User-Agent", "fornax").timeout(CARD_TIMEOUT).GET().build();
+        try {
+            HttpResponse<String> r = http.send(req, HttpResponse.BodyHandlers.ofString());
+            return r.statusCode() == 200 ? Json.object(r.body()) : null;
+        } catch (IOException | IllegalArgumentException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+}

@@ -146,7 +146,8 @@ public abstract class InProcessProvider implements LocalProvider {
      * What the chat template in a chat model's GGUF can do beyond chat ({@code TOOLS}, {@code GENERIC_TOOLS},
      * {@code THINKING}), read without loading the model, for the traits {@link #open} and {@link #models} give: the
      * language engine's to say, as {@code JsonChat.templateTraits}, which this overrides alike, so a model lists the
-     * same traits in-process as on a server. None by default.
+     * same traits in-process as on a server. Asked only where {@link #readsTemplates} is true, and never for a
+     * catalogue chat model, whose traits the catalogue declares. None by default.
      */
     public Set<Capability> templateTraits(Path gguf) { return Set.of(); }
 
@@ -159,6 +160,16 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     public Set<String> engines() { return engines; }
 
+    /**
+     * Whether this provider's engine reads chat templates as llama.cpp does ({@link #templateTraits}), so a catalogue
+     * chat model has the traits the catalogue declares for it ({@link LocalModels#declares}). False by default: an
+     * engine that reads none (jitllm) calls no tools and doesn't think, and its models have only their kind's traits.
+     */
+    public boolean readsTemplates() { return false; }
+
+    /** {@link #templateTraits}, or null where the engine reads no templates ({@link #readsTemplates}). */
+    private Function<Path, Set<Capability>> templateReader() { return readsTemplates() ? this::templateTraits : null; }
+
     /** The runtime its providers share: its settings say how models are loaded (a language model's context, slots). */
     protected final LocalRuntime runtime() { return runtime; }
 
@@ -169,8 +180,8 @@ public abstract class InProcessProvider implements LocalProvider {
     /**
      * The model by this name if it is one of the uses this provider runs, else null: a name that names nothing here
      * (a path with no file there too), or something another engine runs. Nothing is loaded or downloaded: only a
-     * catalogue alias, a reference's form and a path's file (its header, for what it is) are looked at, and a chat
-     * model's chat template, once its GGUF is on disk ({@link #templateTraits}).
+     * catalogue alias, a reference's form and a path's file (its header, for what it is) are looked at, and the chat
+     * template of a chat model that isn't the catalogue's, once its GGUF is on disk ({@link #templateTraits}).
      *
      * @throws IllegalArgumentException for a model of its kind that it can't run (Qwen3-ASR for transcription)
      * @throws UnknownModelException    for a model of its kind its runtime doesn't serve (one not downloaded, when the
@@ -189,11 +200,13 @@ public abstract class InProcessProvider implements LocalProvider {
             throw e;   // one of its own it won't serve: the refusal says how to serve it, which "no model here" wouldn't
         }
         ModelSet set = f.set();
-        Optional<Set<Capability>> template = models.template(id, use, this::templateTraits);
-        Model m = model(id, LocalModels.traits(use, set, template.orElse(Set.of())));
+        Function<Path, Set<Capability>> read = templateReader();
+        // the catalogue's declared traits need no template
+        Optional<Set<Capability>> template = LocalModels.declares(use, set) ? Optional.of(Set.of()) : models.template(id, use, read);
+        Model m = model(id, LocalModels.traits(use, set, template.orElse(Set.of()), read != null));
         // its GGUF not downloaded yet: its template's traits are read on each call until the first chat downloads it
         if (template.isEmpty() && m instanceof Handle h)
-            h.pending = () -> models.template(id, use, this::templateTraits).map(t -> LocalModels.traits(use, set, t));
+            h.pending = () -> models.template(id, use, read).map(t -> LocalModels.traits(use, set, t, true));
         return m;
     }
 
@@ -220,7 +233,7 @@ public abstract class InProcessProvider implements LocalProvider {
         // read in the other order a model that finishes between the two reads would be in neither
         List<Downloads.Status> downloads = runtime.downloads().statuses();
         Map<String, ModelInfo> out = new LinkedHashMap<>();
-        for (LocalModels.Here h : models.here(uses, this::templateTraits)) {
+        for (LocalModels.Here h : models.here(uses, templateReader())) {
             if (!runs(ModelCatalog.byName(h.id()).orElse(null))) continue;   // another engine's set, its provider's to list
             out.put(h.id(), LocalRuntime.info(h.id(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id())),
                     runtime.sizes(h.id(), h.use())));
@@ -239,7 +252,7 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /** A model's traits as {@link #models} lists them: by its catalogue set, if any, and its template once on disk. */
     private Set<Capability> traits(String id, Capability use) {
-        return models.traits(id, use, ModelCatalog.byName(id).orElse(null), this::templateTraits);
+        return models.traits(id, use, ModelCatalog.byName(id).orElse(null), templateReader());
     }
 
     /**
@@ -247,7 +260,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * {@code POST /v1/models/{id}/download} does, if it is one of the uses this provider runs; else null, as
      * {@link #open} gives. Its failures are fornax-api's, as a server's are, by the same codes
      * ({@link Downloads#code}): a disk without room a {@link org.liberationdata.fornax.api.NoDiskSpaceException}, a
-     * file the Hub hasn't an {@link UnknownModelException}, the Hub's other refusals an {@link IllegalStateException}.
+     * file the Hub hasn't an {@link UnknownModelException}, a gated or private repo the token can't read a
+     * {@link org.liberationdata.fornax.api.HubAccessDeniedException}, the Hub's other refusals an
+     * {@link IllegalStateException}.
      *
      * @throws IllegalStateException if this provider is closed
      */

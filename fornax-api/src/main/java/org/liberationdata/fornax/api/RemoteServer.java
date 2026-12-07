@@ -450,6 +450,8 @@ final class RemoteServer {
             throw new NotLoadedException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("size_bytes")));
         if (status == 409 && DownloadFailures.INSUFFICIENT_DISK.equals(code))
             throw new NoDiskSpaceException(message, reply.get("id") instanceof String id ? id : null);
+        if (status == 502 && DownloadFailures.HUB_ACCESS_DENIED.equals(code))
+            throw new HubAccessDeniedException(shown + ": " + message, reply.get("id") instanceof String id ? id : null);
         if (status == 404 && DOWNLOAD_ROUTE_OFF.equals(code)) throw new IllegalStateException(shown + ": " + message);
         if (status == 400 || status == 404) throw new IllegalArgumentException(message);
         if (status == 401 || status == 403) throw new IllegalStateException(shown + " refused the request (" + message + "): check its key "

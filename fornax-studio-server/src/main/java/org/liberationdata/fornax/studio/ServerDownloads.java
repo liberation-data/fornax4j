@@ -1,0 +1,257 @@
+package org.liberationdata.fornax.studio;
+
+import org.liberationdata.fornax.api.Download;
+import org.liberationdata.fornax.api.DownloadProgress;
+import org.liberationdata.fornax.api.HubAccessDeniedException;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.ModelRefusedException;
+import org.liberationdata.fornax.api.NoDiskSpaceException;
+import org.liberationdata.fornax.api.UnknownModelException;
+import org.liberationdata.fornax.hub.ModelSet;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * Getting models with a Fornax4j Server: they download to the server's disk, through its download route
+ * ({@link Placement#download}), and nothing downloads to this computer. The other side of {@link ModelDownloads} from
+ * {@link Pulls}, with the same events, so the page shows a download alike wherever it goes.
+ *
+ * <p>The catalogue is the server's: a set is downloaded when the server lists it, and downloading while its listing says
+ * so, whoever started it. Only the kinds the studio runs on a server are offered (chat and vision): a song or video set
+ * on the server's disk is one nothing here can use. Progress is the server's listing, polled by fornax-api's client: the
+ * bytes it has of the bytes it needs, the rate worked out here. A refusal names the server, as every other failure of
+ * the server does ({@link Placement#failure}), with a {@code reason} for the page: {@code DISK_SPACE} (no room on the
+ * server's disk), {@code NOT_FOUND} (a name the server, or the Hub, hasn't), {@code REFUSED} (a model nothing on the
+ * server runs), {@link #SERVER_ACCESS} (a gated or private repo the server's own Hugging Face access can't read),
+ * {@code INVALID} (a name it doesn't take), or {@code SERVER} (it can't be reached, refused the key, or failed, the
+ * Hub's other refusals among them).
+ *
+ * <p>A download belongs to the server: closing Get models, or the studio stopping, stops following it, never the
+ * download; only {@link #cancel} does, which deletes its partial files there.
+ */
+final class ServerDownloads implements ModelDownloads {
+    /** The kinds of set the studio runs on a server, so the only ones it offers to get there. */
+    static final Set<ModelSet.Kind> KINDS = Set.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION);
+
+    private final Placement placement;
+    private final List<ModelSet> sets;
+    private final Map<String, Follow> active = new ConcurrentHashMap<>();
+    /**
+     * The models whose download this studio followed to a failure, until one of theirs starts: the server lists such a
+     * model on (not loaded, with its {@code state.error}), and fornax-api's listing doesn't carry the error.
+     */
+    private final Set<String> failed = ConcurrentHashMap.newKeySet();
+
+    /** One download on the server, and the streams watching it. */
+    private static final class Follow {
+        final List<Sse> watchers = new CopyOnWriteArrayList<>();
+        Download download;   // set under the lock on active, before the follow is put there
+        volatile Map<String, Object> last;
+        /** The first bytes seen, and when, for the rate. */
+        long firstBytes = -1, firstNanos;
+    }
+
+    ServerDownloads(Placement placement, List<ModelSet> sets) {
+        this.placement = placement;
+        this.sets = List.copyOf(sets);
+    }
+
+    /**
+     * A catalogue set's id, for its id or alias, or a Hugging Face reference as written ({@code org/name[@revision][:TAG]}),
+     * which the server resolves itself; never a path or a URL, nor a set of a kind the studio doesn't run there
+     * ({@link #KINDS}), which nothing would use.
+     */
+    @Override public String id(String name) {
+        if (name == null || name.isBlank()) throw new IllegalArgumentException("id is required");
+        ModelSet s = set(name);
+        if (s != null && !KINDS.contains(s.kind()))
+            throw new IllegalArgumentException(s.id() + " isn't got on a server: Studio runs only chat and vision models there");
+        if (s != null) return s.id();
+        return Pulls.reference(name).toString();
+    }
+
+    private ModelSet set(String name) {
+        return sets.stream().filter(s -> s.isNamed(name.strip())).findFirst().orElse(null);
+    }
+
+    /**
+     * The sets of {@link #KINDS}, each as the server lists it: downloaded, downloading, or not there ({@code MISSING}:
+     * the server doesn't say what of a set it has in part, and one whose download this studio saw fail isn't there to
+     * run, though the server lists it). Asked of the server each time.
+     *
+     * @throws Placement.ServerFailure  when the server can't be reached, refuses the key, or doesn't list its models
+     * @throws Placement.InvalidServer  when the server set in Settings can't be used
+     */
+    @Override public List<Object> catalogue() {
+        List<ModelInfo> listed = placement.served();
+        List<Object> out = new ArrayList<>();
+        for (ModelSet s : sets) {
+            if (!KINDS.contains(s.kind())) continue;
+            ModelInfo m = listed == null ? null : listed.stream().filter(i -> s.isNamed(i.id())).findFirst().orElse(null);
+            Follow f = active.get(s.id());
+            boolean downloading = f != null || m != null && m.state() == ModelInfo.State.DOWNLOADING;
+            String state = m != null && m.state() != ModelInfo.State.DOWNLOADING && !failed.contains(s.id()) ? "PRESENT" : "MISSING";
+            List<Object> parts = new ArrayList<>();
+            for (var p : s.parts())
+                parts.add(Json.obj("role", p.role(), "repo", p.primary().repo(), "file", p.primary().file(),
+                        "state", state, "bytesOnDisk", 0L, "size", -1L));
+            out.add(Json.obj("id", s.id(), "aliases", s.aliases(), "kind", s.kind().name().toLowerCase(Locale.ROOT),
+                    "title", s.title(), "engine", s.engine(), "license", s.license(), "gated", s.gated(), "termsUrl", null,
+                    "state", state, "bytesOnDisk", 0L, "parts", parts, "downloading", downloading,
+                    "progress", f == null ? null : f.last, "server", placement.server()));
+        }
+        return out;
+    }
+
+    /**
+     * What getting {@code name} would take, as far as is known here: its licence and whether its repo is gated. Its size
+     * and the room for it are the server's to check, before anything downloads, so they are -1 (not known here).
+     */
+    @Override public Map<String, Object> plan(String name, String token) {
+        String id = id(name);
+        ModelSet s = set(name);
+        return Json.obj("id", id, "complete", false, "bytesToDownload", -1L, "bytesTotal", -1L, "freeBytes", -1L,
+                "license", s == null ? null : s.license(), "gated", s != null && s.gated(), "server", placement.server());
+    }
+
+    /**
+     * Downloads {@code name} on the server, or watches its download if this studio follows one, sending {@code start},
+     * {@code progress} (as often as the server is asked), and then {@code done}, {@code cancelled} or {@code error}. A
+     * download someone else started on the server is joined (the server's route joins it). {@code token} isn't used: the
+     * Hub sees the server's own.
+     */
+    @Override public void pull(String name, String token, Sse sse) {
+        String id = id(name);
+        Follow follow;
+        boolean attached;
+        synchronized (active) {   // one download per model: a second request watches the first's
+            follow = active.get(id);
+            attached = follow != null;
+            if (!attached) {
+                Follow f = follow = new Follow();
+                try { f.download = placement.download(id, p -> progress(id, f, p)); }
+                catch (RuntimeException e) {
+                    sse.send("error", failure(id, e));
+                    return;
+                }
+                active.put(id, f);
+                failed.remove(id);
+                f.download.result().whenComplete((m, error) -> active.remove(id, f));
+            }
+        }
+        ModelSet s = set(name);
+        sse.send("start", Json.obj("id", id, "title", s == null ? id : s.title(), "license", s == null ? null : s.license(),
+                "gated", s != null && s.gated(), "attached", attached, "server", placement.server()));
+        Map<String, Object> last = follow.last;
+        if (last != null) sse.send("progress", last);
+        follow.watchers.add(sse);
+        try {
+            follow.download.result().join();
+            sse.send("done", Json.obj("id", id, "files", Map.of(), "server", placement.server()));
+        } catch (CancellationException e) {
+            sse.send("cancelled", Json.obj("id", id));
+        } catch (CompletionException e) {
+            Throwable t = e.getCause();
+            if (t instanceof CancellationException) sse.send("cancelled", Json.obj("id", id));
+            else {
+                failed.add(id);
+                sse.send("error", failure(id, t));
+            }
+        } finally {
+            follow.watchers.remove(sse);
+        }
+    }
+
+    /** The references this studio follows downloading on the server (a catalogue set's download is in its listing). */
+    @Override public List<String> following() {
+        return active.keySet().stream().filter(id -> set(id) == null).sorted().toList();
+    }
+
+    /** Tells the watchers how far the server has got, in the events' shape, with the rate since the first bytes seen. */
+    private static void progress(String id, Follow f, DownloadProgress p) {
+        long done = p.downloadedBytes(), total = p.totalBytes(), now = System.nanoTime();
+        if (f.firstBytes < 0 && done >= 0) {
+            f.firstBytes = done;
+            f.firstNanos = now;
+        }
+        double seconds = (now - f.firstNanos) / 1e9;
+        double rate = f.firstBytes >= 0 && seconds >= 0.5 ? Math.max(0, done - f.firstBytes) / seconds : 0;
+        double fraction = p.fraction();
+        Double eta = rate > 0 && total >= 0 && done >= 0 ? Math.max(0, total - done) / rate : null;
+        Map<String, Object> data = Json.obj("id", id, "role", "model", "file", id, "index", 0L, "count", 1L,
+                "phase", "DOWNLOADING", "bytesDone", Math.max(0, done), "bytesTotal", total,
+                "setBytesDone", Math.max(0, done), "setBytesTotal", total, "fraction", Double.isNaN(fraction) ? -1.0 : fraction,
+                "bytesPerSecond", rate, "etaSeconds", eta);
+        f.last = data;
+        for (Sse w : f.watchers) if (!w.send("progress", data)) f.watchers.remove(w);
+    }
+
+    /**
+     * Stops {@code name}'s download on the server, which deletes its partial files there: the one this studio follows,
+     * or one the server lists as downloading, whoever started it. False when nothing of it is downloading.
+     *
+     * @throws Placement.ServerFailure when the server can't be reached, refuses the key, or fails
+     */
+    @Override public boolean cancel(String name) {
+        String id = id(name);
+        Follow f = active.get(id);
+        try {
+            if (f != null) {
+                f.download.cancel();
+                return true;
+            }
+            List<ModelInfo> listed = placement.served();
+            boolean downloading = listed != null && listed.stream().anyMatch(m -> m.state() == ModelInfo.State.DOWNLOADING
+                    && (m.id().equals(id) || set(id) != null && set(id).isNamed(m.id())));
+            if (!downloading) return false;
+            placement.download(id, p -> {}).cancel();   // joins the download under way, to stop it
+            return true;
+        } catch (Placement.ServerFailure | Placement.InvalidServer e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw placement.failure(e);
+        }
+    }
+
+    /**
+     * Nothing to stop: a download on the server is the server's, and goes on without this studio (it stops following
+     * as the placement closes).
+     */
+    @Override public void cancelAll() {}
+
+    /**
+     * The reason for a download the server's Hugging Face access can't get (a gated or private repo, its
+     * {@code hub_access_denied}), as distinct from the server failing: no token given here reaches the server, so
+     * only whoever runs it can install the model there (fornax-studio#87).
+     */
+    static final String SERVER_ACCESS = "SERVER_ACCESS";
+
+    /**
+     * A failure, as the page shows it: its {@code reason} ({@code DISK_SPACE}, {@code NOT_FOUND}, {@code REFUSED},
+     * {@link #SERVER_ACCESS}, {@code INVALID} or {@code SERVER}), and a {@code message} that names the server.
+     */
+    Map<String, Object> failure(String id, Throwable t) {
+        String reason = switch (t) {
+            case NoDiskSpaceException e -> "DISK_SPACE";
+            case HubAccessDeniedException e -> SERVER_ACCESS;
+            case UnknownModelException e -> "NOT_FOUND";
+            case ModelRefusedException e -> "REFUSED";
+            case Placement.ServerFailure e -> "SERVER";
+            case Placement.InvalidServer e -> "SERVER";
+            case IllegalArgumentException e -> "INVALID";
+            default -> "SERVER";
+        };
+        String said = t.getMessage() != null ? t.getMessage() : t.toString();
+        String server = placement.server();
+        String message = server == null || said.contains(server) ? said : "The server (" + server + "): " + said;
+        return Json.obj("id", id, "message", message, "reason", reason, "server", server);
+    }
+}

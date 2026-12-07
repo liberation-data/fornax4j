@@ -278,7 +278,7 @@ public final class Downloads implements AutoCloseable {
         return switch (h.reason()) {
             case DISK_SPACE -> DownloadFailures.INSUFFICIENT_DISK;
             case NOT_FOUND -> DownloadFailures.MODEL_NOT_FOUND;
-            case ACCESS_DENIED -> "hub_access_denied";
+            case ACCESS_DENIED -> DownloadFailures.HUB_ACCESS_DENIED;
             case RATE_LIMITED -> "hub_rate_limited";
             case CHECKSUM_MISMATCH -> "checksum_mismatch";
             case OFFLINE -> "hub_offline";
