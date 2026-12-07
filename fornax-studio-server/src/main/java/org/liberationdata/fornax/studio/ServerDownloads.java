@@ -253,23 +253,19 @@ final class ServerDownloads implements ModelDownloads {
     static final String SERVER_ACCESS = "SERVER_ACCESS";
 
     /**
+     * The failure the server lists for {@code id}'s last download ({@link ModelInfo#downloadError}), as {@link #failure}
+     * says one: its reason from its code alone ({@link ModelInfo.DownloadError#failure}), its words under the server's name.
+     */
+    Map<String, Object> listed(String id, ModelInfo.DownloadError error) { return failure(id, error.failure(id)); }
+
+    /**
      * A failure, as the page shows it: its {@code reason} ({@code DISK_SPACE}, {@code NOT_FOUND}, {@code REFUSED},
      * {@link #SERVER_ACCESS}, {@code INVALID} or {@code SERVER}), and a {@code message} that names the server.
      */
     Map<String, Object> failure(String id, Throwable t) {
-        return failure(id, t, false);
-    }
-
-    /**
-     * The failure the server lists for {@code id}'s last download ({@link ModelInfo#downloadError}), as {@link #failure}
-     * says one: its reason from its code alone ({@link ModelInfo.DownloadError#failure}), and its words always under the
-     * server's name, its own text however it reads.
-     */
-    Map<String, Object> listed(String id, ModelInfo.DownloadError error) {
-        return failure(id, error.failure(id), true);
-    }
-
-    private Map<String, Object> failure(String id, Throwable t, boolean serversText) {
+        // Studio's own refusals name the server already; every other failure's words are the server's (its state.error,
+        // or its refusal of the request), said under its name however they read, so they never pass for Studio's
+        boolean serversText = !(t instanceof Placement.ServerFailure || t instanceof Placement.InvalidServer);
         String reason = switch (t) {
             case NoDiskSpaceException e -> "DISK_SPACE";
             case HubAccessDeniedException e -> SERVER_ACCESS;

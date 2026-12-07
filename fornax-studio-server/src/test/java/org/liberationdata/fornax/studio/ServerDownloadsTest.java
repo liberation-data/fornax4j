@@ -353,6 +353,17 @@ class ServerDownloadsTest {
         assertNull(catalogued("qwen3-0.6b").get("failure"), "nor one that didn't fail");
     }
 
+    /** The server's words are said as its, on a pull's error and in the catalogue, even when they name it themselves. */
+    @Test void aFailuresWordsAreTheServersEvenWhenTheyNameIt() throws Exception {
+        String words = "see " + remote.url() + " for help";
+        var stream = pullAsync("qwen3-4b");
+        await(() -> remote.downloads.contains("POST qwen3-4b"), "the download route");
+        remote.finish("qwen3-4b", "insufficient_disk", words);
+        String prefix = "The server (" + remote.url() + "): ";
+        assertEquals(prefix + words, event(stream.get(10, TimeUnit.SECONDS), "error").get("message"));
+        assertEquals(prefix + words, ((Map<?, ?>) catalogued("qwen3-4b").get("failure")).get("message"));
+    }
+
     /** Cancel stops the download on the server (which deletes its partial files there), and the stream says so. */
     @Test void cancelStopsItOnTheServer() throws Exception {
         var stream = pullAsync("qwen3-4b");
