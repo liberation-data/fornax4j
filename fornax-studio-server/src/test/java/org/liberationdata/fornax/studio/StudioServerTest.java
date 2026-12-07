@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
@@ -569,6 +570,91 @@ class StudioServerTest {
             assertEquals(message, Json.str(Json.object(r.body()), "error", null), body);
         });
         assertEquals(200, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"duration\": 2}}").statusCode());
+    }
+
+    /** An ACE-Step caption past AceStepModel.MAX_CAPTION is a 400 that says so, before the stream begins, either way it is sent. */
+    @Test void aCaptionTooLongIsA400() throws Exception {
+        String longest = "a".repeat(AceStepModel.MAX_CAPTION), over = longest + "a";
+        for (String body : List.of("{\"model\": \"song:acestep-turbo\", \"caption\": \"%s\", \"duration\": 2}",
+                "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"%s\", \"duration\": 2}}")) {
+            var r = call("POST", "/api/song", body.formatted(over));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("caption can be at most " + AceStepModel.MAX_CAPTION + " characters"), r.body());
+            var ok = call("POST", "/api/song", body.formatted(longest));
+            assertEquals(200, ok.statusCode(), ok.body());
+            assertEquals(longest, ((Map<?, ?>) event(ok.body(), "done").get("request")).get("caption"));
+        }
+    }
+
+    /** ACE-Step lyrics past AceStepModel.MAX_LYRICS are a 400 that says so, before the stream begins, either way they are sent. */
+    @Test void lyricsTooLongAreA400() throws Exception {
+        String longest = "a".repeat(AceStepModel.MAX_LYRICS), over = longest + "a";
+        for (String body : List.of("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"lyrics\": \"%s\", \"duration\": 2}",
+                "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"folk\", \"lyrics\": \"%s\", \"duration\": 2}}")) {
+            var r = call("POST", "/api/song", body.formatted(over));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("lyrics can be at most " + AceStepModel.MAX_LYRICS + " characters"), r.body());
+            var ok = call("POST", "/api/song", body.formatted(longest));
+            assertEquals(200, ok.statusCode(), ok.body());
+            assertEquals(longest, ((Map<?, ?>) event(ok.body(), "done").get("request")).get("lyrics"));
+        }
+    }
+
+    /**
+     * More ACE-Step audio codes than AceStepModel.MAX_AUDIO_CODES, in a request sent as it is (the only way to send them),
+     * are a 400 that says so, before the stream begins, under the key the engine reads whichever way it is written.
+     */
+    @Test void audioCodesPastTheLongestSongAreA400() throws Exception {
+        var most = new StringBuilder("0");
+        for (int i = 1; i < AceStepModel.MAX_AUDIO_CODES; i++) most.append(',').append(i);
+        String body = "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"folk\", \"%s\": \"%s\", \"duration\": 2}}";
+        for (String key : List.of("audio_codes", "audio\\u005fcodes")) {
+            var r = call("POST", "/api/song", body.formatted(key, most + ",7"));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("audio_codes can hold at most " + AceStepModel.MAX_AUDIO_CODES + " codes"), r.body());
+        }
+        var ok = call("POST", "/api/song", body.formatted("audio_codes", most));
+        assertEquals(200, ok.statusCode(), ok.body());
+        assertEquals(most.toString(), ((Map<?, ?>) event(ok.body(), "done").get("request")).get("audio_codes"));
+    }
+
+    /**
+     * An ACE-Step request that AceStepModel.checked refuses is a 400 with checked's own message before any byte of the
+     * stream, whichever refusal it is and whether given whole or built from fields: Studio runs that one check on the
+     * request it sends rather than knowing its rules. A caption or lyrics too long, too many audio codes, half a
+     * surrogate pair, a key written with an escape or given twice (the one Studio sends is the last), a duration or a
+     * float setting the engine refuses once loaded.
+     */
+    @Test void anAceStepRequestAceStepModelRefusesIsA400BeforeTheStream() throws Exception {
+        String caption = "\"" + "a".repeat(AceStepModel.MAX_CAPTION + 1) + "\"", lyrics = "\"" + "a".repeat(AceStepModel.MAX_LYRICS + 1) + "\"";
+        var codes = new StringBuilder("0");
+        for (int i = 1; i <= AceStepModel.MAX_AUDIO_CODES; i++) codes.append(',').append(i);
+        String over = "\"" + codes + "\"";
+        List<String> given = List.of("\"caption\": " + caption, "\"lyrics\": " + lyrics, "\"audio_codes\": " + over,
+                "\"c\\u0061ption\": " + caption, "\"audio\\u005fcodes\": " + over, "\"lyrics\": \"la\", \"lyrics\": " + lyrics,
+                "\"audio_codes\": \"1\", \"audio_codes\": " + over, "\"lyrics\": \"la\\ud800\"", "\"lyrics\": \"\\udd1e\\ud834\"",
+                "\"duration\": 0.01", "\"guidance_scale\": 1e39", "\"lm_temperature\": -1e39");
+        Map<String, String> bodies = new java.util.LinkedHashMap<>();   // the body sent, and the request checked refuses
+        for (String fields : given) {
+            String request = "{\"duration\": 2, " + (fields.startsWith("\"caption\"") || fields.startsWith("\"c\\") ? "" : "\"caption\": \"folk\", ")
+                    + fields + "}";
+            bodies.put("{\"model\": \"song:acestep-turbo\", \"request\": " + request + "}", request);
+        }
+        bodies.put("{\"model\": \"song:acestep-turbo\", \"caption\": " + caption + ", \"duration\": 2}", "{\"caption\": " + caption + "}");
+        bodies.put("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"lyrics\": " + lyrics + ", \"duration\": 2}", "{\"lyrics\": " + lyrics + "}");
+        bodies.put("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\\ud800\", \"duration\": 2}", "{\"caption\": \"folk\\ud800\"}");
+        bodies.put("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"lyrics\": \"la\\udd1e\", \"duration\": 2}", "{\"lyrics\": \"la\\udd1e\"}");
+        bodies.put("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"cfg\": 1e39, \"duration\": 2}", "{\"guidance_scale\": 1e39}");
+        bodies.forEach((body, request) -> {
+            String message = assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked(request), request).getMessage();
+            var r = assertDoesNotThrow(() -> call("POST", "/api/song", body));
+            assertEquals(400, r.statusCode(), body + " -> " + r.body());
+            assertFalse(r.headers().firstValue("Content-Type").orElse("").contains("event-stream"), body);
+            assertFalse(r.body().contains("event:"), r.body());
+            assertEquals(message, Json.str(Json.object(r.body()), "error", null), body);
+        });
+        assertEquals(200, call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"folk\", \"duration\": 2}}").statusCode());
+        assertEquals(200, call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"duration\": 2}").statusCode());
     }
 
     /** The requests the examples send are ones Studio would take. */

@@ -180,12 +180,7 @@ public final class Yue2Model implements FailableModel {
      * @throws IllegalArgumentException naming what is wrong, or the field past its bound
      */
     public static String checked(String requestJson) {
-        Map<String, Object> request;
-        try {
-            request = EngineRequest.parse(requestJson);
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("malformed request JSON: " + e.getMessage(), e);   // fornax_yue2.cpp's words, then why
-        }
+        Map<String, Object> request = EngineRequest.parse(requestJson);   // "malformed request JSON: " and why, fornax_yue2.cpp's words
         checkBounds(request);
         return EngineRequest.write(request);
     }

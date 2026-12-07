@@ -13,8 +13,8 @@ import java.util.Objects;
  * so the caller checks the request {@link #parse} returns and sends what {@link #write} makes of it, in which each key
  * is there once, its escapes written out, with the value checked.
  *
- * <p>Here, in fornax-core, as more than one engine module checks its requests this way (fornax-yue2's
- * {@code Yue2Model}).
+ * <p>Here, in fornax-core, as more than one engine module checks its requests this way (fornax-acestep's
+ * {@code AceStepModel}, fornax-yue2's {@code Yue2Model}).
  *
  * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because they are several modules.
  * Don't build on it: it may change or go in any release.
@@ -22,20 +22,29 @@ import java.util.Objects;
 public final class EngineRequest {
     private EngineRequest() {}
 
+    /** What a refusal by {@link #parse} starts with: the shims' words ({@code fail("malformed request JSON")}), then why. */
+    public static final String MALFORMED = "malformed request JSON: ";
+
     /**
      * The request, parsed.
      *
-     * @throws IllegalArgumentException for a request that isn't a JSON object, has a number too large for a double
-     *                                  (1e999), which yyjson refuses and {@link #write} would make null, or has a key
-     *                                  or string with half a surrogate pair ({@code "\ud800"}), which yyjson refuses
-     *                                  and the engine's UTF-8 would make a {@code ?}
+     * @throws IllegalArgumentException for a request that isn't JSON or isn't a JSON object, has a number too large for
+     *                                  a double (1e999), which yyjson refuses and {@link #write} would make null, or has
+     *                                  a key or string with half a surrogate pair ({@code "\ud800"}), which yyjson
+     *                                  refuses and the engine's UTF-8 would make a {@code ?}: each as {@value #MALFORMED}
+     *                                  followed by why, as each engine's shim words a request yyjson refuses
      */
     @SuppressWarnings("unchecked")   // a parsed object's keys are Strings
     public static Map<String, Object> parse(String requestJson) {
-        if (!(Json.parse(Objects.requireNonNull(requestJson, "requestJson")) instanceof Map<?, ?> request))
-            throw new IllegalArgumentException("the request must be a JSON object");
-        readable(request);
-        return (Map<String, Object>) request;
+        Objects.requireNonNull(requestJson, "requestJson");
+        try {
+            if (!(Json.parse(requestJson) instanceof Map<?, ?> request))
+                throw new IllegalArgumentException("the request must be a JSON object");
+            readable(request);
+            return (Map<String, Object>) request;
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(MALFORMED + e.getMessage(), e);
+        }
     }
 
     /** The request as JSON again, for the engine: each key once, with the value {@link #parse} gave it. */

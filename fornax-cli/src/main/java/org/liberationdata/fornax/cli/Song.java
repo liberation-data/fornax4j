@@ -61,8 +61,8 @@ final class Song {
         if (seconds < 1) throw new UsageException("--seconds must be at least 1");
         long seed = a.intOption("seed", ThreadLocalRandom.current().nextInt(Integer.MAX_VALUE));
         Path file = OutFile.choose(a.option("out", null), Path.of(""), "song.wav", ".wav");
-        // The request before anything downloads or loads, so a YuE2 one its check refuses (request) is said first. Only
-        // a song set's alias gets this far: fetch refuses any other spec, as before.
+        // The request before anything downloads or loads, so one its engine's check refuses (request) is said first.
+        // Only a song set's alias gets this far: fetch refuses any other spec, as before.
         var named = ModelCatalog.byName(spec).filter(s -> s.kind() == Kind.SONG);
         String request = named.isEmpty() ? null : request(named.get(), description, lyrics, seconds, seed);
         var m = Models.fetch(spec, Kind.SONG, "song", false, hub, err, Main.terminal());
@@ -85,13 +85,18 @@ final class Song {
     /**
      * The engine's request JSON: acestep.cpp's or yue2.cpp's, as Fornax4j Server sends it, with each set's own steps.
      * lyrics null: the set writes its own if it has a lyric LM (an ACE-Step set with an {@code lm}, or YuE2), else an
-     * instrumental. YuE2's is the one {@link Yue2Model#checked} returns, so that this refuses what it refuses.
+     * instrumental. It is the one its engine's check ({@link AceStepModel#checked} or {@link Yue2Model#checked})
+     * returns, so that this refuses what that refuses. An ACE-Step description over {@link AceStepModel#MAX_CAPTION} is
+     * refused here first only to name it as the user gave it (checked would say caption).
      *
-     * @throws IllegalArgumentException for a YuE2 request {@link Yue2Model#checked} refuses
+     * @throws IllegalArgumentException for a request {@link AceStepModel#checked} or {@link Yue2Model#checked} refuses
      */
     static String request(ModelSet m, String description, String lyrics, int seconds, long seed) {
-        return m.engine().equals("acestep.cpp") ? AceStepProvider.request(m, description, lyrics, seconds, seed, null)
-                : Yue2Model.checked(Yue2Provider.request(description, lyrics, seconds, seed, null));
+        if (!m.engine().equals("acestep.cpp")) return Yue2Model.checked(Yue2Provider.request(description, lyrics, seconds, seed, null));
+        if (description.length() > AceStepModel.MAX_CAPTION)
+            throw new IllegalArgumentException("the description can be at most " + AceStepModel.MAX_CAPTION + " characters, not "
+                    + description.length());
+        return AceStepModel.checked(AceStepProvider.request(m, description, lyrics, seconds, seed, null));
     }
 
     /** The set's engine, loaded and kept loaded. */

@@ -17,7 +17,8 @@ public class Song {
 
     public static void main(String[] args) throws Exception {
         File out = new File(args.length > 0 ? args[0] : "song.wav");
-        String json = args.length > 1 ? Files.readString(Path.of(args[1])) : resource("/requests/acestep-rusty.json");
+        // checked before the weights are looked for or loaded, and sent as checked returns it
+        String json = AceStepModel.checked(args.length > 1 ? Files.readString(Path.of(args[1])) : resource("/requests/acestep-rusty.json"));
         String lm = System.getProperty("lm", "4B");
         String lmPath = lm.equals("none") ? null : f("acestep-5Hz-lm-" + lm + "-Q8_0.gguf");
         String dit = f("acestep-v15-" + System.getProperty("dit", "turbo") + "-Q8_0.gguf");
