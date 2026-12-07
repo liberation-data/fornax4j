@@ -813,8 +813,8 @@ class ModelRoutesTest {
     }
 
     /**
-     * Every request that would load a model is refused alike: chat, embeddings, rerank, images, speech and songs over HTTP, and
-     * transcription through the engines the route runs.
+     * Every request that would load a model is refused alike: chat, embeddings, rerank, images, speech and songs over
+     * HTTP, and transcription through the engines the route runs.
      */
     @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
         Path embedding = Files.write(dir.resolve("embed.gguf"),

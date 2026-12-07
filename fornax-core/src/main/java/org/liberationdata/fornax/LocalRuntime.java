@@ -530,11 +530,12 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * What the model by this name would claim of the budget if loaded for {@code use}, and its files' bytes, as its
      * use's provider sizes a load ({@link Leases#sizeBytes}), so that a client's "won't fit" agrees with a load's
-     * refusal (a catalogue set by the provider for its engine, as a load is); for a model loaded, what it was sized at unless its files have changed since. Only a model wholly on
-     * disk is sized ({@link LocalModels#onDiskWithFiles}, found as a load finds it): nothing is downloaded or loaded,
-     * and the Hub isn't asked. {@link Sizes#UNKNOWN} for one that isn't (a download under way, a catalogue model not
-     * pulled), one no provider here runs, or one that can't be sized (a file gone since it was found, a header the
-     * engine can't read, its library missing): a listing leaves out what it can't say rather than fail or guess.
+     * refusal (a catalogue set by the provider for its engine, as a load is); for a model loaded, what it was sized at
+     * unless its files have changed since. Only a model wholly on disk is sized ({@link LocalModels#onDiskWithFiles},
+     * found as a load finds it): nothing is downloaded or loaded, and the Hub isn't asked. {@link Sizes#UNKNOWN} for
+     * one that isn't (a download under way, a catalogue model not pulled), one no provider here runs, or one that can't
+     * be sized (a file gone since it was found, a header the engine can't read, its library missing): a listing leaves
+     * out what it can't say rather than fail or guess.
      */
     public Sizes sizes(String id, Capability use) {
         if (!leases.containsKey(use)) return Sizes.UNKNOWN;
