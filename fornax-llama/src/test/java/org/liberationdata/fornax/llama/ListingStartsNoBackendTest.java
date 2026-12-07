@@ -22,22 +22,38 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Listing the catalogue's models reads no template (the catalogue declares their traits), so with one slot it doesn't
- * load the engine library. Opening a GGUF by its path reads its chat template through the library, and a listing with
- * slots sizes a chat model's KV cache through it, so they load it, but neither starts a backend: a GPU's starts only
- * with a model's load ({@code fornax_llama_backend_started}). In a JVM of its own, where nothing has loaded a model
+ * Listing the catalogue's models reads no template (the catalogue declares their traits), so where no KV cache is sized
+ * (a context of no known size) it doesn't load the engine library. Opening a GGUF by its path reads its chat template
+ * through the library, and a listing sizes a chat model's KV cache through it, one slot or several, so they load it,
+ * but neither starts a backend: a GPU's starts only with a model's load ({@code fornax_llama_backend_started}). In a JVM of its own, where nothing has loaded a model
  * before. With {@code fornax.isolation=process} the helper process reads them, and this JVM doesn't load the library at
  * all. Needs the built library; Linux, for {@code /proc/self/maps}.
  */
 class ListingStartsNoBackendTest {
     @TempDir Path dir;
 
+    /**
+     * With the model's own context ({@code contextSize} 0), which this header doesn't say, there is no KV cache to size:
+     * only the template read loads the library.
+     */
     @Test
     void listingTheCataloguesLoadsNoLibraryAndOpeningOneStartsNoBackend() throws Exception {
-        String out = listInAChild();
+        String out = listInAChild("-Dfornax.test.contextSize=0");
         assertTrue(out.contains("after listing: library=false"), "no template read for the catalogue's: " + out);
         assertTrue(out.contains("after: library=true backend=false"), "loaded to read the template, no backend: " + out);
-        assertFalse(kvSized(out), "one slot: sized by its file alone, no KV cache asked for: " + out);
+        assertFalse(kvSized(out), "a context of no known size: sized by its file alone, no KV cache asked for: " + out);
+    }
+
+    /**
+     * On one slot, a listing sizes a chat model with its KV cache for the default context too, read from the header
+     * through the library: still no backend started.
+     */
+    @Test
+    void listingWithOneSlotSizesTheKvCacheAndStartsNoBackend() throws Exception {
+        String out = listInAChild();
+        assertTrue(kvSized(out), "its KV cache asked for: " + out);
+        assertTrue(out.contains("after listing: library=true"), "the header sized through the library: " + out);
+        assertTrue(out.contains("after: library=true backend=false"), "no backend to size it: " + out);
     }
 
     /**
@@ -140,10 +156,11 @@ class ListingStartsNoBackendTest {
                     .modelFolders(new ModelFolders(List.of(Path.of(args[0], "models")))).offline(true).token(null).build();
             try (var shared = new SharedState()) {
                 var d = LocalRuntime.Settings.defaults(hub);
-                int parallel = Integer.getInteger("fornax.test.parallel", 1);   // above 1: a chat model's KV cache sized
-                var settings = parallel == 1 ? d : new LocalRuntime.Settings(d.hub(), d.budgetBytes(), d.idleTimeout(),
-                        d.contextSize(), parallel, d.models(), d.allowDownloads(), d.embeddings(), d.embeddingSha256(),
-                        d.wording(), d.pulls(), d.log());
+                int parallel = Integer.getInteger("fornax.test.parallel", 1);
+                // 0: the model's own, which the header doesn't say, so no KV cache is sized
+                int contextSize = Integer.getInteger("fornax.test.contextSize", d.contextSize());
+                var settings = new LocalRuntime.Settings(d.hub(), d.budgetBytes(), d.idleTimeout(), contextSize, parallel,
+                        d.models(), d.allowDownloads(), d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log());
                 shared.get(LocalRuntime.class, () -> new LocalRuntime(settings));
                 try (var provider = new LlamaProvider(shared)) {
                     System.out.println("before: library=" + libraryLoaded());

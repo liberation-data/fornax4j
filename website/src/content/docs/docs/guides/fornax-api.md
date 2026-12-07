@@ -135,10 +135,11 @@ piece at the end rather than streamed, and no `withResponseSchema` with tools (a
 reply cut off by `withMaxTokens` before its call or answer is complete fails with an `IllegalArgumentException` that
 says so (finish reason `length`), rather than giving the JSON written so far as an answer. Tools
 for a model whose template can't be read are refused with an `IllegalArgumentException` that names it, rather than
-dropped. Reading the template of a downloaded GGUF that isn't the catalogue's loads the llama engine library,
+dropped. Reading the template of a downloaded GGUF that isn't the catalogue's, or sizing a chat model's KV cache from its
+header for `sizeBytes()`, loads the llama engine library,
 so on a GPU build `Fornax.models()` runs the library's GPU device check, though it starts no GPU backend: only a model's
-load does. With `-Dfornax.isolation=process` the templates are read in a short-lived helper process instead, which
-skips that check, so your JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
+load does. With `-Dfornax.isolation=process` the templates and headers are read in a short-lived helper process instead,
+which skips that check, so your JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
 
 `THINKING` among them says its chat template accepts thinking on or off (`withThinking`). A catalogue model has it as
 the catalogue declares, which knows better than the template: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that

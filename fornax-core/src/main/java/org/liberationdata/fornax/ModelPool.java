@@ -109,8 +109,9 @@ public final class ModelPool implements AutoCloseable {
      * A snapshot of one pooled model. {@code loading} while its loader runs, with {@code loadFraction} from 0 to 1 where
      * the engine reports how far it has got ({@link LoadProgress}), else NaN. {@code pinned} when {@link #pin} keeps it
      * loaded: it is never unloaded to make room or for being idle. {@code variant} is what its owner loaded it as, or is
-     * loading it as ({@link #acquire(String, long, int, Admission, Object, boolean, Supplier)}), null while it is
-     * neither or for none: the pool compares it and nothing more.
+     * loading it as ({@link #acquire(String, long, int, Admission, Object, boolean, Supplier)}), or, pinned, what it was
+     * loaded as before it failed (a pin outlasts that, so its owner can load it again as it was); null while it is none
+     * of these, or for none: the pool compares it and nothing more.
      */
     public record Entry(String key, long sizeBytes, boolean loaded, boolean inUse, Instant lastUsed, boolean loading,
                         double loadFraction, boolean pinned, Object variant) {
@@ -426,7 +427,8 @@ public final class ModelPool implements AutoCloseable {
                 if (lent == null) {
                     synchronized (budgetLock) {
                         refuse(key, sizeBytes, slot);   // before anything is unloaded for a load that won't be
-                        if (pin && !slot.pinned) checkPinCap(key, sizeBytes, slot);
+                        // pinned already too: one that failed keeps its pin, and may load again larger than it was
+                        if (pin || slot.pinned) checkPinCap(key, sizeBytes, slot);
                         if (admission == Admission.STRICT) admitStrictly(key, sizeBytes, slot);
                         else makeRoomOrRefuse(key, sizeBytes, slot);   // each holds kept memory to the budget
                         slot.reserved = sizeBytes;
@@ -538,8 +540,9 @@ public final class ModelPool implements AutoCloseable {
     }
 
     /**
-     * Its snapshot. The variant only while it is loaded or loading (reserved, its loader about to run): one left from a
-     * model since unloaded says nothing.
+     * Its snapshot. The variant only while it is loaded or loading (reserved, its loader about to run), or pinned: one
+     * left from a model since unloaded says nothing, but a pinned one's is what it held before it failed (an unload
+     * unpins, and a pin's failed load clears it).
      */
     private static Entry entry(Slot s) {
         LoadProgress p = s.progress;
@@ -547,7 +550,7 @@ public final class ModelPool implements AutoCloseable {
         Object variant = s.variant;
         boolean loading = p != null || m == null && s.reserved > 0;
         return new Entry(s.key, s.size, m != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
-                p != null, p == null ? Double.NaN : p.value(), s.pinned, m != null || loading ? variant : null);
+                p != null, p == null ? Double.NaN : p.value(), s.pinned, m != null || loading || s.pinned ? variant : null);
     }
 
     /** Estimated bytes held by loaded models. */

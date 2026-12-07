@@ -986,8 +986,16 @@ class ProviderEnginesTest {
 
         Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
 
-        final class Engine implements AutoCloseable {
+        /** The engines loaded, in order: a test marks one failed, as an engine whose computation failed part-way is. */
+        final List<Engine> engines = new CopyOnWriteArrayList<>();
+
+        final class Engine implements org.liberationdata.fornax.FailableModel {
             volatile boolean stopped;
+            /** Failed part-way: the pool lends it no more, and loads the model again. */
+            volatile boolean broken;
+
+            @Override public boolean failed() { return broken; }
+
             @Override public void close() {
                 if (closeFailure != null) throw closeFailure;
                 if (closeError != null) throw closeError;
@@ -1006,7 +1014,9 @@ class ProviderEnginesTest {
             if (loadFailure != null) throw loadFailure;   // after the gate: a load that fails once others wait on it
             if (loadError != null) throw loadError;
             loaded.add(f.key());
-            return new Engine();
+            Engine engine = new Engine();
+            engines.add(engine);
+            return engine;
         }
 
         @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
@@ -1158,6 +1168,24 @@ class ProviderEnginesTest {
         LocalProvider.Factory factory = (config, shared) -> fake = new Fake(shared);
         return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, allowDownloads),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
+    }
+
+    /**
+     * A pinned model that fails keeps its pin, and a request then loads it again with the size it was pinned with, not
+     * the default: a pin's size is the one it holds of the pin cap. No saved pins here (an application's in-process
+     * pin), so only the pool knows that size.
+     */
+    @Test void aPinnedModelThatFailedIsLoadedAgainWithItsSize() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            assertEquals(4096, e.manage("qwen3-0.6b", LocalProvider.Action.PIN, 4096).contextLength());
+            fake.engines.getLast().broken = true;
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
+            assertEquals(List.of("CHAT:qwen3-0.6b@4096", "CHAT:qwen3-0.6b@4096"),
+                    fake.contexts.stream().filter(c -> c.startsWith("CHAT:")).toList(), "loaded again with its size");
+            assertTrue(e.pinned("qwen3-0.6b"));
+            assertEquals(4096, e.models().stream().filter(m -> m.id().equals("qwen3-0.6b")).findFirst().orElseThrow()
+                    .contextLength());
+        }
     }
 
     static final Engines.ImageJob JOB = new Engines.ImageJob("a kiln", 64, 64, 1, null, 0, 1);

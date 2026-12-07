@@ -565,8 +565,9 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * The context a load of the model found gets, asked for {@code contextSize} tokens (0 for none): that size; else
-     * the size its host saved with its pin ({@link #savedPins(java.util.function.Predicate,
+     * The context a load of the model found gets, asked for {@code contextSize} tokens (0 for none): that size; else,
+     * for a model pinned that failed, the one it was pinned with, which its pin holds of the pin cap
+     * ({@link ModelPool.Entry#variant}); else the size its host saved with its pin ({@link #savedPins(java.util.function.Predicate,
      * java.util.function.ToIntFunction)}), if its provider takes a size; else the settings' {@link Settings#contextSize}, 0 meaning the model's own
      * window. Capped at the window its header says it was trained for, as a context past it is one the model doesn't
      * know what to do with (and a KV cache the size of one it will never fill); 0 where neither says.
@@ -581,6 +582,9 @@ public final class LocalRuntime implements AutoCloseable {
                         + contextSize, window);
             return new Context(contextSize);
         }
+        // pinned, and failed since: loaded again as it was pinned, whether or not its host saved that size
+        ModelPool.Entry e = entry(f.key());
+        if (e != null && e.pinned() && e.variant() instanceof Context c) return c;
         // a saved pin's size, where its provider takes one: one saved under another engine is kept, and not honoured here
         int saved = takesContext(f) ? savedContext.applyAsInt(f.id()) : 0;
         if (saved > 0) return new Context(window > 0 ? Math.min(saved, window) : saved);

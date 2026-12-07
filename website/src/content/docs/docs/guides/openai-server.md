@@ -107,9 +107,10 @@ mean it can't. With
 `--engine jitllm`, which runs no tools, they aren't listed. A model whose template has no tool-call format lists
 `tools` and `generic_tools`: Fornax4j calls its tools through a generic format of its own (see
 [Chat completions](#chat-completions)). A request with `tools` for a model whose template can't be read is a 400 on
-`tools`, rather than an answer with the tools dropped. A `tool_choice` of `"none"` isn't refused. Reading the template of a GGUF that isn't the catalogue's loads the llama engine library, so on a GPU
-build the first listing that reads one runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
-With `-Dfornax.isolation=process` the templates are read in a short-lived helper process instead, which skips that
+`tools`, rather than an answer with the tools dropped. A `tool_choice` of `"none"` isn't refused. Reading the template of a GGUF that isn't the catalogue's, or sizing a chat model's KV cache from its header for
+`size_bytes`, loads the llama engine library, so on a GPU
+build the first listing that does runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
+With `-Dfornax.isolation=process` the templates and headers are read in a short-lived helper process instead, which skips that
 check, so the server's own JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
 `capabilities` are empty for a model this server lists but can't run a
 request on: a vision model with `--engine jitllm`. An image set that edits has `image_edit` (`/v1/images/edits`):
