@@ -4,6 +4,7 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelStatus;
 import org.liberationdata.fornax.hub.PullPlan;
@@ -50,6 +51,7 @@ final class Pulls implements ModelDownloads {
     private static final class Pull {
         final List<Sse> watchers = new CopyOnWriteArrayList<>();
         PullTask task;   // set under the lock on active, before the pull is put there
+        ModelSet set;    // what it downloads: a catalogue set, or the files a reference names
         volatile PullProgress last;
     }
 
@@ -119,8 +121,44 @@ final class Pulls implements ModelDownloads {
     /** Fornax's catalogue, as this lists it. */
     List<ModelSet> sets() { return sets; }
 
-    /** The set's id, for one named by its id or alias ({@link #set}). */
-    @Override public String id(String name) { return set(name).id(); }
+    /**
+     * The set's id, for one named by its id or alias ({@link #set}), or a Hugging Face reference as written
+     * ({@link #reference}), which is resolved against the Hub only when it is planned or downloaded.
+     */
+    @Override public String id(String name) {
+        if (name == null || name.isBlank()) throw new IllegalArgumentException("id is required");
+        ModelSet s = named(name);
+        return s != null ? s.id() : reference(name).toString();
+    }
+
+    /**
+     * {@code name} as a Hugging Face reference ({@code org/name[@revision][:TAG]}), the form {@code fornax pull} takes;
+     * never a URL or a path: an owner or name of only dots ({@code ../..}), which the grammar allows, isn't one either.
+     *
+     * @throws IllegalArgumentException for anything else
+     */
+    static ModelRef reference(String name) {
+        return ModelRef.tryParse(name).filter(r -> !r.repo().matches("\\.+/.*|.*/\\.+"))
+                .orElseThrow(() -> new IllegalArgumentException("no model set named " + name.strip()
+                        + ", and not a Hugging Face reference (org/name[@revision][:TAG])"));
+    }
+
+    /** The catalogue's set with this id or alias, or null. */
+    private ModelSet named(String name) {
+        return sets.stream().filter(s -> s.isNamed(name.strip())).findFirst().orElse(null);
+    }
+
+    /** What getting {@code name} downloads: its catalogue set, or the files its reference names, as the Hub lists them. */
+    private ModelSet toGet(String name, FornaxHub hub) throws IOException {
+        ModelSet s = named(name);
+        return s != null ? s : hub.resolve(reference(name));
+    }
+
+    /** The Hub's address ({@code HF_ENDPOINT}, or huggingface.co), or null when it isn't usable. */
+    URI endpoint() { return endpoint; }
+
+    /** A request's token, else the app's: what {@link Lookups} reads a reference's files with. */
+    String tokenOr(String requested) { return tokenFor(requested); }
 
     /** The set with this id or alias ("flux2-klein" or the studio's "image:flux2-klein"). */
     ModelSet set(String name) {
@@ -154,14 +192,25 @@ final class Pulls implements ModelDownloads {
      * nothing is downloaded. The token is for a gated repo.
      */
     @Override public Map<String, Object> plan(String name, String token) throws IOException {
-        ModelSet s = set(name);
+        String id = id(name);
         FornaxHub hub = hubs.apply(tokenFor(token));
+        ModelSet s = toGet(name, hub);
         PullPlan plan = hub.plan(s);
-        Path cacheRoot = hub.cacheRoot();
-        Files.createDirectories(cacheRoot);
-        return Json.obj("id", s.id(), "complete", plan.complete(), "bytesToDownload", plan.bytesToDownload(),
-                "bytesTotal", plan.bytesTotal(), "freeBytes", Files.getFileStore(cacheRoot).getUsableSpace(),
+        return Json.obj("id", id, "complete", plan.complete(), "bytesToDownload", plan.bytesToDownload(),
+                "bytesTotal", plan.bytesTotal(), "freeBytes", freeBytes(),
                 "license", s.license(), "gated", s.gated());
+    }
+
+    /** The free disk where the cache is, which it is made for if need be. */
+    long freeBytes() throws IOException {
+        Path cacheRoot = hubs.apply(null).cacheRoot();
+        Files.createDirectories(cacheRoot);
+        return Files.getFileStore(cacheRoot).getUsableSpace();
+    }
+
+    /** The downloads under way that aren't a catalogue set's: the references being downloaded, by id. */
+    @Override public List<String> following() {
+        return active.keySet().stream().filter(id -> named(id) == null).sorted().toList();
     }
 
     /**
@@ -171,39 +220,51 @@ final class Pulls implements ModelDownloads {
      * {@code termsUrl} to accept). Returns when the download ends; a page that leaves stops watching, not downloading.
      */
     @Override public void pull(String name, String token, Sse sse) {
-        ModelSet s = set(name);
-        Pull pull;
+        String id = id(name);
+        FornaxHub hub = hubs.apply(tokenFor(token));
+        Pull pull = active.get(id);
+        // a reference is resolved against the Hub before the lock, so a slow Hub holds up no other download
+        ModelSet resolved = pull != null ? pull.set : null;
+        if (resolved == null) {
+            try { resolved = toGet(name, hub); }
+            catch (IOException | IllegalArgumentException e) {   // the Hub's refusal, or a tag that matches several files
+                sse.send("error", failure(id, e));
+                return;
+            }
+        }
         boolean attached;
         synchronized (active) {   // one download per set: a second request watches the first's
-            pull = active.get(s.id());
+            pull = active.get(id);
             attached = pull != null;
             if (!attached) {
                 Pull p = pull = new Pull();
-                p.task = hubs.apply(tokenFor(token)).pullAsync(s, progress -> {
+                p.set = resolved;
+                p.task = hub.pullAsync(resolved, progress -> {
                     p.last = progress;
-                    Object data = progress(progress);
+                    Object data = progress(id, progress);
                     for (Sse w : p.watchers) if (!w.send("progress", data)) p.watchers.remove(w);
                 });
-                active.put(s.id(), p);
-                p.task.result().whenComplete((files, error) -> active.remove(s.id(), p));
+                active.put(id, p);
+                p.task.result().whenComplete((files, error) -> active.remove(id, p));
             }
         }
+        ModelSet s = pull.set;
         // start first, then the latest progress, then each as it comes (progress missed meanwhile is soon superseded)
-        sse.send("start", Json.obj("id", s.id(), "title", s.title(), "license", s.license(), "gated", s.gated(), "attached", attached));
+        sse.send("start", Json.obj("id", id, "title", s.title(), "license", s.license(), "gated", s.gated(), "attached", attached));
         PullProgress last = pull.last;
-        if (last != null) sse.send("progress", progress(last));
+        if (last != null) sse.send("progress", progress(id, last));
         pull.watchers.add(sse);
         try {
             Map<String, Path> files = pull.task.result().join();
             Map<String, Object> byRole = new LinkedHashMap<>();
             files.forEach((role, path) -> byRole.put(role, path.toString()));
-            sse.send("done", Json.obj("id", s.id(), "files", byRole));
+            sse.send("done", Json.obj("id", id, "files", byRole));
         } catch (CancellationException e) {
-            sse.send("cancelled", Json.obj("id", s.id()));
+            sse.send("cancelled", Json.obj("id", id));
         } catch (CompletionException e) {
             Throwable t = e.getCause();
-            if (t instanceof CancellationException) { sse.send("cancelled", Json.obj("id", s.id())); return; }
-            sse.send("error", failure(s.id(), t));
+            if (t instanceof CancellationException) { sse.send("cancelled", Json.obj("id", id)); return; }
+            sse.send("error", failure(id, t));
         } finally {
             pull.watchers.remove(sse);
         }
@@ -211,7 +272,7 @@ final class Pulls implements ModelDownloads {
 
     /** Stops the set's download, if one is under way; what it has downloaded stays, for the next pull to resume. */
     @Override public boolean cancel(String name) {
-        Pull p = active.get(set(name).id());
+        Pull p = active.get(id(name));
         if (p == null) return false;
         p.task.cancel();
         return true;
@@ -231,14 +292,18 @@ final class Pulls implements ModelDownloads {
                 t instanceof HubException h ? h.reason().name() : "IO");
         if (t instanceof HubException h && h.reason() == HubException.Reason.ACCESS_DENIED && h.repo() != null && endpoint != null)
             data.put("termsUrl", termsUrl(h.repo()));
+        if (t instanceof IllegalArgumentException) data.put("reason", "INVALID");   // a tag that matches several files, say
         return data;
     }
 
     /** The repo's page, where its terms are accepted; null when the Hub's address isn't usable. */
     private String termsUrl(String repo) { return endpoint == null ? null : endpoint + "/" + repo; }
 
-    private static Map<String, Object> progress(PullProgress p) {
-        return Json.obj("id", p.set().id(), "role", p.part().role(), "file", p.part().primary().file(),
+    private static Map<String, Object> progress(PullProgress p) { return progress(p.set().id(), p); }
+
+    /** {@code p} as the page reads it, under the download's {@code id} (a reference's, as written). */
+    private static Map<String, Object> progress(String id, PullProgress p) {
+        return Json.obj("id", id, "role", p.part().role(), "file", p.part().primary().file(),
                 "index", (long) p.index(), "count", (long) p.count(), "phase", p.phase().name(),
                 "bytesDone", p.bytesDone(), "bytesTotal", p.bytesTotal(),
                 "setBytesDone", p.setBytesDone(), "setBytesTotal", p.setBytesTotal(), "fraction", p.fraction(),

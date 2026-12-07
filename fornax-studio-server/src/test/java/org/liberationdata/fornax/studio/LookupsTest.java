@@ -1,0 +1,343 @@
+package org.liberationdata.fornax.studio;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelFolders;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Adding a model by its Hugging Face reference (fornax-studio#87), over HTTP, against a Hub on localhost: what the Hub
+ * says of it before anything is downloaded, its refusals, and getting it. No network, no engine, no real model.
+ */
+class LookupsTest {
+    static final String COMMIT = "89abcdef0123456789abcdef0123456789abcdef";
+    static final String TOKEN = "hf_lookup_test_token";
+
+    @TempDir Path dir;
+    private HttpServer hub;
+    private Studio studio;
+    private StudioServer server;
+    private final HttpClient client = HttpClient.newHttpClient();
+    /** Each repo's files, by path. */
+    private final Map<String, Map<String, byte[]>> repos = new ConcurrentHashMap<>();
+    /** Each repo's card fields beside its files ({@code cardData}, {@code gated}, {@code gguf}). */
+    private final Map<String, Map<String, Object>> cards = new ConcurrentHashMap<>();
+    /** The Authorization each request to the Hub's API carried ("none" for none), by path. */
+    private final List<String> apiAuth = new CopyOnWriteArrayList<>();
+    private volatile long pauseMillis;
+    /** Whether the Hub fails to give a card (a request with no query), while still giving the file list. */
+    private volatile boolean cardFails;
+    /** The Hub answers a name it has no public repo for with 401, as huggingface.co does; else 404. */
+    private volatile boolean missingIs401;
+
+    @BeforeEach void start() throws Exception {
+        repos.put("acme/tiny-GGUF", Map.of("tiny-Q4_K_M.gguf", PullsTest.bytes(40_000, 1), "tiny-Q8_0.gguf", PullsTest.bytes(70_000, 2),
+                "README.md", "card".getBytes(StandardCharsets.UTF_8)));
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "apache-2.0"), "gated", false, "gguf", Map.of("architecture", "llama")));
+        hub = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        hub.createContext("/", ex -> {
+            String path = ex.getRequestURI().getPath();
+            String auth = ex.getRequestHeaders().getFirst("Authorization");
+            var api = Pattern.compile("/api/models/(.+?/.+?)/revision/(.+)").matcher(path);
+            if (api.matches()) {
+                apiAuth.add(path + " " + (auth == null ? "none" : auth));
+                if (cardFails && ex.getRequestURI().getQuery() == null) { send(ex, 500, "{}"); return; }
+                String repo = api.group(1);
+                var files = repos.get(repo);
+                if (files == null) { send(ex, missingIs401 ? 401 : 404, "{}"); return; }
+                boolean gated = Boolean.TRUE.equals(cards.get(repo).get("gated")) || cards.get(repo).get("gated") instanceof String;
+                // a gated repo's file list needs a token, as the Hub's does when its terms aren't accepted; its card doesn't
+                if (gated && ex.getRequestURI().getQuery() != null && !("Bearer " + TOKEN).equals(auth)) { send(ex, 403, "{}"); return; }
+                List<Object> siblings = files.entrySet().stream()
+                        .map(e -> (Object) Json.obj("rfilename", e.getKey(), "size", e.getValue().length)).toList();
+                var body = new java.util.LinkedHashMap<String, Object>(cards.get(repo));
+                body.put("id", repo);
+                body.put("sha", COMMIT);
+                body.put("siblings", siblings);
+                send(ex, 200, Json.write(body));
+                return;
+            }
+            var m = Pattern.compile("/(.+?/.+?)/resolve/[^/]+/(.+)").matcher(path);
+            byte[] content = m.matches() && repos.containsKey(m.group(1)) ? repos.get(m.group(1)).get(m.group(2)) : null;
+            if (content == null) { ex.sendResponseHeaders(404, -1); ex.close(); return; }
+            ex.getResponseHeaders().set("X-Repo-Commit", COMMIT);
+            ex.getResponseHeaders().set("ETag", "\"" + PullsTest.sha256(content) + "\"");
+            if (ex.getRequestMethod().equals("HEAD")) {
+                ex.getResponseHeaders().set("Content-Length", String.valueOf(content.length));
+                ex.sendResponseHeaders(200, -1);
+                ex.close();
+                return;
+            }
+            ex.sendResponseHeaders(200, content.length);
+            try (OutputStream out = ex.getResponseBody()) {
+                for (int i = 0; i < content.length; i += 4096) {
+                    out.write(content, i, Math.min(4096, content.length - i));
+                    out.flush();
+                    if (pauseMillis > 0) Thread.sleep(pauseMillis);
+                }
+            } catch (IOException | InterruptedException gone) {
+                // the client cancelled
+            }
+        });
+        hub.start();
+        URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
+        Path cache = dir.resolve("hub");
+        var pulls = new Pulls(PullsTest.SETS, token -> FornaxHub.builder().cacheRoot(cache).modelFolders(ModelFolders.none())
+                .endpoint(endpoint).token(token).offline(false).retryDelay(Duration.ofMillis(10)).catalogue(PullsTest.SETS).build(), endpoint);
+        studio = new Studio(new Catalog(cache), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        server = new StudioServer(studio, 0, null, pulls);
+        server.start();
+    }
+
+    @AfterEach void stop() {
+        server.stop();
+        studio.close();
+        hub.stop(0);
+    }
+
+    private static void send(com.sun.net.httpserver.HttpExchange ex, int status, String body) throws IOException {
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json");
+        ex.sendResponseHeaders(status, b.length);
+        try (OutputStream out = ex.getResponseBody()) { out.write(b); }
+    }
+
+    private HttpResponse<String> post(String path, Map<String, Object> body) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(30))
+                .POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build();
+        return client.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> lookup(String name) throws Exception { return post("/api/models/lookup", Json.obj("name", name)); }
+
+    @Test void aReferenceSaysItsFilesSizeLicenceAndCardBeforeAnythingIsDownloaded() throws Exception {
+        var r = lookup("acme/tiny-GGUF:Q4_K_M");
+        assertEquals(200, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertEquals("acme/tiny-GGUF:Q4_K_M", b.get("id"));
+        assertEquals("acme/tiny-GGUF", b.get("repo"));
+        assertEquals(COMMIT, b.get("commit"));
+        assertEquals(List.of(Map.of("path", "tiny-Q4_K_M.gguf", "size", 40_000L)), Json.list(b, "files").stream()
+                .map(o -> Map.of("path", Json.get(o, "path"), "size", ((Number) Json.get(o, "size")).longValue())).toList());
+        assertEquals(40_000L, ((Number) b.get("bytesTotal")).longValue());
+        assertEquals("apache-2.0", b.get("license"));
+        assertEquals(false, b.get("gated"));
+        assertEquals("llama", b.get("architecture"));
+        assertEquals("http://127.0.0.1:" + hub.getAddress().getPort() + "/acme/tiny-GGUF", b.get("cardUrl"));
+        assertFalse(Files.exists(dir.resolve("hub").resolve("models--acme--tiny-GGUF")), "a lookup downloads nothing");
+    }
+
+    @Test void aLicenceTheCardDoesntStateIsNullNeverGuessed() throws Exception {
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of(), "gguf", Map.of("architecture", "llama")));
+        assertNull(Json.object(lookup("acme/tiny-GGUF:Q8_0").body()).get("license"));
+        cards.put("acme/tiny-GGUF", Map.of("gguf", Map.of("architecture", "llama")));   // no card data at all
+        assertNull(Json.object(lookup("acme/tiny-GGUF:Q8_0").body()).get("license"));
+    }
+
+    @Test void aCardThatCantBeReadStatesNoLicence() throws Exception {
+        cardFails = true;
+        var r = lookup("acme/tiny-GGUF:Q8_0");
+        assertEquals(200, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertNull(b.get("license"), "not guessed: " + r.body());
+        assertNull(b.get("architecture"));
+        assertEquals(70_000L, ((Number) b.get("bytesTotal")).longValue());
+    }
+
+    @Test void anOtherLicenceIsTheOneItNames() throws Exception {
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "other", "license_name", "acme-community",
+                "license_link", "https://example.com/LICENSE"), "gguf", Map.of("architecture", "llama")));
+        var b = Json.object(lookup("acme/tiny-GGUF:Q8_0").body());
+        assertEquals("acme-community", b.get("license"));
+        assertEquals("https://example.com/LICENSE", b.get("licenseLink"));
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "mit", "license_link", "javascript:alert(1)")));
+        assertNull(Json.object(lookup("acme/tiny-GGUF:Q8_0").body()).get("licenseLink"), "only a web link is one the page may open");
+        // a card often links its licence as a file in the repo: that file's page, at the commit shown
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "other", "license_link", "LICENSE")));
+        assertEquals("http://127.0.0.1:" + hub.getAddress().getPort() + "/acme/tiny-GGUF/blob/" + COMMIT + "/LICENSE",
+                Json.object(lookup("acme/tiny-GGUF:Q8_0").body()).get("licenseLink"));
+        for (String bad : List.of("../../evil", "//example.com/x", "/abs", "a b")) {
+            cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "mit", "license_link", bad)));
+            assertNull(Json.object(lookup("acme/tiny-GGUF:Q8_0").body()).get("licenseLink"), bad);
+        }
+    }
+
+    @Test void aCardStatingSeveralLicencesSaysThemAll() throws Exception {
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", List.of("apache-2.0", "mit")), "gguf", Map.of("architecture", "llama")));
+        assertEquals("apache-2.0, mit", Json.object(lookup("acme/tiny-GGUF:Q8_0").body()).get("license"));
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", List.of()), "gguf", Map.of("architecture", "llama")));
+        assertNull(Json.object(lookup("acme/tiny-GGUF:Q8_0").body()).get("license"), "an empty list states none");
+    }
+
+    @Test void theCardIsReadWithoutTheTokenAndTheFilesWithIt() throws Exception {
+        var r = post("/api/models/lookup", Json.obj("name", "acme/tiny-GGUF:Q8_0", "token", TOKEN));
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(apiAuth.stream().anyMatch(a -> a.endsWith("Bearer " + TOKEN)), apiAuth.toString());
+        assertEquals(2, apiAuth.size(), apiAuth.toString());
+        assertTrue(apiAuth.stream().anyMatch(a -> a.endsWith(" none")), "the card goes without the token: " + apiAuth);
+    }
+
+    @Test void aGatedRepoIsRefusedWithWhereItsTermsAreAccepted() throws Exception {
+        repos.put("acme/locked-GGUF", Map.of("locked-Q4_K_M.gguf", PullsTest.bytes(1000, 3)));
+        cards.put("acme/locked-GGUF", Map.of("cardData", Map.of("license", "other"), "gated", "manual"));
+        var r = lookup("acme/locked-GGUF:Q4_K_M");
+        assertEquals(403, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertEquals("ACCESS_DENIED", b.get("reason"));
+        assertEquals("acme/locked-GGUF:Q4_K_M", b.get("id"));
+        assertTrue(String.valueOf(b.get("termsUrl")).endsWith("/acme/locked-GGUF"), r.body());
+        assertTrue(String.valueOf(b.get("error")).contains("acme/locked-GGUF"), r.body());
+        // planning it is refused the same way, under the reference
+        var plan = post("/api/models/plan", Json.obj("id", "acme/locked-GGUF:Q4_K_M"));
+        assertEquals(403, plan.statusCode(), plan.body());
+        var p = Json.object(plan.body());
+        assertEquals("ACCESS_DENIED", p.get("reason"));
+        assertEquals("acme/locked-GGUF:Q4_K_M", p.get("id"));
+        assertTrue(String.valueOf(p.get("termsUrl")).endsWith("/acme/locked-GGUF"), plan.body());
+    }
+
+    @Test void aGatedRepoTheTokenCanReadSaysItIsGated() throws Exception {
+        repos.put("acme/locked-GGUF", Map.of("locked-Q4_K_M.gguf", PullsTest.bytes(1000, 3)));
+        cards.put("acme/locked-GGUF", Map.of("cardData", Map.of("license", "mit"), "gated", "manual"));
+        var r = post("/api/models/lookup", Json.obj("name", "acme/locked-GGUF:Q4_K_M", "token", TOKEN));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(true, Json.object(r.body()).get("gated"));
+    }
+
+    @Test void aRepoWithoutAGgufIsRefused() throws Exception {
+        repos.put("acme/weights", Map.of("model.safetensors", PullsTest.bytes(1000, 4), "config.json", new byte[2]));
+        cards.put("acme/weights", Map.of("cardData", Map.of("license", "mit")));
+        var r = lookup("acme/weights");
+        assertEquals(422, r.statusCode(), r.body());
+        assertEquals(Lookups.NOT_GGUF, Json.object(r.body()).get("reason"));
+        assertTrue(Json.object(r.body()).get("error").toString().contains("no GGUF"), r.body());
+    }
+
+    @Test void anArchitectureTheEngineDoesntRunIsRefused() throws Exception {
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "mit"), "gguf", Map.of("architecture", "not-a-real-arch")));
+        var r = lookup("acme/tiny-GGUF:Q8_0");
+        assertEquals(422, r.statusCode(), r.body());
+        assertEquals(Lookups.ARCHITECTURE, Json.object(r.body()).get("reason"));
+        assertTrue(Json.object(r.body()).get("error").toString().contains("not-a-real-arch"), r.body());
+        // a vision projector's, which the Hub may report for a repo with one, refuses nothing
+        cards.put("acme/tiny-GGUF", Map.of("gguf", Map.of("architecture", "clip")));
+        assertEquals(200, lookup("acme/tiny-GGUF:Q8_0").statusCode());
+    }
+
+    @Test void aRepoTheHubDoesntHaveIsNotFound() throws Exception {
+        var r = lookup("acme/nothing-GGUF:Q4_K_M");
+        assertEquals(404, r.statusCode(), r.body());
+        assertEquals("NOT_FOUND", Json.object(r.body()).get("reason"));
+    }
+
+    @Test void aRepoTheHubAnswers401ForWithNoPublicCardIsNotFoundNotGated() throws Exception {
+        missingIs401 = true;
+        var r = lookup("acme/nothing-GGUF:Q4_K_M");
+        assertEquals(404, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertEquals("NOT_FOUND", b.get("reason"));
+        assertNull(b.get("termsUrl"), r.body());
+        assertTrue(b.get("error").toString().contains("no public model"), r.body());
+    }
+
+    @Test void onlyAReferenceIsLookedUp() throws Exception {
+        for (String name : List.of("https://huggingface.co/acme/tiny-GGUF", "/etc/passwd", "acme", "acme/tiny-GGUF:Q4 K", "",
+                "../..", "acme/..", "./tiny-GGUF")) {
+            var r = lookup(name);
+            assertEquals(400, r.statusCode(), name + ": " + r.body());
+        }
+        assertTrue(apiAuth.isEmpty(), "nothing went to the Hub: " + apiAuth);
+    }
+
+    @Test void aTagThatMatchesSeveralModelsNamesThem() throws Exception {
+        var r = lookup("acme/tiny-GGUF");   // no tag, two quantisations
+        assertEquals(400, r.statusCode(), r.body());
+        String error = Json.object(r.body()).get("error").toString();
+        assertTrue(error.contains("Q4_K_M") && error.contains("Q8_0"), error);
+    }
+
+    @Test void aReferenceIsGotThenListedAsAModelInTheCache() throws Exception {
+        var r = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M"));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(40_000L, ((Number) Json.object(r.body()).get("bytesToDownload")).longValue());
+        String stream = post("/api/models/pull", Json.obj("id", "acme/tiny-GGUF:Q4_K_M")).body();
+        assertTrue(stream.contains("event: done"), stream);
+        assertTrue(stream.contains("\"id\":\"acme/tiny-GGUF:Q4_K_M\""), stream);
+        assertTrue(Json.object(post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M")).body()).get("complete").equals(true));
+    }
+
+    @Test void theReferencePinnedToTheCommitTheLookupShowedIsGot() throws Exception {
+        String pinned = "acme/tiny-GGUF@" + COMMIT + ":Q4_K_M";
+        var b = Json.object(lookup(pinned).body());
+        assertEquals(pinned, b.get("id"));
+        assertEquals(COMMIT, b.get("commit"));
+        String stream = post("/api/models/pull", Json.obj("id", pinned)).body();
+        assertTrue(stream.contains("event: done"), stream);
+        assertTrue(stream.contains("\"id\":\"" + pinned + "\""), stream);
+        assertTrue(studio.catalog().find("chat:acme/tiny-GGUF/tiny-Q4_K_M.gguf").isPresent(), "it is in the model list, as Chat's");
+    }
+
+    @Test void aReferenceTheHubRefusesIsAnErrorBeforeAnythingDownloads() throws Exception {
+        String several = post("/api/models/pull", Json.obj("id", "acme/tiny-GGUF")).body();   // two quantisations
+        assertTrue(several.contains("event: error") && several.contains("\"reason\":\"INVALID\""), several);
+        assertFalse(several.contains("event: start"), several);
+        String missing = post("/api/models/pull", Json.obj("id", "acme/nothing-GGUF:Q4_K_M")).body();
+        assertTrue(missing.contains("event: error") && missing.contains("\"reason\":\"NOT_FOUND\""), missing);
+        assertEquals(List.of(), Json.object(client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port()
+                + "/api/catalogue")).build(), HttpResponse.BodyHandlers.ofString()).body()).get("following"));
+    }
+
+    @Test void aReferenceDownloadingIsFollowedAndCancelled() throws Exception {
+        pauseMillis = 20;
+        var events = new CopyOnWriteArrayList<String>();
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/models/pull"))
+                .POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.obj("id", "acme/tiny-GGUF:Q8_0")))).build();
+        var done = client.sendAsync(req, HttpResponse.BodyHandlers.ofLines()).thenAccept(s -> s.body().forEach(events::add));
+        PullsTest.await(() -> events.stream().anyMatch(l -> l.equals("event: progress")));
+        var catalogue = Json.object(client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/catalogue")).build(),
+                HttpResponse.BodyHandlers.ofString()).body());
+        assertEquals(List.of("acme/tiny-GGUF:Q8_0"), catalogue.get("following"));
+        assertEquals(true, Json.object(post("/api/models/pull/cancel", Json.obj("id", "acme/tiny-GGUF:Q8_0")).body()).get("cancelled"));
+        done.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(events.contains("event: cancelled"), events.toString());
+    }
+
+    @Test void theArchitecturesAreThoseOfThePinnedEngine() throws Exception {
+        var pins = new Properties();
+        try (var in = Files.newInputStream(Path.of("..", "native", "engines.properties"))) { pins.load(in); }
+        String listed;
+        try (InputStream in = Lookups.class.getResourceAsStream("llama-architectures.txt")) {
+            listed = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        assertTrue(listed.contains("# commit " + pins.getProperty("llama.cpp.commit") + "\n"),
+                "llama-architectures.txt is for another llama.cpp than native/engines.properties pins: regenerate it as it says");
+        assertTrue(Lookups.ARCHITECTURES.containsAll(List.of("llama", "qwen3", "gemma3")));
+        assertFalse(Lookups.ARCHITECTURES.contains("clip"));
+    }
+}

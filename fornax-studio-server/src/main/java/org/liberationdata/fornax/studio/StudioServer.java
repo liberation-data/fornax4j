@@ -60,9 +60,10 @@ import java.util.regex.Pattern;
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
- * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), licence, gated, downloading
+ * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, 502 for another answer from the Hub
- * POST /api/models/pull  {id, token?}   downloads it (start, progress, done | cancelled | error), or watches its download
+ * POST /api/models/lookup  {name, token?}   a Hugging Face reference's files, size, licence (as its card states it, or null), gated and architecture ({@link Lookups#lookup}); 403 gated, 404 no such repo or revision, 422 (reason NOT_GGUF or ARCHITECTURE) one Studio wouldn't run, 400 not a reference or a tag that matches several models
+ * POST /api/models/pull  {id, token?}   downloads it (id: a set's, or a Hugging Face reference, org/name[@revision][:TAG]) (start, progress, done | cancelled | error), or watches its download
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
@@ -113,6 +114,8 @@ public final class StudioServer {
     private final HttpServer http;
     private final String ffmpeg;
     private final Pulls pulls;
+    /** What the Hub says of a model named by reference, before it is got (fornax-studio#87). */
+    private final Lookups lookups;
     /** Getting models with a server: to its disk ({@link #downloads}). */
     private final ServerDownloads serverDownloads;
     /**
@@ -160,6 +163,7 @@ public final class StudioServer {
         this.pulls = pulls;
         this.placement = placement;
         this.serverDownloads = new ServerDownloads(placement, pulls.sets());
+        this.lookups = new Lookups(pulls.endpoint());
         this.secret = secret == null || secret.isBlank() ? null : secret.strip().getBytes(StandardCharsets.UTF_8);
         this.http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
@@ -180,15 +184,29 @@ public final class StudioServer {
         route("/api/inspect", "POST", Feature.INSPECT, this::inspect);
         route("/api/transcribe", "POST", Feature.TRANSCRIPTION, this::transcribe);
         http.createContext("/api/outputs/", ex -> handle(ex, "GET", this::output));
-        route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", downloads().catalogue())));
+        route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", downloads().catalogue(), "following", downloads().following())));
         route("/api/models/plan", "POST", Feature.PULL, ex -> {
             var b = body(ex);
             String id = Json.str(b, "id", null);
             try { json(ex, 200, downloads().plan(id, token(b))); }
             catch (HubException e) {   // the Hub's answer (a gated repo, say) is the page's to show, not the server's failure
-                var f = pulls.failure(pulls.set(id).id(), e);
-                f.put("error", f.get("message"));
-                json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, f);
+                json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, hubFailure(downloads().id(id), e));
+            }
+        });
+        route("/api/models/lookup", "POST", Feature.PULL, ex -> {
+            var b = body(ex);
+            String name = Json.str(b, "name", null);
+            if (name == null || name.isBlank()) throw new IllegalArgumentException("name is required");
+            try { json(ex, 200, lookups.lookup(name, pulls.tokenOr(token(b)))); }
+            catch (HubException e) {   // as for a plan: a gated repo's 403 carries where its terms are accepted
+                int status = switch (e.reason()) {
+                    case ACCESS_DENIED -> 403;
+                    case NOT_FOUND -> 404;
+                    default -> 502;
+                };
+                json(ex, status, hubFailure(Pulls.reference(name).toString(), e));
+            } catch (Lookups.Refused e) {
+                json(ex, 422, Json.obj("error", e.getMessage(), "reason", e.reason));
             }
         });
         route("/api/models/pull", "POST", Feature.PULL, this::pull);
@@ -1041,6 +1059,13 @@ public final class StudioServer {
             try { downloads.pull(id, token, sse); }
             catch (RuntimeException e) { sse.send("error", Json.obj("id", id, "message", message(e), "reason", "IO")); }
         }
+    }
+
+    /** The Hub's refusal as the page reads it: its reason and words, under {@code error} as every route's are. */
+    private Map<String, Object> hubFailure(String id, HubException e) {
+        var f = pulls.failure(id, e);
+        f.put("error", f.get("message"));
+        return f;
     }
 
     /**

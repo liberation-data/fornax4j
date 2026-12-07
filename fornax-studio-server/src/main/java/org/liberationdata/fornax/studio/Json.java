@@ -20,6 +20,9 @@ final class Json {
         return (Map<String, Object>) v;
     }
 
+    /** What is at {@code path} in {@code doc} (keys of objects, indexes of arrays), or null where there is nothing. */
+    static Object get(Object doc, Object... path) { return org.liberationdata.fornax.api.internal.Json.get(doc, path); }
+
     static String write(Object v) { return org.liberationdata.fornax.api.internal.Json.write(v); }
 
     /** An ordered map from alternating keys and values, for writing replies: {@code Json.obj("a", 1, "b", "x")}. */

@@ -311,10 +311,13 @@ class ServerDownloadsTest {
     @Test void aReferenceGoesToTheServerAndNothingElseDoes() throws Exception {
         var stream = pullAsync("someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M");
         await(() -> !remote.downloads.isEmpty(), "the download route");
+        // a page that opens again watches it: the catalogue lists it as followed, as it lists a set as downloading
+        assertEquals(List.of("someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M"),
+                Json.object(call("GET", "/api/catalogue", null).body()).get("following"));
         remote.finish("someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M", null, null);
         event(stream.get(10, TimeUnit.SECONDS), "done");
         assertEquals(List.of("POST someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M"), remote.downloads);
-        for (String bad : List.of("https://huggingface.co/someone/Some-Model-GGUF", "/tmp/model.gguf", "a/b/c", ""))
+        for (String bad : List.of("https://huggingface.co/someone/Some-Model-GGUF", "/tmp/model.gguf", "a/b/c", "", "../..", "someone/.."))
             assertEquals(400, call("POST", "/api/models/pull", Json.write(Json.obj("id", bad))).statusCode(), bad);
         assertEquals(1, remote.downloads.size(), "none of them reached the server");
     }

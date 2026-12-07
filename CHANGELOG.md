@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fornax Studio adds a model by its Hugging Face reference (fornax-studio#87): `/api/models/lookup` says, before
+  anything downloads, which files the reference picks and their size, the licence as the card states it, whether it is
+  gated and its architecture, and refuses a repo with no GGUF or an architecture the pinned llama.cpp doesn't run
+  (`422`, `NOT_GGUF` or `ARCHITECTURE`). Plan and pull take the reference here as on a server, and `/api/catalogue`'s
+  `following` lists the references being downloaded.
+
 - Fornax Studio's backend gets models to a Fornax4j Server's disk (fornax-studio#83): with a server, Get models'
   routes go through its download route rather than refusing, behind one seam (`ModelDownloads`: `Pulls` here,
   `ServerDownloads` there). The catalogue lists the chat and vision sets as the server has them, a pull takes a set's

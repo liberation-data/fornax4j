@@ -608,6 +608,16 @@ processes.
 A model the memory budget has no room for on this computer is `409 {"error", "code": "insufficient_memory"}`, its
 words naming the models that hold the memory.
 
+A model the catalogue doesn't name is added by its Hugging Face reference (fornax-studio#87). `/api/models/lookup`
+`{name}` says what the Hub has for it before anything downloads: the files the reference picks and their sizes, the
+licence as the model's card states it (`null` when it doesn't), the card's link, whether the repo is gated, and its
+architecture. It refuses a gated repo the token can't read (`403`, with where its terms are), a repo, revision or tag the
+Hub doesn't have (`404`), a repo with no GGUF or one
+whose architecture llama.cpp doesn't run (`422`, `reason` `NOT_GGUF` or `ARCHITECTURE`, from the architectures of the
+llama.cpp that `native/engines.properties` pins), and a tag that matches several models (`400`, naming them). The card
+is read without the token. `/api/models/plan` and `/api/models/pull` take the same reference, here or on a server, and
+`/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them.
+
 On Linux, as with every Fornax engine, a GPU build refuses to load a model on a machine with no usable GPU (the request's
 error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server's environment.
 

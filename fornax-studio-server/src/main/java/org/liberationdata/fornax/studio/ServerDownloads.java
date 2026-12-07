@@ -6,7 +6,6 @@ import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.UnknownModelException;
-import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
 
 import java.util.ArrayList;
@@ -74,8 +73,7 @@ final class ServerDownloads implements ModelDownloads {
         if (s != null && !KINDS.contains(s.kind()))
             throw new IllegalArgumentException(s.id() + " isn't got on a server: Studio runs only chat and vision models there");
         if (s != null) return s.id();
-        return ModelRef.tryParse(name).map(ModelRef::toString).orElseThrow(() ->
-                new IllegalArgumentException("no model set named " + name.strip() + ", and not a Hugging Face reference (org/name[@revision][:TAG])"));
+        return Pulls.reference(name).toString();
     }
 
     private ModelSet set(String name) {
@@ -168,6 +166,11 @@ final class ServerDownloads implements ModelDownloads {
         } finally {
             follow.watchers.remove(sse);
         }
+    }
+
+    /** The references this studio follows downloading on the server (a catalogue set's download is in its listing). */
+    @Override public List<String> following() {
+        return active.keySet().stream().filter(id -> set(id) == null).sorted().toList();
     }
 
     /** Tells the watchers how far the server has got, in the events' shape, with the rate since the first bytes seen. */
