@@ -33,8 +33,10 @@ import java.util.function.Function;
  *
  * <p>A download belongs to the studio, not to the page that started it: closing the Models window doesn't stop a
  * 20 GB download. Asking for a set that is already downloading watches that download; {@link #cancel} stops it.
+ *
+ * <p>This computer's side of {@link ModelDownloads}; a Fornax4j Server's is {@link ServerDownloads}.
  */
-final class Pulls {
+final class Pulls implements ModelDownloads {
     private final List<ModelSet> sets;
     /** A hub for a token (null: the hub's own, from HF_TOKEN or the token file). */
     private final Function<String, FornaxHub> hubs;
@@ -114,6 +116,12 @@ final class Pulls {
         return s;
     }
 
+    /** Fornax's catalogue, as this lists it. */
+    List<ModelSet> sets() { return sets; }
+
+    /** The set's id, for one named by its id or alias ({@link #set}). */
+    @Override public String id(String name) { return set(name).id(); }
+
     /** The set with this id or alias ("flux2-klein" or the studio's "image:flux2-klein"). */
     ModelSet set(String name) {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("id is required");
@@ -122,7 +130,7 @@ final class Pulls {
     }
 
     /** Every set: what of it is on disk (no network), its licence, whether its repo is gated, and whether it is downloading. */
-    List<Object> catalogue() {
+    @Override public List<Object> catalogue() {
         FornaxHub hub = hubs.apply(null);
         List<Object> out = new ArrayList<>();
         for (ModelSet s : sets) {
@@ -145,7 +153,7 @@ final class Pulls {
      * What a download would take, from the Hub (one HEAD request per missing file), and the free disk it would go to;
      * nothing is downloaded. The token is for a gated repo.
      */
-    Map<String, Object> plan(String name, String token) throws IOException {
+    @Override public Map<String, Object> plan(String name, String token) throws IOException {
         ModelSet s = set(name);
         FornaxHub hub = hubs.apply(tokenFor(token));
         PullPlan plan = hub.plan(s);
@@ -162,7 +170,7 @@ final class Pulls {
      * ({@code reason}: a {@link HubException.Reason}, such as {@code DISK_SPACE} or {@code ACCESS_DENIED} with the
      * {@code termsUrl} to accept). Returns when the download ends; a page that leaves stops watching, not downloading.
      */
-    void pull(String name, String token, Sse sse) {
+    @Override public void pull(String name, String token, Sse sse) {
         ModelSet s = set(name);
         Pull pull;
         boolean attached;
@@ -202,7 +210,7 @@ final class Pulls {
     }
 
     /** Stops the set's download, if one is under way; what it has downloaded stays, for the next pull to resume. */
-    boolean cancel(String name) {
+    @Override public boolean cancel(String name) {
         Pull p = active.get(set(name).id());
         if (p == null) return false;
         p.task.cancel();
@@ -210,7 +218,7 @@ final class Pulls {
     }
 
     /** Stops every download under way, as the server stops; what each has downloaded stays. */
-    void cancelAll() {
+    @Override public void cancelAll() {
         for (Pull p : active.values()) p.task.cancel();
     }
 

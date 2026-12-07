@@ -586,11 +586,19 @@ its JSON schema is the first vision model the server serves, downloaded here or 
 downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
 (provided, or set in Settings, usable or not), what has no remote path yet (images, songs, video, transcription,
-loading, unloading and pinning models, downloading them, and setting the Hugging Face token) isn't supported: its route
+loading, unloading and pinning models, and setting the Hugging Face token) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
-before reading the request, and it never runs on this computer instead. `GET /api/placement`'s `features` says, for
+before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
+through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`
+lists the chat and vision sets as the server has them, `/api/models/pull` takes one of those sets' ids or a Hugging Face reference
+(`org/name[@revision][:TAG]`, never a URL or a path) and streams the server's progress, `/api/models/pull/cancel` stops
+the download there (which deletes its partial files), and a refusal's `reason` (`DISK_SPACE`, `NOT_FOUND`, `REFUSED`,
+`INVALID` or `SERVER`) comes with a message that names the server. A server whose `/health` says `"downloads": false`
+(`--no-download-route`), or doesn't say (one older than the route), turns this off: `pull` is `off`, and its routes
+answer `409` with `"code": "off_on_server"`. `GET /api/placement`'s `features` says, for
 each of `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, whether
-it runs on the `server`, runs `local`ly, or is `unsupported`; the page goes by it rather than deciding for itself.
+it runs on the `server`, runs `local`ly, is `unsupported`, or is `off` on the server; the page goes by it rather than
+deciding for itself.
 Reading (`GET /api/models`, `/api/catalogue`, `/api/hub`, `/api/outputs/…`) stays open. `POST /api/placement/check` (`{"url", "key"}`) asks the server
 being saved in Settings for its models (`<url>/v1/models`, and nothing else) before the app restarts the backend with
 it, and says whether it answered, refused the key, or how many models it serves, warning of plain http to another

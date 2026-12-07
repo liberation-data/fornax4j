@@ -44,7 +44,7 @@ class PlacementTest {
     /** The features in server placement (fornax4j#417): what has a remote path goes there, and the rest isn't supported. */
     static final Map<String, Object> SERVER_FEATURES = Json.obj("chat", "server", "tools", "server", "inspect", "server",
             "image", "unsupported", "song", "unsupported", "video", "unsupported", "transcription", "unsupported",
-            "load", "unsupported", "pull", "unsupported", "hubToken", "unsupported");
+            "load", "unsupported", "pull", "server", "hubToken", "unsupported");
 
     /** With no server, every feature runs here, and the table names each. */
     @Test void withNoServerEveryFeatureRunsHere() {

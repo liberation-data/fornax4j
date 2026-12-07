@@ -1,0 +1,338 @@
+package org.liberationdata.fornax.studio;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Get models with a Fornax4j Server (fornax-studio#83): the routes download to the server's disk through its download
+ * route, with its progress and cancel, its refusals naming it, and nothing downloaded here; and a server that doesn't
+ * download on request turns Get models off.
+ */
+class ServerDownloadsTest {
+    @TempDir Path dir;
+    private StubFornaxServer remote;
+    private Studio studio;
+    private StudioServer server;
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @BeforeEach void start() throws Exception {
+        remote = new StubFornaxServer();
+        studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, new Placement(remote.url(), null, true, true));
+        server.start(() -> null);
+    }
+
+    /** The backend again, with {@code placement} in place of the stub's. */
+    private void serve(Placement placement) throws Exception {
+        server.stop();
+        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, placement);
+        server.start(() -> null);
+    }
+
+    @AfterEach void stop() {
+        server.stop();
+        studio.close();
+        remote.close();
+    }
+
+    private HttpResponse<String> call(String method, String path, String body) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(20));
+        b = body == null ? b.method(method, HttpRequest.BodyPublishers.noBody()) : b.method(method, HttpRequest.BodyPublishers.ofString(body));
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private CompletableFuture<String> pullAsync(String id) {
+        return CompletableFuture.supplyAsync(() -> {
+            try { return call("POST", "/api/models/pull", Json.write(Json.obj("id", id))).body(); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+        });
+    }
+
+    private static List<Map<String, Object>> events(String stream, String name) {
+        List<Map<String, Object>> found = new ArrayList<>();
+        for (String block : stream.split("\n\n"))
+            if (block.startsWith("event: " + name + "\n")) found.add(Json.object(block.substring(block.indexOf("data: ") + 6)));
+        return found;
+    }
+
+    private static Map<String, Object> event(String stream, String name) {
+        var all = events(stream, name);
+        assertFalse(all.isEmpty(), "no " + name + " event in:\n" + stream);
+        return all.getLast();
+    }
+
+    private static void await(BooleanSupplier done, String what) throws InterruptedException {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!done.getAsBoolean()) {
+            if (System.nanoTime() > end) fail("timed out waiting for " + what);
+            Thread.sleep(20);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> catalogued(String id) throws Exception {
+        var r = call("GET", "/api/catalogue", null);
+        assertEquals(200, r.statusCode(), r.body());
+        for (Object o : Json.list(Json.object(r.body()), "models")) {
+            var m = (Map<String, Object>) o;
+            if (id.equals(m.get("id"))) return m;
+        }
+        return null;
+    }
+
+    private Object pullFeature() throws Exception {
+        return ((Map<?, ?>) Json.object(call("GET", "/api/placement", null).body()).get("features")).get("pull");
+    }
+
+    /** Get models is the server's when its health says it downloads; off, in its own words, when it says not or can't say. */
+    @Test void getModelsGoesByWhetherTheServerDownloads() throws Exception {
+        assertEquals("server", pullFeature());
+        remote.health = "{\"status\": \"ok\", \"downloads\": false}";
+        assertEquals("off", pullFeature());
+        var r = call("POST", "/api/models/pull", "{\"id\": \"qwen3-4b\"}");
+        assertEquals(409, r.statusCode());
+        var refused = Json.object(r.body());
+        assertEquals(Features.OFF_CODE, refused.get("code"));
+        assertEquals("pull", refused.get("feature"));
+        assertTrue(((String) refused.get("error")).startsWith(remote.url() + " doesn't download models on request"), r.body());
+        remote.health = "{\"status\": \"ok\"}";   // a server from before the route
+        assertEquals("off", pullFeature());
+        remote.health = null;                     // nor one without health
+        assertEquals("off", pullFeature());
+        assertTrue(remote.downloads.isEmpty(), "nothing was asked to download");
+    }
+
+    /** Its health is asked with the server's key; a health that refuses the key can't say, so the download is tried. */
+    @Test void healthIsAskedWithTheKey() throws Exception {
+        remote.key = "fxk_health";
+        remote.health = "{\"status\": \"ok\", \"downloads\": false}";
+        serve(new Placement(remote.url(), "fxk_health", true, true));
+        assertEquals("off", pullFeature());
+        serve(new Placement(remote.url(), "fxk_wrong", true, true));
+        assertEquals("server", pullFeature());
+    }
+
+    /** A health that can't be read can't say, so the download is tried; one that says something else than true is off. */
+    @Test void aHealthThatCantBeReadIsTried() throws Exception {
+        remote.health = "<html>a proxy's page</html>";
+        assertEquals("server", pullFeature());
+        remote.health = "{\"status\": \"ok\", \"downloads\": \"yes\"}";
+        assertEquals("off", pullFeature());
+    }
+
+    /** A placement closed, as the backend stops, asks the server nothing more. */
+    @Test void aClosedPlacementAsksNothing() {
+        var p = new Placement(remote.url(), null, true, true);
+        assertEquals(Boolean.TRUE, p.downloads());
+        p.close();
+        int asked = remote.requests.get();
+        assertNull(p.downloads());
+        assertEquals(asked, remote.requests.get());
+    }
+
+    /**
+     * A server that can't be reached, or one set in Settings that can't be used, is the error of what asks it, naming
+     * it; nothing downloads here instead.
+     */
+    @Test void anUnreachableOrUnusableServerIsTheError() throws Exception {
+        String gone;
+        try (var closed = new StubFornaxServer()) { gone = closed.url(); }
+        serve(new Placement(gone, null, true, true));
+        assertEquals("server", pullFeature(), "one that can't say is tried");
+        var e = event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error");
+        assertEquals("SERVER", e.get("reason"));
+        assertTrue(((String) e.get("message")).contains("can't reach the server (" + gone + ")"), e.toString());
+        assertEquals(502, call("GET", "/api/catalogue", null).statusCode());
+        assertEquals(502, call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}").statusCode());
+
+        serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/", Placement.MARKER, "settings",
+                "FORNAX_API_KEY", "fxk_secret-key")::get));
+        e = event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error");
+        assertEquals("SERVER", e.get("reason"));
+        assertTrue(((String) e.get("message")).endsWith(Placement.KEY_IN_CLEAR + "; nothing was downloaded (change the server in Settings)"),
+                e.toString());
+        var r = call("GET", "/api/catalogue", null);
+        assertEquals(409, r.statusCode());
+        assertEquals(Placement.SERVER_UNUSABLE, Json.object(r.body()).get("code"));
+        assertFalse(r.body().contains("fxk_"), r.body());
+        assertTrue(remote.downloads.isEmpty());
+    }
+
+    /** A second request for a model downloading here watches the first's download: one download on the server. */
+    @Test void aSecondPullWatchesTheFirst() throws Exception {
+        var first = pullAsync("qwen3-4b");
+        await(() -> remote.downloads.contains("POST qwen3-4b"), "the download route");
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/models/pull"))
+                .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.ofString("{\"id\": \"QWEN3-4B\"}")).build();
+        var lines = client.send(req, HttpResponse.BodyHandlers.ofLines()).body().iterator();
+        StringBuilder s = new StringBuilder();
+        while (lines.hasNext() && !s.toString().contains("event: start\n")) s.append(lines.next()).append('\n');
+        remote.finish("qwen3-4b", null, null);   // once the second watches
+        lines.forEachRemaining(l -> s.append(l).append('\n'));
+        assertEquals(false, event(first.get(10, TimeUnit.SECONDS), "start").get("attached"));
+        assertEquals(true, event(s.toString(), "start").get("attached"));
+        event(s.toString(), "done");
+        assertEquals(List.of("POST qwen3-4b"), remote.downloads);
+    }
+
+    /** A download this studio follows lists how far it has got, and a page that watches it again is told that at once. */
+    @SuppressWarnings("unchecked")
+    @Test void aFollowedDownloadSaysHowFarItHasGot() throws Exception {
+        var first = pullAsync("qwen3-4b");
+        await(() -> remote.downloads.contains("POST qwen3-4b"), "the download route");
+        remote.downloading.put("qwen3-4b", new long[] {400, 1000});
+        await(() -> {
+            try {
+                var p = (Map<String, Object>) catalogued("qwen3-4b").get("progress");
+                return p != null && Long.valueOf(400).equals(p.get("setBytesDone"));
+            } catch (Exception e) { throw new IllegalStateException(e); }
+        }, "the listing's progress in the catalogue");
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/models/pull"))
+                .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.ofString("{\"id\": \"qwen3-4b\"}")).build();
+        var lines = client.send(req, HttpResponse.BodyHandlers.ofLines()).body().iterator();
+        StringBuilder s = new StringBuilder();
+        while (lines.hasNext() && !s.toString().contains("event: start\n")) s.append(lines.next()).append('\n');
+        remote.finish("qwen3-4b", null, null);
+        lines.forEachRemaining(l -> s.append(l).append('\n'));
+        assertEquals(400L, events(s.toString(), "progress").getFirst().get("setBytesDone"), s.toString());
+        event(s.toString(), "done");
+        event(first.get(10, TimeUnit.SECONDS), "done");
+    }
+
+    /** The catalogue is the server's: what it lists is downloaded there, and only what the studio runs there is offered. */
+    @Test void theCatalogueIsWhatTheServerHas() throws Exception {
+        remote.served = Map.of("qwen3-0.6b", List.of("chat"));
+        remote.downloading.put("qwen3-4b", new long[] {10, 100});
+        assertEquals("PRESENT", catalogued("qwen3-0.6b").get("state"));
+        var downloading = catalogued("qwen3-4b");
+        assertEquals("MISSING", downloading.get("state"));
+        assertEquals(true, downloading.get("downloading"));
+        assertEquals(remote.url(), downloading.get("server"));
+        assertNull(catalogued("flux2-klein"), "an image set isn't offered: nothing here runs it on the server");
+    }
+
+    /** A download goes to the server, says how far it has got from the server's listing, and downloads nothing here. */
+    @Test void aDownloadGoesToTheServerWithItsProgress() throws Exception {
+        var stream = pullAsync("qwen3-4b");
+        await(() -> remote.downloads.contains("POST qwen3-4b"), "the download route");
+        remote.downloading.put("qwen3-4b", new long[] {400, 1000});
+        Thread.sleep(700);   // a poll of the listing
+        remote.finish("qwen3-4b", null, null);
+        String s = stream.get(10, TimeUnit.SECONDS);
+        assertEquals(remote.url(), event(s, "start").get("server"));
+        assertTrue(events(s, "progress").stream().anyMatch(p -> Long.valueOf(400).equals(p.get("setBytesDone"))
+                && Long.valueOf(1000).equals(p.get("setBytesTotal"))), s);
+        assertEquals(remote.url(), event(s, "done").get("server"));
+        assertEquals(List.of("POST qwen3-4b"), remote.downloads);
+        assertFalse(Files.exists(dir.resolve("hub")) && Files.list(dir.resolve("hub")).findAny().isPresent(), "nothing here");
+        assertEquals("PRESENT", catalogued("qwen3-4b").get("state"));
+    }
+
+    /** The server's refusals come back with a reason for the page, in its words, naming it. */
+    @Test void theServersRefusalsNameIt() throws Exception {
+        remote.downloadStatus = 409;
+        remote.downloadBody = "{\"error\": {\"message\": \"qwen3-4b needs 2.3 GB more, which has 1.1 GB free.\", "
+                + "\"type\": \"invalid_request_error\", \"param\": \"model\", \"code\": \"insufficient_disk\"}}";
+        var e = event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error");
+        assertEquals("DISK_SPACE", e.get("reason"));
+        assertEquals("The server (" + remote.url() + "): qwen3-4b needs 2.3 GB more, which has 1.1 GB free.", e.get("message"));
+
+        remote.downloadStatus = 404;
+        remote.downloadBody = "{\"error\": {\"message\": \"no such repo\", \"code\": \"model_not_found\"}}";
+        e = event(pullAsync("someone/Missing-GGUF:Q4_K_M").get(10, TimeUnit.SECONDS), "error");
+        assertEquals("NOT_FOUND", e.get("reason"));
+        assertTrue(((String) e.get("message")).contains(remote.url()), e.toString());
+
+        remote.downloadStatus = 400;
+        remote.downloadBody = "{\"error\": {\"message\": \"nothing here runs it\", \"param\": \"model\", \"code\": \"model_not_supported\"}}";
+        assertEquals("REFUSED", event(pullAsync("someone/Odd-GGUF").get(10, TimeUnit.SECONDS), "error").get("reason"));
+
+        remote.downloadBody = "{\"error\": {\"message\": \"not a name it takes\", \"code\": \"invalid_request\"}}";
+        assertEquals("INVALID", event(pullAsync("someone/Odd-GGUF").get(10, TimeUnit.SECONDS), "error").get("reason"));
+    }
+
+    /** A download that fails once it has started says why, as the server's listing does. */
+    @Test void aFailureAfterTheStartSaysWhy() throws Exception {
+        var stream = pullAsync("qwen3-4b");
+        await(() -> remote.downloads.contains("POST qwen3-4b"), "the download route");
+        remote.finish("qwen3-4b", "hub_access_denied", "the Hub refused the server's token");
+        var e = event(stream.get(10, TimeUnit.SECONDS), "error");
+        assertEquals("SERVER", e.get("reason"));
+        assertTrue(((String) e.get("message")).contains("the Hub refused the server's token"), e.toString());
+        assertTrue(((String) e.get("message")).contains(remote.url()), e.toString());
+        // the server still lists it (not loaded, with its error), but nothing of it is there to run
+        assertEquals("MISSING", catalogued("qwen3-4b").get("state"), "a failed download isn't downloaded");
+        stream = pullAsync("qwen3-4b");
+        await(() -> remote.downloading.containsKey("qwen3-4b"), "the second download");
+        remote.finish("qwen3-4b", null, null);
+        event(stream.get(10, TimeUnit.SECONDS), "done");
+        assertEquals("PRESENT", catalogued("qwen3-4b").get("state"), "until a download of it succeeds");
+    }
+
+    /** Cancel stops the download on the server (which deletes its partial files there), and the stream says so. */
+    @Test void cancelStopsItOnTheServer() throws Exception {
+        var stream = pullAsync("qwen3-4b");
+        await(() -> remote.downloads.contains("POST qwen3-4b"), "the download route");
+        var r = call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}");
+        assertEquals(Json.obj("cancelled", true), Json.object(r.body()));
+        assertFalse(events(stream.get(10, TimeUnit.SECONDS), "cancelled").isEmpty());
+        assertEquals(List.of("POST qwen3-4b", "DELETE qwen3-4b"), remote.downloads);
+    }
+
+    /** A download someone else started on the server can be stopped from here too; nothing downloading is nothing to stop. */
+    @Test void cancelStopsADownloadAnotherClientStarted() throws Exception {
+        assertEquals(Json.obj("cancelled", false), Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}").body()));
+        assertTrue(remote.downloads.isEmpty());
+        remote.downloading.put("qwen3-4b", new long[] {10, 100});
+        assertEquals(Json.obj("cancelled", true), Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \"qwen3-4b\"}").body()));
+        assertEquals("DELETE qwen3-4b", remote.downloads.getLast());
+    }
+
+    /** A Hugging Face reference goes to the server as written; anything else is refused before the stream. */
+    @Test void aReferenceGoesToTheServerAndNothingElseDoes() throws Exception {
+        var stream = pullAsync("someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M");
+        await(() -> !remote.downloads.isEmpty(), "the download route");
+        remote.finish("someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M", null, null);
+        event(stream.get(10, TimeUnit.SECONDS), "done");
+        assertEquals(List.of("POST someone/Some-Model-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M"), remote.downloads);
+        for (String bad : List.of("https://huggingface.co/someone/Some-Model-GGUF", "/tmp/model.gguf", "a/b/c", ""))
+            assertEquals(400, call("POST", "/api/models/pull", Json.write(Json.obj("id", bad))).statusCode(), bad);
+        assertEquals(1, remote.downloads.size(), "none of them reached the server");
+    }
+
+    /** A set the studio doesn't run on a server, so doesn't offer there, isn't got there either. */
+    @Test void aSetNothingRunsOnTheServerIsntGotThere() throws Exception {
+        for (String route : List.of("/api/models/pull", "/api/models/plan"))   // a pull that went would stream until it ended
+            assertEquals(400, assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> call("POST", route, "{\"id\": \"flux2-klein\"}")).statusCode(), route);
+        assertTrue(remote.downloads.isEmpty(), "nothing reached the server");
+    }
+
+    /** The plan says what is known here (licence, gated) and leaves the size and room to the server. */
+    @Test void thePlanLeavesTheRoomToTheServer() throws Exception {
+        var plan = Json.object(call("POST", "/api/models/plan", "{\"id\": \"qwen3-4b\"}").body());
+        assertEquals("qwen3-4b", plan.get("id"));
+        assertEquals(-1L, plan.get("freeBytes"));
+        assertEquals(remote.url(), plan.get("server"));
+        assertTrue(remote.downloads.isEmpty(), "a plan downloads nothing");
+    }
+}
