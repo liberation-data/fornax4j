@@ -81,6 +81,17 @@ class DownloadsTest {
         }
     }
 
+    /** A failure as fornax-api's listing says it (#489): its code and message, or what it is without a message. */
+    @Test void aFailuresErrorHasItsCodeAndAMessage() {
+        var denied = Downloads.error(
+                new HubException(HubException.Reason.ACCESS_DENIED, REPO, "access denied to " + REPO));
+        assertEquals(new org.liberationdata.fornax.api.ModelInfo.DownloadError("hub_access_denied",
+                "access denied to " + REPO), denied);
+        var unreached = Downloads.error(new IOException());
+        assertEquals("hub_unreachable", unreached.code());
+        assertEquals(new IOException().toString(), unreached.message(), "no message: what it is, never null");
+    }
+
     @Test void aFailureIsKeptWithItsCauseUntilTheNextDownload() throws Exception {
         var f = fake.add(REPO, "a.gguf", 2000, true);
         fake.corrupt(f);

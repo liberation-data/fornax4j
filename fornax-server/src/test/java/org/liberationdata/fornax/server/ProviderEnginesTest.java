@@ -1776,6 +1776,28 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A failed download's error is listed while its model isn't on disk, and gone once it is, by another route (fornax
+     * pull, say): it no longer says anything of the model (#489).
+     */
+    @Test void aFailuresErrorIsGoneOnceItsModelIsOnDisk() throws Exception {
+        try (var fake = new org.liberationdata.fornax.hub.FakeHub()) {
+            fake.corrupt(fake.add("test-org/Bad-GGUF", "bad-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"), true));
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                String bad = "test-org/Bad-GGUF:Q4_K_M";
+                e.download(bad);
+                assertEquals("checksum_mismatch", listedOnce(e, bad, m -> m.state().error() != null).state().error().code());
+                // the Hub's file now as it should be (a new etag), pulled into the same cache another way
+                fake.add("test-org/Bad-GGUF", "bad-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3",
+                        "general.name", "fixed"), true);
+                var other = hub(fake);
+                other.pull(other.resolve(org.liberationdata.fornax.hub.ModelRef.parse(bad)), PullListener.NONE);
+                assertTrue(e.models().stream().noneMatch(m -> m.id().equals(bad) && m.state().error() != null),
+                        "on disk: no failure listed: " + e.models());
+            }
+        }
+    }
+
     /** What the route refuses before anything is downloaded, as the other model routes refuse a name. */
     @Test void aDownloadIsRefusedBeforeItStarts() throws Exception {
         Path file = Files.write(dir.resolve("m.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3"));

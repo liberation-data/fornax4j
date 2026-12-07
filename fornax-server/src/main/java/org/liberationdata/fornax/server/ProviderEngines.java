@@ -509,8 +509,11 @@ final class ProviderEngines implements Engines {
             out.putIfAbsent(id, listed(id, use, pooled));
         }
         for (LocalModels.Here h : models.here(LocalModels.USES)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
-        // the downloads asked for: under way (a model not on disk yet is listed as downloading), or the last that failed
+        // the downloads asked for: under way (a model not on disk yet is listed as downloading), or the last that failed,
+        // while its model isn't on disk: once it is, by another download or another route, the failure no longer says
+        // anything about it (#489)
         for (Downloads.Status d : downloads) {
+            if (d.failed() && models.downloaded(d.id(), models.use(d.id()))) continue;
             Listed l = out.get(d.id());
             if (l == null) {
                 Capability use = models.use(d.id());

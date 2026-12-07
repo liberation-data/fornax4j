@@ -1,5 +1,6 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.internal.DownloadFailures;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
@@ -260,6 +261,15 @@ public final class Downloads implements AutoCloseable {
             catch (IOException | RuntimeException e) { /* what is left, the next download resumes */ }
         }
         return Optional.ofNullable(f);
+    }
+
+    /**
+     * Why a download failed, as fornax-api's listing says it ({@link ModelInfo#downloadError}): its {@link #code}, and
+     * its message.
+     */
+    public static ModelInfo.DownloadError error(Throwable failure) {
+        return new ModelInfo.DownloadError(code(failure),
+                failure.getMessage() != null ? failure.getMessage() : failure.toString());
     }
 
     /**

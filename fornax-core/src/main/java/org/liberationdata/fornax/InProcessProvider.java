@@ -7,7 +7,6 @@ import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
-import org.liberationdata.fornax.api.internal.DownloadFailures;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
@@ -223,7 +222,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * The models it would run without a download: those loaded now or loading, the catalogue's downloaded models for
      * its uses, and its embedding models known by name that are downloaded, as Fornax4j Server lists its own, with the
      * same traits, a chat model's template's among them ({@link #templateTraits}), and the same sizes
-     * ({@link LocalRuntime#sizes}): none for a model being downloaded, as its files aren't all here yet.
+     * ({@link LocalRuntime#sizes}): none for a model being downloaded, as its files aren't all here yet. Also, as a
+     * server does, a model being downloaded, and one whose last download failed while it isn't on disk: not loaded,
+     * with why ({@link ModelInfo#downloadError}).
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
@@ -238,12 +239,17 @@ public abstract class InProcessProvider implements LocalProvider {
             out.put(h.id(), LocalRuntime.info(h.id(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id())),
                     runtime.sizes(h.id(), h.use())));
         }
-        // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading
+        // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading; and
+        // one that failed, of a model not on disk, as not loaded with why (a server's state.error), until the next starts
         for (Downloads.Status d : downloads) {
-            Capability use = d.failed() ? null : models.use(d.id());
+            Capability use = models.use(d.id());
             if (use == null || !uses.contains(use) || !runs(ModelCatalog.byName(d.id()).orElse(null))) continue;
             ModelInfo m = out.get(d.id());
-            if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
+            if (d.failed()) {   // once its model is on disk, by whatever route, the failure says nothing of it
+                if (m == null && !models.downloaded(d.id(), use))
+                    out.put(d.id(), new ModelInfo(d.id(), traits(d.id(), use), ModelInfo.State.NOT_LOADED, 0, -1, -1,
+                            false, Downloads.error(d.cause())));
+            } else if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
                 out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
                         ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned()));
         }
@@ -273,7 +279,7 @@ public abstract class InProcessProvider implements LocalProvider {
         if (!runs(ModelCatalog.byName(id).orElse(null))) return null;   // another engine's set, for the provider that runs it
         Downloads.Download d;
         try { d = runtime.download(id); }
-        catch (java.io.IOException e) { throw DownloadFailures.of(Downloads.code(e), e.getMessage(), runtime.downloadId(id)); }
+        catch (java.io.IOException e) { throw Downloads.error(e).failure(runtime.downloadId(id)); }
         String setId = d != null ? d.set().id() : runtime.downloadId(id);
         if (d == null) return Download.done(runtime.info(setId, use, traits(setId, use)));
         PullListener told = p -> progress.accept(new DownloadProgress(setId, p.setBytesDone(), p.setBytesTotal()));
@@ -291,7 +297,7 @@ public abstract class InProcessProvider implements LocalProvider {
             }
             Throwable c = e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e;
             result.completeExceptionally(c instanceof java.util.concurrent.CancellationException ? c
-                    : DownloadFailures.of(Downloads.code(c), c.getMessage() != null ? c.getMessage() : c.toString(), setId));
+                    : Downloads.error(c).failure(setId));
         });
         return new Download(setId, result, () -> runtime.downloads().cancel(setId, true));
     }

@@ -490,7 +490,7 @@ It has no `size_bytes` or `disk_bytes` until it is done: its files aren't all th
 
 The bytes count only the files still missing (a model partly downloaded resumes where it was), and are left out where
 not known yet. Once it is done the model is `not_loaded`; one that failed says why in `state.error`, until its next
-download (the `202` itself says so for one that failed before the server answered):
+download or until the model is on disk some other way (the `202` itself says so for one that failed before the server answered):
 
 ```json
 "state": {"status": "not_loaded", "error": {"code": "checksum_mismatch", "message": "..."}}
