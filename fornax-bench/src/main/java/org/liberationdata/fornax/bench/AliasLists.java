@@ -35,6 +35,11 @@ final class AliasLists {
      * and when one of {@code required} isn't there.
      */
     static String render(String doc, List<String> required, List<ModelSet> sets, JsonNode catalog) {
+        String eol = doc.contains("\r\n") ? "\r\n" : "\n";   // a doc checked out with CRLF keeps them
+        return renderLf(doc.replace("\r\n", "\n"), required, sets, catalog).replace("\n", eol);
+    }
+
+    private static String renderLf(String doc, List<String> required, List<ModelSet> sets, JsonNode catalog) {
         for (String name : required)
             if (!doc.contains("<!-- catalogue:" + name + " -->"))
                 throw new IllegalArgumentException("no <!-- catalogue:" + name + " --> block: put its markers back");

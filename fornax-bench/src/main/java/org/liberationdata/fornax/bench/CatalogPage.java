@@ -2,6 +2,8 @@ package org.liberationdata.fornax.bench;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.core.util.DefaultIndenter;
+import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -368,8 +370,10 @@ public final class CatalogPage {
 
     // ---- the files ----
 
-    /** catalog.json as written: Jackson's indented form, with a final newline. */
-    static String text(JsonNode catalog) throws IOException { return JSON.writeValueAsString(catalog) + "\n"; }
+    /** catalog.json as written: Jackson's indented form, with LF line ends on every system, and a final newline. */
+    static String text(JsonNode catalog) throws IOException {
+        return JSON.writer(new DefaultPrettyPrinter().withObjectIndenter(new DefaultIndenter("  ", "\n"))).writeValueAsString(catalog) + "\n";
+    }
 
     /** The files {@code sync} writes, by path from the repository's root, with what they should say. */
     static Map<Path, String> expected(Path root, Hub hub) throws IOException {
@@ -389,10 +393,13 @@ public final class CatalogPage {
         List<Path> stale = new ArrayList<>();
         for (var e : expected.entrySet()) {
             Path p = root.resolve(e.getKey());
-            if (!Files.isRegularFile(p) || !Files.readString(p).equals(e.getValue())) stale.add(e.getKey());
+            // a checkout with CRLF line ends (Windows, autocrlf) is current if its text is
+            if (!Files.isRegularFile(p) || !lf(Files.readString(p)).equals(lf(e.getValue()))) stale.add(e.getKey());
         }
         return stale;
     }
+
+    private static String lf(String text) { return text.replace("\r\n", "\n"); }
 
     private static JsonNode read(Path root) throws IOException {
         Path p = root.resolve(CATALOG);

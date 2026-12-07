@@ -12,6 +12,7 @@ import org.liberationdata.fornax.hub.ModelSet.Part;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -220,6 +221,22 @@ class CatalogPageTest {
     }
 
     @Test
+    void aDocWithCrlfLineEndsKeepsThem() {
+        List<ModelSet> sets = List.of(chat("a"));
+        JsonNode catalog = CatalogPage.build(sets, hub(new ArrayList<>()), null);
+        String out = AliasLists.render("one\r\n<!-- catalogue:aliases -->\r\n<!-- /catalogue:aliases -->\r\ntwo\r\n", List.of("aliases"), sets, catalog);
+        assertTrue(out.startsWith("one\r\n<!-- catalogue:aliases -->\r\n\r\nThe aliases"), out);
+        assertTrue(out.endsWith("<!-- /catalogue:aliases -->\r\ntwo\r\n"), out);
+        assertFalse(out.replace("\r\n", "").contains("\n"), "no bare LF");
+    }
+
+    @Test
+    void catalogJsonHasLfLineEnds() throws Exception {
+        String text = CatalogPage.text(CatalogPage.build(List.of(chat("a")), hub(new ArrayList<>()), null));
+        assertFalse(text.contains("\r"));
+    }
+
+    @Test
     void aDocWithoutItsBlockFails() {
         JsonNode catalog = CatalogPage.build(List.of(chat("a")), hub(new ArrayList<>()), null);
         var e = assertThrows(IllegalArgumentException.class, () -> AliasLists.render("markers deleted\n", List.of("aliases"), List.of(chat("a")), catalog));
@@ -246,6 +263,10 @@ class CatalogPageTest {
         Path readme = dir.resolve(AliasLists.README);
         Files.writeString(readme, Files.readString(readme).replace("`qwen3-4b`, ", ""));
         assertEquals(List.of(AliasLists.README), CatalogPage.stale(dir));
+        // the same text with CRLF line ends, as a Windows checkout has it, is current
+        Files.copy(root.resolve(AliasLists.README), readme, StandardCopyOption.REPLACE_EXISTING);
+        Files.writeString(readme, Files.readString(readme).replace("\n", "\r\n"));
+        assertEquals(List.of(), CatalogPage.stale(dir));
     }
 
     private static Path repo() { return Path.of(System.getProperty("fornax.repo", "..")); }

@@ -77,6 +77,7 @@ const first = segments[0].id;
         margin: 0; border: 1px solid #9a8276; border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; text-align: left;
     }
     .pull[hidden] { display: none; }
+    p.pull, p.pull:hover { cursor: auto; border-color: #9a8276; }
     .pull code { padding: 0; background: none; font-size: 13px; overflow-wrap: anywhere; }
     .pull svg { flex: none; }
     .pull:hover { border-color: var(--ember); }
@@ -214,15 +215,19 @@ const first = segments[0].id;
             const perPage = scrolls ? Math.max(1, Math.floor((strip.clientWidth - 16) / step + 0.1)) : 0;
             const pages = scrolls ? pageCount(cards.length, perPage) : 0;
             if (built.panel === panel && built.pages === pages && built.perPage === perPage && built.step === step) return;
+            // Focus on a dot or the strip that goes away (the page widened, or zoomed out) moves to the panel's link.
+            const box = panel.querySelector<HTMLElement>('.dots')!;
+            const held = box.contains(document.activeElement) || document.activeElement === strip;
             teardown();
+            status.textContent = '';
             teardown = () => {};
             for (const p of panels) if (p !== panel) p.querySelector<HTMLElement>('.dots')!.hidden = true;
-            const box = panel.querySelector<HTMLElement>('.dots')!;
             built = { panel, pages, perPage, step };
             if (!scrolls) {
                 box.hidden = true;
                 box.replaceChildren();
                 strip.removeAttribute('tabindex');
+                if (held) panel.querySelector<HTMLElement>('.all a')?.focus();
                 return;
             }
             // The strip scrolls by keyboard too (focusable in the markup, for a phone without script).
