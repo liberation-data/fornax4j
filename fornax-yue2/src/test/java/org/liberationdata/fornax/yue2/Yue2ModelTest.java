@@ -70,6 +70,7 @@ class Yue2ModelTest {
             // a preset that isn't an object, or a max_tokens that isn't a number, the engine ignores
             assertDoesNotThrow(() -> Yue2Model.checked("{\"" + key + "\": [{\"max_tokens\": 99999}]}"));
             assertDoesNotThrow(() -> Yue2Model.checked("{\"" + key + "\": {\"max_tokens\": \"99999\"}}"));
+            assertDoesNotThrow(() -> Yue2Model.checked("{\"" + key + "\": {\"top_k\": 99999}}"));
         }
     }
 

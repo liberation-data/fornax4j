@@ -38,6 +38,15 @@ class EngineRequestTest {
         assertDoesNotThrow(() -> EngineRequest.parse("{\"n\": 1.7976931348623157e308}"));
     }
 
+    /** Half a surrogate pair, in a key or a string at any depth, is refused as yyjson refuses it, rather than sent as a ?. */
+    @Test void halfASurrogatePairIsRefused() {
+        for (String r : List.of("{\"s\": \"\\ud800\"}", "{\"s\": \"a\\udd1e\"}", "{\"s\": \"\\ud834\\ud834\\udd1e\"}",
+                "{\"\\ud800\": 1}", "{\"n\": [{\"k\": \"x\\udbff\"}]}"))
+            assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse(r), r);
+        assertEquals("{\"\ud834\udd1e\":\"\ud834\udd1e\ud834\udd1e\"}",
+                EngineRequest.write(EngineRequest.parse("{\"\\ud834\\udd1e\": \"\\ud834\\udd1e\ud834\udd1e\"}")));
+    }
+
     @Test void aRequestThatIsNoJsonObjectIsRefused() {
         assertEquals("the request must be a JSON object", assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("[]")).getMessage());
         assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("\"x\""));

@@ -109,7 +109,9 @@ public final class Yue2Model implements FailableModel {
      * (yue2.cpp takes the low 32 bits of a larger integer, so one far below 1 could stand for one above it), for a caller
      * that builds the request and wants it refused before anything else happens (an HTTP route, before its reply
      * starts). {@link #generate} checks it too. A value of a type yue2.cpp ignores (a token list that isn't a string,
-     * a preset that isn't an object) this ignores too.
+     * a preset that isn't an object, a {@code max_tokens} that isn't a number) this ignores too; but a {@code max_tokens}
+     * that is a number outside 1 to {@link #MAX_FRAMES} is refused even when it isn't an integer (24576.5, 1e9), which
+     * yue2.cpp ignores, as an integer too large for a long is parsed here as a double too and can't be told from one.
      *
      * @param request the request, parsed (each key once: yue2.cpp reads a key's first value)
      * @throws IllegalArgumentException naming the field
