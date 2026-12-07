@@ -52,20 +52,26 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 
-Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `pinned` and `capabilities`: what a request can ask of it here
+Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
 (`chat`, `vision`, `tools`, `thinking`, `embedding`, `image`, `speech`, `transcription`). For a language or embedding
 model whose GGUF is on disk, the file's header also gives, without loading the model, `context_length`, the longest
 context it was trained for, and, for an embedding model, `dimensions`, the width of its vectors:
 
 ```json
 {"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "kind": "embedding",
- "loaded": false, "state": {"status": "not_loaded"}, "resident_bytes": 0, "pinned": false, "dimensions": 1024,
- "context_length": 32768, "capabilities": ["embedding"]}
+ "loaded": false, "state": {"status": "not_loaded"}, "resident_bytes": 0, "size_bytes": 639153184,
+ "disk_bytes": 639153184, "pinned": false, "dimensions": 1024, "context_length": 32768, "capabilities": ["embedding"]}
 ```
 
 `resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,
-plus the KV cache of a model with slots), and 0 otherwise, so a host can show what is using the memory. `pinned` says
-whether it is [pinned](#load-unload-and-pin).
+plus the KV cache of a model with slots), and 0 otherwise, so a host can show what is using the memory. `size_bytes` is
+what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its files' size: they differ for a
+language model with slots (`--parallel`), whose KV cache for `--ctx` and its slots counts too. They are worked out
+without loading anything (the KV cache from the GGUF's header, read once a file), so a client can order models by size,
+or warn that one won't fit in the memory free, before it loads one: `size_bytes` is the figure a load is held to, and
+the one the `insufficient_memory` (`needed_bytes`) and `model_not_loaded` (`size_bytes`) 409s give. Both are left out
+for a model not wholly on disk (being downloaded, or one started with `-m` that isn't downloaded yet), and for one
+whose header can't be read. `pinned` says whether it is [pinned](#load-unload-and-pin).
 
 `state.status` is `loaded`, `loading`, `downloading` ([below](#downloading-a-model)) or `not_loaded`. A model is `loading` from when any request, or the server's
 start, begins to load it, so an app can show a load that another client started. While a language or embedding model
@@ -324,6 +330,8 @@ While it runs, the listing says how far it has got, so one poll of `GET /v1/mode
  "resident_bytes": 0, "pinned": false, "capabilities": ["chat"]}
 ```
 
+It has no `size_bytes` or `disk_bytes` until it is done: its files aren't all there to size.
+
 The bytes count only the files still missing (a model partly downloaded resumes where it was), and are left out where
 not known yet. Once it is done the model is `not_loaded`; one that failed says why in `state.error`, until its next
 download (the `202` itself says so for one that failed before the server answered):
@@ -375,7 +383,7 @@ that isn't loaded, of any kind (chat, embeddings, images, speech, transcription)
 ```
 
 `size_bytes` is what loading it takes of `--budget-gb` (the `resident_bytes` it will have), for a host weighing
-whether to load it. Like `insufficient_memory`, the 409 has `x-should-retry: false`, so OpenAI's SDKs don't send it
+whether to load it: the same as its `size_bytes` in `GET /v1/models`. Like `insufficient_memory`, the 409 has `x-should-retry: false`, so OpenAI's SDKs don't send it
 again by themselves. A model loaded or pinned answers as ever. A request for a model that a `/load` or `/pin` is
 loading waits for that load and runs on it, or, if the load fails, is refused. Once a model is unloaded (with
 `/unload`, after `--idle-minutes`, or after it failed), requests for it are refused again until it is loaded.
