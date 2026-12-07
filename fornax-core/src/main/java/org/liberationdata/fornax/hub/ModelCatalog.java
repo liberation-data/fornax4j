@@ -36,6 +36,31 @@ public final class ModelCatalog {
             + "that competes with LlamaParse or LlamaCloud";
 
     /**
+     * Llama 3.1's license (the Llama 3.1 Community License Agreement): use within Meta's Acceptable Use Policy; a
+     * service with more than 700 million monthly active users needs Meta's own license; and whoever distributes the model,
+     * or a product or service that contains it, shows "Built with Llama" and passes the license on with it.
+     */
+    public static final String LLAMA3_1_LICENSE = llamaLicense("3.1", "");
+
+    /** Llama 3.2's license: the same terms as {@link #LLAMA3_1_LICENSE}, for Llama 3.2. */
+    public static final String LLAMA3_2_LICENSE = llamaLicense("3.2", "");
+
+    /**
+     * Llama 4's license: the same terms as {@link #LLAMA3_1_LICENSE}, and its Acceptable Use Policy grants no rights to
+     * its multimodal models (Scout is one) to people living in the EU or companies based there, though the end users of
+     * a product built on one keep theirs.
+     */
+    public static final String LLAMA4_LICENSE = llamaLicense("4", "; and no rights to people living in the EU or "
+            + "companies based there, except as end users of a product built on it");
+
+    private static String llamaLicense(String version, String more) {
+        return "Llama " + version + " Community License: use within Meta's Acceptable Use Policy; a licensee whose services "
+                + "had more than 700 million monthly active users on its release date needs Meta's own license; whoever "
+                + "distributes it, or a product built on it, passes the license on with it and shows \"Built with Llama\""
+                + more;
+    }
+
+    /**
      * Each repo at the commit its files are pinned to, so a pull is the same files every time: a repo that changes a file
      * later doesn't change the model. Bumping one: the new commit, and each file's sha256 at it (the Hub's file list,
      * {@code /api/models/<repo>/revision/<commit>?blobs=true}, gives both).
@@ -64,6 +89,9 @@ public final class ModelCatalog {
     private static final At QWEN3_CODER_30B = new At("ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF", "ef85c7f175f00be8af4e1de0c14e59ce7e5d0db3");
     private static final At HY_MT3_1_8B = new At("tencent/Hy-MT3-1.8B-GGUF", "02969629feae5b30a9c084179517a5de188f8862");
     private static final At HY_MT3_7B = new At("tencent/Hy-MT3-7B-GGUF", "4447cb3fa166b0a9b7219fe942a7fa979ac46423");
+    private static final At LLAMA3_2_3B = new At("unsloth/Llama-3.2-3B-Instruct-GGUF", "e7d0997e49c9cb00d88b4c1a6a16aa894b0bbc31");
+    private static final At LLAMA3_1_8B = new At("unsloth/Llama-3.1-8B-Instruct-GGUF", "600b0020115fd6b17f0752848fe7b5a1be686bcd");
+    private static final At LLAMA4_SCOUT = new At("unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF", "72a6853f56a66dc13a3a4b6bdc9cf7ee4c364b47");
     private static final At GPT_OSS_120B = new At("ggml-org/gpt-oss-120b-GGUF", "f59990363fbbb67f01bce03e5e7bf0929e3e320b");
     private static final At QWEN3_5_4B = new At("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523");
     private static final At QWEN3_5_9B = new At("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5");
@@ -180,14 +208,18 @@ public final class ModelCatalog {
      * hasn't got, which {@code LocalModels.traits} takes away. llama.cpp says what the template accepts, not what the
      * model was trained to do: Qwen3 4B Instruct 2507's template handles {@code <think>} blocks, as Qwen3's do, so
      * llama.cpp says it can be told to think, but the model never does, and a router choosing a model that thinks
-     * mustn't choose it. Only the catalogue's own sets, as it knows their weights; a GGUF from anywhere else, even a set
-     * with the same id, keeps llama.cpp's answer.
+     * mustn't choose it. Llama 4 Scout's template takes tools, but Scout writes its call in Python's form
+     * ({@code [get_weather(city="Paris")]}), which the pinned llama.cpp's parser for that template doesn't read: the call
+     * fails after it is generated, in llama-server too, so a router looking for a model that calls tools mustn't choose
+     * it. Only the catalogue's own sets, as it knows their weights; a GGUF from anywhere else, even a set with the same
+     * id, keeps llama.cpp's answer.
      */
     public static Set<Capability> withoutTraits(ModelSet m) {
         return ALL.contains(m) ? WITHOUT_TRAITS.getOrDefault(m.id(), Set.of()) : Set.of();
     }
 
-    private static final Map<String, Set<Capability>> WITHOUT_TRAITS = Map.of("qwen3-4b", Set.of(Capability.THINKING));
+    private static final Map<String, Set<Capability>> WITHOUT_TRAITS = Map.of("qwen3-4b", Set.of(Capability.THINKING),
+            "llama4-scout", Set.of(Capability.TOOLS));
 
     private static List<ModelSet> build() {
         List<ModelSet> l = new ArrayList<>();
@@ -208,6 +240,14 @@ public final class ModelCatalog {
                 HY_MT3_1_8B.part("gguf", "Hy-MT3-1.8B-Q4_K_M.gguf", "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942")));
         l.add(ModelSet.of("hy-mt3-7b", Kind.CHAT, "Hy-MT3 7B (translation)", "llama.cpp",
                 HY_MT3_7B.part("gguf", "Hy-MT3-7B-Q4_K_M.gguf", "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9")));
+        // Meta's Llama (the Llama Community Licenses; Meta's own repos are gated, so these are unsloth's ungated GGUFs of
+        // the same weights): 3.2 3B for any laptop, 3.1 8B for 16 GB machines; both call tools
+        l.add(ModelSet.of("llama3.2-3b", Kind.CHAT, "Llama 3.2 3B Instruct", "llama.cpp",
+                LLAMA3_2_3B.part("gguf", "Llama-3.2-3B-Instruct-Q4_K_M.gguf", "6c99cc00ae910f6a532a80022cb4bc1939094527a089c29294b841c0bd87f74d"))
+                .withLicense(LLAMA3_2_LICENSE));
+        l.add(ModelSet.of("llama3.1-8b", Kind.CHAT, "Llama 3.1 8B Instruct", "llama.cpp",
+                LLAMA3_1_8B.part("gguf", "Llama-3.1-8B-Instruct-Q4_K_M.gguf", "b3bdbf23b47d7e6bb791c99b206deb169cd5a96362a9e3399028df2faacdc506"))
+                .withLicense(LLAMA3_1_LICENSE));
         // gpt-oss-120b: 63 GB, for 128 GB machines; it reasons first, as long as its reasoning effort says
         l.add(ModelSet.of("gpt-oss-120b", Kind.CHAT, "gpt-oss-120b", "llama.cpp",
                 GPT_OSS_120B.part("gguf", "gpt-oss-120b-MXFP4.gguf", "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d")));
@@ -262,6 +302,15 @@ public final class ModelCatalog {
                         INKLING_2_MINI.part("gguf", "Inkling-2-Mini-Q8_0.gguf", "d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da"),
                         INKLING_2_MINI.part("mmproj", "mmproj-Inkling-2-Mini-Q8_0.gguf", "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb"))))
             l.add(ModelSet.of(v.id(), Kind.VISION, v.title(), "llama.cpp", v.gguf(), v.mmproj()).withAliases("vision:" + v.id()));
+        // Llama 4 Scout: a mixture of experts (109B, 17B active) that takes images, for 128 GB machines. IQ4_XS, about 58 GB
+        // in two files (llama.cpp loads the second beside the first), rather than Q4_K_M's 65 GB, so that it and its context
+        // stay within 64 GB
+        String scout = "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-0000%d-of-00002.gguf";
+        l.add(ModelSet.of("llama4-scout", Kind.VISION, "Llama 4 Scout 17B-16E Instruct", "llama.cpp",
+                LLAMA4_SCOUT.part("gguf", scout.formatted(1), "d5bf8eb9ce54a2863091cd09d1cd926947e9d6e62484d42fa4247b4ce671e203"),
+                LLAMA4_SCOUT.part(scout.formatted(2), scout.formatted(2), "0db1f294f44682828d18fd190e33f6c62a990fd5a474a20a0749dc4449b8a77d"),
+                LLAMA4_SCOUT.part("mmproj", "mmproj-F16.gguf", "70240ddf9daa0a91570a0975c0480044cb6b84bea427feb52bc0226df682fdeb"))
+                .withLicense(LLAMA4_LICENSE).withAliases("vision:llama4-scout"));
 
         // speech (llama.cpp text to speech): TtsModel.Weights.KOKORO, the default voice model
         l.add(ModelSet.of("kokoro", Kind.SPEECH, "Kokoro 82M", "llama.cpp",

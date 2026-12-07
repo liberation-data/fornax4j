@@ -126,6 +126,26 @@ try (var llm = new LlamaModel(LlamaModel.Weights.GPT_OSS_120B)) {
 }
 ```
 
+### Meta's Llama
+
+The catalogue has three of Meta's Llama models. They answer without reasoning first. The two Llama 3 models call tools
+in their templates' own format. Llama 4 Scout doesn't list `tools`: it writes its calls in a form the pinned llama.cpp
+doesn't parse, so a request with tools fails once the reply is generated, as it does in llama-server. Measured on the Radeon 8060S with Vulkan, with `fornax test <alias> --max-tokens 256`:
+
+| Alias | What it is | GPU memory | Speed |
+|---|---|---|---|
+| `llama3.2-3b` | Llama 3.2 3B Instruct, text only, for any laptop | about 3.9 GB | about 78 tokens a second |
+| `llama3.1-8b` | Llama 3.1 8B Instruct, text only | about 6.6 GB | about 39 tokens a second |
+| `llama4-scout` | Llama 4 Scout 17B-16E Instruct, a mixture of experts (17B active of 109B), with images; IQ4_XS, in two files | about 60 GB | about 19 tokens a second |
+
+They come under Meta's Llama Community Licenses (3.1, 3.2 and 4), not an open-source license, and `fornax pull` and
+Studio show their terms before a download. Each must be used within Meta's Acceptable Use Policy. A product or
+service with more than 700 million monthly active users needs a license from Meta. Whoever distributes a Llama model,
+or a product built on one, must show "Built with Llama" and pass on a copy of the license. Llama 4's Acceptable Use
+Policy also grants no rights to its multimodal models (Scout is one) to people living in the EU or companies based
+there, though end users of a product built on one keep theirs. Read the license on the model's page before you use
+it.
+
 ### Translation
 
 Tencent's Hy-MT3 models translate between 102 languages: `hy-mt3-1.8b` (about 1.3 GB, for any laptop) and

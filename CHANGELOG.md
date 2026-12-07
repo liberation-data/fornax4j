@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The catalogue has Meta's Llama ([#469](https://github.com/liberation-data/fornax4j/issues/469)): `llama3.2-3b` and
+  `llama3.1-8b` (Q4_K_M) for chat and tools, and `llama4-scout` (`vision:llama4-scout`), Llama 4 Scout 17B-16E for
+  chat and images. Scout is IQ4_XS (about 58 GB in two files, and a 1.8 GB mmproj) rather than Q4_K_M's 65 GB, so that
+  it and its context stay within 64 GB. Scout has no tools: the pinned llama.cpp doesn't parse its calls, and the
+  catalogue takes `TOOLS` away (`ModelCatalog.withoutTraits`), so it doesn't list `tools`; a request with tools fails
+  once the reply is generated, as in llama-server. Each is from unsloth, pinned with its hashes, and
+  `LlamaModel.Weights` too. Each set carries its Llama Community License, which `fornax pull` and Studio show. A model
+  split across files is pulled whole: the catalogue pins every part, `Weights.downloaded()` and `downloadCommand()`
+  cover every part, and Studio's Inspect window counts every part. `MetaLlamaIT` checks each against llama.cpp's
+  llama-server, which `scripts/chat-reference.sh` asks.
 - Fornax4j Server downloads a model on request ([#462](https://github.com/liberation-data/fornax4j/issues/462)):
   `POST /v1/models/{id}/download` fetches a catalogue alias, an `org/name:TAG` reference or `org/name@<commit>:TAG` to
   the server's cache in the background, by `fornax pull`'s names and file checks, and doesn't load it: a `202` with the

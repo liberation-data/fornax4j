@@ -197,7 +197,7 @@ class CatalogTest {
     @Test void inspectOffersTheNewVisionModelsByTheCataloguesIdsQwen35WithThinkingOff() throws Exception {
         var catalog = new Catalog(root);
         var ids = catalog.visionPresets().stream().map(Catalog.Model::id).toList();
-        assertTrue(ids.containsAll(List.of("vision:qwen3.5-4b", "vision:qwen3.5-9b", "vision:gemma4-e4b", "vision:gemma4-26b", "vision:qwen3.8-27b", "vision:inkling-2-mini")), ids.toString());
+        assertTrue(ids.containsAll(List.of("vision:qwen3.5-4b", "vision:qwen3.5-9b", "vision:gemma4-e4b", "vision:gemma4-26b", "vision:qwen3.8-27b", "vision:inkling-2-mini", "vision:llama4-scout")), ids.toString());
         for (String id : ids)   // every preset's id finds its catalogue set, so Studio can pull it
             assertTrue(org.liberationdata.fornax.hub.ModelCatalog.byName(id).isPresent(), id);
         var qwen = catalog.visionPresets().stream().filter(m -> m.id().equals("vision:qwen3.5-4b")).findFirst().orElseThrow();
@@ -207,6 +207,11 @@ class CatalogTest {
         var qwen38 = catalog.visionPresets().stream().filter(m -> m.id().equals("vision:qwen3.8-27b")).findFirst().orElseThrow();
         assertNull(qwen38.defaults().get("thinking"));   // it reasons briefly, then answers: thinking stays on
         assertEquals("Qwen3.8 27B", qwen38.name());
+        var scout = catalog.visionPresets().stream().filter(m -> m.id().equals("vision:llama4-scout")).findFirst().orElseThrow();
+        assertEquals(org.liberationdata.fornax.hub.ModelCatalog.LLAMA4_LICENSE, scout.license());   // shown before its download
+        // both of its files and its mmproj, so it is available only once all three are here
+        assertEquals(List.of("gguf", "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00002-of-00002.gguf", "mmproj"),
+                scout.parts().stream().map(Catalog.Part::role).toList());
         assertEquals("vision:qwen3-vl-4b", catalog.visionPresets().getFirst().id());   // still the default
     }
 

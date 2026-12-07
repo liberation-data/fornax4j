@@ -110,6 +110,17 @@ class ModelCatalogTest {
         assertFalse(ModelCatalog.thinksTooLong("gpt-oss-20b"));     // its effort, not thinking, says how long
         assertEquals(Kind.CHAT, ModelCatalog.require("qwen3-coder-30b").kind());
         assertNull(ModelCatalog.require("qwen3-coder-30b").license());   // Apache-2.0: nothing to flag
+        for (String llama : List.of("llama3.2-3b", "llama3.1-8b")) {
+            assertEquals(Kind.CHAT, ModelCatalog.require(llama).kind(), llama);
+            assertFalse(ModelCatalog.thinksTooLong(llama), llama);   // no reasoning to turn off
+        }
+        // Llama 4 Scout: its IQ4_XS in two files, both pinned so a pull fetches both, then its mmproj
+        ModelSet scout = ModelCatalog.require("vision:llama4-scout");
+        assertEquals(Kind.VISION, scout.kind());
+        String second = "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00002-of-00002.gguf";
+        assertEquals(List.of("gguf", second, "mmproj"), roles("llama4-scout"));
+        assertEquals(second, scout.part(second).orElseThrow().primary().file());
+        assertTrue(ModelCatalog.source("unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF", second).isPresent());
         for (String mt : List.of("hy-mt3-1.8b", "hy-mt3-7b")) {   // translation models are chat models asked to translate
             assertEquals(Kind.CHAT, ModelCatalog.require(mt).kind(), mt);
             assertNull(ModelCatalog.require(mt).license(), mt);   // plain Apache-2.0 (the repos' LICENSE.txt): nothing to flag
@@ -126,12 +137,15 @@ class ModelCatalogTest {
 
     /**
      * Qwen3 4B Instruct 2507's template takes thinking, but the model doesn't think; the catalogue's other chat models
-     * that llama.cpp says think do. A set that isn't the catalogue's, even under its id, isn't known.
+     * that llama.cpp says think do. Llama 4 Scout's template takes tools, but the pinned llama.cpp can't parse its
+     * calls. A set that isn't the catalogue's, even under its id, isn't known.
      */
-    @Test void onlyTheCataloguesQwen3Instruct2507IsKnownNotToThink() {
+    @Test void onlyTheCataloguesOwnSetsLoseTemplateTraits() {
         assertEquals(Set.of(Capability.THINKING), ModelCatalog.withoutTraits(ModelCatalog.require("qwen3-4b")));
+        // Llama 4 Scout's tool calls aren't parsed by the pinned llama.cpp (MetaLlamaIT)
+        assertEquals(Set.of(Capability.TOOLS), ModelCatalog.withoutTraits(ModelCatalog.require("llama4-scout")));
         for (String id : List.of("qwen3-0.6b", "gpt-oss-120b", "qwen3-vl-4b", "ocria-1", "qwen3.5-4b", "gemma4-26b",
-                "inkling-2-mini"))
+                "inkling-2-mini", "llama3.2-3b", "llama3.1-8b"))
             assertEquals(Set.of(), ModelCatalog.withoutTraits(ModelCatalog.require(id)), id);
         ModelSet qwen = ModelCatalog.require("qwen3-4b");
         var lookalike = ModelSet.of(qwen.id(), Kind.CHAT, qwen.title(), qwen.engine(), Part.of("gguf", "someone/else", "q.gguf"));
@@ -144,6 +158,16 @@ class ModelCatalogTest {
         assertTrue(ModelCatalog.require("ocria-1").license().contains("not open source"));
         assertTrue(ModelCatalog.require("ocria-1").license().contains("LlamaParse"));
         assertNull(ModelCatalog.require("qwen3-4b").license());
+        // Meta's Llama: its Community License, which Studio shows before a download, as it does other limits
+        assertTrue(ModelCatalog.require("llama3.1-8b").license().startsWith("Llama 3.1 Community License"));
+        assertTrue(ModelCatalog.require("llama3.2-3b").license().startsWith("Llama 3.2 Community License"));
+        for (String llama : List.of("llama3.1-8b", "llama3.2-3b", "llama4-scout")) {
+            assertTrue(ModelCatalog.require(llama).license().contains("700 million monthly active users"), llama);
+            assertTrue(ModelCatalog.require(llama).license().contains("\"Built with Llama\""), llama);
+            assertFalse(ModelCatalog.require(llama).gated(), llama);   // an ungated copy of the weights
+        }
+        assertTrue(ModelCatalog.require("llama4-scout").license().contains("EU"));   // its multimodal models' terms
+        assertFalse(ModelCatalog.require("llama3.2-3b").license().contains("EU"));   // text only: they don't apply
         assertTrue(ModelCatalog.all().stream().filter(ModelSet::gated).allMatch(m -> m.kind() == Kind.VIDEO));
     }
 

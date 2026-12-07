@@ -335,6 +335,11 @@ class LlamaProviderTest {
                 LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, null));
         assertEquals("hf download org/X-GGUF x.gguf mmproj.gguf",
                 LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", null));
+        // a split model: every part, then the mmproj
+        assertEquals("hf download org/X-GGUF x-00001-of-00002.gguf x-00002-of-00002.gguf mmproj.gguf --revision " + commit,
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x-00001-of-00002.gguf", "mmproj.gguf", commit));
+        assertEquals("hf download org/X-GGUF x-00001-of-00002.gguf x-00002-of-00002.gguf",
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x-00001-of-00002.gguf", null, null));
     }
 
     /** A runtime with this context and parallel, over the test's hub, put where a server puts its own. */

@@ -847,6 +847,55 @@
         }
       }
     },
+    "llama3.2-3b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.83,
+            "peakGpuGiB": 3.54,
+            "loadSeconds": 0.6,
+            "chat": {
+              "shortTokPerSec": 74.2,
+              "shortGenTokens": 22,
+              "longTokPerSec": 47.4,
+              "longGenTokens": 87,
+              "longPromptTokens": 6997,
+              "longFirstTokenSeconds": 4.3,
+              "prefill8kTokPerSec": 1627
+            },
+            "cpuLoad": {
+              "short": 9.58,
+              "long": 9.05
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.27,
+            "peakGpuGiB": 3.62,
+            "loadSeconds": 0.8,
+            "chat": {
+              "shortTokPerSec": 77.9,
+              "shortGenTokens": 22,
+              "longTokPerSec": 45.9,
+              "longGenTokens": 87,
+              "longPromptTokens": 6997,
+              "longFirstTokenSeconds": 4.0,
+              "prefill8kTokPerSec": 1749
+            },
+            "cpuLoad": {
+              "short": 9.85,
+              "long": 9.54
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
     "qwen3-vl-4b": {
       "kind": "VISION",
       "results": {
@@ -1182,6 +1231,55 @@
             "cpuLoad": {
               "short": 6.35,
               "long": 6.22
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
+    "llama3.1-8b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.82,
+            "peakGpuGiB": 6.55,
+            "loadSeconds": 0.8,
+            "chat": {
+              "shortTokPerSec": 36.1,
+              "shortGenTokens": 22,
+              "longTokPerSec": 32.1,
+              "longGenTokens": 101,
+              "longPromptTokens": 6997,
+              "longFirstTokenSeconds": 8.0,
+              "prefill8kTokPerSec": 875
+            },
+            "cpuLoad": {
+              "short": 8.23,
+              "long": 8.23
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.27,
+            "peakGpuGiB": 6.19,
+            "loadSeconds": 0.9,
+            "chat": {
+              "shortTokPerSec": 39.0,
+              "shortGenTokens": 22,
+              "longTokPerSec": 33.9,
+              "longGenTokens": 101,
+              "longPromptTokens": 6997,
+              "longFirstTokenSeconds": 8.1,
+              "prefill8kTokPerSec": 864
+            },
+            "cpuLoad": {
+              "short": 8.89,
+              "long": 9.06
             },
             "caveats": []
           }
@@ -2034,6 +2132,59 @@
             },
             "caveats": [
               "lazy-load"
+            ]
+          }
+        }
+      }
+    },
+    "llama4-scout": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 1.17,
+            "peakGpuGiB": 55.7,
+            "loadSeconds": 10.6,
+            "chat": {
+              "shortTokPerSec": 19.9,
+              "shortGenTokens": 108,
+              "longTokPerSec": 15.4,
+              "longGenTokens": 118,
+              "longPromptTokens": 6945,
+              "longFirstTokenSeconds": 22.8,
+              "prefill8kTokPerSec": 305
+            },
+            "cpuLoad": {
+              "short": 6.15,
+              "long": 5.83
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c2723485",
+            "peakRssGiB": 0.31,
+            "peakGpuGiB": 56.12,
+            "loadSeconds": 16.9,
+            "chat": {
+              "shortTokPerSec": 19.2,
+              "shortGenTokens": 90,
+              "longTokPerSec": 16.7,
+              "longGenTokens": 121,
+              "longPromptTokens": 6945,
+              "longFirstTokenSeconds": 24.9,
+              "prefill8kTokPerSec": 279
+            },
+            "cpuLoad": {
+              "short": 3.14,
+              "long": 3.15
+            },
+            "caveats": [
+              "vision-text-only"
             ]
           }
         }

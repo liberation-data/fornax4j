@@ -79,18 +79,16 @@ final class Catalog {
     /** YuE2's weights' license, as Fornax's README and website say it. */
     static final String YUE2_LICENSE = "CC BY-NC 4.0: no commercial use of the weights or of what they make";
 
-    /** MedGemma's weights' terms: not research-only; use in diagnosis or treatment may need a regulator's authorization (HAI-DEF terms, 3.1). */
-    static final String MEDGEMMA_LICENSE = "Health AI Developer Foundations terms: diagnosing or treating patients with it may need a health regulator's authorization";
-
     /** The vision language models the Inspect window offers, as Fornax names them; the first is its default. */
     static final List<LlamaModel.Weights> VISION = List.of(
             LlamaModel.Weights.QWEN3_VL_4B, LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.MEDGEMMA_4B, LlamaModel.Weights.OCRIA_1,
             LlamaModel.Weights.QWEN3_5_4B, LlamaModel.Weights.QWEN3_5_9B, LlamaModel.Weights.GEMMA4_E4B,
-            LlamaModel.Weights.GEMMA4_26B, LlamaModel.Weights.QWEN3_8_27B, LlamaModel.Weights.INKLING_2_MINI);
+            LlamaModel.Weights.GEMMA4_26B, LlamaModel.Weights.QWEN3_8_27B, LlamaModel.Weights.INKLING_2_MINI,
+            LlamaModel.Weights.LLAMA4_SCOUT);
 
     // GGUFs in the cache that aren't chat models: the song engines' own weights, ERNIE-Image's diffusion model, embedders,
     // VAEs and vision projectors, the vision models that don't also chat, which the Inspect window loads with their
-    // projectors (Qwen3.5, Gemma 4, Qwen3.8 and Inkling are in both; GLM-OCR and LightOnOCR-2, which fornax see runs,
+    // projectors (Qwen3.5, Gemma 4, Qwen3.8, Inkling and Llama 4 Scout are in both; GLM-OCR and LightOnOCR-2, which fornax see runs,
     // it doesn't offer yet), and Qwen3-ASR (its audio projector keeps it out too, when
     // its header can be read).
     private static final Set<String> NOT_CHAT_REPOS = Set.of("Serveurperso/ACE-Step-1.5-GGUF", YUE2, "unsloth/ERNIE-Image-Turbo-GGUF",
@@ -303,6 +301,10 @@ final class Catalog {
             // Qwen3.5 can reason until maxTokens runs out: thinking off, as the CLI has it (ModelCatalog.thinksTooLong)
             if (w != LlamaModel.Weights.OCRIA_1 && org.liberationdata.fornax.hub.ModelCatalog.thinksTooLong(visionId(w)))
                 defaults.put("thinking", false);
+            // its files as the catalogue pins them: a model split across files (Llama 4 Scout) has each as a part
+            ModelSet set = ModelCatalog.require(visionId(w));
+            List<Part> parts = new ArrayList<>();
+            for (var p : set.parts()) parts.add(part(p.role(), p.primary().repo(), p.primary().file()));
             var m = preset(visionId(w), Kind.vision, switch (w) {
                         case QWEN3_VL_4B -> "Qwen3-VL 4B";
                         case PADDLEOCR_VL -> "PaddleOCR-VL 1.6";
@@ -314,10 +316,10 @@ final class Catalog {
                         case GEMMA4_26B -> "Gemma 4 26B-A4B";
                         case QWEN3_8_27B -> "Qwen3.8 27B";
                         case INKLING_2_MINI -> "Inkling-2-Mini";
+                        case LLAMA4_SCOUT -> "Llama 4 Scout";
                         default -> w.name();
-                    }, "llama.cpp", defaults, part("gguf", w.repo, w.modelFile), part("mmproj", w.repo, w.mmprojFile));
-            out.add(w == LlamaModel.Weights.MEDGEMMA_4B ? m.licensed(MEDGEMMA_LICENSE)
-                    : w == LlamaModel.Weights.OCRIA_1 ? m.licensed(org.liberationdata.fornax.hub.ModelCatalog.OCRIA_LICENSE) : m);
+                    }, "llama.cpp", defaults, parts.toArray(Part[]::new));
+            out.add(m.licensed(set.license()));
         }
         return out;
     }

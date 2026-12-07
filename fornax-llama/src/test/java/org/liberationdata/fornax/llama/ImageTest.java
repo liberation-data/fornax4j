@@ -165,6 +165,16 @@ class ImageTest {
         assertEquals(LlamaModel.Weights.INKLING_2_MINI, LlamaModel.Weights.named("inkling-2-mini"));
         assertEquals(LlamaModel.Weights.QWEN3_CODER_30B, LlamaModel.Weights.named("qwen3-coder-30b"));
         assertFalse(LlamaModel.Weights.QWEN3_CODER_30B.vision());
+        assertEquals(LlamaModel.Weights.LLAMA3_1_8B, LlamaModel.Weights.named("llama3.1-8b"));
+        assertEquals(LlamaModel.Weights.LLAMA4_SCOUT, LlamaModel.Weights.named("llama4-scout"));
+        assertFalse(LlamaModel.Weights.LLAMA3_2_3B.vision());
+        assertTrue(LlamaModel.Weights.LLAMA4_SCOUT.vision());
+        // a split model's command fetches every part, then the mmproj
+        assertEquals("hf download unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF "
+                        + "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00001-of-00002.gguf "
+                        + "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00002-of-00002.gguf mmproj-F16.gguf --revision "
+                        + pin(LlamaModel.Weights.LLAMA4_SCOUT),
+                LlamaModel.Weights.LLAMA4_SCOUT.downloadCommand());
         assertTrue(LlamaModel.Weights.GEMMA4_26B.vision());
         assertFalse(LlamaModel.Weights.GPT_OSS_120B.vision());
         assertTrue(LlamaModel.Weights.OCRIA_1.vision());

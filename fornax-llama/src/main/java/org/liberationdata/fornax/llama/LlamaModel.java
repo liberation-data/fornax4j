@@ -16,6 +16,7 @@ import org.liberationdata.fornax.Wire;
 import org.liberationdata.fornax.Worker;
 import org.liberationdata.fornax.WorkerCrashedException;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
 
@@ -378,6 +379,14 @@ public final class LlamaModel implements FailableModel {
          */
         INKLING_2_MINI("ggml-org/Inkling-2-Mini-GGUF", "Inkling-2-Mini-Q8_0.gguf", "mmproj-Inkling-2-Mini-Q8_0.gguf"),
         /**
+         * Meta Llama 4 Scout 17B-16E Instruct (IQ4_XS, about 58 GB in two files, with an F16 mmproj): a mixture of
+         * experts, 109B parameters with 17B active per token, for chat and images, on 128 GB machines. llama.cpp loads
+         * the second file from beside the first. The Llama 4 Community License (see
+         * {@link org.liberationdata.fornax.hub.ModelCatalog#LLAMA4_LICENSE}).
+         */
+        LLAMA4_SCOUT("unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF",
+                "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00001-of-00002.gguf", "mmproj-F16.gguf"),
+        /**
          * OpenAI gpt-oss-20b (MXFP4, 12 GB): text only; a mixture of experts with about 3.6B parameters active per
          * token, for 16 to 24 GB machines, and it calls tools. It reasons before answering, as {@link #GPT_OSS_120B}
          * does. Apache-2.0.
@@ -389,6 +398,16 @@ public final class LlamaModel implements FailableModel {
          * reasoning first. Apache-2.0.
          */
         QWEN3_CODER_30B("ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", null),
+        /**
+         * Meta Llama 3.2 3B Instruct (Q4_K_M, 2.0 GB): text only, for any laptop; it calls tools. The Llama 3.2
+         * Community License (see {@link org.liberationdata.fornax.hub.ModelCatalog#LLAMA3_2_LICENSE}).
+         */
+        LLAMA3_2_3B("unsloth/Llama-3.2-3B-Instruct-GGUF", "Llama-3.2-3B-Instruct-Q4_K_M.gguf", null),
+        /**
+         * Meta Llama 3.1 8B Instruct (Q4_K_M, 4.9 GB): text only, for 16 GB machines; it calls tools. The Llama 3.1
+         * Community License (see {@link org.liberationdata.fornax.hub.ModelCatalog#LLAMA3_1_LICENSE}).
+         */
+        LLAMA3_1_8B("unsloth/Llama-3.1-8B-Instruct-GGUF", "Llama-3.1-8B-Instruct-Q4_K_M.gguf", null),
         /**
          * Tencent Hy-MT3 1.8B (Q4_K_M, 1.3 GB): translation between 102 languages, as a chat model with no system
          * prompt. Ask in its card's form, the language by its full name: {@code "Translate the following text into
@@ -479,9 +498,19 @@ public final class LlamaModel implements FailableModel {
         /** The mmproj's path, or null for a text-only model. */
         public String mmproj() { return mmprojFile == null ? null : require(mmprojFile).toString(); }
 
+        /** Whether every file of these weights is in the cache: each part of a split model, and the mmproj. */
         public boolean downloaded() {
             Path root = HfCache.root();
-            return find(root, modelFile).isPresent() && (mmprojFile == null || find(root, mmprojFile).isPresent());
+            return files().stream().allMatch(f -> find(root, f).isPresent());
+        }
+
+        /** The files these weights need: the model, each part of it if it is split, then the mmproj if any. */
+        List<String> files() { return files(modelFile, mmprojFile); }
+
+        private static List<String> files(String modelFile, String mmprojFile) {
+            List<String> files = new ArrayList<>(GgufFiles.allParts(List.of(modelFile)));
+            if (mmprojFile != null) files.add(mmprojFile);
+            return files;
         }
 
         /**
@@ -490,14 +519,15 @@ public final class LlamaModel implements FailableModel {
          */
         public String downloadCommand() { return downloadCommand(repo, modelFile, mmprojFile, revision); }
 
-        /** {@link #downloadCommand()} for weights of these files, so each shape is tested without a constant of it. */
+        /**
+         * {@link #downloadCommand()} for weights of these files, so each shape is tested without a constant of it: every
+         * part of a split model, then the mmproj.
+         */
         static String downloadCommand(String repo, String modelFile, String mmprojFile, String revision) {
-            if (revision == null)
-                return mmprojFile == null ? HfCache.downloadCommand(repo, modelFile)
-                        : HfCache.downloadCommand(repo, modelFile, mmprojFile);
-            var model = new ModelSet.Source(repo, modelFile, revision);
-            return mmprojFile == null ? HfCache.downloadCommand(model)
-                    : HfCache.downloadCommand(model, new ModelSet.Source(repo, mmprojFile, revision));
+            List<String> files = files(modelFile, mmprojFile);
+            if (revision == null) return HfCache.downloadCommand(repo, files.toArray(String[]::new));
+            var sources = files.stream().map(f -> new ModelSet.Source(repo, f, revision)).toList();
+            return HfCache.downloadCommand(sources.getFirst(), sources.subList(1, sources.size()).toArray(ModelSet.Source[]::new));
         }
 
         /**
