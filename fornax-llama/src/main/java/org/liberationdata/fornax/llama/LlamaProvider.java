@@ -20,6 +20,7 @@ import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
@@ -102,6 +103,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      */
     @Override public Set<Capability> templateTraits(Path gguf) { return templates.traits(gguf); }
 
+    /** llama.cpp reads them: a catalogue chat model lists what the catalogue declares for it. */
+    @Override public boolean readsTemplates() { return true; }
+
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
     /**
@@ -150,7 +154,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * Refuses tools for a chat model whose template can't be read ({@link ChatTemplates#checkTools}), rather than have
      * llama.cpp drop them; one with no tool-call format calls them through {@link GenericTools}. A model not
      * downloaded yet passes: its caller checks again once it is, before the chat runs (the server after finding it, a
-     * handle inside its call).
+     * handle inside its call). Every catalogue chat model calls tools, so none would be refused here once downloaded.
      *
      * @throws IllegalArgumentException naming the model
      */
@@ -160,11 +164,19 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /**
      * {@link #checkTools(String)}, and what the generic format refuses ({@link GenericTools#request}: a response
-     * schema with the tools) for a model whose template has no tool-call format, before anything loads.
+     * schema with the tools) for a model whose template has no tool-call format, before anything loads: read from its
+     * GGUF, or for a catalogue model not downloaded yet, from what the catalogue declares ({@code GENERIC_TOOLS}).
      */
     void checkTools(String model, String requestJson) {
         checkTools(model);
-        genericRequest(model, requestJson);
+        if (runtime().models().gguf(model, Capability.CHAT).isPresent()) genericRequest(model, requestJson);
+        else if (GenericTools.callsTools(requestJson) && declares(model, Capability.GENERIC_TOOLS))
+            GenericTools.request(model, requestJson);   // the request it would send: refuses what the format can't take
+    }
+
+    /** Whether Fornax4j's catalogue declares this trait for the model by this name ({@link ModelCatalog#declared}). */
+    private static boolean declares(String model, Capability trait) {
+        return ModelCatalog.byName(model).map(m -> ModelCatalog.declared(m).contains(trait)).orElse(false);
     }
 
     /**

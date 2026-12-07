@@ -79,9 +79,6 @@ final class Catalog {
     /** YuE2's weights' license, as Fornax's README and website say it. */
     static final String YUE2_LICENSE = "CC BY-NC 4.0: no commercial use of the weights or of what they make";
 
-    /** MedGemma's weights' terms: not research-only; use in diagnosis or treatment may need a regulator's authorization (HAI-DEF terms, 3.1). */
-    static final String MEDGEMMA_LICENSE = "Health AI Developer Foundations terms: diagnosing or treating patients with it may need a health regulator's authorization";
-
     /** The vision language models the Inspect window offers, as Fornax names them; the first is its default. */
     static final List<LlamaModel.Weights> VISION = List.of(
             LlamaModel.Weights.QWEN3_VL_4B, LlamaModel.Weights.PADDLEOCR_VL, LlamaModel.Weights.MEDGEMMA_4B, LlamaModel.Weights.OCRIA_1,
@@ -283,9 +280,10 @@ final class Catalog {
     }
 
     /**
-     * The vision models, each a GGUF and its mmproj. Greedy by default, as reading a document wants. PaddleOCR-VL takes
-     * a task prompt ("OCR:"), not a question, and doesn't fill a JSON schema well: its {@code ocr} default says so, and
-     * the backend then has another vision model fill the schema from the text it reads.
+     * The vision models, each a GGUF and its mmproj, with the files and license the catalogue gives it. Greedy by
+     * default, as reading a document wants. PaddleOCR-VL takes a task prompt ("OCR:"), not a question, and doesn't fill a
+     * JSON schema well: its {@code ocr} default says so, and the backend then has another vision model fill the schema
+     * from the text it reads.
      */
     List<Model> visionPresets() {
         List<Model> out = new ArrayList<>();
@@ -303,6 +301,8 @@ final class Catalog {
             // Qwen3.5 can reason until maxTokens runs out: thinking off, as the CLI has it (ModelCatalog.thinksTooLong)
             if (w != LlamaModel.Weights.OCRIA_1 && org.liberationdata.fornax.hub.ModelCatalog.thinksTooLong(visionId(w)))
                 defaults.put("thinking", false);
+            // its files and license as the catalogue pins them: a model split across files has each file as a part
+            ModelSet set = ModelCatalog.require(visionId(w));
             var m = preset(visionId(w), Kind.vision, switch (w) {
                         case QWEN3_VL_4B -> "Qwen3-VL 4B";
                         case PADDLEOCR_VL -> "PaddleOCR-VL 1.6";
@@ -315,9 +315,8 @@ final class Catalog {
                         case QWEN3_8_27B -> "Qwen3.8 27B";
                         case INKLING_2_MINI -> "Inkling-2-Mini";
                         default -> w.name();
-                    }, "llama.cpp", defaults, part("gguf", w.repo, w.modelFile), part("mmproj", w.repo, w.mmprojFile));
-            out.add(w == LlamaModel.Weights.MEDGEMMA_4B ? m.licensed(MEDGEMMA_LICENSE)
-                    : w == LlamaModel.Weights.OCRIA_1 ? m.licensed(org.liberationdata.fornax.hub.ModelCatalog.OCRIA_LICENSE) : m);
+                    }, "llama.cpp", defaults, parts(set).toArray(Part[]::new));
+            out.add(m.licensed(set.license()));
         }
         return out;
     }
@@ -337,9 +336,7 @@ final class Catalog {
         for (ModelSet s : ModelCatalog.of(ModelSet.Kind.TRANSCRIPTION)) {
             String id = s.aliases().stream().filter(a -> a.startsWith("transcription:")).findFirst()
                     .orElseThrow(() -> new IllegalStateException(s.id() + " has no transcription: alias"));
-            List<Part> parts = new ArrayList<>();
-            for (var p : s.parts()) parts.add(part(p.role(), p.primary().repo(), p.primary().file()));
-            out.add(new Model(id, Kind.transcription, s.title(), s.engine(), List.copyOf(parts),
+            out.add(new Model(id, Kind.transcription, s.title(), s.engine(), parts(s),
                     Json.obj("words", s.engine().equals("whisper.cpp"), "fast", s.id().equals(FAST_TRANSCRIPTION)), s.license()));
         }
         return out;
@@ -358,6 +355,11 @@ final class Catalog {
 
     private static Model preset(String id, Kind kind, String name, String engine, Map<String, Object> defaults, Part... parts) {
         return new Model(id, kind, name, engine, List.of(parts), defaults, null);
+    }
+
+    /** A catalogue set's parts, each its primary source as found here. */
+    private List<Part> parts(ModelSet set) {
+        return set.parts().stream().map(p -> part(p.role(), p.primary().repo(), p.primary().file())).toList();
     }
 
     private Part part(String role, String repo, String file) {

@@ -700,31 +700,39 @@ class LocalModelsTest {
 
     /**
      * A chat model's template adds its traits (TOOLS, THINKING) to its kind's; no other use gets them, nor a set chat
-     * can't be asked anything of (a song model named for chat), whatever its file's template holds.
+     * can't be asked anything of (a song model named for chat), whatever its file's template holds, nor any model on an
+     * engine that reads no templates (jitllm).
      */
     @Test void onlyAChatModelGetsItsTemplatesTraits() {
         Set<Capability> tools = Set.of(Capability.TOOLS, Capability.THINKING);
         assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), LocalModels.traits(Capability.CHAT, null, tools));
-        assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS, Capability.THINKING),
-                LocalModels.traits(Capability.CHAT, ModelCatalog.require("qwen3-vl-4b"), tools));
         assertEquals(Set.of(Capability.CHAT), LocalModels.traits(Capability.CHAT, null, Set.of()), "a template with neither");
         assertEquals(Set.of(Capability.EMBEDDING), LocalModels.traits(Capability.EMBEDDING, null, tools));
         assertEquals(Set.of(), LocalModels.traits(Capability.CHAT, ModelCatalog.require("ace-step"), tools));
+        assertEquals(Set.of(Capability.CHAT), LocalModels.traits(Capability.CHAT, null, tools, false), "an engine that reads none");
+        assertEquals(Set.of(Capability.CHAT, Capability.VISION),
+                LocalModels.traits(Capability.CHAT, ModelCatalog.require("qwen3-vl-4b"), tools, false), "nor the catalogue's");
     }
 
     /**
-     * llama.cpp's reading of a template is taken, less what the catalogue knows its set's model hasn't got: Qwen3 4B
-     * Instruct 2507's template takes thinking, but it doesn't think. Its other traits stay, and a GGUF that isn't the
-     * catalogue's (a path, or a set of the same id from elsewhere) keeps all llama.cpp says.
+     * A catalogue chat model has what the catalogue declares, whatever its template says or before it is read: Qwen3
+     * 4B Instruct 2507's template takes thinking, but it doesn't think; Hy-MT3 translates, which no file says. A GGUF
+     * that isn't the catalogue's (a path, or a set of the same id from elsewhere) keeps all llama.cpp says.
      */
-    @Test void theCatalogueTakesAwayATemplateTraitItsModelHasntGot() {
+    @Test void aCatalogueModelHasWhatTheCatalogueDeclares() {
         Set<Capability> tools = Set.of(Capability.TOOLS, Capability.THINKING);
         ModelSet qwen = ModelCatalog.require("qwen3-4b");
         assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), LocalModels.traits(Capability.CHAT, qwen, tools));
-        assertEquals(Set.of(Capability.CHAT), LocalModels.traits(Capability.CHAT, qwen, Set.of(Capability.THINKING)),
-                "thinking alone: none left");
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), LocalModels.traits(Capability.CHAT, qwen, Set.of()),
+                "before its template is read");
         assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
-                LocalModels.traits(Capability.CHAT, ModelCatalog.require("qwen3-0.6b"), tools), "a model that thinks");
+                LocalModels.traits(Capability.CHAT, ModelCatalog.require("qwen3-0.6b"), Set.of()), "a model that thinks");
+        assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS),
+                LocalModels.traits(Capability.CHAT, ModelCatalog.require("qwen3-vl-4b"), tools));
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.TRANSLATION),
+                LocalModels.traits(Capability.CHAT, ModelCatalog.require("hy-mt3-1.8b"), Set.of()));
+        assertEquals(Set.of(Capability.EMBEDDING), LocalModels.traits(Capability.EMBEDDING, qwen, Set.of()),
+                "only for chat");
         assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), LocalModels.traits(Capability.CHAT, null, tools),
                 "not a catalogue set: llama.cpp's answer");
         var lookalike = ModelSet.of(qwen.id(), ModelSet.Kind.CHAT, qwen.title(), qwen.engine(),

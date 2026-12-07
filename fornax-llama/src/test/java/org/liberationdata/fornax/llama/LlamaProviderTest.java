@@ -100,7 +100,8 @@ class LlamaProviderTest {
     void aModelsTraitsAreWhatItIsFor() throws Exception {
         try (var p = provider()) {
             assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK), p.capabilities());
-            assertEquals(Set.of(Capability.CHAT, Capability.VISION), p.open("qwen3-vl-4b").capabilities());
+            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS), p.open("qwen3-vl-4b").capabilities(),
+                    "as the catalogue declares, before it is downloaded");
             // no template: ChatML, which has no tool-call format, so the generic format calls tools; just CHAT where the
             // engine library isn't here to read it
             var chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3")).capabilities();
@@ -335,6 +336,11 @@ class LlamaProviderTest {
                 LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", null, null));
         assertEquals("hf download org/X-GGUF x.gguf mmproj.gguf",
                 LlamaModel.Weights.downloadCommand("org/X-GGUF", "x.gguf", "mmproj.gguf", null));
+        // a split model: every part, then the mmproj
+        assertEquals("hf download org/X-GGUF x-00001-of-00002.gguf x-00002-of-00002.gguf mmproj.gguf --revision " + commit,
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x-00001-of-00002.gguf", "mmproj.gguf", commit));
+        assertEquals("hf download org/X-GGUF x-00001-of-00002.gguf x-00002-of-00002.gguf",
+                LlamaModel.Weights.downloadCommand("org/X-GGUF", "x-00001-of-00002.gguf", null, null));
     }
 
     /** A runtime with this context and parallel, over the test's hub, put where a server puts its own. */
@@ -433,6 +439,33 @@ class LlamaProviderTest {
             assertEquals(schema.getMessage(), assertThrows(IllegalArgumentException.class,
                     () -> p.checkTools(models.find(plain, Capability.CHAT, false), withSchema)).getMessage(),
                     "and given the request, as a server's chat is");
+        }
+    }
+
+    /**
+     * A catalogue model not downloaded yet whose template has no tool-call format, as the catalogue declares
+     * ({@code GENERIC_TOOLS}: Hy-MT3), is refused a response schema with its tools before it downloads, with the message
+     * it would get once it had, in-process and by the server's check alike. One with a format of its own (Qwen3 4B) and
+     * one without the schema pass, and nothing is downloaded.
+     */
+    @Test void aCatalogueModelIsRefusedWhatTheGenericFormatCantTakeBeforeItDownloads() throws Exception {
+        try (var p = provider(STAND_IN)) {
+            var tool = List.of(new Tool("weather", "The weather in a city", "{\"type\":\"object\"}"));
+            var ask = ChatRequest.of(List.of(Message.user("Weather in Brisbane?"))).withTools(tool);
+            String withSchema = LlamaProvider.request(ask.withResponseSchema("{\"type\":\"object\"}"));
+            var models = LocalRuntime.in(shared).models();
+            var x = assertThrows(IllegalArgumentException.class,
+                    () -> p.checkTools(models.find("hy-mt3-1.8b", Capability.CHAT, false), withSchema));
+            assertEquals("hy-mt3-1.8b can't take tools and a response schema together: its chat template has no tool-call "
+                    + "format, so its tools are called through a response schema of their own", x.getMessage());
+            assertEquals(x.getMessage(), assertThrows(IllegalArgumentException.class,
+                    () -> p.open("hy-mt3-1.8b").as(Chat.class).chatAsync(ask.withResponseSchema("{\"type\":\"object\"}"), d -> {}))
+                    .getMessage(), "in-process too");
+            p.checkTools(models.find("hy-mt3-1.8b", Capability.CHAT, false), LlamaProvider.request(ask));   // no schema
+            p.checkTools(models.find("qwen3-4b", Capability.CHAT, false), withSchema);   // a format of its own
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.TRANSLATION),
+                    p.open("hy-mt3-1.8b").capabilities(), "listed as the catalogue declares, before it downloads");
+            assertTrue(models.gguf("hy-mt3-1.8b", Capability.CHAT).isEmpty(), "nothing downloaded");
         }
     }
 

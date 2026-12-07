@@ -10,6 +10,7 @@ import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.internal.SongMemory;
 import org.liberationdata.fornax.internal.Songs;
 
 import java.nio.file.Path;
@@ -58,6 +59,20 @@ public final class AceStepProvider extends InProcessProvider implements Songs {
     }
 
     @Override protected void stop(AutoCloseable model) { ((AceStepModel) model).cancel(); }
+
+    private final SongMemory.Sized working =
+            new SongMemory.Sized(files -> AceStepMemory.largest(AceStepMemory.shape(files)));
+
+    /**
+     * What making a song takes besides the files ({@link AceStepMemory}): the lyric LM's KV cache and buffers, the lyric
+     * encoder's activations for the longest lyrics ({@link Songs#MAX_LYRICS}, or the LM's context), the DiT's
+     * activations, its attention masks (over the song and the lyrics) and the tensors its graph keeps, and the VAE's
+     * tile, for the longest song the server makes ({@link Songs#MAX_SECONDS}), from the files'
+     * headers, read once a file.
+     *
+     * @throws IllegalStateException if a header lacks what it needs
+     */
+    @Override protected long extraBytes(Found f) { return working.bytes(f); }
 
     @Override public Audio song(String model, Songs.Request r) {
         // a name that is no catalogue set is refused by call(), as songs take sets alone, before json is used

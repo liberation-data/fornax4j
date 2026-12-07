@@ -6,11 +6,15 @@ import org.liberationdata.fornax.hub.ModelSet.Part;
 import org.liberationdata.fornax.hub.ModelSet.Source;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+
+import static org.liberationdata.fornax.api.Capability.*;
 
 /**
  * The models Fornax's examples, CLI and Studio use, as {@link ModelSet}s. One list, so that what {@code fornax pull} fetches
@@ -106,6 +110,62 @@ public final class ModelCatalog {
             HUNYUAN_VIDEO.file(QWEN_VL_FILE, "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4"));
     private static final Part QWEN_IMAGE_VAE = QWEN_IMAGE.part("vae", "split_files/vae/qwen_image_vae.safetensors", "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f");
 
+    /** What llama.cpp reads from a chat template. */
+    private static final Set<Capability> TEMPLATE_TRAITS = EnumSet.of(TOOLS, GENERIC_TOOLS, THINKING);
+
+    /**
+     * Each set's {@link ModelSet#capabilities}, by id: what {@link #declared} gives. A chat model's are what its template
+     * gives less what the model hasn't got, so a request it can't take is refused before it downloads; checked against
+     * the GGUFs by {@code CatalogueTraitsIT}. A voice activity detector has none, as nothing asks one by name.
+     */
+    private static final Map<String, Set<Capability>> CAPABILITIES = Map.ofEntries(
+            Map.entry("qwen3-0.6b", EnumSet.of(CHAT, TOOLS, THINKING)),
+            Map.entry("qwen3-4b", EnumSet.of(CHAT, TOOLS)),   // its template takes thinking; the model never thinks
+            Map.entry("gpt-oss-20b", EnumSet.of(CHAT, TOOLS, THINKING)),
+            Map.entry("qwen3-coder-30b", EnumSet.of(CHAT, TOOLS)),
+            // their templates have no switch: they reason whatever enable_thinking says
+            Map.entry("deepseek-r1-8b", EnumSet.of(CHAT, TOOLS, THINKING)),
+            Map.entry("deepseek-r1-14b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, THINKING)),
+            Map.entry("deepseek-r1-32b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, THINKING)),
+            Map.entry("hy-mt3-1.8b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
+            Map.entry("hy-mt3-7b", EnumSet.of(CHAT, TOOLS, GENERIC_TOOLS, TRANSLATION)),
+            Map.entry("gpt-oss-120b", EnumSet.of(CHAT, TOOLS, THINKING)),
+            Map.entry("qwen3-vl-4b", EnumSet.of(CHAT, VISION, TOOLS)),
+            Map.entry("paddleocr-vl", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS, OCR)),
+            Map.entry("glm-ocr", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS, OCR)),
+            Map.entry("lightonocr-2-1b", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS, OCR)),
+            Map.entry("medgemma-4b", EnumSet.of(CHAT, VISION, TOOLS, GENERIC_TOOLS)),
+            Map.entry("ocria-1", EnumSet.of(CHAT, VISION, TOOLS, THINKING, OCR)),
+            Map.entry("qwen3.5-4b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
+            Map.entry("qwen3.5-9b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
+            Map.entry("gemma4-e4b", EnumSet.of(CHAT, VISION, AUDIO_INPUT, TOOLS, THINKING)),
+            Map.entry("gemma4-26b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
+            Map.entry("qwen3.8-27b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
+            Map.entry("inkling-2-mini", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
+            Map.entry("kokoro", EnumSet.of(SPEECH)),
+            Map.entry("zonos3-mini", EnumSet.of(SPEECH)),
+            Map.entry("voxcpm2", EnumSet.of(SPEECH)),
+            Map.entry("whisper-large-v3-turbo", EnumSet.of(TRANSCRIPTION)),
+            Map.entry("whisper-base.en", EnumSet.of(TRANSCRIPTION)),
+            Map.entry("qwen3-asr-0.6b", EnumSet.of(TRANSCRIPTION)),
+            Map.entry("qwen3-asr-1.7b", EnumSet.of(TRANSCRIPTION)),
+            Map.entry("flux2-klein", EnumSet.of(IMAGE, IMAGE_EDIT)),
+            Map.entry("qwen-image", EnumSet.of(IMAGE)),
+            Map.entry("qwen-image-edit", EnumSet.of(IMAGE_EDIT)),
+            Map.entry("z-image-turbo", EnumSet.of(IMAGE)),
+            Map.entry("ernie-image-turbo", EnumSet.of(IMAGE)),
+            Map.entry("ace-step-turbo", EnumSet.of(SONG)),
+            Map.entry("ace-step", EnumSet.of(SONG)),
+            Map.entry("ace-step-xl-turbo", EnumSet.of(SONG)),
+            Map.entry("ace-step-xl", EnumSet.of(SONG)),
+            Map.entry("yue2", EnumSet.of(SONG)),
+            Map.entry("ltx-2.5-distilled", EnumSet.of(VIDEO)),
+            Map.entry("ltx-2.5-dev", EnumSet.of(VIDEO)),
+            Map.entry("grounding-dino-tiny", EnumSet.of(DETECTION)),
+            Map.entry("sam2.1-tiny", EnumSet.of(SEGMENTATION)),
+            Map.entry("sam2.1-small", EnumSet.of(SEGMENTATION)),
+            Map.entry("silero-vad", EnumSet.noneOf(Capability.class)));
+
     private static final List<ModelSet> ALL = build();
 
     /** Every set, in a stable order: by kind, then as listed here. */
@@ -179,18 +239,30 @@ public final class ModelCatalog {
     private static final Set<String> THINKS_TOO_LONG = Set.of("ocria-1", "qwen3.5-4b", "qwen3.5-9b");
 
     /**
-     * The traits llama.cpp reads from a catalogue chat model's template ({@code TOOLS}, {@code THINKING}) that the model
-     * hasn't got, which {@code LocalModels.traits} takes away. llama.cpp says what the template accepts, not what the
-     * model was trained to do: Qwen3 4B Instruct 2507's template handles {@code <think>} blocks, as Qwen3's do, so
-     * llama.cpp says it can be told to think, but the model never does, and a router choosing a model that thinks
-     * mustn't choose it. Only the catalogue's own sets, as it knows their weights; a GGUF from anywhere else, even a set
-     * with the same id, keeps llama.cpp's answer.
+     * What Fornax4j's catalogue says a set's model can do ({@link ModelSet#capabilities}), known before anything is
+     * downloaded: for a chat model, what its chat template gives once read ({@code TOOLS}, {@code GENERIC_TOOLS},
+     * {@code THINKING}, kept equal to it by {@code CatalogueTraitsIT} against the real GGUFs) less what the model hasn't
+     * got, and what no file says ({@code OCR}, {@code TRANSLATION}, {@code AUDIO_INPUT}). Only the catalogue's own sets,
+     * as it knows their weights; a GGUF from anywhere else, even a set with the same id, has none declared, and is
+     * listed by what is read from it.
+     */
+    public static Set<Capability> declared(ModelSet m) { return ALL.contains(m) ? m.capabilities() : Set.of(); }
+
+    /**
+     * The traits llama.cpp can read from a catalogue chat model's template ({@code TOOLS}, {@code GENERIC_TOOLS},
+     * {@code THINKING}) that the catalogue doesn't declare for it ({@link #declared}), which {@code LocalModels.traits}
+     * takes away. llama.cpp says what the template accepts, not what the model was trained to do: Qwen3 4B Instruct
+     * 2507's template handles {@code <think>} blocks, as Qwen3's do, so llama.cpp says it can be told to think, but the
+     * model never does, and a router choosing a model that thinks mustn't choose it. Empty for a set the catalogue
+     * declares nothing for.
      */
     public static Set<Capability> withoutTraits(ModelSet m) {
-        return ALL.contains(m) ? WITHOUT_TRAITS.getOrDefault(m.id(), Set.of()) : Set.of();
+        Set<Capability> declared = declared(m);
+        if (declared.isEmpty()) return Set.of();
+        EnumSet<Capability> without = EnumSet.copyOf(TEMPLATE_TRAITS);
+        without.removeAll(declared);
+        return Collections.unmodifiableSet(without);
     }
-
-    private static final Map<String, Set<Capability>> WITHOUT_TRAITS = Map.of("qwen3-4b", Set.of(Capability.THINKING));
 
     private static List<ModelSet> build() {
         List<ModelSet> l = new ArrayList<>();
@@ -387,6 +459,14 @@ public final class ModelCatalog {
         // uses. Under 1 MB; WhisperModel.Options.withVad (fornax transcribe --vad) transcribes only the speech it finds
         l.add(ModelSet.of("silero-vad", Kind.VAD, "Silero VAD v6.2.0", "whisper.cpp",
                 WHISPER_VAD.part("model", "ggml-silero-v6.2.0.bin", "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987")));
-        return List.copyOf(l);
+        Set<String> ids = l.stream().map(ModelSet::id).collect(Collectors.toSet());
+        if (!ids.containsAll(CAPABILITIES.keySet()))   // an entry left behind by a set renamed or removed
+            throw new IllegalStateException("ModelCatalog.CAPABILITIES names sets the catalogue hasn't: "
+                    + CAPABILITIES.keySet().stream().filter(id -> !ids.contains(id)).sorted().toList());
+        return l.stream().map(m -> {
+            Set<Capability> c = CAPABILITIES.get(m.id());
+            if (c == null) throw new IllegalStateException(m.id() + " declares no capabilities in ModelCatalog.CAPABILITIES");
+            return m.withCapabilities(c.toArray(Capability[]::new));
+        }).toList();
     }
 }

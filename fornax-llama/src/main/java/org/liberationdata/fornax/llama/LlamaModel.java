@@ -16,6 +16,7 @@ import org.liberationdata.fornax.Wire;
 import org.liberationdata.fornax.Worker;
 import org.liberationdata.fornax.WorkerCrashedException;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
 
@@ -497,9 +498,19 @@ public final class LlamaModel implements FailableModel {
         /** The mmproj's path, or null for a text-only model. */
         public String mmproj() { return mmprojFile == null ? null : require(mmprojFile).toString(); }
 
+        /** Whether every file of these weights is in the cache: each part of a split model, and the mmproj. */
         public boolean downloaded() {
             Path root = HfCache.root();
-            return find(root, modelFile).isPresent() && (mmprojFile == null || find(root, mmprojFile).isPresent());
+            return files().stream().allMatch(f -> find(root, f).isPresent());
+        }
+
+        /** The files these weights need: the model, each part of it if it is split, then the mmproj if any. */
+        List<String> files() { return files(modelFile, mmprojFile); }
+
+        private static List<String> files(String modelFile, String mmprojFile) {
+            List<String> files = new ArrayList<>(GgufFiles.allParts(List.of(modelFile)));
+            if (mmprojFile != null) files.add(mmprojFile);
+            return files;
         }
 
         /**
@@ -508,14 +519,15 @@ public final class LlamaModel implements FailableModel {
          */
         public String downloadCommand() { return downloadCommand(repo, modelFile, mmprojFile, revision); }
 
-        /** {@link #downloadCommand()} for weights of these files, so each shape is tested without a constant of it. */
+        /**
+         * {@link #downloadCommand()} for weights of these files, so each shape is tested without a constant of it: every
+         * part of a split model, then the mmproj.
+         */
         static String downloadCommand(String repo, String modelFile, String mmprojFile, String revision) {
-            if (revision == null)
-                return mmprojFile == null ? HfCache.downloadCommand(repo, modelFile)
-                        : HfCache.downloadCommand(repo, modelFile, mmprojFile);
-            var model = new ModelSet.Source(repo, modelFile, revision);
-            return mmprojFile == null ? HfCache.downloadCommand(model)
-                    : HfCache.downloadCommand(model, new ModelSet.Source(repo, mmprojFile, revision));
+            List<String> files = files(modelFile, mmprojFile);
+            if (revision == null) return HfCache.downloadCommand(repo, files.toArray(String[]::new));
+            var sources = files.stream().map(f -> new ModelSet.Source(repo, f, revision)).toList();
+            return HfCache.downloadCommand(sources.getFirst(), sources.subList(1, sources.size()).toArray(ModelSet.Source[]::new));
         }
 
         /**

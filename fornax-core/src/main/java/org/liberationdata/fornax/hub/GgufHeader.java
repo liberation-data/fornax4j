@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,7 +51,29 @@ public final class GgufHeader {
      * A whole header. [metadata] is as {@link #read} gives it; [arrays], the keys whose values are arrays (skipped, so
      * not in [metadata]); [dataStart], where the tensors' data begins in the file, aligned as {@code general.alignment} says.
      */
-    public record Contents(Map<String, Object> metadata, Set<String> arrays, List<Tensor> tensors, long dataStart) {}
+    public record Contents(Map<String, Object> metadata, Set<String> arrays, List<Tensor> tensors, long dataStart) {
+        /**
+         * The bytes of each tensor's data in its file, of {@code fileSize} bytes, in {@link #tensors}' order: from its
+         * offset to the next tensor's, or to the end of the file; 0 for one that starts where another does (no data of
+         * its own).
+         *
+         * @throws IOException if a tensor starts or ends past the end of the file
+         */
+        public long[] tensorBytes(long fileSize) throws IOException {
+            long end = fileSize - dataStart;
+            long[] sorted = tensors.stream().mapToLong(Tensor::offset).sorted().toArray(), out = new long[tensors.size()];
+            for (int i = 0; i < out.length; i++) {
+                long from = tensors.get(i).offset();
+                int first = Arrays.binarySearch(sorted, from), last = first;
+                while (first > 0 && sorted[first - 1] == from) first--;
+                while (last + 1 < sorted.length && sorted[last + 1] == from) last++;
+                long to = last + 1 < sorted.length ? sorted[last + 1] : end;
+                if (to < from || to > end) throw new IOException("a tensor past the end of the file");
+                out[i] = first == last ? to - from : 0;
+            }
+            return out;
+        }
+    }
 
     /**
      * The file's whole header, its tensors' table included.

@@ -964,12 +964,12 @@ public final class FornaxServer implements AutoCloseable {
 
     // ---- /v1/audio/songs ----
 
-    /** The longest song {@code /v1/audio/songs} makes, in seconds: 10 minutes, acestep.cpp's own limit. */
-    static final int MAX_SONG_SECONDS = 600;
+    /** The longest song {@code /v1/audio/songs} makes, in seconds: {@link Songs#MAX_SECONDS}, which a set is sized for. */
+    static final int MAX_SONG_SECONDS = Songs.MAX_SECONDS;
     /** The song a request that names no {@code duration} gets, in seconds: as {@code fornax song}'s. */
     static final int SONG_SECONDS = 30;
-    /** The most characters of lyrics a song takes: a long song's words several times over. */
-    static final int MAX_LYRICS = 8192;
+    /** The most characters of lyrics a song takes: {@link Songs#MAX_LYRICS}, which an ACE-Step set is sized for. */
+    static final int MAX_LYRICS = Songs.MAX_LYRICS;
     /** The largest seed: yue2.cpp seeds its noise with 32 bits of it, so a larger one would make another's song. */
     static final long MAX_SONG_SEED = 0xffff_ffffL;
 

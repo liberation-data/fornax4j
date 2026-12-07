@@ -22,17 +22,20 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Listing the models reads each chat model's template through the engine library, so it loads the library, but it
- * starts no backend: a GPU's starts only with a model's load ({@code fornax_llama_backend_started}). In a JVM of its
- * own, where nothing has loaded a model before. With {@code fornax.isolation=process} the helper process reads it, and
- * this JVM doesn't load the library at all. Needs the built library; Linux, for {@code /proc/self/maps}.
+ * Listing the catalogue's models reads no template (the catalogue declares their traits), so with one slot it doesn't
+ * load the engine library. Opening a GGUF by its path reads its chat template through the library, and a listing with
+ * slots sizes a chat model's KV cache through it, so they load it, but neither starts a backend: a GPU's starts only
+ * with a model's load ({@code fornax_llama_backend_started}). In a JVM of its own, where nothing has loaded a model
+ * before. With {@code fornax.isolation=process} the helper process reads them, and this JVM doesn't load the library at
+ * all. Needs the built library; Linux, for {@code /proc/self/maps}.
  */
 class ListingStartsNoBackendTest {
     @TempDir Path dir;
 
     @Test
-    void listingLoadsTheLibraryAndStartsNoBackend() throws Exception {
+    void listingTheCataloguesLoadsNoLibraryAndOpeningOneStartsNoBackend() throws Exception {
         String out = listInAChild();
+        assertTrue(out.contains("after listing: library=false"), "no template read for the catalogue's: " + out);
         assertTrue(out.contains("after: library=true backend=false"), "loaded to read the template, no backend: " + out);
         assertFalse(kvSized(out), "one slot: sized by its file alone, no KV cache asked for: " + out);
     }
@@ -108,6 +111,7 @@ class ListingStartsNoBackendTest {
         String file = ModelCatalog.require("qwen3-0.6b").parts().stream().filter(p -> p.role().equals("gguf")).findFirst()
                 .orElseThrow().primary().file();
         Files.write(dir.resolve("models").resolve(file), GgufHeaderTest.gguf(HEADER));
+        Files.write(dir.resolve("chat.gguf"), GgufHeaderTest.gguf(HEADER));   // not the catalogue's
 
         List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED", "-Dfornax.library.path=" + libs, "-Dfornax.allowCpu=true"));
@@ -119,12 +123,13 @@ class ListingStartsNoBackendTest {
         System.out.println(out);
         assertEquals(0, p.exitValue(), out);
         assertTrue(out.contains("before: library=false"), "nothing loaded it before: " + out);
-        // its header has no template, so ChatML, which has no tool-call format: tools through the generic format
         String listed = out.lines().filter(l -> l.startsWith("listed: ")).findFirst().orElse("");
         assertTrue(listed.startsWith("listed: [ModelInfo[id=qwen3-0.6b, capabilities=["), out);
-        assertEquals(Set.of("CHAT", "TOOLS", "GENERIC_TOOLS"),
+        assertEquals(Set.of("CHAT", "TOOLS", "THINKING"),
                 // the traits alone: a ModelInfo says its state, resident bytes and pin after them
-                Set.of(listed.replaceAll(".*capabilities=\\[([^]]*)].*", "$1").split(", ")), out);
+                Set.of(listed.replaceAll(".*capabilities=\\[([^]]*)].*", "$1").split(", ")), "as the catalogue declares: " + out);
+        // its header has no template, so ChatML, which has no tool-call format: tools through the generic format
+        assertTrue(out.contains("opened: [CHAT, TOOLS, GENERIC_TOOLS]"), "its template read: " + out);
         return out;
     }
 
@@ -150,8 +155,11 @@ class ListingStartsNoBackendTest {
                     System.out.println("listed: " + listed);
                     System.out.println("kv tokens: " + settings.contextSize() * parallel);
                     System.out.println("sized: " + listed.getFirst().sizeBytes() + " disk: " + listed.getFirst().diskBytes());
-                    System.out.printf("first listing %.1f ms (the library's load included), second %.2f ms%n",
-                            (t1 - t0) / 1e6, (t2 - t1) / 1e6);
+                    System.out.printf("first listing %.1f ms, second %.2f ms%n", (t1 - t0) / 1e6, (t2 - t1) / 1e6);
+                    System.out.println("after listing: library=" + libraryLoaded());
+                    long t3 = System.nanoTime();
+                    System.out.println("opened: " + provider.open(Path.of(args[0], "chat.gguf").toString()).capabilities());
+                    System.out.printf("opened in %.1f ms (the library's load included)%n", (System.nanoTime() - t3) / 1e6);
                     if (Boolean.getBoolean("fornax.test.kvSizing")) {
                         Path gguf;
                         try (var files = Files.list(Path.of(args[0], "models"))) { gguf = files.findFirst().orElseThrow(); }

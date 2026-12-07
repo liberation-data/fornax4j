@@ -590,7 +590,7 @@ class ProviderEnginesTest {
             var listed = e.models();
             assertEquals(List.of("qwen3-0.6b", "qwen3-vl-4b", REF), listed.stream().map(Engines.Listed::id).limit(3).toList());
             assertEquals(List.of(false, true, true), listed.stream().map(Engines.Listed::loaded).limit(3).toList());
-            assertEquals(List.of("chat", "vision"), listed.get(1).capabilities());
+            assertEquals(List.of("chat", "vision", "tools"), listed.get(1).capabilities(), "as the catalogue declares");
             assertEquals("embedding", listed.get(2).kind());
             assertEquals(List.of("embedding"), listed.get(2).capabilities());
         }
@@ -674,12 +674,9 @@ class ProviderEnginesTest {
             var data = (List<?>) ((java.util.Map<?, ?>) org.liberationdata.fornax.Json.parse(r.body())).get("data");
             var byId = new java.util.HashMap<String, java.util.Map<?, ?>>();
             for (Object m : data) byId.put((String) ((java.util.Map<?, ?>) m).get("id"), (java.util.Map<?, ?>) m);
-            // its header has no template, so ChatML, which has no tool-call format: the generic format calls tools, where
-            // the engine library is here to read it
-            assertTrue(Set.of(List.of("chat"), List.of("chat", "tools", "generic_tools"))
-                    .contains(byId.get("qwen3-0.6b").get("capabilities")), byId.get("qwen3-0.6b").toString());
-            assertTrue(Set.of(List.of("chat", "vision"), List.of("chat", "vision", "tools", "generic_tools"))
-                    .contains(byId.get("qwen3-vl-4b").get("capabilities")), byId.get("qwen3-vl-4b").toString());
+            // as the catalogue declares: their files (headers alone here) aren't read
+            assertEquals(List.of("chat", "tools", "thinking"), byId.get("qwen3-0.6b").get("capabilities"));
+            assertEquals(List.of("chat", "vision", "tools"), byId.get("qwen3-vl-4b").get("capabilities"));
             assertEquals(List.of("image"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
             assertEquals(List.of("transcription"), byId.get("whisper-base.en").get("capabilities"));
@@ -709,17 +706,22 @@ class ProviderEnginesTest {
     }
 
     /**
-     * A chat model lists what its template can do, read from its GGUF on disk by the language engine; a plain one lists
-     * chat alone, and an embedding model never more than embedding. jitllm runs no tools, so it never lists them, whatever
-     * the template.
+     * A chat model the server was started with by its path lists what its template can do, read from its GGUF on disk
+     * by the language engine; a plain one lists only chat. A catalogue model lists what the catalogue declares, whatever
+     * its file's template says. An embedding model never gets more, and jitllm's provider, which calls no tools, lists
+     * only chat.
      */
     @Test void aChatModelListsWhatItsTemplateCanDo() throws Exception {
         downloaded("qwen3-vl-4b");
-        try (var e = faked(List.of(), s -> {})) {
+        Path qwen = gguf("Qwen3-local.gguf", "general.architecture", "qwen3");
+        Path plain = gguf("plain.gguf", "general.architecture", "llama");
+        try (var e = faked(List.of(qwen.toString(), plain.toString()), s -> {})) {
             fake.template = gguf -> gguf.getFileName().toString().startsWith("e5") ? Set.of(Capability.TOOLS) : qwen3Template(gguf);
             var byId = e.models().stream().collect(java.util.stream.Collectors.toMap(Engines.Listed::id, Engines.Listed::capabilities));
-            assertEquals(List.of("chat", "tools", "thinking"), byId.get("qwen3-0.6b"));
-            assertEquals(List.of("chat", "vision"), byId.get("qwen3-vl-4b"), "a plain one");
+            assertEquals(List.of("chat", "tools", "thinking"), byId.get(qwen.toString()));
+            assertEquals(List.of("chat"), byId.get(plain.toString()), "a plain one");
+            assertEquals(List.of("chat", "tools", "thinking"), byId.get("qwen3-0.6b"), "as the catalogue declares");
+            assertEquals(List.of("chat", "vision", "tools"), byId.get("qwen3-vl-4b"), "whatever its template says");
             assertEquals(List.of("embedding"), byId.get(embedding()), "never more for an embedding model");
         }
         try (var e = jitllm(false)) {
@@ -951,6 +953,9 @@ class ProviderEnginesTest {
         }
 
         @Override public Set<Capability> templateTraits(Path gguf) { return template.apply(gguf); }
+
+        /** As llama.cpp's: a catalogue chat model has what the catalogue declares. */
+        @Override public boolean readsTemplates() { return true; }
 
         @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
                 LoadListener loads) {

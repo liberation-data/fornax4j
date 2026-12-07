@@ -595,11 +595,13 @@ public final class LocalModels {
      * that are downloaded, then those downloaded because a caller asked ({@link #requested(String)}). The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
      * these, so the two list the same models; each adds its own (the server, the models it was started with).
      */
-    public List<Here> here(Set<Capability> uses) { return here(uses, gguf -> Set.of()); }
+    public List<Here> here(Set<Capability> uses) { return here(uses, null); }
 
     /**
      * {@link #here(Set)}, a chat model's traits with what its template can do, read by {@code template} from its GGUF
-     * ({@link #template}): an in-process provider's listing, which gives each model's traits as they are.
+     * ({@link #template}), or as the catalogue declares them ({@link #traits(String, Capability, ModelSet, Function)});
+     * null for an engine that reads no templates: an in-process provider's listing, which gives each model's traits as
+     * they are.
      */
     public List<Here> here(Set<Capability> uses, Function<Path, Set<Capability>> template) {
         Map<String, Here> out = new LinkedHashMap<>();
@@ -648,39 +650,61 @@ public final class LocalModels {
     }
 
     /**
-     * {@link #traits(Capability, ModelSet)}, with what a chat model's template can do ({@code TOOLS}, {@code THINKING}),
-     * which only the language engine can read from its GGUF ({@code JsonChat.templateTraits}). Added only for chat, and
-     * only to a model something can be asked of: an embedding model's GGUF may have a template too, and a set of a kind
-     * chat doesn't take has no traits at all. The template's are llama.cpp's reading of it, what it accepts, but less
-     * what the catalogue knows a set's model hasn't got ({@link ModelCatalog#withoutTraits}: a template that takes
-     * thinking on a model that doesn't think). Both the server's {@code /v1/models} and the in-process providers come
-     * here, so neither lists a trait the other doesn't.
+     * {@link #traits(Capability, ModelSet, Set, boolean)} for an engine that reads chat templates, as llama.cpp does.
      */
     public static Set<Capability> traits(Capability use, ModelSet set, Set<Capability> template) {
+        return traits(use, set, template, true);
+    }
+
+    /**
+     * {@link #traits(Capability, ModelSet)}, with what a chat model's template can do ({@code TOOLS},
+     * {@code GENERIC_TOOLS}, {@code THINKING}), which only the language engine can read from its GGUF
+     * ({@code JsonChat.templateTraits}). Added only for chat, only to a model something can be asked of (an embedding
+     * model's GGUF may have a template too, and a set of a kind chat doesn't take has no traits at all), and only where
+     * the engine reads templates ({@code readsTemplates}): jitllm calls no tools and doesn't think, whatever the
+     * template says. There, a catalogue set's chat traits are what the catalogue declares for it
+     * ({@link #declares}), whether its GGUF is on disk or not, so they are known before a download and include what no
+     * file says ({@code OCR}, {@code TRANSLATION}, {@code AUDIO_INPUT}); any other model's are llama.cpp's reading of
+     * its template, what it accepts. Both the server's {@code /v1/models} and the in-process providers come here, so
+     * neither lists a trait the other doesn't.
+     */
+    public static Set<Capability> traits(Capability use, ModelSet set, Set<Capability> template, boolean readsTemplates) {
         Set<Capability> traits = traits(use, set);
-        if (use != Capability.CHAT || template.isEmpty() || traits.isEmpty()) return traits;
-        EnumSet<Capability> fromTemplate = EnumSet.copyOf(template);
-        if (set != null) fromTemplate.removeAll(ModelCatalog.withoutTraits(set));
+        if (use != Capability.CHAT || traits.isEmpty() || !readsTemplates) return traits;
+        if (declares(use, set)) return ModelCatalog.declared(set);
+        if (template.isEmpty()) return traits;
         EnumSet<Capability> t = EnumSet.copyOf(traits);
-        t.addAll(fromTemplate);
+        t.addAll(template);
         return Collections.unmodifiableSet(t);
     }
 
     /**
-     * A model's traits for a use, with its template's ({@link #template}) once its GGUF is on disk: what {@link #here}
-     * lists, and what the server's {@code /v1/models} gives for the models it was started with too, so the two agree.
+     * Whether a chat model's traits are the catalogue's ({@link ModelCatalog#declared}) rather than read from its
+     * template: a catalogue set's, for chat. Its template is then never read, but in a test that keeps the two equal.
+     */
+    public static boolean declares(Capability use, ModelSet set) {
+        return use == Capability.CHAT && set != null && !ModelCatalog.declared(set).isEmpty();
+    }
+
+    /**
+     * A model's traits for a use, with its template's ({@link #template}, read by {@code template}; null for an engine
+     * that reads none) once its GGUF is on disk, or the catalogue's ({@link #declares}), without reading it: what
+     * {@link #here} lists, and what the server's {@code /v1/models} gives for the models it was started with too, so
+     * the two agree.
      */
     public Set<Capability> traits(String id, Capability use, ModelSet set, Function<Path, Set<Capability>> template) {
-        return traits(use, set, template(id, use, template).orElse(Set.of()));
+        if (template == null) return traits(use, set, Set.of(), false);
+        if (declares(use, set)) return traits(use, set, Set.of(), true);
+        return traits(use, set, template(id, use, template).orElse(Set.of()), true);
     }
 
     /**
      * What the chat template of a model's GGUF can do, read by {@code read} (the language engine's
-     * {@code templateTraits}); none for any use but chat. Empty while a chat model's GGUF isn't on disk (it is downloaded
+     * {@code templateTraits}); none for any use but chat, or where {@code read} is null (an engine that reads none). Empty while a chat model's GGUF isn't on disk (it is downloaded
      * by its first call): its template can't be read until then, so a caller that keeps the traits asks again later.
      */
     public Optional<Set<Capability>> template(String id, Capability use, Function<Path, Set<Capability>> read) {
-        if (use != Capability.CHAT) return Optional.of(Set.of());
+        if (use != Capability.CHAT || read == null) return Optional.of(Set.of());
         return gguf(id, use).map(read);
     }
 
@@ -714,7 +738,7 @@ public final class LocalModels {
     /**
      * The model, from the pool: loaded with {@code loader} now unless it already is, logging "loading ...". Its size in
      * the pool's budget is {@link #sizeBytes}: its files' and {@code extraBytes}, what loading it takes besides (a
-     * language model's KV cache for its slots), which only the engine module can work out.
+     * language model's KV cache for its slots, a song set's working memory), which only the engine module can work out.
      *
      * @param slots requests it takes at once ({@link ModelPool#acquire(String, long, int, Supplier)})
      * @throws UncheckedIOException when the files can't be sized or the loader fails reading them; the latter's message

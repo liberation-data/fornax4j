@@ -69,14 +69,16 @@ context it was trained for, and, for an embedding model, `dimensions`, the width
 ```
 
 `resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,
-plus the KV cache of a model with slots), and 0 otherwise, so a host can show what is using the memory. `size_bytes` is
-what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its files' size: they differ for a
-language model with slots (`--parallel`), whose KV cache for `--ctx` and its slots counts too. They are worked out
-without loading anything (the KV cache from the GGUF's header, read once a file), so a client can order models by size,
-or warn that one won't fit in the memory free, before it loads one: `size_bytes` is the figure a load is held to, and
-the one the `insufficient_memory` (`needed_bytes`) and `model_not_loaded` (`size_bytes`) 409s give. Both are left out
-for a model not wholly on disk (being downloaded, or one started with `-m` that isn't downloaded yet), and for one
-whose header can't be read. `pinned` says whether it is [pinned](#load-unload-and-pin).
+plus the KV cache of a model with slots, or a song model's working memory), and 0 otherwise, so a host can show what is
+using the memory. `size_bytes` is what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its
+files' size: they differ for a language model with slots (`--parallel`), whose KV cache for `--ctx` and its slots
+counts too, and for a song model, whose working memory making a song of the longest `duration` (600 seconds) and
+`lyrics` (8192 characters) counts too: its lyric LM's KV cache, the engine's activations and the VAE's buffers, about
+8–10 GiB besides its files, so that `ace-step`'s 8.1 GB of files is sized at about 16.5 GiB. They are worked out
+without loading anything (from the GGUFs' headers, read once a file), so a client can order models by size, or warn that one won't fit in the memory
+free, before it loads one: `size_bytes` is the figure a load is held to, and the one the `insufficient_memory`
+(`needed_bytes`) and `model_not_loaded` (`size_bytes`) 409s give. Both are left out for a model not wholly on disk
+(being downloaded, or one started with `-m` that isn't downloaded yet), and for one whose header can't be read. `pinned` says whether it is [pinned](#load-unload-and-pin).
 
 `state.status` is `loaded`, `loading`, `downloading` ([below](#downloading-a-model)) or `not_loaded`. A model is `loading` from when any request, or the server's
 start, begins to load it, so an app can show a load that another client started. While a language or embedding model
@@ -87,16 +89,19 @@ it is left out for them, as it is for a model loaded in a worker process (`-Dfor
 file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is
 `dimensions` for a model with dense layers after its pooling, which may change its width. A chat model lists `tools`
 when its chat template has a tool-call format (or has none: see `generic_tools` below), and `thinking` when the
-template accepts thinking on or off (`enable_thinking`), as llama.cpp reads the template from the GGUF's header, without loading the model. That is what
-the template takes, not always what the model does, so where Fornax4j's catalogue knows better it says so: `qwen3-4b`
-(Qwen3 4B Instruct 2507) has a template that takes `enable_thinking` but never thinks, so it doesn't list `thinking`.
-The DeepSeek-R1 distills list `thinking`, as llama.cpp reads their templates, but reason whatever `enable_thinking` says.
-Any other GGUF lists what llama.cpp says. They are listed once the GGUF is downloaded: until then a model isn't known to call tools, so their absence doesn't mean it can't. With
+template accepts thinking on or off (`enable_thinking`). A catalogue model lists what Fornax4j's catalogue declares
+for it, downloaded or not: what its template gives, as a test checks against the real GGUFs, less what the model hasn't
+got (`qwen3-4b`, Qwen3 4B Instruct 2507, has a template that takes `enable_thinking` but never thinks, so it doesn't
+list `thinking`), and what no file says: `ocr` for a model made to read pages, `translation` for one made to translate,
+and `audio_input` for one that hears audio in a chat (`gemma4-e4b`). The DeepSeek-R1 distills list `thinking` but
+reason whatever `enable_thinking` says. Any other GGUF lists what llama.cpp reads from the template in its header,
+without loading the model, once it is downloaded: until then it isn't known to call tools, so their absence doesn't
+mean it can't. With
 `--engine jitllm`, which runs no tools, they aren't listed. A model whose template has no tool-call format lists
 `tools` and `generic_tools`: Fornax4j calls its tools through a generic format of its own (see
 [Chat completions](#chat-completions)). A request with `tools` for a model whose template can't be read is a 400 on
-`tools`, rather than an answer with the tools dropped. A `tool_choice` of `"none"` isn't refused. Reading the templates loads the llama engine library, so on a GPU
-build the first listing runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
+`tools`, rather than an answer with the tools dropped. A `tool_choice` of `"none"` isn't refused. Reading the template of a GGUF that isn't the catalogue's loads the llama engine library, so on a GPU
+build the first listing that reads one runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
 With `-Dfornax.isolation=process` the templates are read in a short-lived helper process instead, which skips that
 check, so the server's own JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
 `capabilities` are empty for a model this server lists but can't run a
