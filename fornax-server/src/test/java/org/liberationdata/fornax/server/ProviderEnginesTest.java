@@ -105,7 +105,8 @@ class ProviderEnginesTest {
         try (var e = engines(false, chat, bge, reranker, silent)) {
             assertEquals("embedding", listedKind(e, bge));
             assertEquals(bge, e.defaultModel(Capability.EMBEDDING));
-            assertEquals("chat", listedKind(e, reranker), "a reranker isn't an embedding model, whatever its name");
+            assertEquals("rerank", listedKind(e, reranker), "a reranker is neither an embedding model, whatever its name, nor chat");
+            assertEquals(List.of("rerank"), e.models().stream().filter(m -> m.id().equals(reranker)).findFirst().orElseThrow().capabilities());
             assertEquals("chat", listedKind(e, chat));
             assertEquals("embedding", listedKind(e, silent), "no pooling type: the name decides, as before");
         }
@@ -636,9 +637,12 @@ class ProviderEnginesTest {
             Files.write(f, header(1024));
         }
         Path embed = Files.write(dir.resolve("my-embed.gguf"), header(512));
-        try (var e = engines(false, embed.toString())) {
+        Path reranker = Files.write(dir.resolve("my-scorer.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3",
+                "qwen3.pooling_type", 4L, "qwen3.embedding_length", 1024, "qwen3.context_length", 32768));
+        try (var e = engines(false, embed.toString(), reranker.toString())) {
             assertEquals(new ModelFacts(null, 32768), factsOf(e, "qwen3-0.6b"));
             assertEquals(new ModelFacts(512, 32768), factsOf(e, embed.toString()));
+            assertEquals(new ModelFacts(null, 32768), factsOf(e, reranker.toString()), "a reranker's context, but no vectors");
             assertTrue(e.models().stream().noneMatch(Engines.Listed::loaded));
             Files.write(embed, GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.embedding_length", 256));
             assertEquals(new ModelFacts(256, null), factsOf(e, embed.toString()), "a replaced file is read again");
@@ -866,7 +870,8 @@ class ProviderEnginesTest {
         volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
 
         Fake(Shared shared) {
-            this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION));
+            this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
+                    Capability.SPEECH, Capability.TRANSCRIPTION));
         }
 
         Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
@@ -933,6 +938,21 @@ class ProviderEnginesTest {
             return call(model, Capability.EMBEDDING, (Engine e) -> run(e, new Embeddings(new float[texts.size()][1], 3)));
         }
 
+        /**
+         * Each document scores its index over 10, given last first; each pair takes the query's and the document's length
+         * in tokens, and 5 for the template around them.
+         */
+        @Override public Ranking rerank(String model, String query, List<String> documents) {
+            List<org.liberationdata.fornax.Scored> scores = new java.util.ArrayList<>();
+            int tokens = 0;
+            for (int i = documents.size() - 1; i >= 0; i--) {
+                scores.add(new org.liberationdata.fornax.Scored(i, i / 10f));
+                tokens += query.length() + documents.get(i).length() + 5;
+            }
+            int counted = tokens;
+            return call(model, Capability.RERANK, (Engine e) -> run(e, new Ranking(scores, counted)));
+        }
+
         final class Handle extends InProcessProvider.Handle implements ImageMaker, Speaker {
             Handle(String id, Set<Capability> traits) { super(id, traits); }
 
@@ -961,6 +981,9 @@ class ProviderEnginesTest {
     /** The embedding model the fake runs: a GGUF whose header says so, which faked() starts the engines with. */
     String embedding() { return dir.resolve("e5-embed.gguf").toString(); }
 
+    /** The reranker the fake runs: a GGUF whose header's pooling type says so (rank), which faked() starts the engines with. */
+    String reranker() { return dir.resolve("scorer.gguf").toString(); }
+
     /**
      * Engines over the fake provider, with a model for each route "downloaded" (files of a header), and started with
      * {@link #embedding} after these models.
@@ -968,7 +991,8 @@ class ProviderEnginesTest {
     ProviderEngines faked(List<String> models, Consumer<String> log) throws Exception {
         downloaded("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en");
         gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
-        models = java.util.stream.Stream.concat(models.stream(), java.util.stream.Stream.of(embedding())).toList();
+        gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L);
+        models = java.util.stream.Stream.concat(models.stream(), java.util.stream.Stream.of(embedding(), reranker())).toList();
         LocalProvider.Factory factory = (config, shared) -> fake = new Fake(shared);
         return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, false),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
@@ -992,15 +1016,17 @@ class ProviderEnginesTest {
             assertArrayEquals(new byte[] {1}, e.images("flux2-klein", JOB).getFirst().png());
             assertEquals(24000, e.speak("kokoro", "Hi", null, 0).sampleRate());
             assertEquals("Hi.", e.transcribe("whisper-base.en", AUDIO, "en", null).text().strip());
+            assertEquals(List.of(1, 0), e.rerank(reranker(), "a kiln", List.of("a", "b")).scores().stream()
+                    .map(org.liberationdata.fornax.Scored::index).toList());
             List<String> keys = List.of("CHAT:qwen3-0.6b", "EMBEDDING:" + embedding(), "IMAGE:flux2-klein", "SPEECH:kokoro",
-                    "TRANSCRIPTION:whisper-base.en");
+                    "TRANSCRIPTION:whisper-base.en", "RERANK:" + reranker());
             assertEquals(keys, fake.loaded);
             ModelPool pool = e.runtime().pool();
             assertEquals(Set.copyOf(keys), pool.entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key)
                     .collect(java.util.stream.Collectors.toSet()));
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b") && m.loaded()), "listed from that pool");
-            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH,
-                    Capability.TRANSCRIPTION), e.runtime().leasable(), "every use leases from a provider");
+            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
+                    Capability.SPEECH, Capability.TRANSCRIPTION), e.runtime().leasable(), "every use leases from a provider");
         }
     }
 
@@ -1126,6 +1152,68 @@ class ProviderEnginesTest {
     }
 
 
+    /**
+     * A reranker is for reranking alone: chat and embeddings refuse it as a 400 on model, as reranking refuses a chat or
+     * embedding model, before anything loads; a name that names nothing is a 404. Listed as a reranker, its default the
+     * reranker the server was started with.
+     */
+    @Test void aRerankerIsOnlyForReranking() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            for (var call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> e.chat(reranker(), "{}", false, false, null, new Stopper(), LoadListener.NONE),
+                    () -> e.checkChat(reranker(), false, false),
+                    () -> e.embed(reranker(), List.of("a")),
+                    () -> e.rerank("qwen3-0.6b", "q", List.of("a")),
+                    () -> e.rerank(embedding(), "q", List.of("a")))) {
+                ApiError refused = assertThrows(ApiError.class, call);
+                assertEquals(400, refused.status);
+                assertEquals("model", refused.param);
+            }
+            assertEquals(404, assertThrows(ApiError.class, () -> e.rerank("nobody/nothing-GGUF:Q8_0", "q", List.of("a"))).status);
+            assertEquals(List.of(), fake.loaded, "refused before anything loaded");
+            assertEquals("rerank", listedKind(e, reranker()));
+            assertEquals(reranker(), e.defaultModel(Capability.RERANK));
+        }
+        try (var e = engines(false)) {
+            assertNull(e.defaultModel(Capability.RERANK), "none downloaded by default");
+        }
+    }
+
+    /**
+     * A pair the engine refuses is a 400 on documents with the provider's message, the engine's code in the log; with no
+     * provider that reranks (jitllm), a reranker is a 400 on model, listed with no capabilities, before anything loads.
+     */
+    @Test void aRerankTheEngineRefusesIsA400AndOneWithNoRerankerToo() throws Exception {
+        List<String> logged = new CopyOnWriteArrayList<>();
+        try (var e = faked(List.of(), logged::add)) {
+            var engine = new IllegalStateException("llama rerank failed (rc=2): input is too long for the context");
+            fake.failure = new IllegalArgumentException("input is too long for the context", engine);
+            ApiError x = assertThrows(ApiError.class, () -> e.rerank(reranker(), "q", List.of("a")));
+            assertEquals(400, x.status);
+            assertEquals("documents", x.param);
+            assertEquals("input is too long for the context", x.getMessage());
+            assertTrue(logged.contains("rerank refused: llama rerank failed (rc=2): input is too long for the context"), logged.toString());
+        }
+        String reranker = gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
+        LocalProvider.Factory language = (config, shared) -> fake = new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING));
+        LocalProvider.Factory rest = (config, shared) -> new Fake(shared, EnumSet.of(Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION));
+        try (var e = new ProviderEngines(settings(hub(), List.of(reranker), 0, 1, PullListener.NONE, s -> {}, false),
+                FornaxServer.LanguageEngine.JITLLM, List.of(language, rest))) {
+            ApiError refused = assertThrows(ApiError.class, () -> e.rerank(reranker, "q", List.of("a")));
+            assertEquals(400, refused.status);
+            assertEquals("model", refused.param);
+            assertTrue(refused.getMessage().contains("doesn't rerank"), refused.getMessage());
+            assertEquals(List.of(), e.models().stream().filter(m -> m.id().equals(reranker)).findFirst().orElseThrow().capabilities());
+            for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {   // the model routes too
+                ApiError routed = assertThrows(ApiError.class, () -> e.manage(reranker, action));
+                assertEquals(400, routed.status, action.toString());
+                assertEquals("model", routed.param, action.toString());
+            }
+            assertEquals(400, assertThrows(ApiError.class, e::warm).status, "refused at start too");
+            assertEquals(List.of(), fake.loaded);
+        }
+    }
+
     /** warm is the runtime's: each model loaded by what leases its use, logged as the server logged it. */
     @Test void warmLoadsEachModelThroughTheRuntime() throws Exception {
         List<String> logged = new CopyOnWriteArrayList<>();
@@ -1134,8 +1222,8 @@ class ProviderEnginesTest {
             assertEquals(List.of(), fake.loaded, "nothing loaded until warm");
             e.warm();
             assertEquals(List.of("CHAT:qwen3-0.6b", "IMAGE:flux2-klein", "SPEECH:kokoro", "TRANSCRIPTION:whisper-base.en",
-                    "EMBEDDING:" + embedding()), fake.loaded);
-            for (String id : List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en", "e5-embed.gguf"))
+                    "EMBEDDING:" + embedding(), "RERANK:" + reranker()), fake.loaded);
+            for (String id : List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en", "e5-embed.gguf", "scorer.gguf"))
                 assertTrue(logged.stream().anyMatch(l -> l.matches("loaded (\\S*/)?" + id.replace(".", "\\.") + " in \\d+\\.\\ds")), logged.toString());
         }
     }
@@ -1310,7 +1398,7 @@ class ProviderEnginesTest {
             assertSame(ProviderEngines.WORDING, s.wording());
             assertSame(pulls, s.pulls());
             assertSame(log, s.log());
-            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.IMAGE, Capability.SPEECH,
+            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE, Capability.SPEECH,
                     Capability.TRANSCRIPTION), r.leasable());
         }
     }

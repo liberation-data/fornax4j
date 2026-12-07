@@ -72,7 +72,7 @@ public final class LlamaService implements WorkerService {
             }
             case "rerank" -> {
                 String query = in.string();
-                yield scores(model.rerankOn(call, query, strings(in)));
+                yield reranking(model.rerankOn(call, query, strings(in)));
             }
             default -> throw new UnsupportedOperationException("LlamaService has no method " + method);
         };
@@ -130,18 +130,19 @@ public final class LlamaService implements WorkerService {
         return new Embeddings(v, in.integer());
     }
 
-    static byte[] scores(List<Scored> scores) {
-        Wire.Out out = new Wire.Out().integer(scores.size());
-        for (Scored s : scores) out.integer(s.index()).floatValue(s.score());
-        return out.toBytes();
+    /** A reranking as a count, each score's index and value, then its tokens, as embeddings end with theirs. */
+    static byte[] reranking(LlamaModel.Reranking r) {
+        Wire.Out out = new Wire.Out().integer(r.scores().size());
+        for (Scored s : r.scores()) out.integer(s.index()).floatValue(s.score());
+        return out.integer(r.tokens()).toBytes();
     }
 
-    static List<Scored> decodeScores(byte[] b) {
+    static LlamaModel.Reranking decodeReranking(byte[] b) {
         Wire.In in = new Wire.In(b);
         int n = in.integer();
         List<Scored> scores = new ArrayList<>(n);
         for (int i = 0; i < n; i++) scores.add(new Scored(in.integer(), in.floatValue()));
-        return scores;
+        return new LlamaModel.Reranking(scores, in.integer());
     }
 
     static Result decodeResult(byte[] b) {

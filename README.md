@@ -498,7 +498,8 @@ try (var server = FornaxServer.builder().model("qwen3-4b").build().start()) {
 ```
 
 It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `response_format` JSON schemas, `stop`,
-images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/images/generations` (base64 PNGs),
+images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/rerank` (a reranker GGUF's scores, best
+first), `POST /v1/images/generations` (base64 PNGs),
 `POST /v1/audio/speech` (WAV) and `POST /v1/audio/transcriptions` (a WAV file), and loads, unloads and pins models on
 disk for a host that manages memory (`POST /v1/models/{id}/load`, `/unload`, `/pin`, `DELETE /v1/models/{id}/pin`;
 pins are saved in `--data-dir` and outlast a restart), and downloads one to its cache when a client asks

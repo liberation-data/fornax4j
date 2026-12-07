@@ -299,7 +299,15 @@ public final class LocalRuntime implements AutoCloseable {
             String name = names.get(i);
             Capability use = models.use(name);
             leases(name, use);   // before the download: a model nothing here runs isn't fetched only to be refused
-            Found f = models.find(name, use, true);
+            Found f;
+            try { f = models.find(name, use, true); }
+            catch (IllegalArgumentException e) {
+                // a reranker its name didn't say was one, refused for chat once fetched, or a model its name called a
+                // reranker, refused for reranking: its header, read then, says what it is for
+                Capability now = models.use(name);
+                if (now == use) throw e;
+                f = models.find(name, use = now, true);
+            }
             // read from the file found, as the cache alone can't say which file a branch or tag (@main) names
             Path gguf = f.set() == null ? f.files().get("gguf") : null;
             if (gguf != null) {

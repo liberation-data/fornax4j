@@ -48,12 +48,14 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/models/{id}/pin`, `DELETE /v1/models/{id}/pin` | keeps it loaded, or lets it go |
 | `POST /v1/models/{id}/download`, `DELETE /v1/models/{id}/download` | downloads a model to the server's cache, or stops it ([below](#downloading-a-model)) |
 | `POST /v1/embeddings` | embeddings, as floats or base64 |
+| `POST /v1/rerank` | documents scored against a query by a reranker, best first ([below](#rerank)) |
 | `POST /v1/images/generations` | images, as base64 PNGs (`b64_json`) |
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 
 Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `image`, `speech`, `transcription`). For a language or embedding
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `speech`, `transcription`). A reranker is
+listed with `rerank` alone (its `kind` is `rerank`), never as a chat model. For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `context_length`, the longest
 context it was trained for, and, for an embedding model, `dimensions`, the width of its vectors:
 
@@ -159,6 +161,44 @@ the first n and normalises them again, which Qwen3-Embedding is trained for; bge
 for it. `encoding_format: "base64"`, which the
 OpenAI clients ask for by default, is supported. Vectors are normalised, so a dot product is the cosine similarity.
 `usage` counts the tokens the texts took, as OpenAI's does (`prompt_tokens` and `total_tokens`, the same).
+
+### Rerank
+
+`POST /v1/rerank` scores how well each document answers a query, with a reranker such as Qwen3-Reranker, in the shape
+llama-server, Jina and Cohere use, so their clients work unchanged:
+
+```bash
+curl http://127.0.0.1:54154/v1/rerank -H "Content-Type: application/json" -d '{
+  "model": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF:qwen3-reranker-0.6b-q8_0.gguf",
+  "query": "How hot does a kiln get?",
+  "documents": ["Nashville is the capital of Tennessee.", "A pottery kiln fires stoneware at around 1250 C."],
+  "top_n": 1}'
+```
+
+```json
+{"model": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF:qwen3-reranker-0.6b-q8_0.gguf",
+ "results": [{"index": 1, "relevance_score": 0.7825}],
+ "usage": {"prompt_tokens": 182, "total_tokens": 182}}
+```
+
+`results` are best first: each is its document's `index` in `documents` and its `relevance_score` (for Qwen3-Reranker,
+the probability, 0 to 1, that the document answers the query). `top_n` keeps that many of the best; left out, or more
+than there are documents, every document is in the results. It must be 1 or more.
+
+- `model` is a reranker GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
+  `--allow-downloads`. A request that names none gets the first reranker the server was started with; with none, the
+  request must name one, as no reranker is downloaded by default. A chat, vision or embedding model is a `400` on
+  `model`, as a reranker is on the chat and embeddings routes. The llama.cpp engine reranks; `--engine jitllm` doesn't.
+- `query` is a non-empty string.
+- `documents` is a list of up to 1000 (Cohere's limit), each a string or an object with a `text` string (Cohere's and
+  Jina's form; its other fields are ignored). A document may be empty: its pair with the query is still scored. A
+  query and document longer than the context (`--ctx`) together is a `400` on `documents`.
+- `usage` counts the tokens the reranker read (`prompt_tokens` and `total_tokens`, the same): each pair whole, the query
+  and the document in the reranker's prompt template, so the query is counted once for every document.
+
+A request for a reranker that isn't loaded loads it, or is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
+any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a reranker too.
 
 ### Images
 
@@ -366,7 +406,7 @@ By default (`--load on-request`) a request that names a model on disk but not lo
 to make room. A host that shares the machine with other work (a desktop app) can start the server with
 `--load explicit` (`.loading(LocalRuntime.Loading.EXPLICIT)`) so that no client quietly loads a 20 GB model: only
 `POST /v1/models/{id}/load` and `/pin` load one then, and the `-m` models still load at start. A request for a model
-that isn't loaded, of any kind (chat, embeddings, images, speech, transcription), is a `409` and loads nothing:
+that isn't loaded, of any kind (chat, embeddings, reranking, images, speech, transcription), is a `409` and loads nothing:
 
 ```json
 {"error": {"message": "qwen3-4b is not loaded; load it first (it needs 2.5 GB). This server loads a model only when told to: POST /v1/models/{id}/load or /pin",
@@ -402,10 +442,12 @@ and one with slots batches there. The
 
 The `-m` models are downloaded first if need be (after the port is taken, so a port in use or a bad `--host` is said
 before any download) and loaded before the server starts answering. The first chat model
-answers a request that names none. A reference or path is loaded for embeddings when its GGUF header says it is an
-embedding model (its pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat when
-it says otherwise (a chat model's has none; a reranker's is rank). A header that doesn't say (no pooling type) leaves it
-to the name: one with "embed" in it is loaded for embeddings, any other for chat.
+answers a request that names none. A reference or path is loaded for reranking when its GGUF header says it is a
+reranker (its pooling type is rank, as Qwen3-Reranker's is), for embeddings when it says it is an embedding model (its
+pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat when it says otherwise (a
+chat model's has none). A header that doesn't say (no pooling type) leaves it to the name: one with "embed" in it is
+loaded for embeddings, any other for chat. Only a header says a GGUF is a reranker, as llama.cpp reranks by it alone;
+the name (its file or repository name, with "rerank" in it) says so only until a reference is downloaded.
 
 ## Options
 
@@ -506,6 +548,7 @@ for the body):
 - chat: images of up to 67 megapixels in all; 4 `stop` sequences of up to 256 characters each; the reply is at most
   the context (`--ctx`), less the prompt
 - embeddings: 2048 inputs, each within the context
+- rerank: 1000 documents, each within the context together with the query
 - images: 4 megapixels each, 8 a request, 100 steps
 - speech: 4096 characters
 - transcription: a WAV at 8 to 384 kHz (the body limit is about 35 minutes of 16 kHz 16-bit mono). Decoded, a WAV

@@ -126,6 +126,22 @@ public final class GgufHeader {
         return pooling instanceof Number n ? Optional.of(EMBEDDING_POOLING.contains(n.longValue())) : Optional.empty();
     }
 
+    /** llama.h's rank pooling type: a reranker's, whose classifier head scores a query and a document together. */
+    private static final long RANK_POOLING = 4;
+
+    /**
+     * Whether a GGUF is a reranker, by its header's pooling type rather than its name: rank, which llama.cpp's converter
+     * writes for a reranker (one with a classifier head) and which its engine needs to rerank. False for a header without
+     * a pooling type, or a file that can't be read as a GGUF. Apart from {@link #embedding}, which says no to a reranker
+     * as it does to a chat model, so that a caller can tell the three apart.
+     */
+    public static boolean reranker(Path gguf) { return reranker(read(gguf)); }
+
+    /** {@link #reranker(Path)} for a model's metadata already {@link #read}, as a caller that keeps headers has it. */
+    public static boolean reranker(Map<String, Object> h) {
+        return h.get(h.get("general.architecture") + ".pooling_type") instanceof Number n && n.longValue() == RANK_POOLING;
+    }
+
     /** The header as it is read, and how far into the file that is. */
     private static final class Reader implements AutoCloseable {
         private final DataInputStream in;

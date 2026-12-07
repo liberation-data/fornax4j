@@ -16,6 +16,26 @@
   model's `result()` and `cancel()`, `DownloadProgress`, `NoDiskSpaceException`, `ModelInfo.State.DOWNLOADING`, and
   `LocalProvider.download` (default null) for providers. fornax-core has `Downloads`, `FornaxHub.checkDisk` (now
   public) and `FornaxHub.discardPartial`, and `LocalRuntime.download`.
+- Fornax4j Server reranks: `POST /v1/rerank` ([#441](https://github.com/liberation-data/fornax4j/issues/441)), in the
+  shape llama-server, Jina and Cohere use, so their clients work unchanged: `model`, `query`, `documents` (strings, or
+  objects with a `text` string) and `top_n` in; `results` (each document's `index` and `relevance_score`, best first) and
+  `usage` (`prompt_tokens`, `total_tokens`) out. `top_n` keeps the best n (all by default, and all for an n past the
+  documents; 0 or less is a 400). At most 1000 documents (Cohere's limit); an empty `documents` or `query` is a 400 on
+  that field. The model is a reranker GGUF by reference or path (the first one the server was started with answers a
+  request that names none; there is no default otherwise, as no reranker is downloaded by default), run by llama.cpp
+  (not `--engine jitllm`); a chat or embedding model is a 400 on `model`. It loads, pins and is refused like any model:
+  `model_not_loaded` under `--load explicit`, `insufficient_memory` when it doesn't fit. `usage` counts the tokens the
+  reranker read: each query and document pair whole, in its prompt template.
+- Fix: a reranker (a GGUF whose header's pooling type is rank, such as Qwen3-Reranker) was listed and run as a chat
+  model ([#441](https://github.com/liberation-data/fornax4j/issues/441)). It is now its own use, `Capability.RERANK`:
+  `GET /v1/models` and `Fornax.models()` list it with `rerank` (its `kind` `rerank`) and no longer with `chat`, so a
+  client looking for chat models never picks it (the catalogue has no rerankers, and Studio's own list of chat models
+  already left them out); fornax-llama's provider loads it in
+  `Mode.RERANK`; the chat and embeddings routes, and `Fornax.open(...).as(Chat.class)`, refuse it (a 400 on `model`), as
+  `/v1/rerank` refuses a chat or embedding model. A reference not downloaded yet, with no header to read, is a reranker
+  when its repository or file name says "rerank"; a GGUF whose header has no rank pooling isn't one, whatever its name,
+  as llama.cpp couldn't rerank with it. `LocalModels.USES` has `RERANK`; `GgufHeader` has `reranker(Path)`; `internal.JsonChat` has
+  `rerank`; `LlamaModel` has `reranking(query, documents)`, the scores with the tokens they took (`Reranking`).
 - fornax-api loads, unloads and pins models ([#397](https://github.com/liberation-data/fornax4j/issues/397)):
   `Fornax.load(id)`, `unload(id)`, `pin(id)` and `unpin(id)`, in-process and on a Fornax4j Server alike (there through
   its model routes, with the configured key), each answering with the model as `models()` lists it. `ModelInfo` now has

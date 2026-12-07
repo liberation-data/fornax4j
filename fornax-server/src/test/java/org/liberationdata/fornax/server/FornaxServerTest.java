@@ -826,6 +826,104 @@ class FornaxServerTest {
         assertEquals(400, post("/v1/embeddings", "{\"input\": \"a\", \"encoding_format\": \"int8\"}").statusCode());
     }
 
+    /**
+     * The shape llama-server, Jina and Cohere use, field for field: results best first, each its document's index and
+     * relevance_score, and the usage; nothing else at the top, so a client built against these names reads it as theirs.
+     */
+    @Test void rerank() throws Exception {
+        var r = post("/v1/rerank", "{\"model\": \"scorer\", \"query\": \"kiln\", \"documents\": [\"a\", \"abc\", \"ab\"]}");
+        assertEquals(200, r.statusCode(), r.body());
+        Object j = json(r);
+        assertEquals(List.of("model", "results", "usage"), List.copyOf(((Map<?, ?>) j).keySet()));
+        assertEquals("scorer", get(j, "model"));
+        assertEquals(List.of(Map.of("index", 1L, "relevance_score", 0.03), Map.of("index", 2L, "relevance_score", 0.02),
+                Map.of("index", 0L, "relevance_score", 0.01)), get(j, "results"), "best first, whatever order the engine gave");
+        assertEquals(List.of("index", "relevance_score"), List.copyOf(((Map<?, ?>) get(j, "results", 0)).keySet()));
+        assertEquals(Map.of("prompt_tokens", 18L, "total_tokens", 18L), get(j, "usage"), "the engine's count");
+        assertEquals("kiln|a|abc|ab", engines.reranked.getLast(), "every document scored, in order");
+    }
+
+    /** top_n keeps the best n; past the documents, all; missing or null, all. Documents may be Cohere's {"text": ...}. */
+    @Test void rerankTopNAndTextObjects() throws Exception {
+        String docs = "[\"a\", {\"text\": \"abc\", \"title\": \"t\"}, \"ab\"]";
+        Object two = json(post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + docs + ", \"top_n\": 2}"));
+        assertEquals(List.of(1L, 2L), ((List<?>) get(two, "results")).stream().map(x -> get(x, "index")).toList());
+        assertEquals("q|a|abc|ab", engines.reranked.getLast(), "the object's text");
+        for (String n : List.of(", \"top_n\": 99", ", \"top_n\": null", "")) {
+            Object all = json(post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + docs + n + "}"));
+            assertEquals(3, ((List<?>) get(all, "results")).size(), n);
+        }
+        Object empty = json(post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": [\"\", \"a\"]}"));
+        assertEquals(2, ((List<?>) get(empty, "results")).size(), "an empty document is scored: its pair has tokens");
+    }
+
+    /** Each malformed field is a 400 naming it, before any engine runs; a model that names nothing a 404. */
+    @Test void rerankRefusesEachBadFieldByName() throws Exception {
+        String ok = "\"model\": \"s\", \"query\": \"q\", \"documents\": [\"a\"]";
+        for (String[] c : new String[][] {
+                {"{\"query\": \"q\", \"documents\": [\"a\"]}", "model"},   // no default reranker
+                {"{\"model\": 3, \"query\": \"q\", \"documents\": [\"a\"]}", "model"},
+                {"{\"model\": \"s\", \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": \"\", \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": \"  \", \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": [\"q\"], \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": \"a\\u0000b\", \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": \"q\"}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": []}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": \"a\"}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": [1]}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": [null]}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": [{\"title\": \"a\"}]}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": [\"a\\u0000\"]}", "documents"},
+                {"{" + ok + ", \"top_n\": 0}", "top_n"},
+                {"{" + ok + ", \"top_n\": -1}", "top_n"},
+                {"{" + ok + ", \"top_n\": 1.5}", "top_n"},
+                {"{" + ok + ", \"top_n\": \"2\"}", "top_n"}}) {
+            var r = post("/v1/rerank", c[0]);
+            assertEquals(400, r.statusCode(), c[0]);
+            assertEquals(c[1], get(json(r), "error", "param"), c[0] + ": " + r.body());
+            assertEquals("invalid_request_error", get(json(r), "error", "type"), c[0]);
+        }
+        assertEquals(List.of(), engines.reranked, "no engine was asked");
+        var chat = post("/v1/rerank", "{\"model\": \"qwen3-4b\", \"query\": \"q\", \"documents\": [\"a\"]}");
+        assertEquals(400, chat.statusCode(), "a chat model");
+        assertEquals("model", get(json(chat), "error", "param"));
+        assertEquals(404, post("/v1/rerank", "{\"model\": \"missing\", \"query\": \"q\", \"documents\": [\"a\"]}").statusCode());
+    }
+
+    /**
+     * At most MAX_RERANK_DOCUMENTS documents, a 400 on documents past it; a method other than POST is a 405 saying POST,
+     * and a preflight from an origin it doesn't allow gets no CORS headers, as for the other POST routes.
+     */
+    @Test void rerankHasALimitAndTakesOnlyPost() throws Exception {
+        String many = "[" + String.join(",", java.util.Collections.nCopies(FornaxServer.MAX_RERANK_DOCUMENTS + 1, "\"a\"")) + "]";
+        var tooMany = post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + many + "}");
+        assertEquals(400, tooMany.statusCode(), tooMany.body());
+        assertEquals("documents", get(json(tooMany), "error", "param"));
+        String most = "[" + String.join(",", java.util.Collections.nCopies(FornaxServer.MAX_RERANK_DOCUMENTS, "\"a\"")) + "]";
+        assertEquals(200, post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + most + "}").statusCode());
+        var get = getPath("/v1/rerank");
+        assertEquals(405, get.statusCode());
+        assertEquals("POST", get.headers().firstValue("Allow").orElseThrow());
+        assertEquals("method_not_allowed", get(json(get), "error", "code"));
+    }
+
+    /** The pool refusing the reranker's load for want of memory is the 409 every route gives. */
+    @Test void aRerankerThatDoesntFitIsA409() throws Exception {
+        org.liberationdata.fornax.NoRoomException refused;
+        try (var pool = new org.liberationdata.fornax.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
+            refused = assertThrows(org.liberationdata.fornax.NoRoomException.class, () -> pool.acquire(
+                    "RERANK:/models/scorer.gguf", 50, 1, org.liberationdata.fornax.ModelPool.Admission.STRICT, () -> () -> {}));
+        }
+        engines.rerankFailure = refused;
+        var r = post("/v1/rerank", "{\"model\": \"/models/scorer.gguf\", \"query\": \"q\", \"documents\": [\"a\"]}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        assertFalse(r.body().contains("RERANK:"), r.body());
+    }
+
     @Test void images() throws Exception {
         var r = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"a kiln\", \"size\": \"512x256\", \"n\": 2, \"seed\": 5, \"steps\": 4}");
         assertEquals(200, r.statusCode(), r.body());
