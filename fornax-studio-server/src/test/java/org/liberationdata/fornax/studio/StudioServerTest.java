@@ -540,6 +540,36 @@ class StudioServerTest {
         }
     }
 
+    /**
+     * A YuE2 request that Yue2Model.checked refuses is a 400 with checked's own message before any byte of the stream,
+     * whichever refusal it is and whether given whole or built from fields: Studio runs that one check on the request it
+     * sends rather than knowing its rules. Too many frames, a max_tokens out of range, half a surrogate pair, a key
+     * written with an escape or given twice (the one Studio sends is the last).
+     */
+    @Test void aYue2RequestYue2ModelRefusesIsA400BeforeTheStream() throws Exception {
+        String over = "\"" + String.join(",", java.util.Collections.nCopies(Yue2Model.MAX_FRAMES + 1, "7")) + "\"";
+        List<String> given = List.of("\"semantic_tokens\": " + over, "\"source_tokens\": " + over,
+                "\"semantic_tok\\u0065ns\": " + over, "\"source_tokens\": \"1\", \"source_tokens\": " + over,
+                "\"abc_sampling\": {\"max_tokens\": " + (Yue2Model.MAX_FRAMES + 1) + "}", "\"semantic_sampling\": {\"max_tokens\": 0}",
+                "\"semantic_sampling\": {\"max_tokens\": 4294967396}", "\"lyrics\": \"la\\ud800\"", "\"lyrics\": \"\\udd1e\\ud834\"");
+        Map<String, String> bodies = new java.util.LinkedHashMap<>();   // the body sent, and the request checked refuses
+        for (String fields : given) {
+            String request = "{\"style\": \"s\", \"duration\": 2, " + fields + "}";
+            bodies.put("{\"model\": \"song:yue2-3b\", \"request\": " + request + "}", request);
+        }
+        bodies.put("{\"model\": \"song:yue2-3b\", \"caption\": \"s\\ud800\", \"duration\": 2}", "{\"style\": \"s\\ud800\"}");
+        bodies.put("{\"model\": \"song:yue2-3b\", \"caption\": \"s\", \"lyrics\": \"la\\udd1e\", \"duration\": 2}", "{\"lyrics\": \"la\\udd1e\"}");
+        bodies.forEach((body, request) -> {
+            String message = assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked(request), request).getMessage();
+            var r = assertDoesNotThrow(() -> call("POST", "/api/song", body));
+            assertEquals(400, r.statusCode(), body + " -> " + r.body());
+            assertFalse(r.headers().firstValue("Content-Type").orElse("").contains("event-stream"), body);
+            assertFalse(r.body().contains("event:"), r.body());
+            assertEquals(message, Json.str(Json.object(r.body()), "error", null), body);
+        });
+        assertEquals(200, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"duration\": 2}}").statusCode());
+    }
+
     /** The requests the examples send are ones Studio would take. */
     @Test void theExamplesSongRequestsSetNothingElse() throws Exception {
         Path root = Path.of(System.getProperty("user.dir"));

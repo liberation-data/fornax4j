@@ -97,9 +97,7 @@ public final class Yue2Model implements FailableModel {
      * Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}).
      *
      * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
-     * @throws IllegalArgumentException for a request that isn't a JSON object, has a number too large for a double or
-     *                                  half a surrogate pair, or breaks a bound of {@link #checkRequest}, before anything
-     *                                  reaches the engine; and
+     * @throws IllegalArgumentException for a request {@link #checked} refuses, before anything reaches the engine; and
      *                                  for another request the engine refuses
      */
     public Result generate(String requestJson) { return result(engine.run(checked(requestJson))); }
@@ -107,17 +105,16 @@ public final class Yue2Model implements FailableModel {
     /**
      * Refuses a request whose {@code semantic_tokens} or {@code source_tokens} lists more than {@link #MAX_FRAMES}
      * frames, or whose {@code abc_sampling} or {@code semantic_sampling} sets a {@code max_tokens} above it or under 1
-     * (yue2.cpp takes the low 32 bits of a larger integer, so one far below 1 could stand for one above it), for a caller
-     * that builds the request and wants it refused before anything else happens (an HTTP route, before its reply
-     * starts). {@link #generate} checks it too. A value of a type yue2.cpp ignores (a token list that isn't a string,
-     * a preset that isn't an object, a {@code max_tokens} that isn't a number) this ignores too; but a {@code max_tokens}
-     * that is a number outside 1 to {@link #MAX_FRAMES} is refused even when it isn't an integer (24576.5, 1e9), which
-     * yue2.cpp ignores, as an integer too large for a long is parsed here as a double too and can't be told from one.
+     * (yue2.cpp takes the low 32 bits of a larger integer, so one far below 1 could stand for one above it). A value of
+     * a type yue2.cpp ignores (a token list that isn't a string, a preset that isn't an object, a {@code max_tokens}
+     * that isn't a number) this ignores too; but a {@code max_tokens} that is a number outside 1 to {@link #MAX_FRAMES}
+     * is refused even when it isn't an integer (24576.5, 1e9), which yue2.cpp ignores, as an integer too large for a
+     * long is parsed here as a double too and can't be told from one.
      *
      * @param request the request, parsed (each key once: yue2.cpp reads a key's first value)
      * @throws IllegalArgumentException naming the field
      */
-    public static void checkRequest(Map<?, ?> request) {
+    private static void checkBounds(Map<?, ?> request) {
         for (String key : TOKEN_LISTS)
             if (request.get(key) instanceof String csv && frames(csv) > MAX_FRAMES)
                 throw new IllegalArgumentException(key + " can list at most " + MAX_FRAMES + " frames, not " + frames(csv));
@@ -142,12 +139,26 @@ public final class Yue2Model implements FailableModel {
     private static boolean digit(char c) { return c >= '0' && c <= '9'; }
 
     /**
-     * The request as the engine is to read it: parsed, checked ({@link #checkRequest}), and written again, so that the
-     * engine reads what was checked here ({@link EngineRequest}).
+     * The request as the engine is to read it, or an {@link IllegalArgumentException} saying why the engine mustn't
+     * read it: the one check of what yue2.cpp will read. The request is parsed ({@link EngineRequest}: one that isn't a
+     * JSON object, has a number too large for a double or half a surrogate pair is refused), its bounds checked (a
+     * {@code semantic_tokens} or {@code source_tokens} past {@link #MAX_FRAMES} frames, a {@code max_tokens} of
+     * {@code abc_sampling} or {@code semantic_sampling} outside 1 to {@link #MAX_FRAMES}), and written again, so that
+     * the engine reads what was checked here: each key once, as yue2.cpp reads the first and the parser here the last.
+     *
+     * <p>{@link #generate} and {@link #generateAsync} call it on every request. A caller that would do something costly
+     * first (look a model up, download or load one, start an HTTP reply) calls it before that, on the exact request it
+     * will send, and sends the string this returns. Checks of single fields (fornax-core's {@code Songs}, a route's
+     * own) are there only to name the field in a 400; they are never the only check, as only this one knows every way
+     * yue2.cpp's reading can go wrong, and a refusal added here reaches every caller.
+     *
+     * @param requestJson yue2.cpp's request JSON
+     * @return the request to send the engine: a JSON object, each key once, with the values checked
+     * @throws IllegalArgumentException naming what is wrong, or the field past its bound
      */
-    static String checked(String requestJson) {
+    public static String checked(String requestJson) {
         Map<String, Object> request = EngineRequest.parse(requestJson);
-        checkRequest(request);
+        checkBounds(request);
         return EngineRequest.write(request);
     }
 

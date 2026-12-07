@@ -5,6 +5,7 @@ import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.acestep.AceStepProvider;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.yue2.Yue2Model;
@@ -60,8 +61,12 @@ final class Song {
         if (seconds < 1) throw new UsageException("--seconds must be at least 1");
         long seed = a.intOption("seed", ThreadLocalRandom.current().nextInt(Integer.MAX_VALUE));
         Path file = OutFile.choose(a.option("out", null), Path.of(""), "song.wav", ".wav");
+        // The request before anything downloads or loads, so a YuE2 one its check refuses (request) is said first. Only
+        // a song set's alias gets this far: fetch refuses any other spec, as before.
+        var named = ModelCatalog.byName(spec).filter(s -> s.kind() == Kind.SONG);
+        String request = named.isEmpty() ? null : request(named.get(), description, lyrics, seconds, seed);
         var m = Models.fetch(spec, Kind.SONG, "song", false, hub, err, Main.terminal());
-        String request = request(m.set(), description, lyrics, seconds, seed);
+        if (request == null) request = request(m.set(), description, lyrics, seconds, seed);
 
         Fit.set(a, m.set(), m.files().values(), err);
         err.println("[fornax] loading " + m.set().id() + ": " + m.set().title());
@@ -80,11 +85,13 @@ final class Song {
     /**
      * The engine's request JSON: acestep.cpp's or yue2.cpp's, as Fornax4j Server sends it, with each set's own steps.
      * lyrics null: the set writes its own if it has a lyric LM (an ACE-Step set with an {@code lm}, or YuE2), else an
-     * instrumental.
+     * instrumental. YuE2's is the one {@link Yue2Model#checked} returns, so that this refuses what it refuses.
+     *
+     * @throws IllegalArgumentException for a YuE2 request {@link Yue2Model#checked} refuses
      */
     static String request(ModelSet m, String description, String lyrics, int seconds, long seed) {
         return m.engine().equals("acestep.cpp") ? AceStepProvider.request(m, description, lyrics, seconds, seed, null)
-                : Yue2Provider.request(description, lyrics, seconds, seed, null);
+                : Yue2Model.checked(Yue2Provider.request(description, lyrics, seconds, seed, null));
     }
 
     /** The set's engine, loaded and kept loaded. */

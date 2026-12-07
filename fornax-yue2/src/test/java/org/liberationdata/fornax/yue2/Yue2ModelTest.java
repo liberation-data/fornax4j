@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Json;
 
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -27,8 +26,6 @@ class Yue2ModelTest {
             var e = assertThrows(IllegalArgumentException.class,
                     () -> Yue2Model.checked("{\"style\": \"folk\", \"" + key + "\": \"" + tokens(MAX + 1) + "\"}"));
             assertEquals(key + " can list at most 24576 frames, not 24577", e.getMessage());
-            assertThrows(IllegalArgumentException.class, () -> Yue2Model.checkRequest(Map.of(key, tokens(MAX + 1))));
-            assertDoesNotThrow(() -> Yue2Model.checkRequest(Map.of(key, longest)));
         }
     }
 

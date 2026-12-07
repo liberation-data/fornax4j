@@ -99,14 +99,36 @@ class Yue2ProviderTest {
                 assertFalse(e instanceof UnknownModelException, message);
                 assertEquals(message, e.getMessage());
             });
-            // and half a surrogate pair, which Yue2Model refuses, in the prompt or the lyrics: before the lookup too
-            for (var r : new Songs.Request[] {new Songs.Request("rock\ud800", null, 1, 7, null), new Songs.Request("rock", "la\udd1e", 1, 7, null)}) {
-                var e = assertThrows(IllegalArgumentException.class, () -> p.song("no such model", r));
-                assertEquals("a string in the request has half a surrogate pair", e.getMessage());
-            }
             for (var r : new Songs.Request[] {new Songs.Request(prompt, lyrics, Songs.MAX_SECONDS, 7, null),
                     new Songs.Request("p", null, 1, 7, null)})
                 assertThrows(UnknownModelException.class, () -> p.song("no such model", r), "taken at the bound");
+        }
+    }
+
+    /**
+     * A request Yue2Model.checked refuses, as the provider builds it, is refused with checked's own message before the
+     * model is looked up or loaded, whichever refusal it is: the provider runs that one check first rather than knowing
+     * its rules. Neither a name naming nothing (no UnknownModelException) nor the catalogue's set over an empty offline
+     * hub (no download or load) gets further.
+     */
+    @Test
+    void aRequestYue2ModelRefusesIsRefusedBeforeTheLookupOrLoad() {
+        try (var p = provider()) {
+            for (var r : new Songs.Request[] {new Songs.Request("rock\ud800", null, 1, 7, null), new Songs.Request("rock \udd1e", null, 1, 7, null),
+                    new Songs.Request("rock \udd1e\ud834", null, 1, 7, null), new Songs.Request("rock", "la\udd1e", 1, 7, null),
+                    new Songs.Request("rock", "[verse]\n\ud800", 60, 7, 16)}) {
+                String message = assertThrows(IllegalArgumentException.class,
+                        () -> Yue2Model.checked(Yue2Provider.request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()))).getMessage();
+                for (String model : new String[] {"no such model", "yue2"}) {
+                    var e = assertThrows(IllegalArgumentException.class, () -> p.song(model, r));
+                    assertFalse(e instanceof UnknownModelException, model);
+                    assertEquals(message, e.getMessage(), model);
+                }
+            }
+            // one it takes gets to the lookup, and the catalogue's set to the offline hub's download
+            var taken = new Songs.Request("rock", "la", 1, 7, null);
+            assertThrows(UnknownModelException.class, () -> p.song("no such model", taken));
+            assertThrows(RuntimeException.class, () -> p.song("yue2", taken));
         }
     }
 
