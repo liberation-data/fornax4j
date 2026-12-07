@@ -95,6 +95,10 @@
   from `ModelCatalog`, with each model's `capabilities()` in the server's spelling. The same task writes the
   catalogue lists in the README, the Downloading models guide and the reference, so a catalogue change no longer
   means editing them by hand; `CatalogPageTest` fails while any of them is stale.
+- Measured memory and speed for the catalogue's models ([#421](https://github.com/liberation-data/fornax4j/issues/421)):
+  peak RSS and GPU memory, load time, and chat, image or audio throughput for 36 models on an AMD Strix Halo (Vulkan
+  and HIP) and an Apple M2 Max (Metal), with each figure's caveats, on the site's new Catalogue measurements page and
+  in `website/src/data/catalogue-benchmarks.json`. A test checks that every model in it is in the catalogue.
 
 ## 0.3.6 (2026-12-07)
 

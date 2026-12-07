@@ -239,7 +239,8 @@ Early. Everything below runs from Java on Linux with an AMD Radeon 8060S (Ryzen 
 | Qwen-Image 2512 (fp8) | 1024×1024, 20 steps in ~13 min |
 
 [Benchmarks](https://fornax4j.org/docs/benchmarks/) sets these against each engine's own tool and against ComfyUI, with
-the command behind every figure.
+the command behind every figure. [Catalogue measurements](https://fornax4j.org/docs/catalogue-benchmarks/) gives
+each catalogue model's peak memory and speed on an AMD Strix Halo (Vulkan and HIP) and an Apple M2 Max (Metal).
 
 The build script also knows the **ROCm (HIP)**, **CUDA** and **Metal** backends of the underlying engines. HIP passes
 the test suite on the same machine every night and has run LTX-2.5 video there (about 2.7× faster per
