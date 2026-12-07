@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Measured memory and speed for the catalogue's models ([#421](https://github.com/liberation-data/fornax4j/issues/421)):
+  peak RSS and GPU memory, load time, and chat, image or audio throughput for 36 models on an AMD Strix Halo (Vulkan
+  and HIP) and an Apple M2 Max (Metal), with each figure's caveats, on the site's new Catalogue measurements page and
+  in `website/src/data/catalogue-benchmarks.json`. A test checks that every model in it is in the catalogue.
 - fornax-api loads, unloads and pins models ([#397](https://github.com/liberation-data/fornax4j/issues/397)):
   `Fornax.load(id)`, `unload(id)`, `pin(id)` and `unpin(id)`, in-process and on a Fornax4j Server alike (there through
   its model routes, with the configured key), each answering with the model as `models()` lists it. `ModelInfo` now has

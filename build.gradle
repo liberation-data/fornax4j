@@ -532,6 +532,10 @@ project(':fornax-bench') {
         implementation project(':fornax-server')
         implementation 'com.fasterxml.jackson.core:jackson-databind:2.20.0'
     }
+    // CatalogueBenchmarksTest reads the site's catalogue figures, so an edit to them reruns it
+    tasks.withType(Test).configureEach {
+        inputs.file(rootProject.file('website/src/data/catalogue-benchmarks.json')).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
     // ./gradlew :fornax-bench:benchmarks --args='out/benchmarks chat image' -Pllama.bench=... -Psd.cli=...
     // Fornax against llama.cpp's llama-bench and stable-diffusion.cpp's sd-cli, built from the pins in native/engines.properties.
     tasks.register('benchmarks', JavaExec) {
