@@ -1188,6 +1188,20 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A model that failed, still in the pool, isn't held to the size it was loaded with: a load with another size
+     * loads it again with that one, as the pool would, rather than being refused for the dead model's.
+     */
+    @Test void aSizedLoadOfAFailedModelLoadsItAgainWithThatSize() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            assertEquals(4096, e.manage("qwen3-0.6b", LocalProvider.Action.LOAD, 4096).contextLength());
+            fake.engines.getLast().broken = true;
+            assertEquals(8192, e.manage("qwen3-0.6b", LocalProvider.Action.LOAD, 8192).contextLength());
+            assertEquals(List.of("CHAT:qwen3-0.6b@4096", "CHAT:qwen3-0.6b@8192"),
+                    fake.contexts.stream().filter(c -> c.startsWith("CHAT:")).toList());
+        }
+    }
+
     static final Engines.ImageJob JOB = new Engines.ImageJob("a kiln", 64, 64, 1, null, 0, 1);
     static final Audio AUDIO = Audio.ofMono(new float[1600], 16000);
 

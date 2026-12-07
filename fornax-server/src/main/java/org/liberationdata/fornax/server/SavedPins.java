@@ -120,7 +120,9 @@ final class SavedPins {
     /**
      * After a model route's {@code action} on the model {@code id} (canonical) succeeded, and only then: a pin adds it,
      * an unpin or an unload removes it, each as the pool has it pinned now; and saves the pins if they changed, or the
-     * route was a pin or an unpin (which saves the whole set again after a save that failed). A load changes no pin.
+     * route was a pin or an unpin (which saves the whole set again after a save that failed). A load changes no pin,
+     * but a load with a size of a model saved as pinned saves that size if it isn't the one the pin has: the model has
+     * it now, as a pinned model that failed is loaded anew with the size a load asks.
      *
      * <p>A pin's size: {@code requested}, the {@code context_length} it asked for, if any; else, for a model saved as
      * pinned already, the size saved with it, or none, kept (an engine that takes no size, jitllm, pins it at the default,
@@ -131,7 +133,15 @@ final class SavedPins {
      * {@code --ctx} too: nothing tells that size from the default once loaded.
      */
     synchronized void changed(Engines engines, String id, LocalProvider.Action action, int requested, int loaded) {
-        if (action == LocalProvider.Action.LOAD) return;
+        if (action == LocalProvider.Action.LOAD) {
+            // a size asked of a pinned model that succeeded: it has that size now (one that failed loaded anew with it)
+            if (requested > 0 && ids.contains(id) && engines.pinned(id)
+                    && requested != contexts.getOrDefault(id, engines.defaultContextLength(id))) {
+                contexts.put(id, requested);
+                save();
+            }
+            return;
+        }
         boolean changed;
         if (engines.pinned(id)) {
             boolean already = !ids.add(id);

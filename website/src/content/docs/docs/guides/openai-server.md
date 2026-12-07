@@ -502,8 +502,8 @@ start, as it would with no room, and its message names the pinned models holding
 A pin is saved with the `context_length` it asked for; a pin without one, of a model loaded with a size other than
 the default, with that size; a model pinned again without one keeps the size saved with it. Any other pin is saved
 without a size, and follows `--ctx` at the next start, a model loaded with a size equal to the default and then
-pinned without one included: once loaded, nothing tells that size from the default. A pin that is refused saves
-nothing.
+pinned without one included: once loaded, nothing tells that size from the default. A load with a size of a pinned
+model (one that failed, loaded anew with it) saves that size too. A pin that is refused saves nothing.
 
 Pins are absolute, so the file says what you pinned, not only what is pinned now. A saved pin that can't be honoured
 at start (the model isn't on disk, say on a disk not mounted yet or while it is downloaded again; its name names
@@ -548,7 +548,8 @@ embedding model, a reranker, an image, speech, transcription, stems or song mode
 whose KV cache can't be sized ahead of a load to hold it to the budget, is a `400`, `context_length_unsupported`. A size that doesn't fit is the `insufficient_memory` 409, with `budget_bytes` (the
 budget it was refused within) and the model's `max_context_length` beside its figures, so a client can offer a smaller
 one. A model loaded (or loading) with another size is a `409`, `context_mismatch`, with the `context_length` it has,
-and it is kept as it is: unload it first, then load it with the new size. Of two loads under way at once asking for
+and it is kept as it is: unload it first, then load it with the new size. A model that [failed](/docs/troubleshooting/#a-computation-in-this-model-failed) has no size
+to keep: a load with one loads it anew with that size. Of two loads under way at once asking for
 different sizes, or a load with a size while one without (a request's, say) is loading the model with another, the
 second is that `409` too, as it would be once the first had loaded. The same size again, or a load without one,
 answers the model as it is.

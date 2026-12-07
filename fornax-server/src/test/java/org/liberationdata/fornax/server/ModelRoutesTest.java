@@ -1719,6 +1719,23 @@ class ModelRoutesTest {
     }
 
     /**
+     * A pinned model that failed, loaded again by a load with another size, is pinned with that size from then on: it
+     * is saved with it, and pinned again with it at start, not with the dead model's.
+     */
+    @Test void aSizedLoadOfAPinnedModelThatFailedSavesItsNewSize() throws Exception {
+        sized();
+        assertEquals(200, manage(CHAT, "pin", 2048).statusCode());
+        fake.engines.getLast().broken = true;
+        var r = manage(CHAT, "load", 4096);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(4096, number(r, "context_length"));
+        assertEquals(true, get(json(r), "pinned"));
+        assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
+        sized();
+        assertEquals(List.of("CHAT:" + CHAT + "@4096"), chatContexts(), "pinned again with its new size");
+    }
+
+    /**
      * A pin with a size that is refused (over the pin cap) saves nothing of it: a pin without a size that then
      * succeeds, of the model loaded with the default, saves none, and follows {@code --ctx}.
      */

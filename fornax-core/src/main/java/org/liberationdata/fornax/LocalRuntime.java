@@ -494,7 +494,8 @@ public final class LocalRuntime implements AutoCloseable {
      * {@link #manage(String, LocalProvider.Action, Consumer)}, a load or a pin with a context of {@code contextSize}
      * tokens (each slot's), or with the default for 0 ({@link #context}): only a model whose provider takes a size
      * ({@link Leases#takesContextSize}), and at most its trained window. A model loaded already (or loading) with that
-     * size is left as it is, as a load of a loaded model is; one loaded with another size is refused, and kept as it is:
+     * size is left as it is, as a load of a loaded model is; one loaded with another size is refused (unless it has
+     * failed, and is loaded anew with the size asked), and kept as it is:
      * its context is fixed while it is loaded, and reloading it would hold up or cut off every other caller's calls on
      * it, so the caller who wants another size unloads it first. The pool holds the size a model is loaded or loading
      * with ({@link ModelPool.Entry#variant}), from before its loader runs, so a load asking for another while the first
@@ -522,8 +523,9 @@ public final class LocalRuntime implements AutoCloseable {
                     runnable(f, check);
                     Context c = asked(f, contextSize);
                     boolean exact = contextSize > 0;
-                    // at once, rather than once the load under way is done: the pool's check below is the one that holds
-                    Context has = exact ? loadedWith(f.key()) : null;
+                    // at once, rather than once the load under way is done: the pool's check below is the one that holds.
+                    // Not a model that failed: the pool loads it anew with the size asked
+                    Context has = exact && !pool.failed(f.key()) ? loadedWith(f.key()) : null;
                     if (has != null && !has.equals(c)) throw mismatch(f, has, c);
                     try {
                         if (action == LocalProvider.Action.LOAD) load(f, c, exact);

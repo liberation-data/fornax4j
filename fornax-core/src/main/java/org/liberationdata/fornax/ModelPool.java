@@ -358,6 +358,16 @@ public final class ModelPool implements AutoCloseable {
         return true;
     }
 
+    /**
+     * Whether the model under {@code key} is held but has failed: a lease drops it and loads it anew, as whatever it
+     * asks for, so what it was loaded as holds nothing.
+     */
+    boolean failed(String key) {
+        Slot slot;
+        synchronized (slots) { slot = slots.get(key); }
+        return slot != null && slot.model instanceof FailableModel f && f.failed();
+    }
+
     /** Refuses, with {@code mustMatch}, a slot holding or loading another variant than {@code variant}. */
     private static void mustMatch(Slot slot, Object variant, boolean mustMatch) {
         Object held = slot.variant;
