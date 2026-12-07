@@ -53,9 +53,10 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/speech` | text to speech, as a WAV |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 | `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
+| `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 
 Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `speech`, `transcription`, `stems`). A reranker is
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `speech`, `transcription`, `stems`, `song`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `context_length`, the longest
@@ -290,6 +291,51 @@ A request for a stems model that isn't loaded loads it, or is refused with `mode
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
 any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a stems model too.
 
+### Songs
+
+`POST /v1/audio/songs` makes a song with one of the catalogue's [song models](/docs/guides/songs/): ACE-Step 1.5
+(`ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`) or YuE2 (`yue2`). OpenAI has no such route, so this
+one is Fornax4j's own:
+
+```bash
+fornax pull ace-step
+fornax server -m ace-step
+curl http://127.0.0.1:54154/v1/audio/songs -H 'Content-Type: application/json' \
+  -d '{"model": "ace-step", "prompt": "upbeat acoustic folk, guitar and fiddle, warm male vocal", "duration": 60, "seed": 42}'
+```
+
+```json
+{"model": "ace-step", "response_format": "wav", "sample_rate": 48000, "channels": 2, "duration": 60.0, "seed": 42,
+ "audio": "UklGR..."}
+```
+
+`audio` is the song as a base64 16-bit stereo WAV at 48 kHz, `duration` its length in seconds, and `seed` the one it
+was made with: send it again, with the same request, for the same song (on the same machine and backend).
+
+- `model` is a catalogue song set, by its name or alias: one the server was started with (`-m`), a downloaded one, or
+  any with `--allow-downloads`. A request that names none gets the first one the server was started with; with none,
+  the request must name one, as no song model is downloaded by default. A song model is a set of files, so a reference
+  or path is a 400 on `model`, as any other kind of model is; a song model is refused on every other route.
+- `prompt` (required) is the song's style: genre, mood, instruments, voice. It is ACE-Step's caption and YuE2's style.
+- `lyrics` are the words to sing, with section tags such as `[Verse]` and `[Chorus]`, at most 8192 characters. Leave
+  them out and a set with a lyric LM (`ace-step`, `ace-step-xl`, `yue2`) writes its own; the turbo sets without one
+  (`ace-step-turbo`, `ace-step-xl-turbo`) make an instrumental. `[Instrumental]` asks any set for one.
+- `duration` is the length in whole seconds, 1 to 600 (acestep.cpp's own limit); 30 by default, as `fornax song`'s.
+- `seed` is 0 to 4294967295 (yue2.cpp seeds its noise with 32 bits); random by default, and given back either way.
+- `steps` is the diffusion steps, 1 to 100; by default the set's own (8 for ACE-Step's turbo DiT, yue2.cpp's for YuE2).
+- `response_format` is `wav`, the default and, for now, the only one: the server has no FLAC or MP3 encoder yet, and
+  another value is a 400 on `response_format`.
+
+Each value past its bound is a 400 naming it, before any model loads; a request the engine itself refuses is a 400
+too, with its reason. A song takes from seconds to minutes, by the
+model, its length and the machine, and the request waits for it: the server never times out a reply, so give the
+client a long timeout. One song is made and sent at a time; other song requests wait. YuE2's weights are CC BY-NC 4.0:
+no commercial use of them or of what they make.
+
+A request for a song model that isn't loaded loads it, or is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
+any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a song model too.
+
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
@@ -462,7 +508,7 @@ By default (`--load on-request`) a request that names a model on disk but not lo
 to make room. A host that shares the machine with other work (a desktop app) can start the server with
 `--load explicit` (`.loading(LocalRuntime.Loading.EXPLICIT)`) so that no client quietly loads a 20 GB model: only
 `POST /v1/models/{id}/load` and `/pin` load one then, and the `-m` models still load at start. A request for a model
-that isn't loaded, of any kind (chat, embeddings, reranking, images, speech, transcription, stems), is a `409` and loads nothing:
+that isn't loaded, of any kind (chat, embeddings, reranking, images, speech, transcription, stems, songs), is a `409` and loads nothing:
 
 ```json
 {"error": {"message": "qwen3-4b is not loaded; load it first (it needs 2.5 GB). This server loads a model only when told to: POST /v1/models/{id}/load or /pin",
@@ -614,6 +660,7 @@ for the body):
 - stems: a WAV at 8 to 384 kHz, of at most 15 minutes, and above 48 kHz as many samples as 15 minutes at 48 kHz (the
   body limit is about 6 minutes of 44.1 kHz 16-bit stereo). One song is decoded, separated and sent at a time; others
   wait with just their bytes
+- songs: 600 seconds, 100 steps, 8192 characters of lyrics; one song is made and sent at a time
 
 A request's body is read whole before it waits for its model, and kept until it is answered. So that many at once
 can't fill the heap, the bodies held at once are limited to 256 MB in all (`maxBufferedBytes`, at least

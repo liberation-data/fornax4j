@@ -1,0 +1,98 @@
+package org.liberationdata.fornax.yue2;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Json;
+import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.ModelRefusedException;
+import org.liberationdata.fornax.UnknownModelException;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.internal.SharedState;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelSet.Kind;
+import org.liberationdata.fornax.internal.Songs;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.ServiceLoader;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** yue2.cpp's request as fornax song and Fornax4j Server send it, and the provider, without a model or the engine. */
+class Yue2ProviderTest {
+    @TempDir Path dir;
+    /** The state a Fornax would give its providers, closed after them. */
+    final SharedState shared = new SharedState();
+
+    @AfterEach
+    void closeShared() { shared.close(); }
+
+    Yue2Provider provider() {
+        // the runtime a Fornax's first provider makes, but over an offline hub of the test's own
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+        return new Yue2Provider(shared);
+    }
+
+    @Test
+    void isFoundThroughServiceLoader() {
+        assertTrue(ServiceLoader.load(LocalProvider.Factory.class).stream().anyMatch(p -> p.type() == Yue2Provider.Factory.class));
+    }
+
+    /** Every catalogue song set of yue2.cpp's, by the engine name the catalogue gives it, and no other model: ACE-Step's are fornax-acestep's. */
+    @Test
+    void opensYue2sSongSetsOnly() {
+        try (var p = provider()) {
+            assertEquals(Set.of(Capability.SONG), p.capabilities());
+            assertEquals(Set.of("yue2.cpp"), p.engines());
+            assertEquals(Set.of(Capability.SONG), p.open("yue2").capabilities());
+            for (var set : ModelCatalog.all())
+                if (set.kind() == Kind.SONG) assertEquals(set.engine().equals("yue2.cpp"), p.open(set.id()) != null, set.id());
+            assertNull(p.open("ace-step-turbo"));
+            assertNull(p.open("qwen3-4b"));
+            assertNull(p.open("no such model"));
+        }
+    }
+
+    /**
+     * A song is found for song generation: an ACE-Step set, a model of another kind and a path (a song is a set of
+     * files) are refused by the lookup before anything is downloaded, a name naming nothing too, and a closed provider
+     * refuses the call.
+     */
+    @Test
+    void songsRefuseWhatIsntAYue2Set() throws Exception {
+        var r = new Songs.Request("rock", null, 1, 7, null);
+        var p = provider();
+        assertEquals("ace-step-turbo runs on acestep.cpp, not on yue2.cpp",
+                assertThrows(ModelRefusedException.class, () -> p.song("ace-step-turbo", r)).getMessage());
+        assertThrows(ModelRefusedException.class, () -> p.song("qwen3-4b", r));
+        var path = assertThrows(ModelRefusedException.class, () -> p.song(Files.write(dir.resolve("song.gguf"), new byte[] {1}).toString(), r));
+        assertTrue(path.getMessage().contains("needs several files"), path.getMessage());
+        assertThrows(UnknownModelException.class, () -> p.song("no such model", r));
+        p.close();
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> p.song("yue2", r)).getMessage());
+    }
+
+    /** The style, lyrics, length and both seeds; steps only where asked, else the engine's own. */
+    @Test void carriesTheRequestWithTheEnginesStepsByDefault() {
+        var r = (Map<?, ?>) Json.parse(Yue2Provider.request("rock\n\"loud\"", "[verse] yeah", 60, 9, null));
+        assertEquals("rock\n\"loud\"", r.get("style"));
+        assertEquals("[verse] yeah", r.get("lyrics"));
+        assertEquals(60L, r.get("duration"));
+        assertEquals(9L, r.get("seed"));
+        assertEquals(9L, r.get("lm_seed"));
+        assertFalse(r.containsKey("steps"), "the engine's own");
+        assertEquals(16L, ((Map<?, ?>) Json.parse(Yue2Provider.request("rock", null, 60, 9, 16))).get("steps"));
+    }
+
+    /** No lyrics: YuE2 writes its own, asked by an empty string. */
+    @Test void noLyricsAreYuE2sOwn() {
+        assertEquals("", ((Map<?, ?>) Json.parse(Yue2Provider.request("rock", null, 60, 9, null))).get("lyrics"));
+    }
+}
