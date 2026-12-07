@@ -32,10 +32,11 @@ class SongsServerIT {
 
     static boolean downloaded(String id) { return HUB.status(ModelCatalog.require(id)).available(); }
 
+    /** The budget holds both song sets as the pool sizes them (#487), so loading YuE2 doesn't evict the turbo set. */
     @BeforeAll
     static void start() throws Exception {
         assumeTrue(downloaded(ACE), "ACE-Step turbo not downloaded: fornax pull " + ACE);
-        server = FornaxServer.builder().port(0).hub(HUB).model(ACE).budgetBytes(16L << 30).log(s -> {}).build().start();
+        server = FornaxServer.builder().port(0).hub(HUB).model(ACE).budgetBytes(32L << 30).log(s -> {}).build().start();
     }
 
     @AfterAll
