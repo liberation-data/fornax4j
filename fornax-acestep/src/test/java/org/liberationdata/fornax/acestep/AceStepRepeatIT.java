@@ -34,9 +34,12 @@ class AceStepRepeatIT {
     }
 
     /**
-     * Lyrics that fill the LM's 8192-token context fail the call, with a {@link ContextFullException} (the server's 400
-     * context_length_exceeded). Longer ones than it holds were sampled from logits
-     * nothing had computed; ones it just holds ended the process when the codes filled the rest.
+     * Lyrics past the 8192 characters a request may have are refused before the engine runs (#505); lyrics within them
+     * that fill the LM's 8192-token context fail the call with a {@link ContextFullException} (the server's 400
+     * context_length_exceeded): 7000 of a rare letter, ꙮ (U+A66E), each one character and more than one token (3500
+     * musical symbols, two characters each, took only 7059 tokens and fit). Longer lyrics than the context holds were
+     * sampled from logits nothing had computed; ones it just holds ended the process when the codes filled the rest.
+     * Neither refusal changes the next song.
      */
     @Test
     void lyricsThatFillTheContextFailTheCall() {
@@ -45,10 +48,11 @@ class AceStepRepeatIT {
                 "ace-step not downloaded: fornax pull ace-step");
         try (var model = new AceStepModel("ace-step")) {
             String first = codes(model.generate(REQUEST));
-            for (int words : new int[]{12000, 7900}) {
-                var e = assertThrows(ContextFullException.class, () -> model.generate(REQUEST.replace("[Verse 1]", "la ".repeat(words))));
-                System.out.println(words + " words: " + e.getMessage());
-            }
+            var tooLong = assertThrows(IllegalArgumentException.class, () -> model.generate(REQUEST.replace("[Verse 1]", "la ".repeat(12000))));
+            assertFalse(tooLong instanceof ContextFullException, tooLong.getMessage());
+            System.out.println("12000 words: " + tooLong.getMessage());
+            var full = assertThrows(ContextFullException.class, () -> model.generate(REQUEST.replace("[Verse 1]", "\uA66E".repeat(7000))));
+            System.out.println("7000 letters: " + full.getMessage());
             assertEquals(first, codes(model.generate(REQUEST)), "the song after the refused ones");
         }
     }
