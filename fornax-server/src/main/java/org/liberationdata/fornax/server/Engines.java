@@ -127,8 +127,9 @@ interface Engines extends AutoCloseable {
      * {@link #models} lists it after: downloading, or, when it is on disk already, as it is (nothing is downloaded).
      * Nothing is loaded. A model downloaded so is served after, as one the server was started with is.
      *
-     * @throws ApiError a 400 for a path, a URL or a model no route here runs; a 404 for one the Hub hasn't; a 409
-     *                  ({@code insufficient_disk}) when the disk hasn't room; else as {@link ApiError#download} says
+     * @throws ApiError a 400 for a path, a URL or a model no route here runs; a 404 for a name that names no model, or
+     *                  one the Hub hasn't; a 409 ({@code insufficient_disk}) when the disk hasn't room; else as
+     *                  {@link ApiError#download} says
      */
     Download download(String model);
 

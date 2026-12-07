@@ -27,9 +27,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * redirect (302 to the CDN for LFS files, 307 for git files), 307 for a renamed repo, 401 with {@code X-Error-Code} for
  * a gated repo without the token, and a CDN on another port that honours {@code Range}. It can corrupt a file, drop a
  * transfer part way, and slow transfers down, and it records what it was asked for.
+ * Public for the other modules' tests of downloads (the server's download route).
  */
-final class FakeHub implements AutoCloseable {
-    record File(String repo, String path, byte[] content, boolean lfs) {
+public final class FakeHub implements AutoCloseable {
+    public record File(String repo, String path, byte[] content, boolean lfs) {
         String etag() { return lfs ? hex("SHA-256", content) : hex("SHA-1", gitBlob(content)); }
     }
 
@@ -39,7 +40,7 @@ final class FakeHub implements AutoCloseable {
     private final Map<String, String> renamed = new ConcurrentHashMap<>();
     private final Set<String> gated = ConcurrentHashMap.newKeySet();
     private final Set<String> corrupt = ConcurrentHashMap.newKeySet();
-    final String token = "hf_test_token";
+    public final String token = "hf_test_token";
 
     /** Every Range header the CDN saw, as "etag bytes=N-". */
     final List<String> ranges = new CopyOnWriteArrayList<>();
@@ -59,7 +60,7 @@ final class FakeHub implements AutoCloseable {
     volatile long[] dropCycle;
     private final AtomicInteger dropTurn = new AtomicInteger();
     /** A pause after each 16 KB sent, to make transfers slow enough to overlap or cancel. */
-    volatile long pauseMillis;
+    public volatile long pauseMillis;
     /** The CDN answers a Range request with the whole file (200), as a server without range support does. */
     volatile boolean ignoreRange;
     /** Sent as X-Repo-Commit instead of the real commit, as a broken or hostile mirror might; null for the real one. */
@@ -72,7 +73,7 @@ final class FakeHub implements AutoCloseable {
     /** The CDN sends bodies chunked, without a Content-Length. */
     volatile boolean chunked;
 
-    FakeHub() throws IOException {
+    public FakeHub() throws IOException {
         InetSocketAddress any = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
         hub = HttpServer.create(any, 0);
         cdn = HttpServer.create(any, 0);
@@ -84,15 +85,15 @@ final class FakeHub implements AutoCloseable {
         cdn.start();
     }
 
-    URI endpoint() { return URI.create("http://127.0.0.1:" + hub.getAddress().getPort()); }
+    public URI endpoint() { return URI.create("http://127.0.0.1:" + hub.getAddress().getPort()); }
 
-    File add(String repo, String path, int size, boolean lfs) {
+    public File add(String repo, String path, int size, boolean lfs) {
         byte[] b = new byte[size];
         new Random(repo.hashCode() * 31L + path.hashCode()).nextBytes(b);
         return add(repo, path, b, lfs);
     }
 
-    File add(String repo, String path, byte[] content, boolean lfs) {
+    public File add(String repo, String path, byte[] content, boolean lfs) {
         File f = new File(repo, path, content, lfs);
         files.put(repo + "/" + path, f);
         byEtag.put(f.etag(), f);
@@ -103,7 +104,7 @@ final class FakeHub implements AutoCloseable {
 
     void rename(String from, String to) { renamed.put(from, to); }
 
-    void corrupt(File f) { corrupt.add(f.etag()); }
+    public void corrupt(File f) { corrupt.add(f.etag()); }
 
     static String commit(String repo) { return hex("SHA-1", ("commit of " + repo).getBytes(StandardCharsets.UTF_8)); }
 

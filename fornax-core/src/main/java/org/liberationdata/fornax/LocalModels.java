@@ -407,8 +407,9 @@ public final class LocalModels {
      * {@code org/name[@revision][:TAG]} reference, which the Hub resolves to its file (so this may ask the Hub). Never a
      * path or a URL: a download fetches from the Hub into the cache, nowhere else.
      *
-     * @throws IllegalArgumentException for a path, a URL, or anything else that names no model to download
-     * @throws UnknownModelException    for a reference whose repo, revision or file isn't on the Hub
+     * @throws IllegalArgumentException for a path or a URL
+     * @throws UnknownModelException    for a name that is none of these, as {@link #find} refuses it, or a reference
+     *                                  whose repo, revision or file isn't on the Hub
      * @throws IOException              as the Hub fails ({@link HubException} for a gated repo, offline, ...)
      */
     public ModelSet downloadable(String name) throws IOException {
@@ -423,8 +424,8 @@ public final class LocalModels {
             throw new IllegalArgumentException(n + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded");
         var ref = ModelRef.tryParse(n);   // a URL is refused here, with the reference to use instead
         if (ref.isEmpty()) {
-            ModelRef.parse(n);   // throws, saying why (a URL names the reference to use)
-            throw new IllegalArgumentException(n + " names no model to download: name a catalogue alias or an org/name:TAG reference");
+            if (n.contains("://")) ModelRef.parse(n);   // throws, saying why (a Hub URL names the reference to use)
+            throw new UnknownModelException("no model " + n + " to download: name a catalogue alias or an org/name:TAG reference");
         }
         try { return hub.resolve(ref.get()); }
         catch (HubException e) {

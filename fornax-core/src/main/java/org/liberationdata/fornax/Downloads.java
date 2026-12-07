@@ -22,6 +22,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
+import java.util.function.Consumer;
 
 /**
  * Models downloaded in the background when asked for, each a {@link FornaxHub} pull: what a Fornax4j Server's
@@ -54,6 +55,7 @@ public final class Downloads implements AutoCloseable {
     public final class Download {
         private final ModelSet set;
         private final FornaxHub hub;
+        private final Consumer<ModelSet> downloaded;
         private final CompletableFuture<Map<String, Path>> result = new CompletableFuture<>();
         private final List<PullListener> listeners = new CopyOnWriteArrayList<>();
         private final long planned, plannedDone;
@@ -63,9 +65,10 @@ public final class Downloads implements AutoCloseable {
         private boolean cancelled, discard;
         private volatile Status failure;   // once it has failed
 
-        private Download(ModelSet set, FornaxHub hub, PullPlan plan) {
+        private Download(ModelSet set, FornaxHub hub, PullPlan plan, Consumer<ModelSet> downloaded) {
             this.set = set;
             this.hub = hub;
+            this.downloaded = downloaded;
             this.planned = plan.bytesTotal();
             this.plannedDone = plan.bytesTotal() - plan.bytesToDownload();
         }
@@ -103,6 +106,9 @@ public final class Downloads implements AutoCloseable {
                 catch (RuntimeException e) { listeners.remove(l); }   // one follower's failure doesn't stop the download
             }
         }
+
+        /** Whether it was cancelled: it is stopping, and a new download of its set doesn't join it. */
+        private synchronized boolean cancelled() { return cancelled; }
 
         private void cancel(boolean discardPartial) {
             synchronized (this) {
@@ -145,12 +151,18 @@ public final class Downloads implements AutoCloseable {
                 try { hub.discardPartial(set); }
                 catch (IOException | RuntimeException e) { /* what is left, the next download resumes */ }
             }
-            active.remove(set.id(), this);
+            // what it leaves (the model served, or its failure) is in place before it stops being under way, so whoever
+            // follows it never sees it gone in between
+            if (files != null) {
+                try { downloaded.accept(set); }
+                catch (RuntimeException e) { /* on disk all the same */ }
+            }
             if (failure != null && !(failure instanceof CancellationException)) {
                 Status at = status();
                 this.failure = new Status(set.id(), at.downloadedBytes(), at.totalBytes(), failure);
                 failed.put(set.id(), this);
             }
+            active.remove(set.id(), this);
             if (files != null) result.complete(files);
             else result.completeExceptionally(failure);
         }
@@ -177,12 +189,20 @@ public final class Downloads implements AutoCloseable {
      * @throws IOException  as the hub's plan throws
      * @throws IllegalStateException once closed
      */
-    public Download start(ModelSet set, FornaxHub hub) throws IOException {
+    public Download start(ModelSet set, FornaxHub hub) throws IOException { return start(set, hub, s -> {}); }
+
+    /**
+     * {@link #start(ModelSet, FornaxHub)}, telling {@code downloaded} of the set once a new download of it is on disk,
+     * while it is still listed as under way: a caller that serves what is downloaded ({@link LocalRuntime#download})
+     * serves it before a client following the download sees it end. A download under way that is joined keeps its own.
+     */
+    public Download start(ModelSet set, FornaxHub hub, Consumer<ModelSet> downloaded) throws IOException {
         Objects.requireNonNull(set, "set");
         Objects.requireNonNull(hub, "hub");
+        Objects.requireNonNull(downloaded, "downloaded");
         if (closed) throw new IllegalStateException("closed");
         Download under = active.get(set.id());
-        if (under != null) return under;
+        if (under != null && !under.cancelled()) return under;   // a cancelled one is stopping: this starts afresh
         PullPlan plan = hub.plan(set);   // outside any lock: it asks the Hub
         if (plan.complete()) {
             failed.remove(set.id());
@@ -191,11 +211,11 @@ public final class Downloads implements AutoCloseable {
         hub.checkDisk(plan);
         synchronized (active) {
             under = active.get(set.id());
-            if (under != null) return under;   // started meanwhile
+            if (under != null && !under.cancelled()) return under;   // started meanwhile
             if (closed) throw new IllegalStateException("closed");
-            Download d = new Download(set, hub, plan);
+            Download d = new Download(set, hub, plan, downloaded);
             failed.remove(set.id());
-            active.put(set.id(), d);
+            active.put(set.id(), d);   // over a cancelled one, which removes only itself as it stops
             synchronized (d) { d.thread = Thread.ofVirtual().name("fornax-download-" + set.id()).unstarted(d::run); }
             d.thread.start();
             return d;

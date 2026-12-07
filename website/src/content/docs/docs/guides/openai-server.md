@@ -90,8 +90,9 @@ check, so the server's own JVM doesn't load the library to list models ([isolati
 `capabilities` are empty for a model this server lists but can't run a
 request on: `qwen-image-edit`, which needs a picture to edit, and a vision model with `--engine jitllm`.
 
-`GET /health` answers `{"status": "ok", "load": "on-request"}`: `load` is how models load
-([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`. Errors are OpenAI's: the HTTP status and
+`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true}`: `load` is how models load
+([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, and `downloads` whether a client
+may [download a model](#downloading-a-model). Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
@@ -311,7 +312,8 @@ reference pins too). Like the other model routes, it takes no body and needs the
 the model as `GET /v1/models` lists it, downloading; a model on disk already is a `200`, and nothing is downloaded.
 `--allow-downloads` isn't needed: the route is an explicit, keyed action, not a request quietly fetching the model it
 names, and a model downloaded so is served after, as an `-m` model is (until the server stops). A catalogue model no
-route here serves (an image set that edits a picture) is a `400`, before anything is downloaded.
+route here serves (an image set that edits a picture), a path or a URL is a `400`, and a name that names no model a
+`404` (`model_not_found`), before anything is downloaded.
 
 While it runs, the listing says how far it has got, so one poll of `GET /v1/models` shows every download:
 

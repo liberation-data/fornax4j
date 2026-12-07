@@ -123,14 +123,55 @@ class DownloadsTest {
         fake.add(REPO, "a.gguf", 2_000_000, true);
         fake.pauseMillis = 20;
         FornaxHub hub = hub().build();
+        var downloads = new Downloads(2);
+        var d = downloads.start(set("a", "a.gguf"), hub);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (partials() == 0 && System.nanoTime() < deadline) Thread.sleep(10);
+        downloads.close();   // as a server stops: what is downloaded stays
+        assertThrows(CancellationException.class, () -> d.result().join());
+        assertEquals(1, partials());
+        assertThrows(IllegalStateException.class, () -> downloads.start(set("a", "a.gguf"), hub), "closed");
+    }
+
+    @Test void aDownloadAskedForAgainRightAfterACancelStartsAfresh() throws Exception {
+        fake.add(REPO, "a.gguf", 2_000_000, true);
+        fake.pauseMillis = 20;
+        FornaxHub hub = hub().build();
         try (var downloads = new Downloads(2)) {
             var d = downloads.start(set("a", "a.gguf"), hub);
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (partials() == 0 && System.nanoTime() < deadline) Thread.sleep(10);
-            downloads.close();   // as a server stops: what is downloaded stays
+            var heard = new java.util.concurrent.CountDownLatch(1);
+            var release = new java.util.concurrent.CountDownLatch(1);
+            d.listen(p -> {   // holds the pull, so the download is still stopping when it is asked for again
+                heard.countDown();
+                boolean interrupted = false;
+                while (true) {
+                    try { release.await(); break; }
+                    catch (InterruptedException e) { interrupted = true; }
+                }
+                if (interrupted) Thread.currentThread().interrupt();
+            });
+            assertTrue(heard.await(30, TimeUnit.SECONDS));
+            downloads.cancel("a", false);
+            var again = downloads.start(set("a", "a.gguf"), hub);
+            release.countDown();
+            assertNotSame(d, again, "not joined to the download stopping, which would end it cancelled too");
             assertThrows(CancellationException.class, () -> d.result().join());
-            assertEquals(1, partials());
-            assertThrows(IllegalStateException.class, () -> downloads.start(set("a", "a.gguf"), hub), "closed");
+            fake.pauseMillis = 0;
+            assertEquals(2_000_000, Files.size(again.result().get(30, TimeUnit.SECONDS).get("model")));
+            assertTrue(downloads.status("a").isEmpty(), "the stopped one, ending, didn't take the new one's place");
+        }
+    }
+
+    @Test void whatADownloadLeavesIsInPlaceBeforeItStopsBeingUnderWay() throws Exception {
+        fake.add(REPO, "a.gguf", 1000, true);
+        FornaxHub hub = hub().build();
+        var seen = new java.util.concurrent.atomic.AtomicReference<java.util.Optional<Downloads.Status>>();
+        try (var downloads = new Downloads(2)) {
+            var d = downloads.start(set("a", "a.gguf"), hub, s -> seen.set(downloads.status(s.id())));
+            d.result().get(30, TimeUnit.SECONDS);
+            assertTrue(seen.get().isPresent(), "told while still under way, so a follower never sees it gone");
+            assertFalse(seen.get().get().failed());
+            assertTrue(downloads.status("a").isEmpty());
         }
     }
 

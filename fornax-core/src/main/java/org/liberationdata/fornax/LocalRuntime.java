@@ -498,16 +498,16 @@ public final class LocalRuntime implements AutoCloseable {
      * is the consent a request that quietly fetched a model wouldn't have.
      *
      * @return the download, or null when the model is on disk already (and is served from now on)
-     * @throws IllegalArgumentException for a path, a URL or a name that names no model to download
-     * @throws UnknownModelException    for a reference that isn't on the Hub
+     * @throws IllegalArgumentException for a path or a URL
+     * @throws UnknownModelException    for a name that names no model, or a reference that isn't on the Hub
      * @throws IOException              as the hub's plan throws: {@link HubException} for too little disk
      *                                  ({@code DISK_SPACE}), a gated repo, offline
      */
     public Downloads.Download download(String name) throws IOException {
         ModelSet set = models.downloadable(name);
-        Downloads.Download d = downloads.start(set, settings.hub());
+        // served once on disk, before the download ends: a client following it never finds the model gone in between
+        Downloads.Download d = downloads.start(set, settings.hub(), s -> models.requested(s.id()));
         if (d == null) models.requested(set.id());
-        else d.result().thenRun(() -> models.requested(set.id()));
         return d;
     }
 
