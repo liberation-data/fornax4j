@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.3.8 (2026-12-08)
+
+Fornax4j Server edits images (`POST /v1/images/edits`), in OpenAI's shape. fornax-api tells a server that refuses its
+key apart by type. Fornax4j Studio, with a Fornax4j Server, lists, loads, unloads and pins the server's embedding
+models.
+
+### Behaviour changes
+
+- fornax-api: a refused key's `IllegalStateException` is now `ServerRefusedException` (still an
+  `IllegalStateException`), and its message no longer repeats the server's own words for the refusal, only the status.
+  ([#387](https://github.com/liberation-data/fornax4j/issues/387))
+- Fornax4j Studio's backend: a `chat:` id no longer reaches a model the server serves only to embed.
+  ([fornax-studio#102](https://github.com/liberation-data/fornax-studio/issues/102))
+
+### fornax-api (preview)
+
+- fornax-api has `ServerRefusedException` for a Fornax4j Server that refuses the key (a 401 or 403)
+  ([#387](https://github.com/liberation-data/fornax4j/issues/387)), from every call on it, a streamed chat's included,
+  so that a client tells a refused key apart by its type rather than by its message. It carries the server, as
+  messages show it, and the status (`server()`, `status()`), never the key, and is the `IllegalStateException` a
+  refused key was before. Its message no longer repeats the server's own words for the refusal (an error message, or a
+  proxy's page), only the status. Fornax Studio's backend tells a refused key apart by the type, and says so in its
+  fixed words for a key revoked while a download on the server is followed, too.
+
+### Fornax4j Server
+
+- Fornax4j Server edits images: `POST /v1/images/edits`
+  ([#444](https://github.com/liberation-data/fornax4j/issues/444)), in OpenAI's multipart shape, so its clients'
+  `images.edit` works unchanged. It takes `image` (one, or as many as the model takes, each sent as `image` again or as
+  `image[]`: `qwen-image-edit` up to 3, `flux2-klein` up to 4), each a PNG or JPEG of at most 50 MB (OpenAI's own limit)
+  and 16 megapixels (read from its header before it is decoded), a JPEG with an EXIF orientation (a phone's photo)
+  turned upright first, and `prompt`, `model`, `n`, `size` (by default the first image's, within the size limits),
+  `seed`, `steps` and `cfg_scale` as `/v1/images/generations` takes them (a prompt of at most 4000 characters, checked
+  before any image is read or model looked up); the reply is that route's, `b64_json` PNGs. A file of another type (WebP
+  among them, which the JDK can't read yet), too large, or more images than the model takes is a 400 on `image`; a model
+  that edits nothing a 400 on `model`; and a `mask` a 400 on `mask`, as none of the catalogue's edit sets takes one:
+  each before the request waits for another edit to finish. A multipart form, here and at the audio routes, has at most
+  100 parts. It loads, pins and is refused as every route is (`model_not_loaded` under `--load explicit`,
+  `insufficient_memory`), on the image model's own load, so one `flux2-klein` loaded draws and edits alike.
+  `/v1/models/{id}/load`, `/pin` and `/download` take `qwen-image-edit` again, and `GET /v1/models` lists the edit sets
+  with `image_edit` (`Capability.IMAGE_EDIT`, which fornax-api's in-process listing now gives too): `qwen-image-edit`
+  with it alone, `flux2-klein` beside `image`. fornax-core has `ModelCatalog.maxRefImages`.
+
+### Fornax4j Studio's backend
+
+- Fornax4j Studio, with a Fornax4j Server, lists the server's embedding models (`embedding:<name>`) and loads, unloads
+  and pins them there from its Models window, for the server's other clients, such as a Desk host's apps
+  ([fornax-studio#102](https://github.com/liberation-data/fornax-studio/issues/102)). A load of an embedding model was
+  refused before. A `chat:` id no longer reaches a model the server serves only to embed.
+
 ## 0.3.7 (2026-12-08)
 
 Fornax4j Server reranks (`POST /v1/rerank`), splits songs into stems (`/v1/audio/stems`), makes songs
