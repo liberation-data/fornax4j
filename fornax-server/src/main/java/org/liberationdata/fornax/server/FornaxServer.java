@@ -681,7 +681,11 @@ public final class FornaxServer implements AutoCloseable {
     private static Map<String, Object> modelJson(Engines.Listed m) {
         Map<String, Object> out = new LinkedHashMap<>(Json.obj("id", m.id(), "object", "model", "created", 0,
                 "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded(), "state", stateJson(m.state()),
-                "resident_bytes", m.residentBytes(), "pinned", m.pinned()));
+                "resident_bytes", m.residentBytes()));
+        // Left out, not null, where not known: a model not wholly on disk, or one that can't be sized without a load
+        if (m.sizeBytes() >= 0) out.put("size_bytes", m.sizeBytes());
+        if (m.diskBytes() >= 0) out.put("disk_bytes", m.diskBytes());
+        out.put("pinned", m.pinned());
         // Left out, not null, where the model's file doesn't say
         if (m.facts().dimensions() != null) out.put("dimensions", m.facts().dimensions());
         if (m.facts().contextLength() != null) out.put("context_length", m.facts().contextLength());

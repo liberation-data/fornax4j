@@ -379,6 +379,9 @@ class ModelRoutesTest {
                 assertEquals(404, assertThrows(ApiError.class, () -> e.manage("qwen3-4b", action)).status);
             assertFalse(e.runtime().models().downloaded("qwen3-4b", org.liberationdata.fornax.api.Capability.CHAT));
             assertTrue(e.runtime().pool().entries().isEmpty(), "nothing loaded");
+            var listed = e.models().stream().filter(m -> m.id().equals("qwen3-4b")).findFirst().orElseThrow();
+            assertEquals(-1, listed.sizeBytes(), "listed, as started with it, but not on disk: no size to say");
+            assertEquals(-1, listed.diskBytes());
         }
     }
 
@@ -422,6 +425,33 @@ class ModelRoutesTest {
         assertEquals(0L, ((Number) byId.get(SPEECH).get("resident_bytes")).longValue());
         assertEquals(false, byId.get(SPEECH).get("pinned"));
         assertEquals("not_loaded", get(byId.get(SPEECH), "state", "status"));
+    }
+
+    /**
+     * /v1/models gives what loading each model on disk takes of the budget (size_bytes) and its files' bytes
+     * (disk_bytes), loaded or not: a loaded model's size is what it holds, and a model not loaded's is what its load then
+     * holds, and what a load that doesn't fit says it needs. (A model not on disk has neither:
+     * {@link #aModelStartedWithButNotDownloadedIsA404ToLoadOrPin}.)
+     */
+    @Test void theListingSaysWhatLoadingEachModelTakes() throws Exception {
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        Map<String, Map<?, ?>> byId = new java.util.HashMap<>();
+        for (Object m : (List<?>) get(json(send("GET", "/v1/models")), "data")) byId.put((String) ((Map<?, ?>) m).get("id"), (Map<?, ?>) m);
+        assertEquals(poolSize("CHAT:" + CHAT), ((Number) byId.get(CHAT).get("size_bytes")).longValue(), "loaded: what it holds");
+        for (String id : List.of(IMAGE, SPEECH, TRANSCRIPTION)) {
+            long disk = 0;
+            for (var p : ModelCatalog.require(id).parts()) disk += Files.size(dir.resolve("models").resolve(p.primary().file()));
+            assertEquals(disk, ((Number) byId.get(id).get("disk_bytes")).longValue(), id);
+            assertEquals(disk + 300 * MB, ((Number) byId.get(id).get("size_bytes")).longValue(), id);
+        }
+        long image = ((Number) byId.get(IMAGE).get("size_bytes")).longValue();
+        assertEquals(200, post("/v1/models/" + IMAGE + "/load").statusCode());
+        assertEquals(image, poolSize("IMAGE:" + IMAGE), "what its load then held");
+        assertEquals(200, post("/v1/models/" + SPEECH + "/load").statusCode());
+        var full = post("/v1/models/" + TRANSCRIPTION + "/load");   // the 1 GB budget holds three
+        assertEquals(409, full.statusCode(), full.body());
+        assertEquals(((Number) byId.get(TRANSCRIPTION).get("size_bytes")).longValue(),
+                ((Number) get(json(full), "needed_bytes")).longValue(), "what the refusal says it needs");
     }
 
     /**
@@ -647,7 +677,9 @@ class ModelRoutesTest {
         assertEquals(409, r.statusCode(), r.body());
         assertEquals("model_not_loaded", get(json(r), "error", "code"));
         assertEquals("model", get(json(r), "error", "param"));
-        assertTrue(((Number) get(json(r), "size_bytes")).longValue() > 0, r.body());
+        long size = ((Number) get(json(r), "size_bytes")).longValue();
+        assertTrue(size > 0, r.body());
+        assertEquals(size, ((Number) get(listed(demucs.toString()), "size_bytes")).longValue(), "the listing said the same");
         assertEquals(List.of(), fake.loaded, "nothing loaded");
         assertEquals(200, post("/v1/models/" + demucs + "/load").statusCode());
         assertEquals(200, stems(demucs.toString()).statusCode());
@@ -767,6 +799,9 @@ class ModelRoutesTest {
             assertEquals(false, get(json(r), "pinned"));
             long size = ((Number) get(json(r), "size_bytes")).longValue();
             assertTrue(size >= 300 * MB && size < 301 * MB, "its files and the 300 MB it takes besides: " + size);
+            var listed = send("GET", "/v1/models/" + CHAT);   // what a client checks before it asks
+            assertEquals(size, ((Number) get(json(listed), "size_bytes")).longValue(), "the listing said the same");
+            assertEquals(size - 300 * MB, ((Number) get(json(listed), "disk_bytes")).longValue());
             assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
         }
         assertEquals(List.of(), fake.loaded, "nothing loaded");
@@ -778,8 +813,8 @@ class ModelRoutesTest {
     }
 
     /**
-     * Every request that would load a model is refused alike: chat, embeddings, images and speech over HTTP, and
-     * transcription through the engines the route runs.
+     * Every request that would load a model is refused alike: chat, embeddings, rerank, images, speech and songs over
+     * HTTP, and transcription through the engines the route runs.
      */
     @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
         Path embedding = Files.write(dir.resolve("embed.gguf"),
@@ -795,12 +830,16 @@ class ModelRoutesTest {
                 List.of("/v1/rerank", "{\"model\": " + org.liberationdata.fornax.Json.quote(reranker.toString())
                         + ", \"query\": \"Hi\", \"documents\": [\"Hello\"]}"),
                 List.of("/v1/images/generations", "{\"model\": \"" + IMAGE + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}"),
-                List.of("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}"));
+                List.of("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}"),
+                List.of("/v1/audio/songs", "{\"model\": \"" + SONG + "\", \"prompt\": \"folk\", \"duration\": 1, \"seed\": 7}"));
         for (var q : requests) {
             var r = post(q.get(0), q.get(1));
             assertEquals(409, r.statusCode(), q.get(0) + ": " + r.body());
             assertEquals("model_not_loaded", get(json(r), "error", "code"), q.get(0));
-            assertTrue(((Number) get(json(r), "size_bytes")).longValue() > 0, r.body());
+            long size = ((Number) get(json(r), "size_bytes")).longValue();
+            assertTrue(size > 0, r.body());
+            assertEquals(size, ((Number) get(listed((String) get(json(r), "id")), "size_bytes")).longValue(),
+                    q.get(0) + ": the listing said the same");
         }
         var e = assertThrows(org.liberationdata.fornax.NotLoadedException.class, () -> use(TRANSCRIPTION));
         assertEquals("TRANSCRIPTION:" + TRANSCRIPTION, e.key());

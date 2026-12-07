@@ -1696,7 +1696,8 @@ class ProviderEnginesTest {
     @Test void downloadsAreListedWithTheirProgressAndWhyTheyFailed() throws Exception {
         try (var fake = new org.liberationdata.fornax.hub.FakeHub()) {
             fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
-            fake.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"), true);
+            byte[] tinyFile = GgufHeaderTest.gguf("general.architecture", "qwen3");
+            fake.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", tinyFile, true);
             fake.corrupt(fake.add("test-org/Bad-GGUF", "bad-Q4_K_M.gguf", 2000, true));
             fake.pauseMillis = 20;
             try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
@@ -1706,6 +1707,8 @@ class ProviderEnginesTest {
                 assertEquals(big, started.model().id());
                 assertEquals(Engines.Status.DOWNLOADING, started.model().state().status());
                 assertEquals(2_000_000, started.model().state().totalBytes());
+                assertEquals(-1, started.model().sizeBytes(), "not wholly on disk: no size");
+                assertEquals(-1, started.model().diskBytes());
                 assertTrue(e.download(big).underway(), "joined");
                 assertEquals(1, e.models().stream().filter(m -> m.id().equals(big)).count(), "listed once");
                 var stopped = e.cancelDownload(big);
@@ -1718,6 +1721,8 @@ class ProviderEnginesTest {
                 var done = listedOnce(e, tiny, m -> m.state().status() == Engines.Status.NOT_LOADED);
                 assertEquals(Engines.Status.NOT_LOADED, done.state().status(), "served once on disk, so listed");
                 assertNull(done.state().error());
+                assertEquals(tinyFile.length, done.diskBytes(), "on disk: sized");
+                assertEquals(tinyFile.length, done.sizeBytes(), "nothing besides its file for one slot");
                 assertFalse(e.download(tiny).underway(), "on disk: nothing to download");
 
                 String bad = "test-org/Bad-GGUF:Q4_K_M";
@@ -1725,6 +1730,7 @@ class ProviderEnginesTest {
                 var failed = listedOnce(e, bad, m -> m.state().error() != null);
                 assertEquals(Engines.Status.NOT_LOADED, failed.state().status());
                 assertEquals("checksum_mismatch", failed.state().error().code());
+                assertEquals(-1, failed.sizeBytes(), "its part isn't the model");
                 assertFalse(failed.state().error().message().contains(dir.toString()), "no local paths");
                 e.cancelDownload(bad);
                 assertTrue(e.models().stream().noneMatch(m -> m.id().equals(bad)), "a cancel forgets why it failed");

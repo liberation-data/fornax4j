@@ -230,9 +230,10 @@ final class RemoteServer {
 
     /**
      * A model as the server lists it, or null for something that isn't one (no id): its traits, its state
-     * ({@code state.status}, else the older {@code loaded}), its {@code resident_bytes} and whether it is
-     * {@code pinned}. What a server doesn't say is the not-loaded model's: an older server, without the model routes,
-     * holds nothing it can say.
+     * ({@code state.status}, else the older {@code loaded}), its {@code resident_bytes}, {@code size_bytes} and
+     * {@code disk_bytes}, and whether it is {@code pinned}. What a server doesn't say is the not-loaded model's: an older
+     * server, without the model routes, holds nothing it can say; a size it leaves out (a model not wholly on disk, or a
+     * server from before sizes were listed) is -1, not known.
      */
     private static ModelInfo info(Map<String, Object> m) {
         if (m == null || !(m.get("id") instanceof String id)) return null;
@@ -243,11 +244,15 @@ final class RemoteServer {
             case "not_loaded" -> ModelInfo.State.NOT_LOADED;
             default -> Boolean.TRUE.equals(m.get("loaded")) ? ModelInfo.State.LOADED : ModelInfo.State.NOT_LOADED;
         };
-        return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), Boolean.TRUE.equals(m.get("pinned")));
+        return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), size(m.get("size_bytes")),
+                size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")));
     }
 
     /** A count of bytes the server gave, or 0 for none (or for something that isn't one). */
     private static long bytes(Object n) { return n instanceof Number b ? Math.max(0, b.longValue()) : 0; }
+
+    /** A size the server gave, or -1, not known, for none (or for something that isn't one), as {@link ModelInfo} says it. */
+    private static long size(Object n) { return n instanceof Number b && b.longValue() >= 0 ? b.longValue() : -1; }
 
     private static Set<Capability> traits(Map<String, Object> model) {
         Set<Capability> out = EnumSet.noneOf(Capability.class);

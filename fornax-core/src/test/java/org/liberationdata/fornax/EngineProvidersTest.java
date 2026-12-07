@@ -36,6 +36,8 @@ class EngineProvidersTest {
     /** A song provider for these engines' sets: it says which sets it loaded, and calls give back the set's name. */
     static final class Singer extends InProcessProvider {
         final List<String> loaded = new CopyOnWriteArrayList<>();
+        /** What loading a set takes besides its files ({@link #extraBytes}). */
+        volatile long extra;
 
         Singer(Shared shared, Set<String> engines) { super(shared, EnumSet.of(Capability.SONG), engines); }
 
@@ -50,7 +52,18 @@ class EngineProvidersTest {
 
         @Override protected void stop(AutoCloseable model) {}
 
+        @Override protected long extraBytes(Found f) { return extra; }
+
         String sing(String model) { return call(model, Capability.SONG, m -> model); }
+    }
+
+    /**
+     * A song set on disk as a provider lists it, not loaded: sized by its files, one byte a part here, as a load would
+     * claim them (this provider adds nothing besides).
+     */
+    static ModelInfo listed(String id) {
+        long n = ModelCatalog.require(id).parts().size();
+        return new ModelInfo(id, Set.of(Capability.SONG), ModelInfo.State.NOT_LOADED, 0, n, n, false);
     }
 
     /** The runtime in the shared state, over model folders where the ACE-Step turbo set and YuE2 are on disk. */
@@ -77,8 +90,8 @@ class EngineProvidersTest {
             assertNull(ace.open("yue2"), "YuE2's set: the other provider's");
             assertNull(yue.open("ace-step-turbo"));
             assertEquals(Set.of(Capability.SONG), yue.open("song:yue2-3b").capabilities(), "by its alias too");
-            assertEquals(List.of(new ModelInfo("ace-step-turbo", Set.of(Capability.SONG))), ace.models());
-            assertEquals(List.of(new ModelInfo("yue2", Set.of(Capability.SONG))), yue.models());
+            assertEquals(List.of(listed("ace-step-turbo")), ace.models());
+            assertEquals(List.of(listed("yue2")), yue.models());
 
             assertEquals("yue2", yue.sing("yue2"));
             assertEquals(List.of("SONG:yue2"), yue.loaded);
@@ -122,6 +135,34 @@ class EngineProvidersTest {
     }
 
     /**
+     * A set is sized by the provider for its engine, whichever was made first, as its load is: the size listed is what
+     * the load claims of the pool. With no provider here for its engine, its size is unknown, never a failed listing.
+     */
+    @Test
+    void aSetIsSizedByTheProviderForItsEngineAsItsLoadIs() throws Exception {
+        LocalRuntime runtime = runtime();
+        try (var yue = new Singer(shared, Set.of("yue2.cpp"))) {
+            yue.extra = 20;
+            assertEquals(LocalRuntime.Sizes.UNKNOWN, runtime.sizes("ace-step-turbo", Capability.SONG), "no provider for its engine");
+            try (var ace = new Singer(shared, Set.of("acestep.cpp"))) {
+                ace.extra = 10;
+                for (var p : List.of(ace, yue)) {
+                    String id = p == ace ? "ace-step-turbo" : "yue2";
+                    long n = ModelCatalog.require(id).parts().size();
+                    var listed = p.models().getFirst();
+                    assertEquals(new LocalRuntime.Sizes(n + p.extra, n), runtime.sizes(id, Capability.SONG), id);
+                    assertEquals(n + p.extra, listed.sizeBytes(), id);
+                    assertEquals(n, listed.diskBytes(), id);
+                    p.sing(id);
+                    long claimed = runtime.pool().entries().stream().filter(e -> e.key().equals("SONG:" + id))
+                            .findFirst().orElseThrow().sizeBytes();
+                    assertEquals(listed.sizeBytes(), claimed, id + ": what its load claimed");
+                }
+            }
+        }
+    }
+
+    /**
      * fornax-api's load, unload and pin ({@link InProcessProvider#manage}) leave another engine's set to the provider
      * that runs it, as open does: null, so that {@code Fornax.load} asks the next provider, never an answer from this one.
      */
@@ -140,7 +181,7 @@ class EngineProvidersTest {
             assertTrue(pinned.pinned());
             assertEquals(List.of("SONG:yue2"), yue.loaded);
             assertEquals(List.of(pinned), yue.models());
-            assertEquals(List.of(new ModelInfo("ace-step-turbo", Set.of(Capability.SONG))), ace.models(), "not listing YuE2's");
+            assertEquals(List.of(listed("ace-step-turbo")), ace.models(), "not listing YuE2's");
             assertEquals(ModelInfo.State.LOADED,
                     ace.manage("ace-step-turbo", org.liberationdata.fornax.api.spi.LocalProvider.Action.LOAD).state());
             assertEquals(List.of("SONG:ace-step-turbo"), ace.loaded);
@@ -160,7 +201,7 @@ class EngineProvidersTest {
             assertNull(yue.download("ace-step-turbo", p -> {}));
             var d = yue.download("song:yue2-3b", p -> {});
             assertEquals("yue2", d.id());
-            assertEquals(new ModelInfo("yue2", Set.of(Capability.SONG)), d.result().get(), "on disk already: done at once");
+            assertEquals(listed("yue2"), d.result().get(), "on disk already: done at once");
             assertEquals(List.of(), yue.loaded);
         }
     }

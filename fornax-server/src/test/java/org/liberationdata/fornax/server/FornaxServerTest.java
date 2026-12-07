@@ -608,9 +608,11 @@ class FornaxServerTest {
             // Qwen3's template, both: llama.cpp says each thinks, but the catalogue knows Qwen3 4B Instruct 2507 doesn't
             fake[0].template = ProviderEnginesTest::qwen3Template;
             List<ModelInfo> inProcess = fake[0].models();
-            assertTrue(inProcess.contains(new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING))),
-                    inProcess.toString());
-            assertTrue(inProcess.contains(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT, Capability.TOOLS))), inProcess.toString());
+            // each file a byte, on disk, so sized: a byte in the budget and on disk, the same on both sides
+            assertTrue(inProcess.contains(new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+                    ModelInfo.State.NOT_LOADED, 0, 1, 1, false)), inProcess.toString());
+            assertTrue(inProcess.contains(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT, Capability.TOOLS),
+                    ModelInfo.State.NOT_LOADED, 0, 1, 1, false)), inProcess.toString());
             assertEquals(inProcess, client.models());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), client.open("qwen3-4b").capabilities());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), client.open("qwen3-0.6b").capabilities());
@@ -702,6 +704,14 @@ class FornaxServerTest {
         assertEquals("chat", get(j, "data", 0, "capabilities", 0));
         assertEquals(32768, ((Number) get(j, "data", 0, "context_length")).intValue());
         assertFalse(r.body().contains("\"dimensions\""), r.body());
+        assertEquals(2500L, ((Number) get(j, "data", 0, "size_bytes")).longValue());
+        assertEquals(2300L, ((Number) get(j, "data", 0, "disk_bytes")).longValue());
+        // sizes not known: left out, not null or -1, as a client takes a size there as known
+        Map<?, ?> klein = (Map<?, ?>) get(j, "data", 1);
+        assertFalse(klein.containsKey("size_bytes") || klein.containsKey("disk_bytes"), klein.toString());
+        assertEquals(List.of("id", "object", "created", "owned_by", "kind", "loaded", "state", "resident_bytes",
+                "size_bytes", "disk_bytes", "pinned", "context_length", "capabilities"),
+                List.copyOf(((Map<?, ?>) get(j, "data", 0)).keySet()), "the sizes beside resident_bytes");
         assertEquals("flux2-klein", get(json(getPath("/v1/models/flux2-klein")), "id"));
         assertEquals(404, getPath("/v1/models/nope").statusCode());
         assertEquals("ok", get(json(getPath("/health")), "status"));
@@ -780,6 +790,24 @@ class FornaxServerTest {
                 FornaxServer.stateJson(Engines.State.downloading(0.5, 5, 10)));
         assertEquals(Map.of("status", "not_loaded", "error", Map.of("code", "checksum_mismatch", "message", "bad bytes")),
                 FornaxServer.stateJson(Engines.State.NOT_LOADED.failed(new Engines.Failure("checksum_mismatch", "bad bytes"))));
+    }
+
+    /**
+     * A model in a download's state has no sizes, even where its files on disk gave some (a download finishing as the
+     * listing reads it): its files aren't all its own yet. In any other state, a failed download's included, it keeps
+     * them.
+     */
+    @Test void aModelBeingDownloadedHasNoSizes() {
+        var sized = new Engines.Listed("m", "chat", Engines.State.NOT_LOADED, org.liberationdata.fornax.hub.ModelFacts.NONE,
+                List.of("chat"), 0, 2500, 2300, true);
+        var downloading = sized.with(Engines.State.downloading(0.5, 5, 10));
+        assertEquals(List.of(-1L, -1L), List.of(downloading.sizeBytes(), downloading.diskBytes()));
+        assertEquals(Engines.Status.DOWNLOADING, downloading.state().status());
+        assertTrue(downloading.pinned());
+        var failed = sized.with(Engines.State.NOT_LOADED.failed(new Engines.Failure("checksum_mismatch", "bad bytes")));
+        assertEquals(List.of(2500L, 2300L), List.of(failed.sizeBytes(), failed.diskBytes()));
+        var loaded = sized.with(Engines.State.LOADED);
+        assertEquals(List.of(2500L, 2300L), List.of(loaded.sizeBytes(), loaded.diskBytes()));
     }
 
     /** A map with its whole numbers as longs, as the parser may give them as ints. */

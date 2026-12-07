@@ -2,6 +2,7 @@ package org.liberationdata.fornax;
 
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -446,6 +447,39 @@ public final class LocalModels {
     }
 
     /**
+     * The model a name names, for use, with its files, if they are on disk, found as {@link #findDownloaded} finds it
+     * (so sized as a load sizes it) but not kept: a listing that sizes every model on disk leaves what a later load or
+     * {@link #downloaded} finds as it was. Empty for one not wholly on disk. Its files are read from the disk alone,
+     * never through {@link #find}'s fetch, so a file gone between a listing's {@link #here} and this (deleted, evicted)
+     * makes the model unsized, never a download: a listing must not be able to start one.
+     *
+     * @throws UnknownModelException    for a name that names nothing here, or that this doesn't serve
+     * @throws IllegalArgumentException as {@link #find} throws it
+     * @throws UncheckedIOException     when the disk fails
+     */
+    public Optional<Found> onDiskWithFiles(String model, Capability use) {
+        Found f = find(model, use, false);
+        if (!f.files().isEmpty()) return Optional.of(f);
+        return filesOnDisk(f).map(files -> new Found(f.key(), f.id(), use, files, f.set()));
+    }
+
+    /**
+     * The files a model found without them ({@link #find} without {@code fetch}) would be found with, by the same
+     * roles, if every one is on disk; else empty. From the disk alone, as {@link #downloaded} checks it.
+     */
+    private Optional<Map<String, Path>> filesOnDisk(Found f) {
+        if (f.set() != null) {
+            var status = hub.status(f.set());
+            return status.available() ? Optional.of(status.paths()) : Optional.empty();
+        }
+        Optional<Path> file = f.use() == Capability.EMBEDDING && embeddings.containsKey(f.id()) ? embeddingFile(f.id())
+                : onDisk(f.id());
+        if (f.use() == Capability.TRANSCRIPTION) return file.map(p -> Map.of("model", p));
+        // as locate refuses a reference's file that isn't a GGUF: a load would, so it has no size to list
+        return file.filter(p -> GgufFiles.isGguf(p.getFileName().toString())).map(p -> Map.of("gguf", p));
+    }
+
+    /**
      * Whether the model a name names for use is on disk: a path's file, an embedding model known by name's, a catalogue
      * set's every file, or a reference's file in the cache. Nothing is fetched.
      */
@@ -679,8 +713,8 @@ public final class LocalModels {
 
     /**
      * The model, from the pool: loaded with {@code loader} now unless it already is, logging "loading ...". Its size in
-     * the pool's budget is its files' ({@link ModelPool#sizeOf}) and {@code extraBytes}, what loading it takes besides
-     * (a language model's KV cache for its slots), which only the engine module can work out.
+     * the pool's budget is {@link #sizeBytes}: its files' and {@code extraBytes}, what loading it takes besides (a
+     * language model's KV cache for its slots), which only the engine module can work out.
      *
      * @param slots requests it takes at once ({@link ModelPool#acquire(String, long, int, Supplier)})
      * @throws UncheckedIOException when the files can't be sized or the loader fails reading them; the latter's message
@@ -698,7 +732,7 @@ public final class LocalModels {
      */
     public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                               ModelPool.Admission admission, Function<Found, M> loader) {
-        long size = size(f, extraBytes);
+        long size = sizeBytes(f, extraBytes);
         try { return pool.acquire(f.key(), size, slots, admission, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
@@ -711,14 +745,26 @@ public final class LocalModels {
      *                         pinned models over the pin cap
      */
     public <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Function<Found, M> loader) {
-        long size = size(f, extraBytes);
+        long size = sizeBytes(f, extraBytes);
         try { pool.pin(f.key(), size, slots, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 
-    private static long size(Found f, long extraBytes) {
-        return ModelPool.sizeOf(f.files().values().toArray(Path[]::new)) + extraBytes;
-    }
+    /**
+     * What loading the model claims of the pool's budget: its files ({@link #diskBytes}) and {@code extraBytes}. The one
+     * sum {@link #lease} and {@link #pin} size a model by, and the listings' {@code size_bytes} too
+     * ({@link LocalRuntime#sizes}), so that what a client is told a model takes is what a load or a refusal says.
+     *
+     * @throws UncheckedIOException when a file can't be sized (it is gone)
+     */
+    public static long sizeBytes(Found f, long extraBytes) { return diskBytes(f) + extraBytes; }
+
+    /**
+     * The bytes of the model's files on disk ({@link ModelPool#sizeOf}): a stat each, so cheap enough for every listing.
+     *
+     * @throws UncheckedIOException when a file can't be sized (it is gone)
+     */
+    public static long diskBytes(Found f) { return ModelPool.sizeOf(f.files().values().toArray(Path[]::new)); }
 
     private <M extends AutoCloseable> Supplier<M> logged(Found f, Function<Found, M> loader) {
         return () -> {
