@@ -651,7 +651,11 @@ public final class FornaxServer implements AutoCloseable {
      * one does: pins are absolute. {@code pinned} is as {@code GET /v1/models} lists it, the saved pins included.
      */
     private void manage(HttpExchange ex, String id, LocalProvider.Action asked) throws IOException {
-        int context = asked == LocalProvider.Action.LOAD || asked == LocalProvider.Action.PIN ? contextLength(ex) : 0;
+        int context;
+        // a bad body says the model's id and pin too, as every answer here does
+        try {
+            context = asked == LocalProvider.Action.LOAD || asked == LocalProvider.Action.PIN ? contextLength(ex) : 0;
+        } catch (ApiError e) { throw e.about(id, pinned(id)); }
         // a load of a model saved as pinned is a pin: pins are absolute, honoured as soon as the model can be
         LocalProvider.Action action = asked == LocalProvider.Action.LOAD && pins != null && pins.pinsOnLoad(engines, id)
                 ? LocalProvider.Action.PIN : asked;

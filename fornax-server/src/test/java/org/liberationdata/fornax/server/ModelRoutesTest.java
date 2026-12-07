@@ -1615,6 +1615,9 @@ class ModelRoutesTest {
                 var r = post("/v1/models/" + CHAT + "/" + action, "{\"context_length\": " + bad + "}");
                 assertEquals(400, r.statusCode(), action + " " + bad + ": " + r.body());
                 if (!bad.equals("null2")) assertEquals("context_length", get(json(r), "error", "param"), bad);
+                // as every answer of these routes, the model's id and its pin beside the error
+                assertEquals(CHAT, get(json(r), "id"), bad);
+                assertEquals(false, get(json(r), "pinned"), bad);
             }
         assertEquals(List.of(), fake.loaded);
         assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());

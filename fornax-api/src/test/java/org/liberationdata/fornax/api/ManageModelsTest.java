@@ -206,4 +206,30 @@ class ManageModelsTest {
         }
         assertEquals(List.of("PIN echo", "UNLOAD echo"), FakeProvider.managed, "not in-process");
     }
+
+    /**
+     * An estimate's answer is read only as one entry for each size, in the order asked, each saying whether it fits:
+     * anything else is the server's fault, not an estimate to show. A reason this client doesn't know is null.
+     */
+    @Test
+    void anEstimateThatIsntOneForEachSizeIsTheServersFault() {
+        String fits = "{\"context_length\":4096,\"memory_bytes\":10,\"fits\":true,\"budget_bytes\":100,"
+                + "\"available_bytes\":50}";
+        reply("GET /v1/models/a/estimate", 200, "[" + fits + "]");
+        reply("GET /v1/models/odd/estimate", 200, "[{\"context_length\":4096,\"memory_bytes\":10,\"fits\":false,"
+                + "\"budget_bytes\":100,\"available_bytes\":5,\"reason\":\"something_new\"}]");
+        reply("GET /v1/models/short/estimate", 200, "[" + fits + "]");
+        reply("GET /v1/models/reordered/estimate", 200, "[" + fits.replace("4096", "8192") + "," + fits + "]");
+        reply("GET /v1/models/nofits/estimate", 200, "[" + fits.replace("\"fits\":true,", "") + "]");
+        reply("GET /v1/models/object/estimate", 200, fits);
+        try (Fornax fornax = remote()) {
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null)), fornax.estimate("a", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, false, 100, 5, null)), fornax.estimate("odd", 4096));
+            assertThrows(IllegalStateException.class, () -> fornax.estimate("short", 4096, 8192));
+            assertThrows(IllegalStateException.class, () -> fornax.estimate("reordered", 4096, 8192));
+            assertThrows(IllegalStateException.class, () -> fornax.estimate("nofits", 4096));
+            assertThrows(IllegalStateException.class, () -> fornax.estimate("object", 4096));
+        }
+        assertTrue(requests.contains("GET /v1/models/short/estimate Bearer k1"), requests.toString());
+    }
 }
