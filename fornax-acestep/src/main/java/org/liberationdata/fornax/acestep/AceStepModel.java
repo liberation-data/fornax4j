@@ -27,10 +27,10 @@ public final class AceStepModel implements FailableModel {
     public record Result(Audio audio, String resolvedRequestJson) {}
 
     /**
-     * The most UTF-16 units a request's {@code caption} may have: the longest {@code prompt} Fornax4j Server takes, which
-     * the ACE-Step provider sizes the text encoder's working memory for. The encoder reads the caption whole, its
-     * working memory growing with the square of its length in tokens: at most 6144 here, as byte-level BPE gives at most
-     * 3 tokens per UTF-16 unit. A song's description is a few hundred.
+     * The most UTF-16 units a request's {@code caption} may have: the longest {@code prompt} Fornax4j Server takes,
+     * which the ACE-Step provider sizes the text encoder's working memory for. The encoder reads the caption whole,
+     * its working memory growing with the square of its length in tokens: at most 6144 here, as byte-level BPE gives
+     * at most 3 tokens per UTF-16 unit. A song's description is a few hundred.
      */
     public static final int MAX_CAPTION = Songs.MAX_PROMPT;
 
@@ -133,7 +133,8 @@ public final class AceStepModel implements FailableModel {
      */
     public static void checkCaption(Object caption) {
         if (caption instanceof String s && s.length() > MAX_CAPTION)
-            throw new IllegalArgumentException("caption can be at most " + MAX_CAPTION + " characters, not " + s.length());
+            throw new IllegalArgumentException(
+                    "caption can be at most " + MAX_CAPTION + " characters, not " + s.length());
     }
 
     /**
@@ -150,14 +151,14 @@ public final class AceStepModel implements FailableModel {
     /**
      * Refuses more audio codes than {@link #MAX_AUDIO_CODES}, as {@link #checkCaption} refuses a caption.
      *
-     * @param audioCodes the request's {@code audio_codes}; ones that aren't a String the engine ignores, and so does this
+     * @param audioCodes the request's {@code audio_codes}; ones that aren't a String the engine ignores, as this does
      * @throws IllegalArgumentException naming {@code audio_codes}
      */
     public static void checkAudioCodes(Object audioCodes) {
         int n = audioCodes instanceof String s ? audioCodes(s) : 0;
         if (n > MAX_AUDIO_CODES)
-            throw new IllegalArgumentException("audio_codes can hold at most " + MAX_AUDIO_CODES + " codes (" + Songs.MAX_SECONDS
-                    + " seconds at " + CODES_PER_SECOND + " a second), not " + n);
+            throw new IllegalArgumentException("audio_codes can hold at most " + MAX_AUDIO_CODES + " codes ("
+                    + Songs.MAX_SECONDS + " seconds at " + CODES_PER_SECOND + " a second), not " + n);
     }
 
     /**
@@ -188,8 +189,8 @@ public final class AceStepModel implements FailableModel {
     }
 
     /**
-     * The request as the engine is to read it: parsed, its caption, lyrics and audio codes checked, and written again, so
-     * that the engine reads the ones checked here (acestep.cpp takes a key's first value, the parser here its last).
+     * The request as the engine is to read it: parsed, its caption, lyrics and audio codes checked, and written again,
+     * so that the engine reads the ones checked here (acestep.cpp takes a key's first value, the parser here its last).
      */
     static String checked(String requestJson) {
         if (!(Json.parse(Objects.requireNonNull(requestJson, "requestJson")) instanceof Map<?, ?> request))
@@ -201,10 +202,14 @@ public final class AceStepModel implements FailableModel {
         return org.liberationdata.fornax.api.internal.Json.write(request);
     }
 
-    /** Refuses a number past a double's range (1e999), which acestep.cpp's parser refuses and the writer would make null. */
+    /**
+     * Refuses a number past a double's range (1e999), which acestep.cpp's parser refuses and the writer would make
+     * null.
+     */
     private static void finite(Object v) {
         switch (v) {
-            case Double d when d.isInfinite() -> throw new IllegalArgumentException("a number in the request is too large: " + d);
+            case Double d when d.isInfinite() ->
+                    throw new IllegalArgumentException("a number in the request is too large: " + d);
             case Map<?, ?> m -> m.values().forEach(AceStepModel::finite);
             case List<?> l -> l.forEach(AceStepModel::finite);
             case null, default -> {}

@@ -144,7 +144,7 @@ index 58bcd10..52b2366 100644
      } else {
 -        s.T = (int) (s.duration * FRAMES_PER_SECOND);
 +        double frames = (double) s.duration * FRAMES_PER_SECOND;
-+        T             = frames > ACE_MAX_LATENT_FRAMES ? (int64_t) ACE_MAX_LATENT_FRAMES + 1 : (int64_t) frames;
++        T             = !(frames <= ACE_MAX_LATENT_FRAMES) ? (int64_t) ACE_MAX_LATENT_FRAMES + 1 : (int64_t) frames;
 +    }
 +    const int64_t patch = ctx->meta->cfg.patch_size;
 +    if (patch < 1 || T < 0) {

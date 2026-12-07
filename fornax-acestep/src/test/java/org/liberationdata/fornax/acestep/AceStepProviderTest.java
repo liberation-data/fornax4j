@@ -77,16 +77,25 @@ class AceStepProviderTest {
         assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> p.song("ace-step-turbo", r)).getMessage());
     }
 
-    /** A description past AceStepModel.MAX_CAPTION, or lyrics past MAX_LYRICS, are refused before a model is looked for, let alone loaded. */
+    /**
+     * A prompt, lyrics or length past Songs' bounds (which AceStepModel's caption and lyrics bounds are) is refused
+     * with the server's message before a model is looked for, let alone loaded, as Yue2Provider refuses it.
+     */
     @Test
-    void songsRefuseACaptionTooLong() {
+    void songsRefuseARequestPastSongsBoundsBeforeTheLookup() {
         try (var p = provider()) {
-            var r = new Songs.Request("a".repeat(AceStepModel.MAX_CAPTION + 1), null, 1, 7, null);
-            var e = assertThrows(IllegalArgumentException.class, () -> p.song("ace-step-turbo", r));
-            assertTrue(e.getMessage().startsWith("caption can be at most 2048 characters"), e.getMessage());
-            var words = new Songs.Request("folk", "a".repeat(AceStepModel.MAX_LYRICS + 1), 1, 7, null);
-            var w = assertThrows(IllegalArgumentException.class, () -> p.song("ace-step-turbo", words));
-            assertTrue(w.getMessage().startsWith("lyrics can be at most 8192 characters"), w.getMessage());
+            String prompt = "a".repeat(AceStepModel.MAX_CAPTION), lyrics = "a".repeat(AceStepModel.MAX_LYRICS);
+            Map<String, Songs.Request> past = Map.of(
+                    "prompt can be at most 2048 characters", new Songs.Request(prompt + "a", null, 1, 7, null),
+                    "lyrics can be at most 8192 characters", new Songs.Request("folk", lyrics + "a", 1, 7, null),
+                    "duration can be at most 600", new Songs.Request("folk", null, Songs.MAX_SECONDS + 1, 7, null));
+            past.forEach((message, r) -> {
+                var e = assertThrows(IllegalArgumentException.class, () -> p.song("no such model", r));
+                assertFalse(e instanceof UnknownModelException, message);
+                assertEquals(message, e.getMessage());
+            });
+            var most = new Songs.Request(prompt, lyrics, Songs.MAX_SECONDS, 7, null);
+            assertThrows(UnknownModelException.class, () -> p.song("no such model", most), "taken at the bound");
         }
     }
 

@@ -1424,7 +1424,7 @@ class ProviderEnginesTest {
             var r = new Songs.Request("a".repeat(max + 1), null, 1, 7, null);
             ApiError refused = assertThrows(ApiError.class, () -> e.song("ace-step-turbo", r));
             assertEquals(400, refused.status, refused.getMessage());
-            assertEquals("caption can be at most " + max + " characters, not " + (max + 1), refused.getMessage());
+            assertEquals("prompt can be at most " + max + " characters", refused.getMessage());
         }
     }
 

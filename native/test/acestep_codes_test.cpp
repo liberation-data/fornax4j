@@ -80,11 +80,11 @@ int main() {
     }
     s.max_codes_len = 1;
     CHECK(ops_resolve_T(&ctx, s) == 0 && s.T == 6);   // 5 frames, rounded up to the patch
-    // ... from the duration, however large
+    // ... from the duration, however large, or not a number
     s.have_codes = false;
     s.duration   = 600.0f;
     CHECK(ops_resolve_T(&ctx, s) == 0 && s.T == ACE_MAX_LATENT_FRAMES);
-    for (float d : {600.1f, 1e10f, 1e30f, INFINITY}) {
+    for (float d : {600.1f, 1e10f, 1e30f, INFINITY, NAN}) {
         s.duration = d;
         s.T        = -7;
         CHECK(ops_resolve_T(&ctx, s) == -1 && s.T == -7);

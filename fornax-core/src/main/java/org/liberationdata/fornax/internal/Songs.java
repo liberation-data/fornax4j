@@ -50,8 +50,8 @@ public interface Songs {
     /**
      * Refuses a request past the bounds a set's working memory is sized for: a {@link Request#prompt} that
      * {@link #checkPrompt} refuses, {@link Request#lyrics} that {@link #checkLyrics} refuses, or {@link Request#seconds}
-     * outside 1 to {@link #MAX_SECONDS}. YuE2's provider calls it before it looks a model up, so that its songs don't
-     * rely on the server alone for these bounds; the server checks the prompt and lyrics with the same
+     * outside 1 to {@link #MAX_SECONDS}. The song providers call it before they look a model up, so that their songs
+     * don't rely on the server alone for these bounds; the server checks the prompt and lyrics with the same
      * {@link #checkPrompt} and {@link #checkLyrics}, and the duration as it reads it.
      *
      * @throws IllegalArgumentException naming the first value past its bound, worded as the server's 400 is
@@ -90,7 +90,7 @@ public interface Songs {
     }
 
     /**
-     * What a song is asked for, checked by the server and by YuE2's provider ({@link #check}).
+     * What a song is asked for, checked by the server and by the song providers ({@link #check}).
      *
      * @param prompt  the song's style: its genre, mood, instruments, voice (ACE-Step's caption, YuE2's style)
      * @param lyrics  the words to sing, or null for the set's own: its lyric LM writes them where it has one, else it
