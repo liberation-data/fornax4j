@@ -209,7 +209,8 @@ class ManageModelsTest {
 
     /**
      * An estimate's answer is read only as one entry for each size, in the order asked, each saying whether it fits:
-     * anything else is the server's fault, not an estimate to show. A reason this client doesn't know is null.
+     * anything else is the server's fault, not an estimate to show. A reason this client doesn't know is null, as is one
+     * beside an estimate that fits, which has none.
      */
     @Test
     void anEstimateThatIsntOneForEachSizeIsTheServersFault() {
@@ -222,6 +223,8 @@ class ManageModelsTest {
         reply("GET /v1/models/reordered/estimate", 200, "[" + fits.replace("4096", "8192") + "," + fits + "]");
         reply("GET /v1/models/nofits/estimate", 200, "[" + fits.replace("\"fits\":true,", "") + "]");
         reply("GET /v1/models/object/estimate", 200, fits);
+        reply("GET /v1/models/fitswhy/estimate", 200,
+                "[" + fits.replace("}", ",\"reason\":\"insufficient_memory\"}") + "]");
         try (Fornax fornax = remote()) {
             assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null)), fornax.estimate("a", 4096));
             assertEquals(List.of(new ContextEstimate(4096, 10, false, 100, 5, null)), fornax.estimate("odd", 4096));
@@ -229,7 +232,10 @@ class ManageModelsTest {
             assertThrows(IllegalStateException.class, () -> fornax.estimate("reordered", 4096, 8192));
             assertThrows(IllegalStateException.class, () -> fornax.estimate("nofits", 4096));
             assertThrows(IllegalStateException.class, () -> fornax.estimate("object", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null)), fornax.estimate("fitswhy", 4096));
         }
+        assertThrows(IllegalArgumentException.class,
+                () -> new ContextEstimate(4096, 10, true, 100, 50, ContextEstimate.Reason.INSUFFICIENT_MEMORY));
         assertTrue(requests.contains("GET /v1/models/short/estimate Bearer k1"), requests.toString());
     }
 }

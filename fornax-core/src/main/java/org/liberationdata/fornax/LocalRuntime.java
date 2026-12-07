@@ -540,12 +540,18 @@ public final class LocalRuntime implements AutoCloseable {
                 case UNPIN -> pool.unpin(f.key());
             }
             return f;
-        } catch (IllegalArgumentException e) {
-            if (e instanceof org.liberationdata.fornax.api.UnknownModelException
-                    || e instanceof org.liberationdata.fornax.api.ModelRefusedException
-                    || e instanceof ContextLengthException) throw e;
-            throw new ModelRefusedException(e);
-        }
+        } catch (IllegalArgumentException e) { throw refused(e); }
+    }
+
+    /**
+     * What {@link #manage(String, LocalProvider.Action, int, Consumer)} and {@link #estimate} throw for a refusal of
+     * the model's lookup, its check or its load: as it is where it already says why (no such model, a model refused, a
+     * context size it can't have), else a {@link ModelRefusedException} of it.
+     */
+    private static IllegalArgumentException refused(IllegalArgumentException e) {
+        return e instanceof org.liberationdata.fornax.api.UnknownModelException
+                || e instanceof org.liberationdata.fornax.api.ModelRefusedException
+                || e instanceof ContextLengthException ? e : new ModelRefusedException(e);
     }
 
     /**
@@ -665,11 +671,7 @@ public final class LocalRuntime implements AutoCloseable {
         try {
             f = models.findDownloaded(name, use);
             runnable(f, check);
-        } catch (IllegalArgumentException e) {
-            if (e instanceof org.liberationdata.fornax.api.UnknownModelException
-                    || e instanceof org.liberationdata.fornax.api.ModelRefusedException) throw e;
-            throw new ModelRefusedException(e);
-        }
+        } catch (IllegalArgumentException e) { throw refused(e); }
         Leases leases = leases(f.id(), use);
         if (!leases.takesContextSize(f))
             throw new ContextLengthException(f.id() + " takes no context size: only a language model's memory depends on "
