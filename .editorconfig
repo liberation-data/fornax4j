@@ -22,6 +22,10 @@ trim_trailing_whitespace = false
 [*.{patch,diff}]
 trim_trailing_whitespace = false
 
+# A chat reference's empty last field is a trailing tab (scripts/chat-reference.sh).
+[fornax-llama/src/test/resources/chat/*.txt]
+trim_trailing_whitespace = false
+
 [{Makefile,*.mk}]
 indent_style = tab
 

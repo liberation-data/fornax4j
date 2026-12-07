@@ -83,6 +83,7 @@ when its chat template has a tool-call format (or has none: see `generic_tools` 
 template accepts thinking on or off (`enable_thinking`), as llama.cpp reads the template from the GGUF's header, without loading the model. That is what
 the template takes, not always what the model does, so where Fornax4j's catalogue knows better it says so: `qwen3-4b`
 (Qwen3 4B Instruct 2507) has a template that takes `enable_thinking` but never thinks, so it doesn't list `thinking`.
+The DeepSeek-R1 distills list `thinking`, as llama.cpp reads their templates, but reason whatever `enable_thinking` says.
 Any other GGUF lists what llama.cpp says. They are listed once the GGUF is downloaded: until then a model isn't known to call tools, so their absence doesn't mean it can't. With
 `--engine jitllm`, which runs no tools, they aren't listed. A model whose template has no tool-call format lists
 `tools` and `generic_tools`: Fornax4j calls its tools through a generic format of its own (see

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The catalogue has DeepSeek-R1's distills ([#470](https://github.com/liberation-data/fornax4j/issues/470)):
+  `deepseek-r1-8b` (DeepSeek-R1-0528-Qwen3-8B), `deepseek-r1-14b` and `deepseek-r1-32b` (R1-Distill-Qwen), each
+  Q4_K_M from unsloth, pinned with its hash, and MIT. Each is `LlamaModel.Weights` too. They reason before every answer,
+  whatever `thinking` says, though they list `THINKING` (whose Javadoc now says that not every such model can be told
+  not to), and call tools. `DeepSeekIT` checks each against llama.cpp's llama-server, which
+  `scripts/chat-reference.sh` asks, and tests the `deepseek2` architecture on DeepSeek-V2-Lite-Chat, which
+  `scripts/test-models.sh` now downloads.
 - Fornax4j Server downloads a model on request ([#462](https://github.com/liberation-data/fornax4j/issues/462)):
   `POST /v1/models/{id}/download` fetches a catalogue alias, an `org/name:TAG` reference or `org/name@<commit>:TAG` to
   the server's cache in the background, by `fornax pull`'s names and file checks, and doesn't load it: a `202` with the
