@@ -274,12 +274,16 @@ public final class ModelPool implements AutoCloseable {
 
     /**
      * {@link #acquire(String, long, int, Admission, Supplier)}, loading it as {@code variant} if this loads it (a
-     * language model's context, to its owner; compared with {@code equals} and nothing more here). With
-     * {@code mustMatch}, a model loaded as another variant isn't lent: the caller asked for that variant, and would
-     * otherwise be given a model it didn't ask for. Without, it is lent whatever it was loaded as. The variant is the
-     * slot's from before the loader runs, so of two leases at once, the second is checked against the first's.
+     * language model's context, to its owner; compared with {@code equals} and nothing more here; null for none, which
+     * with {@code mustMatch} matches only a model loaded as none). With {@code mustMatch}, a model loaded as another
+     * variant isn't lent, and is kept as it is: the caller asked for that variant, and would otherwise be given a model
+     * it didn't ask for. Without, it is lent whatever it was loaded as. The variant is the slot's from before the loader
+     * runs, so of two leases at once, the second is checked against the first's.
      *
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     * @throws IllegalArgumentException for a concurrency below 1, or other than the key's
+     * @throws NoRoomException if {@code admission} won't let it load for want of memory
+     * @throws NotLoadedException for {@link Admission#EXISTING}, if it isn't loaded
      */
     public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
                                                       Object variant, boolean mustMatch, Supplier<M> loader) {
@@ -311,7 +315,10 @@ public final class ModelPool implements AutoCloseable {
      * {@link #acquire(String, long, int, Admission, Object, boolean, Supplier)} doesn't lend one: refused before it is
      * pinned, so a pin asking for another variant leaves the model as it was.
      *
+     * @return false if it was pinned already
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     * @throws IllegalArgumentException for a concurrency below 1, or other than the key's
+     * @throws NoRoomException if it doesn't fit as things stand, or the pinned models with it would be over the pin cap
      */
     public <M extends AutoCloseable> boolean pin(String key, long sizeBytes, int concurrency, Object variant,
                                                  boolean mustMatch, Supplier<M> loader) {
