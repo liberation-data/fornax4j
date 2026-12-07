@@ -985,17 +985,18 @@ public final class FornaxServer implements AutoCloseable {
         } finally { singing.release(); }
     }
 
-    /** The song request, checked: each value past its bound is a 400 on its own parameter, before any model loads. */
+    /**
+     * The song request, checked: each value past its bound is a 400 on its own parameter, before any model loads. The
+     * prompt and lyrics bounds are {@link Songs}'s own checks, which the song providers make too.
+     */
     static Songs.Request songRequest(Map<String, Object> body) {
         if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
         ProviderEngines.checkField("prompt", () -> Requests.prompt(prompt));
-        if (prompt.length() > MAX_SONG_PROMPT)
-            throw ApiError.badRequest("prompt can be at most " + MAX_SONG_PROMPT + " characters", "prompt");
+        ProviderEngines.checkField("prompt", () -> Songs.checkPrompt(prompt));
         Object words = body.get("lyrics");
         if (words != null && !(words instanceof String)) throw ApiError.badRequest("lyrics must be a string", "lyrics");
         String lyrics = (String) words;
-        if (lyrics != null && lyrics.length() > MAX_LYRICS)
-            throw ApiError.badRequest("lyrics can be at most " + MAX_LYRICS + " characters", "lyrics");
+        ProviderEngines.checkField("lyrics", () -> Songs.checkLyrics(lyrics));
         Texts.noNul(lyrics, "lyrics");
         Object format = body.get("response_format");
         if (format != null && !"wav".equals(format))

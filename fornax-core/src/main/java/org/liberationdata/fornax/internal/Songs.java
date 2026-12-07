@@ -42,7 +42,44 @@ public interface Songs {
     int MAX_PROMPT = 2048;
 
     /**
-     * What a song is asked for, checked by the server.
+     * Refuses a request past the bounds a set's working memory is sized for: a {@link Request#prompt} missing or longer
+     * than {@link #MAX_PROMPT}, {@link Request#lyrics} longer than {@link #MAX_LYRICS}, or {@link Request#seconds}
+     * outside 1 to {@link #MAX_SECONDS}. The song providers call it before they look a model up, so that no song path
+     * relies on the server alone for these bounds; the server checks the prompt and lyrics with the same
+     * {@link #checkPrompt} and {@link #checkLyrics}, and the duration as it reads it.
+     *
+     * @throws IllegalArgumentException naming the first value past its bound, worded as the server's 400 is
+     */
+    static void check(Request r) {
+        checkPrompt(r.prompt());
+        checkLyrics(r.lyrics());
+        if (r.seconds() < 1) throw new IllegalArgumentException("seconds must be 1 or more");
+        if (r.seconds() > MAX_SECONDS) throw new IllegalArgumentException("seconds can be at most " + MAX_SECONDS);
+    }
+
+    /**
+     * Refuses a missing prompt, or one longer than {@link #MAX_PROMPT}.
+     *
+     * @throws IllegalArgumentException "prompt is required" or "prompt can be at most 2048 characters"
+     */
+    static void checkPrompt(String prompt) {
+        if (prompt == null) throw new IllegalArgumentException("prompt is required");
+        if (prompt.length() > MAX_PROMPT)
+            throw new IllegalArgumentException("prompt can be at most " + MAX_PROMPT + " characters");
+    }
+
+    /**
+     * Refuses lyrics longer than {@link #MAX_LYRICS}; null, the set's own, is taken.
+     *
+     * @throws IllegalArgumentException "lyrics can be at most 8192 characters"
+     */
+    static void checkLyrics(String lyrics) {
+        if (lyrics != null && lyrics.length() > MAX_LYRICS)
+            throw new IllegalArgumentException("lyrics can be at most " + MAX_LYRICS + " characters");
+    }
+
+    /**
+     * What a song is asked for, checked by the server and by the song providers ({@link #check}).
      *
      * @param prompt  the song's style: its genre, mood, instruments, voice (ACE-Step's caption, YuE2's style)
      * @param lyrics  the words to sing, or null for the set's own: its lyric LM writes them where it has one, else it
