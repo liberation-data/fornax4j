@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -8,6 +9,7 @@ import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
 import org.liberationdata.fornax.sd.DiffusionModel;
+import org.liberationdata.fornax.yue2.Yue2Model;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
@@ -114,13 +116,14 @@ final class SmokeTest {
 
     private static void song(ModelSet m, Map<String, Path> files, String about, int seconds, Path file, long t0, PrintStream out) throws IOException {
         String lyrics = "[Verse]\nThe kiln is warm, the clay is new\nIt sings all night the whole way through\n";
+        // checked by its engine's one check before the set loads, and sent as that returns it
         String req = m.engine().equals("acestep.cpp")
-                ? "{\"caption\": " + Json.quote("acoustic folk, warm male vocal, " + about) + ", \"lyrics\": "
-                        + Json.quote(lyrics) + ", \"bpm\": 100, \"duration\": " + seconds + ", \"keyscale\": \"G major\", "
-                        + "\"timesignature\": \"4\", \"vocal_language\": \"en\", \"seed\": 7, \"lm_seed\": 7, "
-                        + "\"inference_steps\": 8, \"guidance_scale\": 1.0, \"shift\": 3.0}"
-                : "{\"style\": " + Json.quote("acoustic folk, warm male vocal, " + about) + ", \"lyrics\": "
-                        + Json.quote(lyrics) + ", \"duration\": " + seconds + ", \"seed\": 7, \"lm_seed\": 7}";
+                ? AceStepModel.checked("{\"caption\": " + Json.quote("acoustic folk, warm male vocal, " + about)
+                        + ", \"lyrics\": " + Json.quote(lyrics) + ", \"bpm\": 100, \"duration\": " + seconds
+                        + ", \"keyscale\": \"G major\", \"timesignature\": \"4\", \"vocal_language\": \"en\", \"seed\": 7, \"lm_seed\": 7, "
+                        + "\"inference_steps\": 8, \"guidance_scale\": 1.0, \"shift\": 3.0}")
+                : Yue2Model.checked("{\"style\": " + Json.quote("acoustic folk, warm male vocal, " + about)
+                        + ", \"lyrics\": " + Json.quote(lyrics) + ", \"duration\": " + seconds + ", \"seed\": 7, \"lm_seed\": 7}");
         try (var model = Song.load(m, files)) {
             out.printf("Load      %s%n", Fmt.seconds(secs(t0)));
             long g0 = System.nanoTime();

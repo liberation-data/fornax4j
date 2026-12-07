@@ -26,6 +26,15 @@ struct fornax_yue2 {
 
 namespace {
 bool cancelled(void * h) { return static_cast<fornax_yue2 *>(h)->cancel.load(std::memory_order_relaxed); }
+
+// A token list of more values than the context, as yue2.cpp's own parser reads it, allowed one value more: it has read
+// more than the context's values only when there are. The context's values and then one it refuses (x, -1) aren't too
+// long: pipeline_generate refuses them as it does any list with such a value.
+bool too_long(const std::string & csv, int context) {
+    std::vector<int> values;
+    pipeline_parse_tokens(csv, &values, (size_t) context + 1);
+    return values.size() > (size_t) context;
+}
 }  // namespace
 
 extern "C" {
@@ -78,7 +87,16 @@ int fornax_yue2_run(void * handle, const char * request_json, const fornax_engin
     try {
     Yue2Request r;
     request_init(&r);
+    // Each refusal from here to the run is mirrored, with its message, in Yue2Model.checked, which every caller runs
+    // first; Yue2ModelTest.everyRefusalTheShimMakesIsMirrored pins the two together, so a new one here needs its Java twin
     if (!request_parse_json(&r, request_json)) return fail("malformed request JSON", 1);
+    // A stream replayed or continued, and each stage's budget, fit the LM's context, as every stream it writes does
+    const int context = h->pipeline.kv.cfg.max_seq_len;
+    if (too_long(r.semantic_tokens, context) || too_long(r.source_tokens, context))
+        return fail("semantic_tokens and source_tokens can list at most " + std::to_string(context) + " frames", FORNAX_ENGINE_INVALID);
+    if (r.abc_sampling.max_tokens > context || r.semantic_sampling.max_tokens > context)
+        return fail("abc_sampling.max_tokens and semantic_sampling.max_tokens can be at most " + std::to_string(context),
+                    FORNAX_ENGINE_INVALID);
     // yue2.cpp turns the duration into an int (25 frames a second) without a check, and allocates for every step
     if (!std::isfinite(r.duration) || r.duration > 1e6f) return fail("duration must be at most 1000000 seconds", FORNAX_ENGINE_INVALID);
     if (!std::isfinite(r.cfg_scale) || !std::isfinite(r.source_start) || !std::isfinite(r.source_end))

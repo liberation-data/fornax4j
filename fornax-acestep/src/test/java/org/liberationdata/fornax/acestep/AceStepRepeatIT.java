@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.acestep;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 
@@ -33,7 +34,8 @@ class AceStepRepeatIT {
     }
 
     /**
-     * Lyrics that fill the LM's 8192-token context fail the call. Longer ones than it holds were sampled from logits
+     * Lyrics that fill the LM's 8192-token context fail the call, with a {@link ContextFullException} (the server's 400
+     * context_length_exceeded). Longer ones than it holds were sampled from logits
      * nothing had computed; ones it just holds ended the process when the codes filled the rest.
      */
     @Test
@@ -44,7 +46,7 @@ class AceStepRepeatIT {
         try (var model = new AceStepModel("ace-step")) {
             String first = codes(model.generate(REQUEST));
             for (int words : new int[]{12000, 7900}) {
-                var e = assertThrows(IllegalStateException.class, () -> model.generate(REQUEST.replace("[Verse 1]", "la ".repeat(words))));
+                var e = assertThrows(ContextFullException.class, () -> model.generate(REQUEST.replace("[Verse 1]", "la ".repeat(words))));
                 System.out.println(words + " words: " + e.getMessage());
             }
             assertEquals(first, codes(model.generate(REQUEST)), "the song after the refused ones");

@@ -8,7 +8,10 @@ import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.ModelRefusedException;
+import org.liberationdata.fornax.api.NoRoomException;
 import org.liberationdata.fornax.api.ServerRefusedException;
+import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
@@ -62,7 +65,7 @@ import java.util.function.UnaryOperator;
  * chose this computer, so Studio doesn't offer to change it; {@code settings} or none: Studio's to change). Any other
  * marker stops the backend at start. The key is read from the environment only, as the studio's secret is, so that
  * {@code ps} doesn't show it; it is held by fornax-api's client and, for the server's {@code /health} alone
- * ({@link #downloads}), by this, never reported, logged or given to a process the backend starts ({@link Mp4}). With no server, {@code FORNAX_LOCAL=off} makes every model refuse; with one it
+ * ({@link #health}), by this, never reported, logged or given to a process the backend starts ({@link Mp4}). With no server, {@code FORNAX_LOCAL=off} makes every model refuse; with one it
  * changes nothing, as then no model runs on this computer at all (fornax4j#417).
  *
  * <p>Each chat, tool-calling and vision request is placed on its own ({@link #place}): a model the server serves,
@@ -71,7 +74,8 @@ import java.util.function.UnaryOperator;
  * instead; with a server set in Settings that can't be used, which was never asked, every such request is an error
  * naming the problem ({@link #SERVER_UNUSABLE}). Images, songs, video and transcription have no remote path yet, as
  * fornax-api's remote side doesn't cover what the studio asks of them: with a server their routes refuse them
- * ({@link Features}), and they never run here instead.
+ * ({@link Features}), and they never run here instead. Loading, unloading and pinning a model go to the server's model
+ * routes ({@link #manage}), as the server's health says it has them ({@link #loads}).
  *
  * <p>The studio knows a model by its own id ({@link Catalog}); a server by the names Fornax gives it in
  * {@code /v1/models} ({@link #serverName}): the catalogue's set ids ({@code qwen3-4b}, {@code qwen3-vl-4b}), and the
@@ -106,7 +110,7 @@ final class Placement implements AutoCloseable {
     private final boolean local;
     private final Fornax fornax;   // null without a server, or with one that can't be used
     private final String problem;  // why the server set in Settings can't be used, in fixed words; null when it can
-    private final String key;      // for /health alone (downloads()); fornax-api's client holds its own
+    private final String key;      // for /health alone (health()); fornax-api's client holds its own
     /** What asks the server's {@code /health}: redirects not followed, so the key goes nowhere else. */
     private final HttpClient health = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(5)).build();
@@ -292,9 +296,10 @@ final class Placement implements AutoCloseable {
      *
      * <p>With a server, nothing runs on this computer (fornax4j#417): a model the server doesn't serve is refused,
      * naming the server ({@link #MODEL_NOT_SERVED}), whatever {@code FORNAX_LOCAL} says; and with a server set in
-     * Settings that can't be used, no model is placed at all ({@link #SERVER_UNUSABLE}). What has no remote path yet
-     * (an explicit load, images, songs, video, transcription) doesn't come here: with a server it is refused at its
-     * route ({@link Features}), and with none it runs here.
+     * Settings that can't be used, no model is placed at all ({@link #SERVER_UNUSABLE}). An explicit load doesn't come
+     * here: with a server it goes to the server's model routes ({@link #manage}). What has no remote path yet (images,
+     * songs, video, transcription) doesn't either: with a server it is refused at its route ({@link Features}), and with
+     * none it runs here.
      *
      * @throws ServerFailure            when the server can't be reached, refuses the key, or fails: never run here instead
      * @throws InvalidServer            when the server set in Settings can't be used, or doesn't serve the model: never
@@ -422,24 +427,159 @@ final class Placement implements AutoCloseable {
      * Whether the server downloads a model on request, as its {@code GET /health} says ({@code "downloads"}): false
      * where its host turned the route off ({@code --no-download-route}), or for a server older than the route, whose
      * health doesn't say; null with no usable server, or one that doesn't answer now, so that the download is tried
-     * and its failure names the server. Asked each time, for at most {@link #askTimeout}, with the server's key (its
-     * health needs one when the server has keys), sent to that server alone, as no redirect is followed.
+     * and its failure names the server.
      */
-    Boolean downloads() {
-        if (fornax == null) return null;
+    Boolean downloads() { return health().downloads(); }
+
+    /**
+     * Whether the server loads, unloads and pins a model on request, as its {@code GET /health} says: it names how it
+     * loads ({@code "load"}: {@code on-request} or {@code explicit}) from the release that added its model routes
+     * ({@code POST /v1/models/{id}/load}, {@code /unload}, {@code /pin}), so a server whose health doesn't say is older
+     * than them, and false; null with no usable server, or one that doesn't answer now, so that a load is tried and its
+     * failure names the server. No server turns the routes off: with keys, every key may use them.
+     */
+    Boolean loads() { return health().loads(); }
+
+    /** What the server's health says of its routes: each null where it isn't known now ({@link #health}). */
+    record Health(Boolean downloads, Boolean loads) {
+        static final Health UNKNOWN = new Health(null, null);
+    }
+
+    /**
+     * The server's {@code GET /health}, as {@link #downloads} and {@link #loads} read it. Asked each time, for at most
+     * {@link #askTimeout}, with the server's key (its health needs one when the server has keys), sent to that server
+     * alone, as no redirect is followed. Only the two fields' types are read: nothing the server says is shown.
+     */
+    Health health() {
+        if (fornax == null) return Health.UNKNOWN;
         var req = HttpRequest.newBuilder(URI.create(base(server) + "/health")).timeout(askTimeout).GET();
         if (key != null) req.header("Authorization", "Bearer " + key);
         try {
             HttpResponse<String> r = health.send(req.build(), HttpResponse.BodyHandlers.ofString());
-            if (r.statusCode() == 404) return false;   // a server without a health route has no download route either
-            if (r.statusCode() != 200) return null;
-            Object said = Json.object(r.body()).get("downloads");
-            return said instanceof Boolean b ? b : Boolean.FALSE;
+            // a server without a health route has neither the download route nor the model routes
+            if (r.statusCode() == 404) return new Health(false, false);
+            if (r.statusCode() != 200) return Health.UNKNOWN;
+            Map<String, Object> said = Json.object(r.body());
+            return new Health(said.get("downloads") instanceof Boolean b ? b : Boolean.FALSE, said.get("load") instanceof String);
         } catch (IOException | IllegalArgumentException e) {   // can't be reached, or answered with something else
+            return Health.UNKNOWN;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Health.UNKNOWN;
+        }
+    }
+
+    /** What is asked of one of the server's models through its model routes ({@link #manage}). */
+    enum Manage {
+        /** {@code POST /v1/models/{id}/load}: strict, nothing unloaded for it; done at once when it is loaded. */
+        LOAD,
+        /** {@code POST /v1/models/{id}/unload}: once its requests are done; unpins it too. */
+        UNLOAD,
+        /** {@code POST /v1/models/{id}/pin}: loads it first as a load does, then keeps it loaded. */
+        PIN,
+        /** {@code DELETE /v1/models/{id}/pin}: it stays loaded, and may be unloaded as any other. */
+        UNPIN
+    }
+
+    /**
+     * How long a load, unload or pin waits, from when its server's models are asked for, before the route answers that
+     * it is still under way: a large model takes minutes to load, an unload waits for the replies running on it, and the
+     * studio's proxy gives up on a reply silent for five minutes. The route may first wait for the server's health and
+     * its models ({@link #askTimeout} each, and a connect), so this leaves them room within the five. The server's work
+     * goes on after: the listing, polled, shows how it ends. A test shortens it.
+     */
+    static volatile Duration manageTimeout = Duration.ofSeconds(210);
+
+    /**
+     * {@code action} on the server's model {@code name}, through fornax-api ({@link Fornax#load}, {@link Fornax#unload},
+     * {@link Fornax#pin}, {@link Fornax#unpin}) with the server's key, started now on a virtual thread of its own, so
+     * that more than one can be asked at once ({@link #answer}).
+     */
+    FutureTask<ModelInfo> manage(String name, Manage action) {
+        if (problem != null)
+            throw new InvalidServer(problem + "; nothing was asked of a model (change the server in Settings)", SERVER_UNUSABLE);
+        if (fornax == null) throw new IllegalStateException("no server to ask");
+        var task = new FutureTask<>(() -> switch (action) {
+            case LOAD -> fornax.load(name);
+            case UNLOAD -> fornax.unload(name);
+            case PIN -> fornax.pin(name);
+            case UNPIN -> fornax.unpin(name);
+        });
+        Thread.ofVirtual().name("fornax-studio-manage").start(task);
+        return task;
+    }
+
+    /**
+     * The model as the server's answer to {@link #manage} gives it, waiting until {@code deadline} (a
+     * {@link System#nanoTime}); null when it hasn't answered by then, its work still under way there (not hung up on:
+     * a load stopped half-way would only be asked again).
+     *
+     * @throws ServerRefusal   the server refused it, in its words under its name ({@link #refusal})
+     * @throws ServerFailure   the server can't be reached, refused the key, or failed ({@link #failure})
+     */
+    ModelInfo answer(FutureTask<ModelInfo> task, long deadline) {
+        try {
+            return task.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
             return null;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return null;
+            throw new CancellationException("interrupted while asking " + shown);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException re) throw refusal(re);
+            if (e.getCause() instanceof Error err) throw err;
+            throw new IllegalStateException(e.getCause());
+        }
+    }
+
+    /**
+     * A model route's failure as the request reports it. By fornax-api's type, never by its words: the server's 409
+     * {@code insufficient_memory} ({@link NoRoomException}), its 404 {@code model_not_found}
+     * ({@link UnknownModelException}), a model nothing there runs ({@link ModelRefusedException}) and its other 400s
+     * and 404s ({@link IllegalArgumentException}) are its refusals, a {@link ServerRefusal} with a code for each, whose
+     * words are the server's and so said under its name ({@link #attributed}), however they read. A model that failed
+     * to load there ({@link ModelFailedException}, its 503 {@code model_failed}) is the server's failure, in its words
+     * under its name too, which {@link #failure} leaves as it is for a chat's stream; anything else is
+     * {@link #failure}'s.
+     */
+    RuntimeException refusal(RuntimeException e) {
+        String said = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
+        if (e instanceof ModelFailedException) return new ServerFailure(attributed(said), e);
+        String code = switch (e) {
+            case NoRoomException x -> REFUSED_NO_ROOM;
+            case UnknownModelException x -> REFUSED_NOT_FOUND;
+            case ModelRefusedException x -> REFUSED_MODEL;
+            case IllegalArgumentException x -> REFUSED_REQUEST;
+            default -> null;
+        };
+        return code == null ? failure(e) : new ServerRefusal(attributed(said), code, e);
+    }
+
+    /** A refusal's code: the server hasn't the memory for it now, the pins with it would be over its cap included. */
+    static final String REFUSED_NO_ROOM = "insufficient_memory";
+
+    /** A refusal's code: the server has no model by that name, or not on its disk. */
+    static final String REFUSED_NOT_FOUND = "model_not_found";
+
+    /** A refusal's code: nothing on the server runs that model. */
+    static final String REFUSED_MODEL = "model_refused";
+
+    /** A refusal's code: the server refused the request otherwise (its other 400s and 404s). */
+    static final String REFUSED_REQUEST = "server_refused";
+
+    /**
+     * The server refused what was asked of a model ({@link #refusal}): a 409, with its {@link #code}, as the request
+     * conflicts with the server's state; its message is the server's words under its name.
+     */
+    static final class ServerRefusal extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        /** {@link #REFUSED_NO_ROOM}, {@link #REFUSED_NOT_FOUND}, {@link #REFUSED_MODEL} or {@link #REFUSED_REQUEST}. */
+        final String code;
+
+        ServerRefusal(String message, String code, Throwable cause) {
+            super(message, cause);
+            this.code = code;
         }
     }
 
@@ -498,10 +638,15 @@ final class Placement implements AutoCloseable {
         if (e instanceof ServerRefusedException)
             return new ServerFailure("the server refused the key (" + shown + ")", e);
         String said = e.getMessage();
-        // the server's words, or fornax-api's naming it ("<server>/v1: ..."), always under its name: never by whether
-        // they mention it, which words the server writes could do to pass for Studio's
-        String words = said == null ? String.valueOf(e) : said.replaceFirst("^" + Pattern.quote(shown) + "(/[^\\s:]*)?: ", "");
-        return new ServerFailure("the server (" + shown + "): " + words, e);
+        return new ServerFailure(attributed(said == null ? String.valueOf(e) : said), e);
+    }
+
+    /**
+     * The server's words, or fornax-api's naming it ({@code "<server>/v1: ..."}), always under its name: never by
+     * whether they mention it, which words the server writes could do to pass for Studio's.
+     */
+    String attributed(String said) {
+        return "the server (" + shown + "): " + said.replaceFirst("^" + Pattern.quote(shown) + "(/[^\\s:]*)?: ", "");
     }
 
     /** The server failed the request: a 502, or the stream's error, with a message that names the server. */

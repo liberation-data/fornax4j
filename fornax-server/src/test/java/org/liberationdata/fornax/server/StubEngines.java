@@ -222,18 +222,36 @@ class StubEngines implements Engines {
     /** Songs being made now, the most at once, and how long each takes. */
     final java.util.concurrent.atomic.AtomicInteger singing = new java.util.concurrent.atomic.AtomicInteger(), mostSinging = new java.util.concurrent.atomic.AtomicInteger();
     volatile long songMillis;
+    /** Counted down as a song starts being made; a song waits for songHeld, when it is set, before it is done. */
+    final CountDownLatch songStarted = new CountDownLatch(1);
+    volatile CountDownLatch songHeld;
+    /** Thrown by checkSong, or null for none: a request the song engine refuses. */
+    volatile RuntimeException songRefusal;
+
+    /**
+     * The lookup's refusals as song's (ProviderEngines.song runs this first): "missing" names nothing; "qwen3-4b" is a
+     * chat model, a 400 on model as the lookup refuses one. Then songRefusal, if set.
+     */
+    @Override public void checkSong(String model, Songs.Request r) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        if (model.equals("qwen3-4b")) throw ApiError.badRequest("qwen3-4b isn't a song model (it is for chat)", "model");
+        if (songRefusal != null) throw songRefusal;
+    }
 
     /**
      * A song at 48 kHz, as the engines make them, of the request's seconds: its left side ramps up and its right down,
-     * so a test can tell them apart. "missing" names nothing; "qwen3-4b" is a chat model, a 400 on model as the lookup
-     * refuses one.
+     * so a test can tell them apart. Refused first as checkSong refuses it.
      */
     @Override public Audio song(String model, Songs.Request r) {
-        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
-        if (model.equals("qwen3-4b")) throw ApiError.badRequest("qwen3-4b isn't a song model (it is for chat)", "model");
+        checkSong(model, r);
         if (songFailure != null) throw songFailure;
         mostSinging.accumulateAndGet(singing.incrementAndGet(), Math::max);
-        try { Thread.sleep(songMillis); }
+        songStarted.countDown();
+        try {
+            Thread.sleep(songMillis);
+            CountDownLatch held = songHeld;
+            if (held != null) held.await();
+        }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         finally { singing.decrementAndGet(); }
         models.add(model);

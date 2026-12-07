@@ -37,11 +37,12 @@ public class Single {
         System.out.printf("[fornax] llama.cpp wrote \"%s\" (%.1fs)%n%s%n", title, secs(t0), lyrics);
 
         long s0 = System.nanoTime();
+        // checked before the set is downloaded or loaded, and sent as checked returns it
+        String request = AceStepModel.checked("{\"caption\": \"modern country, male vocal with a southern twang, telecaster, "
+                + "pedal steel, driving drums, big singalong chorus\", \"lyrics\": " + json(lyrics) + ", \"bpm\": 100, "
+                + "\"duration\": 75, \"keyscale\": \"A major\", \"timesignature\": \"4\", \"vocal_language\": \"en\", "
+                + "\"seed\": 5, \"inference_steps\": 8, \"guidance_scale\": 1.0, \"shift\": 3.0}");
         try (var singer = new AceStepModel("ace-step-turbo", false)) {   // the DiT alone: caption and lyrics drive it
-            String request = "{\"caption\": \"modern country, male vocal with a southern twang, telecaster, pedal steel, "
-                    + "driving drums, big singalong chorus\", \"lyrics\": " + json(lyrics) + ", \"bpm\": 100, "
-                    + "\"duration\": 75, \"keyscale\": \"A major\", \"timesignature\": \"4\", \"vocal_language\": \"en\", "
-                    + "\"seed\": 5, \"inference_steps\": 8, \"guidance_scale\": 1.0, \"shift\": 3.0}";
             var r = singer.generate(request);
             r.audio().writeWav(dir.resolve("single.wav").toFile());
             System.out.printf("[fornax] acestep.cpp sang %.0fs of audio (%.1fs)%n", r.audio().seconds(), secs(s0));

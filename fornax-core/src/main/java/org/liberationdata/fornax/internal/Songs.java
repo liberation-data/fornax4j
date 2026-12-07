@@ -13,6 +13,11 @@ import java.util.Set;
  *
  * <p>Here, in fornax-core, as two engine modules implement it and the server calls both: neither depends on the other.
  *
+ * <p>Its checks ({@link #check}, {@link #checkPrompt}, {@link #checkLyrics}) are of single fields, there so that a
+ * refusal names its field (a 400 on {@code prompt}). They are never the only check of a request: an engine's own check
+ * of what its engine will read ({@code AceStepModel.checked}, {@code Yue2Model.checked}) is, and a caller runs it too, on
+ * the request it sends, before anything costly (a lookup, a download, a load, a reply).
+ *
  * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because the server and the engine
  * modules are other modules. Don't build on it: it may change or go in any release. Applications make songs with
  * {@code AceStepModel} or {@code Yue2Model}.
@@ -45,8 +50,8 @@ public interface Songs {
     /**
      * Refuses a request past the bounds a set's working memory is sized for: a {@link Request#prompt} that
      * {@link #checkPrompt} refuses, {@link Request#lyrics} that {@link #checkLyrics} refuses, or {@link Request#seconds}
-     * outside 1 to {@link #MAX_SECONDS}. YuE2's provider calls it before it looks a model up, so that its songs don't
-     * rely on the server alone for these bounds; the server checks the prompt and lyrics with the same
+     * outside 1 to {@link #MAX_SECONDS}. The song providers call it before they look a model up, so that their songs
+     * don't rely on the server alone for these bounds; the server checks the prompt and lyrics with the same
      * {@link #checkPrompt} and {@link #checkLyrics}, and the duration as it reads it.
      *
      * @throws IllegalArgumentException naming the first value past its bound, worded as the server's 400 is
@@ -85,7 +90,7 @@ public interface Songs {
     }
 
     /**
-     * What a song is asked for, checked by the server and by YuE2's provider ({@link #check}).
+     * What a song is asked for, checked by the server and by the song providers ({@link #check}).
      *
      * @param prompt  the song's style: its genre, mood, instruments, voice (ACE-Step's caption, YuE2's style)
      * @param lyrics  the words to sing, or null for the set's own: its lyric LM writes them where it has one, else it
@@ -101,6 +106,16 @@ public interface Songs {
      * provider by these; empty for every engine's. An {@code InProcessProvider} has it already, as it was made with.
      */
     Set<String> engines();
+
+    /**
+     * Throws as {@link #song} would for the request itself, before anything is looked up, downloaded or loaded: for a
+     * caller that does one of those before it calls {@link #song} (Fornax4j Server finds the set, downloading it, and
+     * waits its turn). Nothing by default; ACE-Step's and YuE2's run their engine's one check of the request
+     * ({@code AceStepModel.checked}, {@code Yue2Model.checked}).
+     *
+     * @throws IllegalArgumentException as {@link #song} throws it for this request
+     */
+    default void checkRequest(Request request) {}
 
     /**
      * The song the model by this name makes for the request, as the engine gives it (48 kHz stereo).

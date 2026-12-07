@@ -4,7 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** The bounds the server and YuE2's provider check a song request against. */
+/** The bounds the server and the song providers check a song request against. */
 class SongsTest {
     static Songs.Request request(String prompt, String lyrics, int seconds) {
         return new Songs.Request(prompt, lyrics, seconds, 7, null);

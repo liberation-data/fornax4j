@@ -991,6 +991,7 @@ public final class FornaxServer implements AutoCloseable {
         Map<String, Object> body = Json.object(body(ex));
         Songs.Request request = songRequest(body);
         String model = ChatRequest.model(body, engines.defaultModel(Capability.SONG));
+        engines.checkSong(model, request);   // refused before it waits for another song, or its set downloads
         enter(singing);
         try {
             Audio song = engines.song(model, request);
@@ -1001,7 +1002,7 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * The song request, checked: each value past its bound is a 400 on its own parameter, before any model loads. The
-     * prompt and lyrics bounds are {@link Songs}'s own checks, which YuE2's provider makes too.
+     * prompt and lyrics bounds are {@link Songs}'s own checks, which the song providers make too.
      */
     static Songs.Request songRequest(Map<String, Object> body) {
         if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");

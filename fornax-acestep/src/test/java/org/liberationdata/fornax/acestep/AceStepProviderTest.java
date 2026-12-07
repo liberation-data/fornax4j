@@ -77,6 +77,60 @@ class AceStepProviderTest {
         assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> p.song("ace-step-turbo", r)).getMessage());
     }
 
+    /**
+     * A prompt, lyrics or length past Songs' bounds (which AceStepModel's caption and lyrics bounds are) is refused
+     * with the server's message before a model is looked for, let alone loaded, as Yue2Provider refuses it.
+     */
+    @Test
+    void songsRefuseARequestPastSongsBoundsBeforeTheLookup() {
+        try (var p = provider()) {
+            String prompt = "a".repeat(AceStepModel.MAX_CAPTION), lyrics = "a".repeat(AceStepModel.MAX_LYRICS);
+            Map<String, Songs.Request> past = Map.of(
+                    "prompt can be at most 2048 characters", new Songs.Request(prompt + "a", null, 1, 7, null),
+                    "lyrics can be at most 8192 characters", new Songs.Request("folk", lyrics + "a", 1, 7, null),
+                    "duration can be at most 600", new Songs.Request("folk", null, Songs.MAX_SECONDS + 1, 7, null));
+            past.forEach((message, r) -> {
+                var e = assertThrows(IllegalArgumentException.class, () -> p.song("no such model", r));
+                assertFalse(e instanceof UnknownModelException, message);
+                assertEquals(message, e.getMessage());
+            });
+            var most = new Songs.Request(prompt, lyrics, Songs.MAX_SECONDS, 7, null);
+            assertThrows(UnknownModelException.class, () -> p.song("no such model", most), "taken at the bound");
+        }
+    }
+
+    /**
+     * A request AceStepModel.checked refuses, as the provider builds it, is refused with checked's own message before
+     * the model is looked up or loaded, whichever refusal it is: the provider runs that one check first rather than
+     * knowing its rules. Neither a name naming nothing (no UnknownModelException) nor a catalogue set over an empty
+     * offline hub (no download or load) gets further. Half a surrogate pair is what a Songs.Request can carry past
+     * Songs.check: a caption or lyrics past their bounds is refused by Songs.check first, naming the field, and the
+     * provider writes the other keys itself.
+     */
+    @Test
+    void aRequestAceStepModelRefusesIsRefusedBeforeTheLookupOrLoad() {
+        try (var p = provider()) {
+            for (var r : new Songs.Request[] {new Songs.Request("folk\ud800", null, 1, 7, null), new Songs.Request("folk \udd1e", null, 1, 7, null),
+                    new Songs.Request("folk \udd1e\ud834", null, 1, 7, null), new Songs.Request("folk", "la\udd1e", 1, 7, null),
+                    new Songs.Request("folk", "[Verse]\n\ud800", 60, 7, 16)}) {
+                String message = assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked(AceStepProvider.request(
+                        ModelCatalog.require("ace-step-turbo"), r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()))).getMessage();
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> p.checkRequest(r)).getMessage(), "checkRequest, for the server");
+                for (String model : new String[] {"no such model", "ace-step-turbo", "ace-step"}) {
+                    var e = assertThrows(IllegalArgumentException.class, () -> p.song(model, r));
+                    assertFalse(e instanceof UnknownModelException, model);
+                    assertEquals(message, e.getMessage(), model);
+                }
+            }
+            // one it takes gets to the lookup, and a catalogue set to the offline hub's download
+            var taken = new Songs.Request("folk", "la", 1, 7, null);
+            p.checkRequest(taken);
+            p.checkRequest(new Songs.Request("folk", null, 1, 7, null));
+            assertThrows(UnknownModelException.class, () -> p.song("no such model", taken));
+            assertThrows(RuntimeException.class, () -> p.song("ace-step-turbo", taken));
+        }
+    }
+
     private static Map<?, ?> request(String set, String lyrics, Integer steps) {
         return (Map<?, ?>) Json.parse(AceStepProvider.request(ModelCatalog.require(set), "folk, \"warm\" voice", lyrics, 30, 42, steps));
     }

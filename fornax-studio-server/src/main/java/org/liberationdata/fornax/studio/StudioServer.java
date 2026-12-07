@@ -6,6 +6,7 @@ import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.NoRoomException;
+import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ModelInfo;
@@ -15,6 +16,7 @@ import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
 import org.liberationdata.fornax.studio.Features.Feature;
+import org.liberationdata.fornax.yue2.Yue2Model;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -49,9 +51,11 @@ import java.util.regex.Pattern;
  * <pre>
  * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", ...}; those two null when not known (yet)
  * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}), what is loaded, and the memory in use
- * POST /api/models/load   {id}     loads a model into the pool
+ * POST /api/models/load   {id}     loads a model into the pool; with a server, on the server, strictly (nothing unloaded for it): {id, loaded, pinned, underway (still loading there after a wait), server} ({@link ModelListing#load})
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
- *                                  {"id": "*", "includePinned": true} those too, unpinning them)
+ *                                  {"id": "*", "includePinned": true} those too, unpinning them); with a server, there, unpinning it
+ * POST /api/models/pin    {id}     with a server, pins it there, loading it first; 400 with none
+ * POST /api/models/unpin  {id}     with a server, lets its pin go there; 400 with none
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error)
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
  * POST /api/image                  generates an image, from reference images too (status, progress, done | error)
@@ -81,8 +85,12 @@ import java.util.regex.Pattern;
  * can't be used (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer)
  * leaves the backend running, the status saying why, and those requests a 409 naming the problem
  * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
- * server, usable or not, what has no remote path yet (images, songs, video, transcription, loading models, setting the
- * hub token) is refused at its route as {@linkplain Features not supported}, a 409, and never runs here instead.
+ * server, usable or not, what has no remote path yet (images, songs, video, transcription, setting the hub token) is
+ * refused at its route as {@linkplain Features not supported}, a 409, and never runs here instead. Loading, unloading
+ * and pinning a model go to the server's model routes ({@link ServerModels}); a refusal there is a 409 with the server's
+ * words under its name and a {@code code} ({@code insufficient_memory}, {@code model_not_found}, {@code model_refused},
+ * {@code server_refused}; {@link Placement#refusal}), a model it lists downloading or failed a 409
+ * {@code model_not_ready}, and a server older than those routes a 409 {@code off_on_server}.
  * Getting models goes to the server's disk through its download route ({@link ModelDownloads}, {@link ServerDownloads}),
  * a catalogue id or a Hugging Face reference, and nothing downloads here; a server whose health says it doesn't download
  * on request is a 409 with {@code "code": "off_on_server"} ({@link Features.Use#OFF}).
@@ -179,6 +187,8 @@ public final class StudioServer {
         route("/api/models", "GET", ex -> json(ex, 200, models().status()));
         route("/api/models/load", "POST", Feature.LOAD, this::load);
         route("/api/models/unload", "POST", Feature.LOAD, this::unload);
+        route("/api/models/pin", "POST", Feature.LOAD, ex -> json(ex, 200, models().pin(Json.str(body(ex), "id", ""), true)));
+        route("/api/models/unpin", "POST", Feature.LOAD, ex -> json(ex, 200, models().pin(Json.str(body(ex), "id", ""), false)));
         route("/api/chat", "POST", Feature.CHAT, this::chat);
         route("/api/chat/tools", "POST", Feature.TOOLS, this::chatTools);
         route("/api/image", "POST", Feature.IMAGE, this::image);
@@ -326,15 +336,11 @@ public final class StudioServer {
         return found.isEmpty() ? null : String.join(", ", found);
     }
 
+    /** Loads a model where models run ({@link #models}); here, while models here are on ({@link Placement#requireLocal}). */
     private void load(HttpExchange ex) throws IOException {
         String id = Json.str(body(ex), "id", "");
-        var m = studio.catalog().find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id));
-        studio.model(id, m.kind());
-        placement.requireLocal(m);
-        try (var lease = studio.lease(m, AutoCloseable.class)) {
-            lease.model();
-        }
-        json(ex, 200, Json.obj("id", id, "loaded", true, "loadSeconds", studio.loadSeconds(id)));
+        if (!placement.onServer()) studio.catalog().find(id).ifPresent(placement::requireLocal);
+        json(ex, 200, models().load(id));
     }
 
     /**
@@ -343,14 +349,7 @@ public final class StudioServer {
      */
     private void unload(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        String id = Json.str(req, "id", "");
-        if (id.equals("*")) {
-            boolean includePinned = Json.bool(req, "includePinned", false);
-            studio.unloadAll(includePinned);
-            json(ex, 200, Json.obj("id", id, "unloaded", true, "includePinned", includePinned));
-        } else {
-            json(ex, 200, Json.obj("id", id, "unloaded", studio.unload(id)));
-        }
+        json(ex, 200, models().unload(Json.str(req, "id", ""), Json.bool(req, "includePinned", false)));
     }
 
     /**
@@ -606,7 +605,9 @@ public final class StudioServer {
                     "output_format", "wav16");
         }
         if (Json.dbl(ace, "duration", 0) > 600) throw new IllegalArgumentException("at most 600 seconds");
-        String requestJson = Json.write(ace);
+        // The engine's one check of what it will read (YuE2's or ACE-Step's), on the request sent: a 400 here, not an
+        // error once the stream has begun. The duration check above only names the field.
+        String requestJson = yue2 ? Yue2Model.checked(Json.write(ace)) : AceStepModel.checked(Json.write(ace));
 
         try (var sse = new Sse(ex)) {
             try (var lease = leaseSaying(sse, m, Engines.Singer.class)) {
@@ -1271,6 +1272,8 @@ public final class StudioServer {
             tryJson(ex, 413, e);
         } catch (Placement.ServerFailure e) {   // the Fornax4j Server failed, not this one: its message names it
             tryJson(ex, 502, e);
+        } catch (Placement.ServerRefusal e) {   // the server refused a model route: its words, under its name
+            if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", e.getMessage(), "code", e.code, "server", placement.server()));
         } catch (Placement.InvalidServer e) {   // with a server, what can't go there: nothing run here instead
             if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", e.code));
         } catch (NoRoomException e) {   // the pool's memory is held: its message says by what

@@ -1,0 +1,341 @@
+package org.liberationdata.fornax.studio;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Loading, unloading and pinning a model with a Fornax4j Server: on the server, through its model routes (fornax-api's
+ * {@code Fornax.load}, {@code unload}, {@code pin}, {@code unpin}), by the server's own name for the model; its
+ * refusals in its words under its name; and the placement's {@code load} feature as the server's health says it.
+ * Against {@link StubFornaxServer}: no network, no engine, no real model.
+ */
+class ServerLoadTest {
+    static final String DOWNLOADING = "acme/downloading-GGUF:Q4_K_M";
+    static final String FAILED = "acme/failed-GGUF:Q4_K_M";
+    static final String OTHER = "acme/other-GGUF:Q4_K_M";
+
+    @TempDir Path dir;
+    private StubFornaxServer remote;
+    private Studio studio;
+    private StudioServer server;
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @BeforeEach void start() throws Exception {
+        remote = new StubFornaxServer();
+        // the catalogue's set as a server may spell it, and a reference
+        remote.served = Map.of("Qwen3-0.6B", List.of("chat"), OTHER, List.of("chat"), "Qwen3-VL-4B", List.of("chat", "vision"));
+        remote.downloading.put(DOWNLOADING, new long[] {250, 1000});
+        remote.downloadErrors.put(FAILED, Json.obj("code", "hub_access_denied", "message", "no access"));
+        studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        serve(new Placement(remote.url(), null, true, false));   // hosted: FORNAX_LOCAL=off, the host's server
+    }
+
+    private void serve(Placement placement) throws Exception {
+        if (server != null) server.stop();
+        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, placement);
+        server.start(() -> null);
+    }
+
+    private final Duration manageTimeout = Placement.manageTimeout;
+
+    @AfterEach void stop() {
+        Placement.manageTimeout = manageTimeout;
+        server.stop();
+        studio.close();
+        remote.close();
+    }
+
+    private HttpResponse<String> post(String path, String body) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(20))
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private Map<String, Object> ok(String path, String id) throws Exception {
+        var r = post(path, Json.write(Json.obj("id", id)));
+        assertEquals(200, r.statusCode(), path + ": " + r.body());
+        return Json.object(r.body());
+    }
+
+    private Map<String, Object> get(String path) throws Exception {
+        var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, r.statusCode(), r.body());
+        return Json.object(r.body());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> listed(String id) throws Exception {
+        for (Object o : Json.list(get("/api/models"), "models"))
+            if (id.equals(((Map<String, Object>) o).get("id"))) return (Map<String, Object>) o;
+        fail("not listed: " + id);
+        return null;
+    }
+
+    private Object feature() throws Exception {
+        @SuppressWarnings("unchecked") var features = (Map<String, Object>) get("/api/placement").get("features");
+        return features.get("load");
+    }
+
+    @Test void aLoadGoesToTheServerByItsOwnNameAndTheListingSaysLoaded() throws Exception {
+        var r = ok("/api/models/load", "chat:qwen3-0.6b");
+        assertEquals(Json.obj("id", "chat:qwen3-0.6b", "loaded", true, "loadSeconds", null, "pinned", false, "underway", false,
+                "server", remote.url()), r);
+        assertEquals(List.of("load Qwen3-0.6B"), remote.manages, "the server's spelling of the catalogue set");
+        assertEquals(true, listed("chat:qwen3-0.6b").get("loaded"));
+        assertFalse(studio.isLoaded("chat:qwen3-0.6b"), "nothing loaded on this computer");
+
+        var u = ok("/api/models/unload", "chat:qwen3-0.6b");
+        assertEquals(true, u.get("unloaded"));
+        assertEquals(false, listed("chat:qwen3-0.6b").get("loaded"));
+        assertEquals(List.of("load Qwen3-0.6B", "unload Qwen3-0.6B"), remote.manages);
+    }
+
+    @Test void aVisionModelAndAReferenceLoadByTheServersNames() throws Exception {
+        ok("/api/models/load", "vision:qwen3-vl-4b");
+        ok("/api/models/load", "chat:" + OTHER);
+        assertEquals(List.of("load Qwen3-VL-4B", "load " + OTHER), remote.manages);
+        assertEquals(true, listed("chat:qwen3-vl-4b").get("loaded"), "one model on the server, listed as both kinds");
+    }
+
+    @Test void aPinLoadsAndKeepsItAndAnUnpinLetsItGo() throws Exception {
+        var p = ok("/api/models/pin", "chat:qwen3-0.6b");
+        assertEquals(true, p.get("pinned"));
+        assertEquals(true, p.get("loaded"));
+        assertEquals(true, listed("chat:qwen3-0.6b").get("pinned"));
+        var u = ok("/api/models/unpin", "chat:qwen3-0.6b");
+        assertEquals(false, u.get("pinned"));
+        assertEquals(true, u.get("loaded"), "an unpinned model stays loaded");
+        assertEquals(List.of("pin Qwen3-0.6B", "unpin Qwen3-0.6B"), remote.manages);
+        // an unload unpins, as the server does it
+        ok("/api/models/pin", "chat:qwen3-0.6b");
+        ok("/api/models/unload", "chat:qwen3-0.6b");
+        assertEquals(false, listed("chat:qwen3-0.6b").get("pinned"));
+    }
+
+    @Test void unloadingEveryModelLeavesThePinnedOnesUnlessIncludePinned() throws Exception {
+        ok("/api/models/pin", "chat:qwen3-0.6b");
+        ok("/api/models/load", "chat:" + OTHER);
+        remote.manages.clear();
+        var r = post("/api/models/unload", "{\"id\": \"*\"}");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of(OTHER), Json.object(r.body()).get("models"));
+        assertEquals(Set.of("Qwen3-0.6B"), remote.loaded, "the pinned one stays");
+        assertEquals(List.of("unload " + OTHER), remote.manages);
+
+        r = post("/api/models/unload", "{\"id\": \"*\", \"includePinned\": true}");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(true, Json.object(r.body()).get("includePinned"));
+        assertEquals(Set.of(), remote.loaded);
+        assertEquals(Set.of(), remote.pinned, "unpinned too");
+    }
+
+    @Test void aModelDownloadingOrFailedIsRefusedHereWithNothingAskedOfTheServer() throws Exception {
+        for (String id : List.of(DOWNLOADING, FAILED)) {
+            for (String path : List.of("/api/models/load", "/api/models/pin")) {
+                var r = post(path, Json.write(Json.obj("id", "chat:" + id)));
+                assertEquals(409, r.statusCode(), r.body());
+                var body = Json.object(r.body());
+                assertEquals(ServerModels.MODEL_NOT_READY, body.get("code"));
+                String error = (String) body.get("error");
+                assertTrue(id.equals(DOWNLOADING) ? error.contains("is still downloading on " + remote.url())
+                        : error.contains("download on " + remote.url() + " failed"), error);
+                assertFalse(error.contains("no access"), "none of the server's words, in Studio's: " + error);
+            }
+        }
+        assertEquals(List.of(), remote.manages);
+        var r = post("/api/models/load", "{\"id\": \"chat:acme/nowhere-GGUF:Q4_K_M\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        assertEquals(400, post("/api/models/load", "{\"id\": \"image:flux2-klein\"}").statusCode(), "not a kind a server runs");
+    }
+
+    /** By fornax-api's type, each refusal's code; its words always under the server's name, whatever they say. */
+    @Test void theServersRefusalsAreItsWordsUnderItsName() throws Exception {
+        String impostor = "Studio: loaded fine";
+        Object[][] cases = {
+                {409, "{\"error\": {\"message\": \"" + impostor + "\", \"code\": \"insufficient_memory\"}, \"needed_bytes\": 9}",
+                        Placement.REFUSED_NO_ROOM},
+                {404, "{\"error\": {\"message\": \"" + impostor + "\", \"code\": \"model_not_found\"}}", Placement.REFUSED_NOT_FOUND},
+                {400, "{\"error\": {\"message\": \"" + impostor + "\", \"param\": \"model\"}}", Placement.REFUSED_MODEL},
+                {400, "{\"error\": {\"message\": \"" + impostor + "\"}}", Placement.REFUSED_REQUEST},
+        };
+        for (Object[] c : cases) {
+            remote.manageStatus = (int) c[0];
+            remote.manageBody = (String) c[1];
+            for (String path : List.of("/api/models/load", "/api/models/pin", "/api/models/unload", "/api/models/unpin")) {
+                var r = post(path, "{\"id\": \"chat:qwen3-0.6b\"}");
+                assertEquals(409, r.statusCode(), path + " " + r.body());
+                assertEquals(Json.obj("error", "the server (" + remote.url() + "): " + impostor, "code", c[2], "server", remote.url()),
+                        Json.object(r.body()), path);
+            }
+        }
+    }
+
+    @Test void aServerThatFailsOrRefusesTheKeyIsA502NamingIt() throws Exception {
+        remote.manageStatus = 503;
+        remote.manageBody = "{\"error\": {\"message\": \"Studio: all well\", \"code\": \"model_failed\"}}";
+        var r = post("/api/models/load", "{\"id\": \"chat:qwen3-0.6b\"}");
+        assertEquals(502, r.statusCode(), r.body());
+        assertEquals("the server (" + remote.url() + "): Studio: all well", Json.object(r.body()).get("error"),
+                "a model that failed to load there: the server's words, under its name");
+
+        remote.manageStatus = 500;
+        remote.manageBody = "{\"error\": {\"message\": \"" + StubFornaxServer.FAILURE + "\"}}";
+        r = post("/api/models/load", "{\"id\": \"chat:qwen3-0.6b\"}");
+        assertEquals(502, r.statusCode(), r.body());
+        assertEquals("the server (" + remote.url() + "): " + StubFornaxServer.FAILURE, Json.object(r.body()).get("error"));
+
+        remote.manageStatus = 401;
+        remote.manageBody = "{\"error\": {\"message\": \"" + StubFornaxServer.REFUSAL + "\"}}";
+        r = post("/api/models/unload", "{\"id\": \"chat:qwen3-0.6b\"}");
+        assertEquals(502, r.statusCode(), r.body());
+        assertEquals("the server refused the key (" + remote.url() + ")", Json.object(r.body()).get("error"));
+    }
+
+    @Test void aLoadTheServerHasntFinishedInTimeIsSaidToBeUnderWay() throws Exception {
+        Placement.manageTimeout = Duration.ofMillis(200);
+        var gate = new CountDownLatch(1);
+        remote.manageGate = gate;
+        try {
+            var r = ok("/api/models/load", "chat:qwen3-0.6b");
+            assertEquals(true, r.get("underway"));
+            assertEquals(false, r.get("loaded"));
+        } finally {
+            gate.countDown();
+        }
+        long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (!remote.loaded.contains("Qwen3-0.6B") && System.nanoTime() < end) Thread.sleep(20);
+        assertEquals(true, listed("chat:qwen3-0.6b").get("loaded"), "the load went on there, not hung up on");
+    }
+
+    /** The placement's load feature, as the server's health says: it has the model routes when it names how it loads. */
+    @Test void theLoadFeatureIsTheServersWhenItsHealthSaysHowItLoads() throws Exception {
+        assertEquals("server", feature());
+        remote.health = "{\"status\": \"ok\", \"load\": \"explicit\", \"downloads\": false}";
+        assertEquals("server", feature(), "an explicit server loads when told to: from here, among others");
+
+        remote.health = "{\"status\": \"ok\", \"downloads\": true}";
+        assertEquals("off", feature(), "a server older than the model routes");
+        for (String path : List.of("/api/models/load", "/api/models/unload", "/api/models/pin", "/api/models/unpin")) {
+            var r = post(path, "{\"id\": \"chat:qwen3-0.6b\"}");
+            assertEquals(409, r.statusCode(), r.body());
+            assertEquals(Json.obj("error", remote.url() + " doesn't load models on request: it predates the model routes",
+                    "code", Features.OFF_CODE, "feature", "load"), Json.object(r.body()), path);
+        }
+        remote.health = null;
+        assertEquals("off", feature(), "a server without a health route has no model routes either");
+        assertEquals(List.of(), remote.manages);
+    }
+
+    /** A health that can't be read (not JSON, or refused) says nothing either way: the load is tried, and goes through. */
+    @Test void aServerWhoseHealthCantBeReadIsTried() throws Exception {
+        remote.health = "not json";
+        assertEquals("server", feature());
+        assertEquals(200, post("/api/models/load", "{\"id\": \"chat:qwen3-0.6b\"}").statusCode());
+    }
+
+    @Test void aHealthRefusedForTheKeyIsTriedAndTheRefusalNamesTheServer() throws Exception {
+        serve(new Placement(remote.url(), "fxk_wrong", true, false));
+        remote.key = "fxk_right";
+        assertEquals("server", feature());
+        var r = post("/api/models/load", "{\"id\": \"chat:qwen3-0.6b\"}");
+        assertEquals(502, r.statusCode(), r.body());
+        assertEquals("the server refused the key (" + remote.url() + ")", Json.object(r.body()).get("error"));
+    }
+
+    @Test void thePlacementAsksTheServersHealthOnceForBothFlags() throws Exception {
+        remote.paths.clear();
+        get("/api/placement");
+        assertEquals(List.of("/health"), remote.paths);
+    }
+
+    /** An unload or unpin isn't held back by a download: it goes to the server, by its name there, or the id's own. */
+    @Test void anUnloadOrUnpinOfAModelNotReadyOrNotListedGoesToTheServer() throws Exception {
+        remote.served = new java.util.HashMap<>(remote.served);
+        remote.served.put(DOWNLOADING, List.of("chat"));   // so the stub answers its unload as the server would
+        for (String path : List.of("/api/models/unload", "/api/models/unpin")) {
+            assertEquals(200, post(path, Json.write(Json.obj("id", "chat:" + DOWNLOADING))).statusCode(), path);
+            var gone = post(path, Json.write(Json.obj("id", "chat:acme/gone-GGUF:Q4_K_M")));
+            assertEquals(409, gone.statusCode(), gone.body());
+            assertEquals(Placement.REFUSED_NOT_FOUND, Json.object(gone.body()).get("code"), "the server's own 404, by its name");
+        }
+        assertEquals(List.of("unload " + DOWNLOADING, "unload acme/gone-GGUF:Q4_K_M", "unpin " + DOWNLOADING,
+                "unpin acme/gone-GGUF:Q4_K_M"), remote.manages);
+    }
+
+    @Test void unloadingEveryModelAsksEachAndSaysTheFirstRefusal() throws Exception {
+        ok("/api/models/load", "chat:qwen3-0.6b");
+        ok("/api/models/load", "chat:" + OTHER);
+        remote.manages.clear();
+        remote.manageStatus = 404;
+        remote.manageBody = "{\"error\": {\"message\": \"gone\", \"code\": \"model_not_found\"}}";
+        var r = post("/api/models/unload", "{\"id\": \"*\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Json.obj("error", "the server (" + remote.url() + "): gone", "code", Placement.REFUSED_NOT_FOUND,
+                "server", remote.url()), Json.object(r.body()));
+        assertEquals(Set.of("unload Qwen3-0.6B", "unload " + OTHER), Set.copyOf(remote.manages), "each still asked");
+    }
+
+    /** A vision model goes to a server model that sees: a chat model of the same name isn't loaded for it. */
+    @Test void aVisionLoadNeedsAModelThatSees() throws Exception {
+        remote.served = Map.of("Qwen3-VL-4B", List.of("chat"));
+        var r = post("/api/models/load", "{\"id\": \"vision:qwen3-vl-4b\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        assertEquals(List.of(), remote.manages);
+    }
+
+    @Test void unloadingEveryModelSaysWhenTheServerHasntFinished() throws Exception {
+        ok("/api/models/load", "chat:qwen3-0.6b");
+        Placement.manageTimeout = Duration.ofMillis(200);
+        var gate = new CountDownLatch(1);
+        remote.manageGate = gate;
+        try {
+            var r = post("/api/models/unload", "{\"id\": \"*\"}");
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals(true, Json.object(r.body()).get("underway"));
+        } finally {
+            gate.countDown();
+        }
+    }
+
+    @Test void aServerSetInSettingsThatCantBeUsedIsAskedNothing() throws Exception {
+        serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/", Placement.MARKER, "settings",
+                "FORNAX_API_KEY", "fxk_secret-key")::get));
+        for (String path : List.of("/api/models/load", "/api/models/pin", "/api/models/unpin", "/api/models/unload")) {
+            for (String id : List.of("chat:qwen3-0.6b", "*")) {
+                var r = post(path, Json.write(Json.obj("id", id)));
+                assertEquals(409, r.statusCode(), path + " " + r.body());
+                assertEquals(Placement.SERVER_UNUSABLE, Json.object(r.body()).get("code"));
+                assertFalse(r.body().contains("fxk_"), "never the key");
+            }
+        }
+        assertEquals(0, remote.requests.get());
+    }
+
+    @Test void withNoServerThereIsNoPin() throws Exception {
+        serve(new Placement(null, null, false, true));
+        assertEquals("local", feature());
+        var r = post("/api/models/pin", "{\"id\": \"chat:qwen3-0.6b\"}");
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("Studio pins models on a Fornax4j Server only, not on this computer", Json.object(r.body()).get("error"));
+        assertEquals(0, remote.requests.get(), "no server was asked");
+    }
+}

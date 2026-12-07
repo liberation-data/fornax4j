@@ -429,7 +429,10 @@ cap for a pin refused by that) and the `holders`, largest first, each with its `
 ```
 
 fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
-the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)).
+the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)). Fornax4j Studio
+connected to a server, in server mode or as a workspace in a Desk host, loads, unloads and pins through them, from its
+Models window: it offers them when `GET /health` says how the server loads (`load`), as a server with these routes
+does, and shows each refusal as the server's, under its name.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/pin
