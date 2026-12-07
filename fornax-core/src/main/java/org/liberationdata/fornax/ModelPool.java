@@ -281,8 +281,8 @@ public final class ModelPool implements AutoCloseable {
      *
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
      */
-    <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
-                                               Object variant, boolean mustMatch, Supplier<M> loader) {
+    public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
+                                                      Object variant, boolean mustMatch, Supplier<M> loader) {
         return lease(key, sizeBytes, concurrency, admission, false, loader, new boolean[1], variant, mustMatch);
     }
 
@@ -313,8 +313,8 @@ public final class ModelPool implements AutoCloseable {
      *
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
      */
-    <M extends AutoCloseable> boolean pin(String key, long sizeBytes, int concurrency, Object variant, boolean mustMatch,
-                                          Supplier<M> loader) {
+    public <M extends AutoCloseable> boolean pin(String key, long sizeBytes, int concurrency, Object variant,
+                                                 boolean mustMatch, Supplier<M> loader) {
         Slot slot = slot(key, concurrency);
         // Loaded and well: only the flag, without waiting for its users. Under its loading lock, so that a load under
         // way is waited for, and under budgetLock, so that an unload or eviction either has it gone or sees it pinned.
