@@ -118,6 +118,29 @@ final class ApiError extends RuntimeException {
     }
 
     /**
+     * What stopped a download ({@code POST /v1/models/{id}/download}), before it started (its answer) or after (the
+     * listing's {@code state.error}, by the same code): the disk without room a 409 ({@code insufficient_disk}), as a
+     * model that doesn't fit memory is, a conflict that goes away once space is freed; a file the Hub hasn't a 404
+     * ({@code model_not_found}); the Hub refusing or failing a 502 ({@code hub_access_denied} for a gated repo the
+     * server's token can't read, {@code hub_rate_limited}, {@code checksum_mismatch}, {@code hub_unreachable},
+     * {@code hub_error}); a server started offline ({@code HF_HUB_OFFLINE}) a 503 ({@code hub_offline}); and a cache it
+     * can't write, or anything else, a 500 ({@code cache_not_writable}, {@code download_failed}). The codes are
+     * {@link org.liberationdata.fornax.Downloads#code}'s. Each message without its local paths: they name the server's
+     * cache.
+     */
+    static ApiError download(Throwable e) {
+        String m = withoutPaths(e.getMessage() != null ? e.getMessage() : e.toString());
+        String code = org.liberationdata.fornax.Downloads.code(e);
+        return switch (code) {
+            case "insufficient_disk" -> new ApiError(409, "invalid_request_error", m, "model", code);
+            case "model_not_found" -> noSuchModel(m);
+            case "hub_offline" -> new ApiError(503, "server_error", m, null, code);
+            case "cache_not_writable", "download_failed" -> new ApiError(500, "server_error", m, null, code);
+            default -> new ApiError(502, "server_error", m, null, code);   // the Hub refused, failed or wasn't reached
+        };
+    }
+
+    /**
      * A 500. Its {@link #body} cuts each local path in the message to its file name ({@link #withoutPaths}); its
      * message keeps them, for whoever runs the server ({@link FornaxServer#start} fails with it; a request's is logged).
      */

@@ -1,0 +1,188 @@
+package org.liberationdata.fornax;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.InProcessProviderTest.Echo;
+import org.liberationdata.fornax.api.Download;
+import org.liberationdata.fornax.api.DownloadProgress;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.NoDiskSpaceException;
+import org.liberationdata.fornax.api.internal.SharedState;
+import org.liberationdata.fornax.hub.FakeHub;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeaderTest;
+import org.liberationdata.fornax.hub.ModelFolders;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * An in-process provider's {@link InProcessProvider#download} through its runtime ({@link LocalRuntime#download}),
+ * against a Hub on localhost ({@link FakeHub}), downloads not allowed: a reference downloaded, listed as downloading
+ * meanwhile and served after; refused before it starts; failed; and cancelled.
+ */
+class InProcessDownloadTest {
+    static final String REPO = "test-org/Tiny-GGUF", REF = REPO + ":Q4_K_M";
+    /** A listener that hears nothing. */
+    static final java.util.function.Consumer<DownloadProgress> NONE = p -> {};
+
+    @TempDir Path dir;
+    final SharedState shared = new SharedState();
+    FakeHub fake;
+
+    @BeforeEach void start() throws IOException { fake = new FakeHub(); }
+
+    @AfterEach void stop() {
+        shared.close();
+        fake.close();
+    }
+
+    FornaxHub.Builder hub() {
+        return FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(fake.endpoint()).token(fake.token)
+                .modelFolders(ModelFolders.none()).offline(false).reserveBytes(0).retryDelay(Duration.ofMillis(10));
+    }
+
+    /** A provider over a runtime that doesn't allow downloads, over {@code hub}. */
+    Echo provider(FornaxHub hub) {
+        shared.get(LocalRuntime.class, () -> new LocalRuntime(InProcessProviderTest.settings(hub, false)));
+        return new Echo(shared, hub);
+    }
+
+    /** A chat GGUF of {@code size} bytes, its header first. */
+    static byte[] chatGguf(int size) {
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3");
+        return Arrays.copyOf(header, Math.max(size, header.length));
+    }
+
+    Optional<ModelInfo> listed(Echo p, String id) { return p.models().stream().filter(m -> m.id().equals(id)).findFirst(); }
+
+    long partials() throws IOException {
+        if (!Files.exists(dir.resolve("hf"))) return 0;
+        try (Stream<Path> s = Files.walk(dir.resolve("hf"))) { return s.filter(f -> f.toString().endsWith(".incomplete")).count(); }
+    }
+
+    @Test void aReferenceIsListedAsDownloadingMeanwhileAndServedAfter() throws Exception {
+        fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(600_000), true);
+        fake.pauseMillis = 5;
+        List<DownloadProgress> heard = new CopyOnWriteArrayList<>();
+        try (var p = provider(hub().build())) {
+            assertTrue(listed(p, REF).isEmpty(), "not served: downloads aren't allowed");
+            Download d = p.download(REF, heard::add);
+            assertEquals(REF, d.id());
+            assertEquals(ModelInfo.State.DOWNLOADING, listed(p, REF).orElseThrow().state());
+            Download joined = p.download(REF, NONE);
+            assertEquals(REF, joined.id());
+
+            ModelInfo m = d.result().get(30, TimeUnit.SECONDS);
+            assertEquals(REF, m.id());
+            assertEquals(ModelInfo.State.NOT_LOADED, m.state());
+            assertEquals(m, joined.result().get(30, TimeUnit.SECONDS), "one download, two followers");
+            assertEquals(1.0, heard.getLast().fraction());
+            assertEquals(REF, heard.getLast().id());
+            assertEquals(ModelInfo.State.NOT_LOADED, listed(p, REF).orElseThrow().state(), "served after, so listed");
+            assertNotNull(p.open(REF), "and a call may name it");
+
+            Download again = p.download(REF, NONE);
+            assertTrue(again.result().isDone(), "on disk: nothing to download");
+            assertEquals(REF, again.result().get().id());
+        }
+    }
+
+    /** An embedding model known by name is downloaded as the file its reference names, and goes by its name. */
+    @Test void anEmbeddingModelKnownByNameIsDownloadedByItsReference() throws Exception {
+        fake.add("org/tiny-embedding-GGUF", "tiny.gguf", chatGguf(1000), true);
+        try (var p = provider(hub().build())) {
+            Download d = p.download("Tiny-Embedding", NONE);
+            assertEquals("tiny-embedding", d.id());
+            ModelInfo m = d.result().get(30, TimeUnit.SECONDS);
+            assertEquals(new ModelInfo("tiny-embedding", java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING)), m);
+            assertEquals(m, listed(p, "tiny-embedding").orElseThrow(), "listed once on disk");
+        }
+    }
+
+    /** A reference whose name doesn't say what it is is what its file's header says, once that is on disk. */
+    @Test void aDownloadedReferenceIsWhatItsFileSays() throws Exception {
+        String repo = "test-org/Tiny-Bge-GGUF", ref = repo + ":Q8_0";
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
+        fake.add(repo, "tiny-bge-Q8_0.gguf", Arrays.copyOf(header, 1000), true);
+        try (var p = provider(hub().build())) {
+            ModelInfo m = p.download(ref, NONE).result().get(30, TimeUnit.SECONDS);
+            assertEquals(new ModelInfo(ref, java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING)), m);
+            assertEquals(m, listed(p, ref).orElseThrow(), "as listed");
+        }
+    }
+
+    @Test void refusedBeforeAnythingStarts() throws Exception {
+        fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(1000), true);
+        Path file = Files.write(dir.resolve("m.gguf"), chatGguf(100));
+        try (var p = provider(hub().build())) {
+            var path = assertThrows(IllegalArgumentException.class, () -> p.download(file.toString(), NONE));
+            assertFalse(path instanceof org.liberationdata.fornax.api.UnknownModelException, "a path, refused as one");
+            var url = assertThrows(IllegalArgumentException.class, () -> p.download("https://huggingface.co/" + REPO + "/blob/main/tiny-Q4_K_M.gguf", NONE));
+            assertTrue(url.getMessage().contains(REPO), "names the reference to use: " + url.getMessage());
+            assertThrows(org.liberationdata.fornax.api.UnknownModelException.class, () -> p.download("nothing-by-this-name", NONE));
+            assertThrows(org.liberationdata.fornax.api.UnknownModelException.class, () -> p.download("test-org/Missing-GGUF:Q4_K_M", NONE));
+            assertNull(p.download("flux2-klein", NONE), "an image model: another provider's");
+        }
+    }
+
+    @Test void aDiskWithoutRoomIsANoDiskSpaceException() throws Exception {
+        fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(1000), true);
+        try (var p = provider(hub().reserveBytes(Long.MAX_VALUE / 2).build())) {
+            var e = assertThrows(NoDiskSpaceException.class, () -> p.download(REF, NONE));
+            assertEquals(REF, e.model());
+            assertTrue(listed(p, REF).isEmpty());
+        }
+    }
+
+    @Test void aFailureAfterItStartedFailsItsResultWithTheServersCode() throws Exception {
+        fake.corrupt(fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(2000), true));
+        try (var p = provider(hub().build())) {
+            var e = assertThrows(ExecutionException.class, () -> p.download(REF, NONE).result().get(30, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalStateException.class, e.getCause());
+            assertTrue(e.getCause().getMessage().contains("checksum_mismatch"), e.getCause().getMessage());
+            assertTrue(listed(p, REF).isEmpty(), "not on disk, so not served");
+        }
+    }
+
+    @Test void cancellingDeletesItsPartialFilesAndTheNextStartsAfresh() throws Exception {
+        fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(2_000_000), true);
+        fake.pauseMillis = 20;
+        try (var p = provider(hub().build())) {
+            Download d = p.download(REF, NONE);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (partials() == 0 && System.nanoTime() < deadline) Thread.sleep(10);
+            d.cancel();
+            Download again = p.download(REF, NONE);   // at once: not joined to the one stopping
+            assertThrows(CancellationException.class, () -> d.result().get(30, TimeUnit.SECONDS));
+            fake.pauseMillis = 0;
+            assertEquals(ModelInfo.State.NOT_LOADED, again.result().get(30, TimeUnit.SECONDS).state());
+            assertEquals(0, partials());
+        }
+    }
+
+    @Test void aDownloadsIdIsItsSetsWithoutTheHub() {
+        try (var p = provider(hub().offline(true).build())) {
+            LocalRuntime runtime = shared.get(LocalRuntime.class, () -> { throw new AssertionError("made already"); });
+            assertEquals("qwen3-4b", runtime.downloadId("QWEN3-4B"), "an alias, as its set's id");
+            assertEquals("tiny-embedding", runtime.downloadId("Tiny-Embedding"), "an embedding model known by name");
+            assertEquals(REF, runtime.downloadId(" " + REF + " "), "a reference, as written");
+            assertEquals("whatever", runtime.downloadId("whatever"));
+            assertNotNull(p);
+        }
+    }
+}

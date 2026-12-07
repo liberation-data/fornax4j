@@ -58,7 +58,17 @@ public enum Capability {
     /** Finds what a text names in an image. */
     DETECTION(null, null),
     /** Masks what a box marks in an image. */
-    SEGMENTATION(null, null);
+    SEGMENTATION(null, null),
+    /**
+     * Writes out the text in an image of a page, through {@link Chat}: a vision-language model made for it. Declared by
+     * Fornax4j's catalogue, not read from a model's files, so a model outside it hasn't it.
+     */
+    OCR(null, "fornax-llama"),
+    /**
+     * Translates text between languages, through {@link Chat}: a model made for it. Declared by Fornax4j's catalogue,
+     * not read from a model's files, so a model outside it hasn't it.
+     */
+    TRANSLATION(null, "fornax-llama");
 
     private final Class<?> api;
     private final String module;

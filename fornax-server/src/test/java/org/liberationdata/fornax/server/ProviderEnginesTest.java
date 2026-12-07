@@ -1525,4 +1525,134 @@ class ProviderEnginesTest {
             assertSame(ProviderEngines.WORDING, s.wording());
         }
     }
+    // ---- the download route ----
+
+    /** A hub over a Hub on localhost, downloading into this test's cache. */
+    FornaxHub hub(org.liberationdata.fornax.hub.FakeHub fake) {
+        return FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(fake.endpoint()).token(fake.token)
+                .modelFolders(ModelFolders.none()).offline(false).reserveBytes(0).retryDelay(Duration.ofMillis(10)).build();
+    }
+
+    /** The model as models() lists it, once {@code until} holds for it (or 30 seconds have gone). */
+    static Engines.Listed listedOnce(ProviderEngines e, String id, java.util.function.Predicate<Engines.Listed> until) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (true) {
+            var l = e.models().stream().filter(m -> m.id().equals(id)).findFirst();
+            if (l.isPresent() && until.test(l.get()) || System.nanoTime() > deadline) return l.orElse(null);
+            Thread.sleep(10);
+        }
+    }
+
+    /**
+     * A download listed as downloading, with its bytes, from the route's answer on; joined by a second ask; served once
+     * on disk though downloads aren't allowed; a failure listed with its code until the model's next download, which
+     * a cancel forgets; a cancel answering with the model as listed after.
+     */
+    @Test void downloadsAreListedWithTheirProgressAndWhyTheyFailed() throws Exception {
+        try (var fake = new org.liberationdata.fornax.hub.FakeHub()) {
+            fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
+            fake.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"), true);
+            fake.corrupt(fake.add("test-org/Bad-GGUF", "bad-Q4_K_M.gguf", 2000, true));
+            fake.pauseMillis = 20;
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                String big = "test-org/Big-GGUF:Q4_K_M";
+                var started = e.download(big);
+                assertTrue(started.underway());
+                assertEquals(big, started.model().id());
+                assertEquals(Engines.Status.DOWNLOADING, started.model().state().status());
+                assertEquals(2_000_000, started.model().state().totalBytes());
+                assertTrue(e.download(big).underway(), "joined");
+                assertEquals(1, e.models().stream().filter(m -> m.id().equals(big)).count(), "listed once");
+                var stopped = e.cancelDownload(big);
+                assertEquals(big, stopped.id());
+                assertEquals(Engines.Status.NOT_LOADED, stopped.state().status(), "stopped by the time it answers");
+                assertTrue(e.models().stream().noneMatch(m -> m.id().equals(big)), "not on disk: not listed");
+
+                String tiny = "test-org/Tiny-GGUF:Q4_K_M";
+                e.download(tiny);
+                var done = listedOnce(e, tiny, m -> m.state().status() == Engines.Status.NOT_LOADED);
+                assertEquals(Engines.Status.NOT_LOADED, done.state().status(), "served once on disk, so listed");
+                assertNull(done.state().error());
+                assertFalse(e.download(tiny).underway(), "on disk: nothing to download");
+
+                String bad = "test-org/Bad-GGUF:Q4_K_M";
+                e.download(bad);
+                var failed = listedOnce(e, bad, m -> m.state().error() != null);
+                assertEquals(Engines.Status.NOT_LOADED, failed.state().status());
+                assertEquals("checksum_mismatch", failed.state().error().code());
+                assertFalse(failed.state().error().message().contains(dir.toString()), "no local paths");
+                e.cancelDownload(bad);
+                assertTrue(e.models().stream().noneMatch(m -> m.id().equals(bad)), "a cancel forgets why it failed");
+            }
+        }
+    }
+
+    /** What the route refuses before anything is downloaded, as the other model routes refuse a name. */
+    @Test void aDownloadIsRefusedBeforeItStarts() throws Exception {
+        Path file = Files.write(dir.resolve("m.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        try (var e = engines(false)) {
+            assertEquals(400, assertThrows(ApiError.class, () -> e.download(file.toString())).status, "a path");
+            assertEquals(400, assertThrows(ApiError.class, () -> e.cancelDownload(file.toString())).status,
+                    "nor is a path's download stopped: its file isn't read for the answer");
+            assertEquals(400, assertThrows(ApiError.class, () -> e.download("https://huggingface.co/" + REF)).status, "a URL");
+            var none = assertThrows(ApiError.class, () -> e.download("nothing-by-this-name"));
+            assertEquals(404, none.status, "as GET /v1/models/{id} and the load route answer");
+            assertEquals("model_not_found", none.code);
+            var edit = assertThrows(ApiError.class, () -> e.download("qwen-image-edit"));
+            assertEquals(400, edit.status, "no route here runs it");
+            var offline = assertThrows(ApiError.class, () -> e.download(REF));
+            assertEquals(503, offline.status, offline.getMessage());
+            assertEquals("hub_offline", offline.code);
+        }
+    }
+
+    /**
+     * A reference named for reranking where nothing reranks (jitllm) is a 400 on model before the Hub is asked, as
+     * {@code /v1/rerank} refuses it; where llama.cpp reranks it is downloaded, listed as a reranker while it downloads
+     * by its name, and after by its header: one whose name doesn't say so too.
+     */
+    @Test void aRerankerIsDownloadedOnlyWhereSomethingReranks() throws Exception {
+        String ref = "someone/Some-Reranker-GGUF:Q8_0";
+        try (var e = jitllm(false)) {
+            var refused = assertThrows(ApiError.class, () -> e.download(ref));
+            assertEquals(400, refused.status, refused.getMessage());
+            assertEquals("model", refused.param);
+            assertTrue(refused.getMessage().contains("reranker"), refused.getMessage());
+        }
+        try (var fake = new org.liberationdata.fornax.hub.FakeHub()) {
+            byte[] rank = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L);
+            fake.add("test-org/Some-Reranker-GGUF", "some-reranker-Q8_0.gguf", rank, true);
+            fake.add("test-org/Scorer-GGUF", "scorer-Q8_0.gguf", rank, true);
+            fake.pauseMillis = 20;
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                for (String id : List.of("test-org/Some-Reranker-GGUF:Q8_0", "test-org/Scorer-GGUF:Q8_0")) {
+                    var started = e.download(id);
+                    if (id.contains("Reranker")) assertEquals("rerank", started.model().kind(), "by its name while it downloads");
+                    var done = listedOnce(e, id, m -> m.state().status() == Engines.Status.NOT_LOADED);
+                    assertEquals(Engines.Status.NOT_LOADED, done.state().status(), id);
+                    assertEquals("rerank", done.kind(), id + ": by its header once on disk");
+                    assertEquals(List.of("rerank"), done.capabilities(), id);
+                }
+            }
+        }
+    }
+
+    /** Each download failure's HTTP status, by its code: the disk's a 409, the Hub's a 502 or 503, the server's a 500. */
+    @Test void aDownloadsFailuresAreTheirStatuses() {
+        record Case(org.liberationdata.fornax.hub.HubException.Reason reason, int status, String code) {}
+        for (var c : List.of(new Case(org.liberationdata.fornax.hub.HubException.Reason.DISK_SPACE, 409, "insufficient_disk"),
+                new Case(org.liberationdata.fornax.hub.HubException.Reason.NOT_FOUND, 404, "model_not_found"),
+                new Case(org.liberationdata.fornax.hub.HubException.Reason.ACCESS_DENIED, 502, "hub_access_denied"),
+                new Case(org.liberationdata.fornax.hub.HubException.Reason.CHECKSUM_MISMATCH, 502, "checksum_mismatch"),
+                new Case(org.liberationdata.fornax.hub.HubException.Reason.OFFLINE, 503, "hub_offline"),
+                new Case(org.liberationdata.fornax.hub.HubException.Reason.CACHE_NOT_WRITABLE, 500, "cache_not_writable"))) {
+            var e = ApiError.download(new org.liberationdata.fornax.hub.HubException(c.reason(), null, "in /home/someone/.cache/hf"));
+            assertEquals(c.status(), e.status, c.reason().name());
+            assertEquals(c.code(), e.code, c.reason().name());
+            assertFalse(e.getMessage().contains("/home/someone"), e.getMessage());
+        }
+        assertEquals(502, ApiError.download(new java.net.ConnectException("refused")).status);
+        assertEquals("hub_unreachable", ApiError.download(new java.net.ConnectException("refused")).code);
+        assertEquals(500, ApiError.download(new IllegalStateException("?")).status);
+    }
 }

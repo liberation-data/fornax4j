@@ -27,6 +27,10 @@ import java.nio.file.Path;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.NoRoomException;
 // --8<-- [end:models]
+// --8<-- [start:download]
+import org.liberationdata.fornax.api.Download;
+import org.liberationdata.fornax.api.NoDiskSpaceException;
+// --8<-- [end:download]
 
 /** The snippets of website/src/content/docs/docs/guides/fornax-api.md: compiled, never run. */
 class FornaxApi {
@@ -124,5 +128,18 @@ class FornaxApi {
             System.out.printf("%s: %s, %d MB%s%n", m.id(), m.state(), m.residentBytes() >> 20, m.pinned() ? ", pinned" : "");
         fornax.unload("qwen3-4b");                   // once its running calls are done; unpins it too
         // --8<-- [end:models]
+    }
+
+    void download(Fornax fornax) throws Exception {
+        // --8<-- [start:download]
+        try {
+            Download d = fornax.download("qwen3-4b", p ->   // on the server's disk with fornax.server, else this one's
+                    System.out.printf("%s: %.0f%%%n", p.id(), p.fraction() * 100));
+            ModelInfo m = d.result().get();          // on disk now, not loaded; d.cancel() stops it and deletes its parts
+            System.out.println(m.id() + " is " + m.state());
+        } catch (NoDiskSpaceException e) {
+            System.out.println(e.getMessage());      // what it needs, and what is free
+        }
+        // --8<-- [end:download]
     }
 }

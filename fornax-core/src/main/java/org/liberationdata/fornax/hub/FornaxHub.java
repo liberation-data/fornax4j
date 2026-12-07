@@ -397,7 +397,14 @@ public final class FornaxHub {
         }
     }
 
-    private void checkDisk(PullPlan plan) throws IOException {
+    /**
+     * Refuses a plan the disk hasn't room for, before anything is downloaded: what it would download (and, where the
+     * cache's disk can't link, copy into a snapshot too) must leave the hub's reserve ({@link Builder#reserveBytes})
+     * free. A pull checks this itself; this is for a caller that wants the refusal before it starts one in the background.
+     *
+     * @throws HubException ({@link Reason#DISK_SPACE}) when it hasn't
+     */
+    public void checkDisk(PullPlan plan) throws IOException {
         if (plan.complete()) return;   // before the links probe, which writes: a read-only cache with it all is fine
         long need = plan.bytesToDownload();
         if (!cache.links())   // each file fetched is copied into its snapshot too, beside its blob
@@ -410,6 +417,31 @@ public final class FornaxHub {
             throw new HubException(Reason.DISK_SPACE, null, plan.set().id() + " needs " + bytes(need) + " more in "
                     + cache.root() + ", which has " + bytes(free) + " free" + (reserveBytes > 0 ? " (and Fornax keeps " + bytes(reserveBytes) + " free)" : "")
                     + ". Free some space, evict a model, or point HF_HUB_CACHE at a bigger disk.");
+    }
+
+    /**
+     * Deletes what interrupted downloads of the set's parts left in the cache (their partial files and notes), so a
+     * cancelled download leaves nothing behind; a part another pull is downloading now (in this process or another)
+     * is left to it. Complete files, and parts on disk, are never touched.
+     *
+     * @return the bytes deleted
+     */
+    public long discardPartial(ModelSet set) throws IOException {
+        long freed = 0;
+        for (Part p : set.parts())
+            for (Source s : p.sources())
+                for (CacheLayout.Pending pending : cache.pendings(s.repo())) {
+                    if (!isOf(pending, s)) continue;
+                    BlobLock lock = BlobLock.tryAcquire(cache.lock(s.repo(), pending.etag()));
+                    if (lock == null) continue;   // being downloaded: not ours to delete
+                    try (lock) {
+                        Path part = cache.incomplete(s.repo(), pending.etag());
+                        freed += sizeOrZero(part);
+                        Files.deleteIfExists(part);
+                        Files.deleteIfExists(cache.pending(s.repo(), pending.etag()));
+                    }
+                }
+        return freed;
     }
 
     /** Builds the {@link PullProgress} events, with the set's totals and the rate. */
