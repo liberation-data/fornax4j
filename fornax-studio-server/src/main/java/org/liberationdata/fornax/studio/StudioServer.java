@@ -48,7 +48,7 @@ import java.util.regex.Pattern;
  *
  * <pre>
  * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", ...}; those two null when not known (yet)
- * GET  /api/models                 the catalogue, what is loaded, and the memory in use
+ * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}), what is loaded, and the memory in use
  * POST /api/models/load   {id}     loads a model into the pool
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
  *                                  {"id": "*", "includePinned": true} those too, unpinning them)
@@ -118,6 +118,8 @@ public final class StudioServer {
     private final Lookups lookups;
     /** Getting models with a server: to its disk ({@link #downloads}). */
     private final ServerDownloads serverDownloads;
+    /** The server's models, listed and run with a server ({@link #models}). */
+    private final ServerModels serverModels;
     /**
      * What health says the engines are built for. Read in the background, and null until then: the app waits for health
      * at its start, and reading a hundred megabytes of libraries can take more than a second.
@@ -163,6 +165,7 @@ public final class StudioServer {
         this.pulls = pulls;
         this.placement = placement;
         this.serverDownloads = new ServerDownloads(placement, pulls.sets());
+        this.serverModels = new ServerModels(placement, studio, serverDownloads);
         this.lookups = new Lookups(pulls.endpoint());
         this.secret = secret == null || secret.isBlank() ? null : secret.strip().getBytes(StandardCharsets.UTF_8);
         this.http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
@@ -173,7 +176,7 @@ public final class StudioServer {
             return t;
         }));
         route("/api/health", "GET", this::health);
-        route("/api/models", "GET", ex -> json(ex, 200, studio.status()));
+        route("/api/models", "GET", ex -> json(ex, 200, models().status()));
         route("/api/models/load", "POST", Feature.LOAD, this::load);
         route("/api/models/unload", "POST", Feature.LOAD, this::unload);
         route("/api/chat", "POST", Feature.CHAT, this::chat);
@@ -357,7 +360,7 @@ public final class StudioServer {
      */
     private void chat(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.known(Json.str(req, "model", ""), Catalog.Kind.chat);
+        var m = models().known(Json.str(req, "model", ""), Catalog.Kind.chat);
         List<LlamaModel.Message> messages = new ArrayList<>();
         for (Object o : Json.list(req, "messages")) {
             @SuppressWarnings("unchecked") var msg = (Map<String, Object>) o;
@@ -405,7 +408,7 @@ public final class StudioServer {
     @SuppressWarnings("unchecked")
     private void chatTools(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.known(Json.str(req, "model", ""), Catalog.Kind.chat);
+        var m = models().known(Json.str(req, "model", ""), Catalog.Kind.chat);
         List<Object> messages = new ArrayList<>(Json.list(req, "messages"));
         if (messages.isEmpty()) throw new IllegalArgumentException("no messages");
         var where = place(m, Capability.CHAT);
@@ -730,7 +733,7 @@ public final class StudioServer {
     @SuppressWarnings("unchecked")
     private void inspect(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.known(Json.str(req, "model", ""), Catalog.Kind.vision);
+        var m = models().known(Json.str(req, "model", ""), Catalog.Kind.vision);
         var d = m.defaults();
         BufferedImage picture = image(Json.str(req, "image", ""));
         if (picture == null) throw new IllegalArgumentException("no image");
@@ -1077,6 +1080,12 @@ public final class StudioServer {
     private static Map<String, Object> tokenRefused(String id, Lookups.TokenRefused e) {
         return Json.obj("id", id, "reason", Lookups.TOKEN_REFUSED, "message", e.getMessage(), "error", e.getMessage());
     }
+
+    /**
+     * The models listed and run: this computer's cache ({@link Studio}), or with a server, the server's
+     * ({@link ServerModels}), as {@link #downloads} picks where they are got to ({@link Placement#onServer}).
+     */
+    private ModelListing models() { return placement.onServer() ? serverModels : studio; }
 
     /**
      * Where models are got to: this computer's cache ({@link Pulls}), or with a server, the server's disk

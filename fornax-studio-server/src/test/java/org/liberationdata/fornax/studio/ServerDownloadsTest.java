@@ -268,6 +268,12 @@ class ServerDownloadsTest {
 
         remote.downloadBody = "{\"error\": {\"message\": \"not a name it takes\", \"code\": \"invalid_request\"}}";
         assertEquals("INVALID", event(pullAsync("someone/Odd-GGUF").get(10, TimeUnit.SECONDS), "error").get("reason"));
+
+        // a refusal whose words name the server is still said as the server's
+        remote.downloadStatus = 409;
+        remote.downloadBody = "{\"error\": {\"message\": \"see " + remote.url() + " for help\", \"code\": \"insufficient_disk\"}}";
+        assertEquals("The server (" + remote.url() + "): see " + remote.url() + " for help",
+                event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error").get("message"));
     }
 
     /**
@@ -282,7 +288,8 @@ class ServerDownloadsTest {
         var e = event(pullAsync("someone/Gated-GGUF@0123456789abcdef0123456789abcdef01234567:Q4_K_M").get(10, TimeUnit.SECONDS), "error");
         assertEquals(ServerDownloads.SERVER_ACCESS, e.get("reason"));
         assertEquals(remote.url(), e.get("server"));
-        assertTrue(((String) e.get("message")).contains("access denied"), e.toString());
+        assertEquals("The server (" + remote.url() + "): someone/Gated-GGUF: access denied (HTTP 401)", e.get("message"),
+                "the server named once");
 
         remote.downloadStatus = 401;
         remote.downloadBody = "{\"error\": {\"message\": \"Invalid API key\", \"code\": \"invalid_api_key\"}}";
@@ -301,11 +308,91 @@ class ServerDownloadsTest {
         assertTrue(((String) e.get("message")).contains(remote.url()), e.toString());
         // the server still lists it (not loaded, with its error), but nothing of it is there to run
         assertEquals("MISSING", catalogued("qwen3-4b").get("state"), "a failed download isn't downloaded");
+        assertEquals(ServerDownloads.SERVER_ACCESS, ((Map<?, ?>) catalogued("qwen3-4b").get("failure")).get("reason"),
+                "and the catalogue says why, as the listing does");
         stream = pullAsync("qwen3-4b");
         await(() -> remote.downloading.containsKey("qwen3-4b"), "the second download");
         remote.finish("qwen3-4b", null, null);
         event(stream.get(10, TimeUnit.SECONDS), "done");
         assertEquals("PRESENT", catalogued("qwen3-4b").get("state"), "until a download of it succeeds");
+        assertNull(catalogued("qwen3-4b").get("failure"));
+    }
+
+    /** A set the server lists by two names is downloaded when either is ready, as a request runs that copy. */
+    @Test void aSetListedTwiceIsDownloadedByItsReadyCopy() throws Exception {
+        remote.listBody = Json.write(Json.obj("object", "list", "data", List.of(
+                Json.obj("id", "qwen3-4b", "object", "model", "capabilities", List.of("chat"),
+                        "state", Json.obj("status", "not_loaded", "error", Json.obj("code", "hub_error", "message", "x"))),
+                Json.obj("id", "Qwen3-4B", "object", "model", "capabilities", List.of("chat"), "state", Json.obj("status", "not_loaded")))));
+        var set = catalogued("qwen3-4b");
+        assertEquals("PRESENT", set.get("state"));
+        assertNull(set.get("failure"));
+    }
+
+    /** A set listed failed by one name and downloading by another is downloading, its old failure not said. */
+    @Test void aSetListedFailedAndDownloadingIsDownloading() throws Exception {
+        remote.listBody = Json.write(Json.obj("object", "list", "data", List.of(
+                Json.obj("id", "qwen3-4b", "object", "model", "capabilities", List.of("chat"),
+                        "state", Json.obj("status", "not_loaded", "error", Json.obj("code", "hub_error", "message", "x"))),
+                Json.obj("id", "Qwen3-4B", "object", "model", "capabilities", List.of("chat"),
+                        "state", Json.obj("status", "downloading", "progress", 0.5, "downloaded_bytes", 5, "total_bytes", 10)))));
+        var set = catalogued("qwen3-4b");
+        assertEquals(true, set.get("downloading"));
+        assertEquals("MISSING", set.get("state"));
+        assertNull(set.get("failure"));
+    }
+
+    /**
+     * A download that failed on the server, whoever started it and before this studio ran, is in the catalogue with why,
+     * from the server's listing: its code as the same reason a followed one gives.
+     */
+    @Test void aFailureTheServerListsIsInTheCatalogueWithWhy() throws Exception {
+        remote.downloadErrors.put("qwen3-4b", Json.obj("code", "insufficient_disk", "message", "no room for qwen3-4b"));
+        var set = catalogued("qwen3-4b");
+        assertEquals("MISSING", set.get("state"));
+        assertEquals(false, set.get("downloading"));
+        var failure = (Map<?, ?>) set.get("failure");
+        assertEquals("DISK_SPACE", failure.get("reason"));
+        assertTrue(((String) failure.get("message")).contains("no room for qwen3-4b"), failure.toString());
+        assertEquals(remote.url(), failure.get("server"));
+        remote.downloadErrors.put("qwen3-4b", Json.obj("code", "hub_rate_limited", "message", "slow down"));
+        assertEquals("SERVER", ((Map<?, ?>) catalogued("qwen3-4b").get("failure")).get("reason"), "a code with no type of its own");
+        assertNull(catalogued("qwen3-0.6b").get("failure"), "nor one that didn't fail");
+    }
+
+    /** The server's words are said as its, on a pull's error and in the catalogue, even when they name it themselves. */
+    @Test void aFailuresWordsAreTheServersEvenWhenTheyNameIt() throws Exception {
+        String words = "see " + remote.url() + " for help";
+        var stream = pullAsync("qwen3-4b");
+        await(() -> remote.downloads.contains("POST qwen3-4b"), "the download route");
+        remote.finish("qwen3-4b", "insufficient_disk", words);
+        String prefix = "The server (" + remote.url() + "): ";
+        assertEquals(prefix + words, event(stream.get(10, TimeUnit.SECONDS), "error").get("message"));
+        assertEquals(prefix + words, ((Map<?, ?>) catalogued("qwen3-4b").get("failure")).get("message"));
+    }
+
+    /** A refusal of the download request itself, whatever its words, is said under the server's name. */
+    @Test void aRefusedRequestsWordsAreTheServersEvenWhenTheyNameIt() throws Exception {
+        String words = "see " + remote.url() + " for help";
+        for (int status : new int[] {500, 409}) {
+            remote.downloadStatus = status;
+            remote.downloadBody = "{\"error\": {\"message\": \"" + words + "\", \"type\": \"server_error\", \"code\": \""
+                    + (status == 409 ? "not_loaded" : "server_error") + "\"}}";
+            var e = event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error");
+            assertEquals("SERVER", e.get("reason"), status + ": " + e);
+            assertEquals("the server (" + remote.url() + "): " + words, e.get("message"), status + ": " + e);
+        }
+    }
+
+    /** A server lost while its download is followed is out of reach, in Studio's words, not words put in its mouth. */
+    @Test void aServerLostWhileFollowedIsOutOfReach() throws Exception {
+        var stream = pullAsync("qwen3-4b");
+        await(() -> remote.downloading.containsKey("qwen3-4b"), "the download");
+        remote.close();
+        var e = event(stream.get(30, TimeUnit.SECONDS), "error");
+        assertEquals("SERVER", e.get("reason"));
+        String message = (String) e.get("message");
+        assertTrue(message.startsWith("can't reach the server (" + remote.url() + ")"), message);
     }
 
     /** Cancel stops the download on the server (which deletes its partial files there), and the stream says so. */
