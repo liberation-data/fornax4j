@@ -156,6 +156,19 @@ class DownloadModelsTest {
         }
     }
 
+    /** A key refused while the download is followed (one revoked) fails its result with the refusal, not tried again. */
+    @Test void aKeyRefusedWhileFollowedFailsTheResult() throws Exception {
+        reply("POST " + PATH + "/download", 202, downloading(0, 100));
+        polls.add(new String[] {"401", "{\"error\":{\"message\":\"no such key\",\"code\":\"invalid_api_key\"}}"});
+        try (Fornax f = remote()) {
+            var e = assertThrows(ExecutionException.class, () -> f.download(ID).result().get(30, TimeUnit.SECONDS));
+            var refused = assertInstanceOf(ServerRefusedException.class, e.getCause());
+            assertEquals(401, refused.status());
+            assertFalse(refused.getMessage().contains("no such key"), refused.getMessage());
+        }
+        assertEquals(1, requests.stream().filter(r -> r.startsWith("GET ")).count(), "one poll, not tried again");
+    }
+
     @Test void refusalsAreTheApisExceptions() {
         reply("POST " + PATH + "/download", 409, "{\"error\":{\"message\":\"needs 9 GB more\",\"code\":\"insufficient_disk\",\"param\":\"model\"}}");
         try (Fornax f = remote()) {

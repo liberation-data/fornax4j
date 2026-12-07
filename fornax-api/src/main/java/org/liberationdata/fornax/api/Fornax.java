@@ -147,6 +147,7 @@ public final class Fornax implements AutoCloseable {
      * again as a call would. Unloading a model not loaded does nothing.
      *
      * @throws UnknownModelException for a name that names nothing there, or a model neither in memory nor on disk
+     * @throws ServerRefusedException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo unload(String id) { return manage(id, LocalProvider.Action.UNLOAD); }
@@ -159,6 +160,7 @@ public final class Fornax implements AutoCloseable {
      * @throws NoRoomException as {@link #load} throws it, or if the pinned models with it would be over the pin cap
      * @throws UnknownModelException as {@link #load} throws it
      * @throws ModelRefusedException as {@link #load} throws it
+     * @throws ServerRefusedException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo pin(String id) { return manage(id, LocalProvider.Action.PIN); }
@@ -168,6 +170,7 @@ public final class Fornax implements AutoCloseable {
      * model not pinned does nothing. Gives it as {@link #models} lists it after.
      *
      * @throws UnknownModelException as {@link #unload} throws it
+     * @throws ServerRefusedException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
     public ModelInfo unpin(String id) { return manage(id, LocalProvider.Action.UNPIN); }
