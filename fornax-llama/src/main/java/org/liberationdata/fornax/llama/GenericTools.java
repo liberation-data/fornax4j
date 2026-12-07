@@ -54,7 +54,7 @@ final class GenericTools {
 
     /** Whether this engine request asks for tools to be called: it has some, and {@code tool_choice} isn't {@code none}. */
     static boolean callsTools(String requestJson) {
-        Object req = Json.parse(requestJson);
+        Object req = parsed(requestJson);
         List<Object> tools = Json.list(Json.get(req, "tools"));
         return tools != null && !tools.isEmpty() && !"none".equals(Json.get(req, "tool_choice"));
     }
@@ -65,9 +65,21 @@ final class GenericTools {
      * ({@link #history}).
      */
     static boolean hasToolTurns(String requestJson) {
-        List<Object> messages = Json.list(Json.get(Json.parse(requestJson), "messages"));
+        List<Object> messages = Json.list(Json.get(parsed(requestJson), "messages"));
         return messages != null && messages.stream().anyMatch(m -> "tool".equals(Json.get(m, "role"))
                 || Json.list(Json.get(m, "tool_calls")) instanceof List<Object> calls && !calls.isEmpty());
+    }
+
+    /**
+     * The request parsed, or null for one that isn't JSON: that calls no tools and has no tool turns, so it goes on to
+     * the engine as it is, which refuses it as it always has.
+     */
+    private static Object parsed(String requestJson) {
+        try {
+            return Json.parse(requestJson);
+        } catch (IllegalArgumentException notJson) {
+            return null;   // the engine reports it, not this format
+        }
     }
 
     /**
