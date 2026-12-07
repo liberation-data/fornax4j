@@ -137,9 +137,9 @@ the Radeon 8060S with Vulkan, with `fornax test <alias> --max-tokens 256`:
 
 | Alias | What it is | GPU memory | Speed |
 |---|---|---|---|
-| `deepseek-r1-8b` | DeepSeek-R1-0528-Qwen3-8B, the newest distill | about 6.5 GB | about 40 tokens a second |
-| `deepseek-r1-14b` | DeepSeek-R1-Distill-Qwen-14B, on Qwen2.5 14B | about 11 GB | about 22 tokens a second |
-| `deepseek-r1-32b` | DeepSeek-R1-Distill-Qwen-32B, on Qwen2.5 32B | about 22 GB | about 10 tokens a second |
+| `deepseek-r1-8b` | DeepSeek-R1-0528-Qwen3-8B, the newest distill | about 7 GB | about 40 tokens a second |
+| `deepseek-r1-14b` | DeepSeek-R1-Distill-Qwen-14B, on Qwen2.5 14B | about 11.5 GB | about 22 tokens a second |
+| `deepseek-r1-32b` | DeepSeek-R1-Distill-Qwen-32B, on Qwen2.5 32B | about 23 GB | about 10 tokens a second |
 
 DeepSeek's own large models (V3, R1, V4) are far too big for a desktop. Their architecture (llama.cpp's
 `deepseek2`) is tested on DeepSeek-V2-Lite-Chat, a 16B mixture of experts. That GGUF predates llama.cpp's
