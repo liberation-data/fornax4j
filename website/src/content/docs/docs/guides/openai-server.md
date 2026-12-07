@@ -542,7 +542,8 @@ whose KV cache can't be sized ahead of a load to hold it to the budget, is a `40
 budget it was refused within) and the model's `max_context_length` beside its figures, so a client can offer a smaller
 one. A model loaded (or loading) with another size is a `409`, `context_mismatch`, with the `context_length` it has,
 and it is kept as it is: unload it first, then load it with the new size. Of two loads under way at once asking for
-different sizes, the second is that `409` too, as it would be once the first had loaded. The same size again, or a load without one,
+different sizes, or a load with a size while one without (a request's, say) is loading the model with another, the
+second is that `409` too, as it would be once the first had loaded. The same size again, or a load without one,
 answers the model as it is.
 
 Before a load, a client can ask what each size would take:
@@ -563,7 +564,8 @@ curl -H "Authorization: Bearer $KEY" \
 
 One entry for each `context_length` asked, in order: at least one, at most 16, each a whole number of 1 or more, or the
 route is a `400` on `context_length`. `memory_bytes` is what a load with that size takes of the budget, worked out as
-the load itself works it out, without loading anything. `budget_bytes` is the whole budget and `available_bytes` what
+the load itself works it out, without loading anything; `-1` for a size past the window so large that it can't be
+sized at all. `budget_bytes` is the whole budget and `available_bytes` what
 is free of it now, as an `insufficient_memory` 409 names them, the model's own memory counted as free if it is loaded
 (as it would be unloaded before a load with another size). `fits` says whether a load would be let in now: past the
 window it isn't, else as a load is held (`memory_bytes` within `available_bytes`, and the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or

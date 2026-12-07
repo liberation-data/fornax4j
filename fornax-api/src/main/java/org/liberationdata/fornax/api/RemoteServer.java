@@ -157,7 +157,7 @@ final class RemoteServer {
             if (e == null || !(e.get("context_length") instanceof Number n) || n.intValue() != contextLengths.get(i)
                     || !(e.get("fits") instanceof Boolean fits))
                 throw new IllegalStateException(shown + " answered with something that isn't an estimate for each size");
-            out.add(new ContextEstimate(n.intValue(), bytes(e.get("memory_bytes")), fits, bytes(e.get("budget_bytes")),
+            out.add(new ContextEstimate(n.intValue(), size(e.get("memory_bytes")), fits, bytes(e.get("budget_bytes")),
                     bytes(e.get("available_bytes")),
                     fits ? null : ContextEstimate.Reason.of(e.get("reason") instanceof String r ? r : "")));
         }

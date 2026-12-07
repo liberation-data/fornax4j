@@ -1697,6 +1697,20 @@ class ModelRoutesTest {
     }
 
     /**
+     * A pin without a size of a model loaded with one chosen for it saves that size, as the size it is pinned with: so
+     * it is pinned again with it at start. A load without a size of it saves nothing.
+     */
+    @Test void aPinOfAModelLoadedWithASizeSavesThatSize() throws Exception {
+        sized();
+        assertEquals(200, manage(CHAT, "load", 4096).statusCode());
+        assertFalse(Files.exists(data.resolve(SavedPins.FILE)), "a load pins nothing");
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
+        sized();
+        assertEquals(List.of("CHAT:" + CHAT + "@4096"), chatContexts(), "pinned again with it");
+    }
+
+    /**
      * A pin saved with a size, restored by a server whose engine takes none (jitllm's), is pinned at the default, and
      * its size is kept in the file for a start that takes it; a size asked of it now is refused.
      */

@@ -547,34 +547,58 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * Claims the model's context for a load or pin with a size ({@code contextSize} above 0; none claims nothing), for
-     * as long as it runs: until the load has told the runtime the size it loads with ({@link #loading}), another load
-     * or pin asking for a different size would otherwise find nothing loaded, join the first's load in the pool, and be
-     * answered with a model of a size it didn't ask for. So the check against the size the model is loaded or loading
-     * with, and the claims of loads under way, is one step: the second of two loads asking for different sizes is
-     * refused as it would be once the first had loaded, and the model is kept as the first loads it.
+     * Claims the model's context for a load or pin with a size ({@code contextSize} above 0; none claims nothing here,
+     * but in its provider's lease, {@link #claim(Found, Context)}), for as long as it runs: until the load has told the
+     * runtime the size it loads with ({@link #loading}), another load or pin asking for a different size would otherwise
+     * find nothing loaded, join the first's load in the pool, and be answered with a model of a size it didn't ask for.
+     * So the check against the size the model is loaded or loading with, and the claims of loads under way, is one
+     * step: the second of two loads asking for different sizes is refused as it would be once the first had loaded, and
+     * the model is kept as the first loads it.
      *
      * @return what lets the claim go, run once the load or pin is done, whether it loaded or failed
      * @throws ContextMismatchException for a size other than the one the model has, or that a load under way claims
      */
     private Runnable claim(Found f, Context c, int contextSize) {
-        if (contextSize == 0) return () -> {};
+        return contextSize == 0 ? () -> {} : claim(f, c, true).release();
+    }
+
+    /**
+     * Claims the model's context for a provider's lease or pin of it that asked for no size (a call's, a load or pin
+     * without one, a warm load), from before it reaches the pool until it has the model, if its provider takes a size
+     * ({@link Leases#takesContextSize}): it gets the size the model is loaded or loading with, or that a load under way
+     * claims, rather than {@code c}, so that a load with a size arriving meanwhile is refused rather than joining a load
+     * of another size; else {@code c}, which it claims.
+     *
+     * @return the context to lease it with, and what lets the claim go once the lease has the model or failed
+     */
+    Claimed claim(Found f, Context c) {
+        return takesContext(f) ? claim(f, c, false) : new Claimed(c, () -> {});
+    }
+
+    /** The context a lease of a model is to load it with ({@link #claim(Found, Context)}), and what lets its claim go. */
+    record Claimed(Context context, Runnable release) {}
+
+    /** {@link #claim(Found, Context, int)} for a size {@code asked} for, else {@link #claim(Found, Context)}'s. */
+    private Claimed claim(Found f, Context c, boolean asked) {
         String key = f.key();
+        Context used;
         synchronized (claims) {
-            Context loaded = loadedWith(key), now = loaded != null ? loaded
-                    : claims.containsKey(key) ? claims.get(key).context() : null;
-            if (now != null && now.size() != c.size())
+            // a load under way holds its claim from before it reaches the pool: its size, ahead of what a load before it
+            // left in loadedWith, which the pool's entry says is loading before the load has told its own
+            Claim held = claims.get(key);
+            Context loaded = loadedWith(key), now = held != null ? held.context() : loaded;
+            if (asked && now != null && now.size() != c.size())
                 throw new ContextMismatchException(f.id() + " is loaded with a context of " + now.size() + " tokens, not "
-                        + contextSize + ": unload it first, then load it with the new size", f.id(), now.size());
-            if (loaded != null) loadedWith.put(key, c);   // the size it has, chosen now: a pin of it remembers it
-            claims.merge(key, new Claim(c, 1), (held, more) -> new Claim(held.context(), held.holders() + 1));
+                        + c.size() + ": unload it first, then load it with the new size", f.id(), now.size());
+            used = asked || now == null ? c : now;
+            if (asked && loaded != null) loadedWith.put(key, c);   // the size it has, chosen now: a pin of it remembers it
+            claims.merge(key, new Claim(used, 1), (h, more) -> new Claim(h.context(), h.holders() + 1));
         }
-        return () -> {
+        return new Claimed(used, () -> {
             synchronized (claims) {
-                claims.computeIfPresent(key, (k, held) -> held.holders() == 1 ? null
-                        : new Claim(held.context(), held.holders() - 1));
+                claims.computeIfPresent(key, (k, h) -> h.holders() == 1 ? null : new Claim(h.context(), h.holders() - 1));
             }
-        };
+        });
     }
 
     /** A context claimed by the loads or pins with a size under way of one model, and how many there are. */
@@ -689,14 +713,18 @@ public final class LocalRuntime implements AutoCloseable {
         List<ContextEstimate> out = new ArrayList<>();
         for (int n : contextSizes) {
             if (n < 1) throw new IllegalArgumentException("a context size must be 1 or more, not " + n);
+            boolean tooLarge = window > 0 && n > window;
             long bytes;
             try { bytes = leases.sizeBytes(f, new Context(n, true)); }
             catch (RuntimeException e) {   // a file gone, a header the engine can't size a KV cache from
-                throw new ModelRefusedException(
+                // past the window, so many tokens in all its slots that no engine takes them: not a fault of the model's,
+                // and refused for its size alone
+                if (tooLarge) bytes = -1;
+                else throw new ModelRefusedException(
                         new IllegalArgumentException(f.id() + " can't be sized: " + e.getMessage(), e));
             }
-            ModelPool.Room room = pool.room(f.key(), bytes);
-            ContextEstimate.Reason why = window > 0 && n > window ? ContextEstimate.Reason.CONTEXT_TOO_LARGE
+            ModelPool.Room room = pool.room(f.key(), Math.max(0, bytes));
+            ContextEstimate.Reason why = tooLarge ? ContextEstimate.Reason.CONTEXT_TOO_LARGE
                     : room.fits() ? null : ContextEstimate.Reason.INSUFFICIENT_MEMORY;
             out.add(new ContextEstimate(n, bytes, why == null, room.budgetBytes(), room.freeBytes(), why));
         }

@@ -58,6 +58,8 @@ abstract class ModelsContract {
     Fornax fornax;
     /** The side's provider, made when the side opens: what it loaded. */
     ProviderEnginesTest.Fake fake;
+    /** Where the side's "loading ..." lines go, as a load starts in the pool: nowhere unless a test says. */
+    volatile java.util.function.Consumer<String> logging = s -> {};
 
     /**
      * The side's {@code Fornax}, its models found and kept with these settings, on this machine; sets {@link #fake} to
@@ -91,7 +93,7 @@ abstract class ModelsContract {
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
         var settings = new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 0, 1, List.of(odd.toString(), reranker().toString(), separator().toString()), false,
                 LocalRuntime.Loading.ON_REQUEST, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
-                PullListener.NONE, s -> {});
+                PullListener.NONE, s -> logging.accept(s));
         fornax = open(settings, MemoryReader.linux(dir.resolve("machine")));
     }
 
@@ -531,6 +533,37 @@ abstract class ModelsContract {
         assertFalse(listed().get(CHAT).pinned(), "the pin refused");
         fornax.unload(CHAT);
         assertEquals(8192, fornax.load(CHAT, 8192).contextLength(), "the claim let go with the load");
+    }
+
+    /**
+     * A load without a size under way, in the pool before it has said what size it loads with, is one a load with
+     * another size would otherwise join, and be answered with a model it didn't ask for: it is refused as it would be
+     * once the first had loaded, and the model loaded once, with the first's size.
+     */
+    @Test void aSizeWhileALoadWithoutOneIsUnderWayIsRefused() throws Exception {
+        fornax.models();
+        var inPool = new java.util.concurrent.CountDownLatch(1);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        logging = s -> {
+            if (!s.startsWith("loading " + CHAT)) return;
+            inPool.countDown();
+            try { go.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        };
+        var first = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT));
+        java.util.concurrent.CompletableFuture<ModelInfo> sized;
+        try {
+            assertTrue(inPool.await(10, java.util.concurrent.TimeUnit.SECONDS), "the first is loading");
+            logging = s -> {};
+            sized = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT, 4096));
+            Thread.sleep(200);   // for it to reach the pool, if nothing refuses it first
+        } finally { go.countDown(); }
+        assertEquals(WINDOW, first.get(10, java.util.concurrent.TimeUnit.SECONDS).contextLength());
+        var e = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> sized.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertTrue(e.getCause() instanceof ContextMismatchException, String.valueOf(e.getCause()));
+        assertEquals(WINDOW, ((ContextMismatchException) e.getCause()).contextLength());
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), contextsOf(CHAT), "loaded once, with the first's size");
     }
 
     /** A size whose KV cache doesn't fit in the budget is refused for want of memory, as any load that doesn't fit is. */

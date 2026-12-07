@@ -418,6 +418,26 @@ class LlamaProviderTest {
         }
     }
 
+    /**
+     * An estimate of a size past the window, so large that its slots together hold more tokens than an engine takes, says
+     * it is too large, as a load of it is refused, rather than refusing the model as one that can't be sized.
+     */
+    @Test
+    void anEstimateOfASizeTooLargeToSizeSaysItIsTooLarge() throws Exception {
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        try (var p = provider(2048, 4, asked)) {
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "qwen3.context_length", 32768);
+            var e = p.estimate(chat, List.of(4096, Integer.MAX_VALUE));
+            assertEquals(new org.liberationdata.fornax.api.ContextEstimate(Integer.MAX_VALUE, -1, false,
+                    e.get(1).budgetBytes(), e.get(1).availableBytes(),
+                    org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE), e.get(1));
+            assertTrue(e.get(0).fits(), e.toString());
+            assertEquals(32768, assertThrows(org.liberationdata.fornax.api.ContextLengthException.class,
+                    () -> p.manage(chat, org.liberationdata.fornax.api.spi.LocalProvider.Action.LOAD, Integer.MAX_VALUE))
+                    .maxContextLength(), "as a load of it is refused");
+        }
+    }
+
     /** A chat model's traits say what its template can do; an embedding model's don't, whatever its file holds. */
     @Test void aChatModelsTraitsSayWhatItsTemplateCanDo() throws Exception {
         try (var p = provider(STAND_IN)) {
