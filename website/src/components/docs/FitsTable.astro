@@ -12,7 +12,6 @@ import { GROUPS, TIERS, fits, overLabel, tierLabel, usable, type Benchmarks } fr
 const { placed, notMeasured } = fits(catalogData as unknown as Catalog, benchData as unknown as Benchmarks);
 const label = (g: string | undefined) => GROUPS.find((x) => x.id === g)?.label ?? 'Other';
 const gib = (v: number) => v.toFixed(2);
-const allUnified = Object.values((benchData as unknown as Benchmarks).profiles).every((p) => p.unifiedMemory);
 const rule = TIERS.map((t) => `${usable(t)} of ${t}`).join(', ');
 const rows = TIERS.map((tier) => ({
     tier,
@@ -23,7 +22,6 @@ const byGroup = GROUPS.flatMap((g) => placed.filter((p) => p.group === g.id).sor
 <p>
     A model is listed at the smallest machine whose memory holds its measured need with a quarter kept back for the
     system and your other apps: {rule} GB. Each size runs everything listed for the sizes above it in the table too.
-    {allUnified && ' Every machine measured shares one memory between its CPU and GPU.'}
 </p>
 <table>
     <thead><tr><th>Memory</th><th>What it adds (measured need, about, GiB)</th></tr></thead>

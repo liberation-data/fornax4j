@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Catalog } from './catalog.ts';
 import {
-    GROUPS, TIERS, chatContext, figureOf, fits, groupOf, needOf, overLabel, tierFor, tierLabel, usable, type Benchmarks,
+    GROUPS, TIERS, chatContext, figureOf, fits, groupOf, needOf, overLabel, settingsOf, tierFor, tierLabel, usable, type Benchmarks,
 } from './fits.ts';
 
 const read = <T>(file: string): T => JSON.parse(readFileSync(new URL(`../data/${file}`, import.meta.url), 'utf8'));
@@ -70,6 +70,17 @@ test('the figure is the highest need of any run, on any machine and backend, wit
     assert.equal(rss.settings, '30 s of song');
     assert.deepEqual(rss.caveats, ['lazy-load', 'macos-peak-rss']);
     assert.equal(figureOf(fixture, 'nothing', 'chat'), undefined);
+});
+
+test('settings read as words for each kind of run, and are empty where the data gives none', () => {
+    const r = { peakRssGiB: 1, peakGpuGiB: null, caveats: [] };
+    assert.equal(settingsOf('pictures', { ...r, image: { width: 1024, height: 768, steps: 8 } }, 4096), '1024×768, 8 steps');
+    assert.equal(settingsOf('speech', { ...r, audio: { audioSeconds: 31.6 } }, undefined), '32 s of speech');
+    assert.equal(settingsOf('transcription', { ...r, audio: { audioSeconds: 33 } }, undefined), '33 s of audio');
+    assert.equal(settingsOf('chat', r, 10240), 'up to 10,240 tokens of context');
+    assert.equal(settingsOf('vision', r, 10240), 'up to 10,240 tokens of context, text only');
+    assert.equal(settingsOf('chat', r, undefined), '');
+    assert.equal(settingsOf('objects', r, 10240), '');
 });
 
 test('a model with no figures is not measured, whatever its download, with the data reason where it gives one', () => {
