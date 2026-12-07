@@ -669,7 +669,7 @@ model routes name any model on disk (an `org/name:TAG` reference, a path), not j
 `--parallel N` (`.parallel(N)`) loads each language model with N
 [slots](/docs/guides/language-models/#many-requests-at-once-slots): it answers N chat requests at once, decoding them
 together in one batch (continuous batching, as llama-server's `-np` does), and more wait for a free slot. Each slot has
-its own `--ctx` tokens, so the context takes N times the memory, and `--budget-gb` counts it (the KV cache's size, from
+its own context (`--ctx` tokens, or a load's `context_length`), so the context takes N times the memory, and `--budget-gb` counts it (the KV cache's size, from
 the model's header, besides its files). A client that hangs up, or whose deadline passes, stops only its own request.
 A streaming client that reads more slowly than the model generates is never waited for, which would hold up every
 slot: once it falls a whole buffer behind (1024 pieces), its request stops with an error event
@@ -701,7 +701,8 @@ fornax server [-m MODEL]... [options]
   --keys FILE          take the named keys in FILE, made with fornax server keys add (default
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
-  --budget-gb N        memory for loaded models: their files and chat models' KV caches (default 24)
+  --budget-gb N        memory for loaded models: their files and llama.cpp chat models' KV caches
+                       (default 24)
   --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                        at most all of it)
   --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
