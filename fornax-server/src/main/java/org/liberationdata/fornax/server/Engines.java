@@ -139,6 +139,12 @@ interface Engines extends AutoCloseable {
      */
     Audio song(String model, Songs.Request request);
 
+    /**
+     * Throws as {@link #song} would for the model's name and the request, with nothing downloaded or loaded: so that a
+     * request the song engine refuses is a 400 before the route waits its turn to sing.
+     */
+    void checkSong(String model, Songs.Request request);
+
     /** The models this server would serve: those it was started with, those loaded or loading, and what is downloaded. */
     List<Listed> models();
 

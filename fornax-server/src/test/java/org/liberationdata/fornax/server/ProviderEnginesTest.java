@@ -1390,6 +1390,28 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A request YuE2's provider refuses (Yue2Model.checked: here a prompt with half a surrogate pair) is a 400 with its
+     * message before the set is downloaded: by song as by checkSong, over an offline hub that can't download it. One it
+     * takes gets as far as the download, which fails.
+     */
+    @Test void aSongYue2RefusesIsA400BeforeItsSetDownloads() throws Exception {
+        LocalProvider.Factory rest = (config, shared) -> fake = new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
+                Capability.RERANK, Capability.IMAGE, Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS));
+        try (var e = new ProviderEngines(settings(hub(), List.of("yue2"), 0, 1, PullListener.NONE, s -> {}, false),
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of(rest, new org.liberationdata.fornax.yue2.Yue2Provider.Factory()))) {
+            var bad = new Songs.Request("folk\ud800", null, 1, 7, null);
+            for (var call : List.<org.junit.jupiter.api.function.Executable>of(() -> e.song("yue2", bad), () -> e.checkSong("yue2", bad))) {
+                ApiError refused = assertThrows(ApiError.class, call);
+                assertEquals(400, refused.status, refused.getMessage());
+                assertEquals("malformed request JSON: a string in the request has half a surrogate pair", refused.getMessage());
+            }
+            e.checkSong("yue2", SONG);
+            var taken = assertThrows(RuntimeException.class, () -> e.song("yue2", SONG));
+            assertFalse(taken instanceof ApiError a && a.status == 400, taken.getMessage());
+        }
+    }
+
     /** A song set whose engine no song provider here runs is a server error naming the set and the engine. */
     @Test void aSongSetNoProviderRunsIsRefused() throws Exception {
         downloaded("ace-step-turbo");

@@ -1500,6 +1500,30 @@ class FornaxServerTest {
         assertFalse(r.body().contains("SONG:"), r.body());
     }
 
+    /**
+     * A request the song engine refuses (Engines.checkSong) is a 400 at once: it doesn't wait for the song being made,
+     * and no engine is asked to make it.
+     */
+    @Test void aSongTheEngineRefusesDoesntWaitItsTurn() throws Exception {
+        engines.songHeld = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> post("/v1/audio/songs", "{\"model\": \"yue2\", \"prompt\": \"x\", \"duration\": 1}"));
+            assertTrue(engines.songStarted.await(10, TimeUnit.SECONDS), "the first song is being made");
+            engines.songRefusal = ApiError.badRequest("a string in the request has half a surrogate pair", null);
+            // held until the first is let go: a second that waited its turn would time out here
+            var r = pool.submit(() -> post("/v1/audio/songs", "{\"model\": \"yue2\", \"prompt\": \"x\\ud800\", \"duration\": 1}"))
+                    .get(10, TimeUnit.SECONDS);
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("a string in the request has half a surrogate pair", get(json(r), "error", "message"));
+            assertEquals(1, engines.singing.get(), "refused while the first is still being made");
+            engines.songRefusal = null;
+            engines.songHeld.countDown();
+            assertEquals(200, first.get(10, TimeUnit.SECONDS).statusCode());
+            assertEquals(1, engines.sung.size(), "only the first was made");
+        } finally { engines.songHeld.countDown(); pool.shutdownNow(); }
+    }
+
     /** Songs are made one at a time: each is minutes of audio, held whole while it is sent. */
     @Test void songsAreMadeOneAtATime() throws Exception {
         engines.songMillis = 150;

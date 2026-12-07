@@ -75,6 +75,7 @@ public class Bench {
 
     static void yue2(ComfyClient comfy, Path d, List<Row> rows) throws Exception {
         JsonNode req = JSON.readTree(resource("/requests/yue2-rusty.json"));
+        Yue2Model.checked(JSON.writeValueAsString(req));   // refused before either side loads; each run's, its seed set, again by generate
         String job = "YuE2 3B with ABC plan, " + req.path("duration").asInt() + " s song";
         rows.add(comfySide(comfy, job, "safetensors (int8)", d, "wav", (p, seed) -> {
             ((ObjectNode) p.path("studio.36").path("inputs")).put("value", req.path("style").asText());

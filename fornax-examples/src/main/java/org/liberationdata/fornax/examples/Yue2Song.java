@@ -17,7 +17,8 @@ public class Yue2Song {
 
     public static void main(String[] args) throws Exception {
         File out = new File(args.length > 0 ? args[0] : "yue2-song.wav");
-        String json = args.length > 1 ? Files.readString(Path.of(args[1])) : Song.resource("/requests/yue2-rusty.json");
+        // checked before the weights are looked for or loaded, and sent as checked returns it
+        String json = Yue2Model.checked(args.length > 1 ? Files.readString(Path.of(args[1])) : Song.resource("/requests/yue2-rusty.json"));
         String model = HfCache.require(REPO, "YuE2-3B-" + System.getProperty("quant", "Q8_0") + ".gguf").toString();
         long t0 = System.nanoTime();
         try (var yue = new Yue2Model(model, HfCache.require(REPO, "YuE2-Vae-F32.gguf").toString(), true, 0)) {

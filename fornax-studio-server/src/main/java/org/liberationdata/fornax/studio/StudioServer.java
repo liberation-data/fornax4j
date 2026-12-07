@@ -15,6 +15,7 @@ import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
 import org.liberationdata.fornax.studio.Features.Feature;
+import org.liberationdata.fornax.yue2.Yue2Model;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -603,7 +604,9 @@ public final class StudioServer {
                     "output_format", "wav16");
         }
         if (Json.dbl(ace, "duration", 0) > 600) throw new IllegalArgumentException("at most 600 seconds");
-        String requestJson = Json.write(ace);
+        // YuE2's one check of what its engine will read, on the request sent: a 400 here, not an error once the stream
+        // has begun. The duration check above only names the field.
+        String requestJson = yue2 ? Yue2Model.checked(Json.write(ace)) : Json.write(ace);
 
         try (var sse = new Sse(ex)) {
             try (var lease = leaseSaying(sse, m, Engines.Singer.class)) {

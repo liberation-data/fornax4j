@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.yue2.Yue2Model;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -507,6 +508,67 @@ class StudioServerTest {
                 + "\"synth_batch_size\": 1, \"adapters\": [], \"mp3_bitrate\": 128, \"abc_sampling\": {\"top_k\": 5}, \"semantic_sampling\": {\"temperature\": 1}}}").statusCode());
         for (String field : List.of("adapters", "lm_batch_size", "synth_batch_size", "caption"))
             assertEquals(400, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"" + field + "\": 2}}").statusCode(), field);
+    }
+
+    /** A YuE2 request past Yue2Model.MAX_FRAMES is a 400 that says so, before the stream begins; one at it is taken. */
+    @Test void aYue2RequestPastMaxFramesIsA400() throws Exception {
+        int max = Yue2Model.MAX_FRAMES;
+        String longest = String.join(",", java.util.Collections.nCopies(max, "7")), over = longest + ",7";
+        String body = "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"duration\": 2, %s}}";
+        for (String key : List.of("semantic_tokens", "source_tokens")) {
+            var r = call("POST", "/api/song", body.formatted("\"" + key + "\": \"" + over + "\""));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("semantic_tokens and source_tokens can list at most " + max + " frames"), r.body());
+            var ok = call("POST", "/api/song", body.formatted("\"" + key + "\": \"" + longest + "\""));
+            assertEquals(200, ok.statusCode(), ok.body());
+        }
+        for (String key : List.of("abc_sampling", "semantic_sampling")) {
+            var r = call("POST", "/api/song", body.formatted("\"" + key + "\": {\"max_tokens\": " + (max + 1) + "}"));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("abc_sampling.max_tokens and semantic_sampling.max_tokens can be at most " + max), r.body());
+            assertEquals(200, call("POST", "/api/song", body.formatted("\"" + key + "\": {\"max_tokens\": " + max + "}")).statusCode());
+        }
+    }
+
+    /** Half a surrogate pair, which Yue2Model refuses, is a 400 before the stream begins, in a request given or built. */
+    @Test void aYue2RequestWithHalfASurrogatePairIsA400() throws Exception {
+        for (String body : List.of("{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"lyrics\": \"la\\ud800\"}}",
+                "{\"model\": \"song:yue2-3b\", \"caption\": \"s\", \"lyrics\": \"la\\udd1e\"}")) {
+            var r = call("POST", "/api/song", body);
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("half a surrogate pair"), r.body());
+        }
+    }
+
+    /**
+     * A YuE2 request that Yue2Model.checked refuses is a 400 with checked's own message before any byte of the stream,
+     * whichever refusal it is and whether given whole or built from fields: Studio runs that one check on the request it
+     * sends rather than knowing its rules. Too many frames, a max_tokens out of range, half a surrogate pair, a key
+     * written with an escape or given twice (the one Studio sends is the last), a float field a float can't hold.
+     */
+    @Test void aYue2RequestYue2ModelRefusesIsA400BeforeTheStream() throws Exception {
+        String over = "\"" + String.join(",", java.util.Collections.nCopies(Yue2Model.MAX_FRAMES + 1, "7")) + "\"";
+        List<String> given = List.of("\"semantic_tokens\": " + over, "\"source_tokens\": " + over,
+                "\"semantic_tok\\u0065ns\": " + over, "\"source_tokens\": \"1\", \"source_tokens\": " + over,
+                "\"abc_sampling\": {\"max_tokens\": " + (Yue2Model.MAX_FRAMES + 1) + "}", "\"semantic_sampling\": {\"max_tokens\": 0}",
+                "\"semantic_sampling\": {\"max_tokens\": 4294967396}", "\"lyrics\": \"la\\ud800\"", "\"lyrics\": \"\\udd1e\\ud834\"",
+                "\"cfg_scale\": 1e39", "\"source_end\": -1e39");
+        Map<String, String> bodies = new java.util.LinkedHashMap<>();   // the body sent, and the request checked refuses
+        for (String fields : given) {
+            String request = "{\"style\": \"s\", \"duration\": 2, " + fields + "}";
+            bodies.put("{\"model\": \"song:yue2-3b\", \"request\": " + request + "}", request);
+        }
+        bodies.put("{\"model\": \"song:yue2-3b\", \"caption\": \"s\\ud800\", \"duration\": 2}", "{\"style\": \"s\\ud800\"}");
+        bodies.put("{\"model\": \"song:yue2-3b\", \"caption\": \"s\", \"lyrics\": \"la\\udd1e\", \"duration\": 2}", "{\"lyrics\": \"la\\udd1e\"}");
+        bodies.forEach((body, request) -> {
+            String message = assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked(request), request).getMessage();
+            var r = assertDoesNotThrow(() -> call("POST", "/api/song", body));
+            assertEquals(400, r.statusCode(), body + " -> " + r.body());
+            assertFalse(r.headers().firstValue("Content-Type").orElse("").contains("event-stream"), body);
+            assertFalse(r.body().contains("event:"), r.body());
+            assertEquals(message, Json.str(Json.object(r.body()), "error", null), body);
+        });
+        assertEquals(200, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"duration\": 2}}").statusCode());
     }
 
     /** The requests the examples send are ones Studio would take. */

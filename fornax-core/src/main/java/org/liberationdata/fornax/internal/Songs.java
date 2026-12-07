@@ -13,6 +13,11 @@ import java.util.Set;
  *
  * <p>Here, in fornax-core, as two engine modules implement it and the server calls both: neither depends on the other.
  *
+ * <p>Its checks ({@link #check}, {@link #checkPrompt}, {@link #checkLyrics}) are of single fields, there so that a
+ * refusal names its field (a 400 on {@code prompt}). They are never the only check of a request: an engine's own check
+ * of what its engine will read ({@code Yue2Model.checked}) is, and a caller runs it too, on the request it sends, before
+ * anything costly (a lookup, a download, a load, a reply).
+ *
  * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because the server and the engine
  * modules are other modules. Don't build on it: it may change or go in any release. Applications make songs with
  * {@code AceStepModel} or {@code Yue2Model}.
@@ -101,6 +106,15 @@ public interface Songs {
      * provider by these; empty for every engine's. An {@code InProcessProvider} has it already, as it was made with.
      */
     Set<String> engines();
+
+    /**
+     * Throws as {@link #song} would for the request itself, before anything is looked up, downloaded or loaded: for a
+     * caller that does one of those before it calls {@link #song} (Fornax4j Server finds the set, downloading it, and
+     * waits its turn). Nothing by default; YuE2's runs its engine's one check of the request ({@code Yue2Model.checked}).
+     *
+     * @throws IllegalArgumentException as {@link #song} throws it for this request
+     */
+    default void checkRequest(Request request) {}
 
     /**
      * The song the model by this name makes for the request, as the engine gives it (48 kHz stereo).
