@@ -104,6 +104,12 @@ On Endless Country's episode 2 song, Fornax4j's vocals measured 13.5 dB SDR agai
 (`HDEMUCS_HIGH_MUSDB_PLUS`, the v3 model the episode was made with), and its backing 14.8 dB. The two are different
 models, so they don't agree exactly.
 
+## Over HTTP
+
+[Fornax4j Server](/docs/guides/openai-server/#stems) splits a song too: `POST /v1/audio/stems` with a WAV and a
+stems.cpp GGUF (`-m thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf`) answers with each stem as a base64 WAV, in
+the model's order, separated with the default options.
+
 ## Try it
 
 ```sh

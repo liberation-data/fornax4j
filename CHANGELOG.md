@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+- Fornax4j Server splits songs into stems: `POST /v1/audio/stems` ([#442](https://github.com/liberation-data/fornax4j/issues/442)).
+  It takes its file as `/v1/audio/transcriptions` does, multipart: `file`, a WAV at 8 to 384 kHz of at most 15 minutes,
+  and above 48 kHz at most as many samples as 15 minutes at 48 kHz (longer is a 400 on `file` naming the limit, before
+  the model loads; larger than the body limit, a 413); `model`, a
+  stems.cpp GGUF by reference or path, such as `thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf` (the first one the
+  server was started with answers a request that names none; there is no default otherwise); and `response_format`,
+  `wav` only for now, as nothing in Fornax4j encodes FLAC or MP3 yet (another value is a 400 on `response_format`). The
+  reply is `{"model", "sample_rate", "channels", "stems"}`: each stem by the model's name for it (`drums`, `bass`,
+  `other`, `vocals`; `guitar` and `piano` too for htdemucs_6s), in the model's order, as a base64 16-bit WAV at the
+  file's rate and length, and `channels` 2. The stems are written out as they are encoded, one at a time, and one song
+  is separated at a time. It loads, pins and is refused like any model: `model_not_loaded` under `--load explicit`,
+  `insufficient_memory` when it doesn't fit; any other kind of model is a 400 on `model`, as a stems model is on every
+  other route. fornax-demucs has an in-process provider, `DemucsProvider`, so `Fornax.open()` lists and pools stems
+  models too; fornax-cli depends on fornax-demucs, and `fornax info` lists its library. A reply that fails once it has
+  begun ends with the connection closed before the reply's end, so a client sees an error, not JSON cut short.
+- Change: `/v1/images/generations` now streams its reply as the stems route does: chunked, with no `Content-Length`
+  header ([#442](https://github.com/liberation-data/fornax4j/issues/442)). The JSON is the same. A client that reads
+  `Content-Length` to size its buffer must read to the end of the reply instead (HTTP clients that handle chunked
+  replies, as Java's, OpenAI's and curl do, need no change). A reply that fails once it has begun ends with the
+  connection closed before its end, so a client sees an error, not JSON cut short.
+- Fix: a stem-separation model (a stems.cpp GGUF, such as HTDemucs) was listed as a chat model, though
+  `Capability.STEMS` was there to say what it is ([#442](https://github.com/liberation-data/fornax4j/issues/442)). It
+  is now its own use: `GET /v1/models` and `Fornax.models()` list it with `stems` (its `kind` `stems`), the other
+  routes refuse it (a 400 on `model`), and Studio leaves it out of its chat models. A GGUF's header says so by its
+  `stems.model` key (`GgufHeader.stems`), whatever its name; before a reference is downloaded, with no header to read,
+  its repository or file name saying "demucs" does.
+- Fornax4j Server reranks: `POST /v1/rerank` ([#441](https://github.com/liberation-data/fornax4j/issues/441)), in the
+  shape llama-server, Jina and Cohere use, so their clients work unchanged: `model`, `query`, `documents` (strings, or
+  objects with a `text` string) and `top_n` in; `results` (each document's `index` and `relevance_score`, best first) and
+  `usage` (`prompt_tokens`, `total_tokens`) out. `top_n` keeps the best n (all by default, and all for an n past the
+  documents; 0 or less is a 400). At most 1000 documents (Cohere's limit); an empty `documents` or `query` is a 400 on
+  that field. The model is a reranker GGUF by reference or path (the first one the server was started with answers a
+  request that names none; there is no default otherwise, as no reranker is downloaded by default), run by llama.cpp
+  (not `--engine jitllm`); a chat or embedding model is a 400 on `model`. It loads, pins and is refused like any model:
+  `model_not_loaded` under `--load explicit`, `insufficient_memory` when it doesn't fit. `usage` counts the tokens the
+  reranker read: each query and document pair whole, in its prompt template.
+- Fix: a reranker (a GGUF whose header's pooling type is rank, such as Qwen3-Reranker) was listed and run as a chat
+  model ([#441](https://github.com/liberation-data/fornax4j/issues/441)). It is now its own use, `Capability.RERANK`:
+  `GET /v1/models` and `Fornax.models()` list it with `rerank` (its `kind` `rerank`) and no longer with `chat`, so a
+  client looking for chat models never picks it (the catalogue has no rerankers, and Studio's own list of chat models
+  already left them out); fornax-llama's provider loads it in
+  `Mode.RERANK`; the chat and embeddings routes, and `Fornax.open(...).as(Chat.class)`, refuse it (a 400 on `model`), as
+  `/v1/rerank` refuses a chat or embedding model. A reference not downloaded yet, with no header to read, is a reranker
+  when its repository or file name says "rerank"; a GGUF whose header has no rank pooling isn't one, whatever its name,
+  as llama.cpp couldn't rerank with it. `LocalModels.USES` has `RERANK`; `GgufHeader` has `reranker(Path)`; `internal.JsonChat` has
+  `rerank`; `LlamaModel` has `reranking(query, documents)`, the scores with the tokens they took (`Reranking`).
 - fornax-api loads, unloads and pins models ([#397](https://github.com/liberation-data/fornax4j/issues/397)):
   `Fornax.load(id)`, `unload(id)`, `pin(id)` and `unpin(id)`, in-process and on a Fornax4j Server alike (there through
   its model routes, with the configured key), each answering with the model as `models()` lists it. `ModelInfo` now has

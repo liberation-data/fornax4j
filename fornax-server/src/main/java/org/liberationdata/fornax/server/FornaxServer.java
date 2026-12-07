@@ -12,6 +12,7 @@ import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.internal.JsonChat;
@@ -69,9 +70,14 @@ import java.util.function.Consumer;
  *       unpinned ({@link LocalProvider.Action}); the pins saved in the {@link Builder#dataDir}, if any, and restored at
  *       start, before the models it starts with</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
+ *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
+ *       Jina and Cohere use ({@code query}, {@code documents}, {@code top_n}; {@code results} of {@code index} and
+ *       {@code relevance_score})</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
  *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart)</li>
+ *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
+ *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
  * </ul>
  *
  * A request may name the models given to {@link Builder#model}, which are downloaded and loaded at {@link #start}
@@ -143,6 +149,8 @@ public final class FornaxServer implements AutoCloseable {
     private final SavedPins pins;
     /** Held while a transcription's audio is decoded and transcribed: one at a time (see {@link #transcriptions}). */
     private final java.util.concurrent.Semaphore transcribing = new java.util.concurrent.Semaphore(1);
+    /** Held while a song is decoded, separated and its stems sent: one at a time (see {@link #stems}). */
+    private final java.util.concurrent.Semaphore separating = new java.util.concurrent.Semaphore(1);
     /** The chat generations running, which {@link #close} stops. */
     private final Set<Stopper> generating = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object stopped = new Object();
@@ -250,8 +258,8 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * Stops answering, waits a moment for requests in flight, stops the generations still running (chats, images and
-     * transcriptions; speech, which the engine decodes in one go, is waited for), and unloads every model.
+     * Stops answering, waits a moment for requests in flight, stops the generations still running (chats, images,
+     * transcriptions and separations; speech, which the engine decodes in one go, is waited for), and unloads every model.
      */
     @Override public void close() {
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
@@ -285,9 +293,11 @@ public final class FornaxServer implements AutoCloseable {
         return switch (path) {
             case "/v1/chat/completions" -> post ? this::chat : null;
             case "/v1/embeddings" -> post ? this::embeddings : null;
+            case "/v1/rerank" -> post ? this::rerank : null;
             case "/v1/images/generations" -> post ? this::images : null;
             case "/v1/audio/speech" -> post ? this::speech : null;
             case "/v1/audio/transcriptions" -> post ? this::transcriptions : null;
+            case "/v1/audio/stems" -> post ? this::stems : null;
             default -> throw new ApiError(404, "invalid_request_error", "no such endpoint: " + method + " " + path, null, "not_found");
         };
     }
@@ -297,6 +307,7 @@ public final class FornaxServer implements AutoCloseable {
         String method = ex.getRequestMethod(), path = ex.getRequestURI().getPath();
         int[] status = {0};
         String key = null;
+        Base64Json.Cut cut = null;
         try {
             var h = ex.getRequestHeaders();
             boolean preflight = method.equals("OPTIONS") && h.containsKey("Origin") && h.containsKey("Access-Control-Request-Method");
@@ -330,6 +341,11 @@ public final class FornaxServer implements AutoCloseable {
             }
             r.handle(ex);
             status[0] = ex.getResponseCode();
+        } catch (Base64Json.Cut e) {
+            // a 200 cut off mid-body: no error can follow it, so the connection is closed unended (below)
+            cut = e;
+            status[0] = e.getCause() instanceof IOException ? 499 : 500;
+            if (status[0] == 500) log.accept("error mid-reply in " + method + " " + path + ": " + e.getCause());
         } catch (ApiError e) {
             // a 500's body has its paths cut (ApiError.body): the log keeps them for whoever runs the server. Logged
             // before the reply goes out, so that a client that has its error finds the detail in the log already.
@@ -342,10 +358,11 @@ public final class FornaxServer implements AutoCloseable {
             status[0] = error(ex, ApiError.server(e));
         } finally {
             release(ex);
-            ex.close();
+            if (cut == null) ex.close();   // its close would end a cut reply's chunks as if it were whole
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
                     + (key != null ? " key=" + key : ""));
         }
+        if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
     }
 
     /**
@@ -623,33 +640,19 @@ public final class FornaxServer implements AutoCloseable {
     /** The most inputs {@code /v1/embeddings} embeds in one request, as OpenAI's. */
     static final int MAX_EMBEDDING_INPUTS = 2048;
 
-    /** Engines take C strings, which a NUL ends: refused, rather than answered for the part before it. */
-    private static void noNul(String text, String param) {
-        if (text != null && text.indexOf('\0') >= 0) throw ApiError.badRequest(param + " has a NUL character in it", param);
-    }
-
     private void embeddings(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.EMBEDDING));
-        List<String> texts = new ArrayList<>();
         Object input = body.get("input");
-        if (input instanceof String s) texts.add(s);
-        else if (Json.list(input) != null) {
-            for (Object o : Json.list(input)) {
-                if (!(o instanceof String s)) throw ApiError.badRequest("input must be a string or an array of strings (token arrays aren't taken)", "input");
-                texts.add(s);
-            }
-        }
-        if (texts.isEmpty()) throw ApiError.badRequest("input must be a string or a non-empty array of strings", "input");
-        if (texts.size() > MAX_EMBEDDING_INPUTS)   // as OpenAI: else a body of short strings is a vector each, gigabytes of them
-            throw ApiError.badRequest("input can have at most " + MAX_EMBEDDING_INPUTS + " strings; split it into several requests", "input");
+        // as OpenAI: at most MAX_EMBEDDING_INPUTS, else a body of short strings is a vector each, gigabytes of them
+        List<String> texts = Texts.of(input instanceof String s ? List.of(s) : input, "input", MAX_EMBEDDING_INPUTS,
+                "input must be a string or a non-empty array of strings (token arrays aren't taken)", o -> o instanceof String s ? s : null);
         if (texts.contains("")) throw ApiError.badRequest("input can't be an empty string", "input");   // as OpenAI: it has no tokens to embed
         Object format = body.getOrDefault("encoding_format", "float");
         if (!"float".equals(format) && !"base64".equals(format)) throw ApiError.badRequest("encoding_format must be float or base64", "encoding_format");
         Object dims = body.get("dimensions");
         int dimensions = dims == null ? 0 : (int) Math.min(Integer.MAX_VALUE, ChatRequest.whole(dims, "dimensions", 1));
 
-        for (String t : texts) noNul(t, "input");
         var embedded = engines.embed(model, texts);
         float[][] vectors = embedded.vectors();
         List<Object> data = new ArrayList<>();
@@ -657,8 +660,7 @@ public final class FornaxServer implements AutoCloseable {
             float[] v = dimensions == 0 ? vectors[i] : truncate(vectors[i], dimensions);
             data.add(Json.obj("object", "embedding", "index", i, "embedding", "base64".equals(format) ? base64(v) : v));
         }
-        json(ex, 200, Json.obj("object", "list", "data", data, "model", model,
-                "usage", Json.obj("prompt_tokens", embedded.tokens(), "total_tokens", embedded.tokens())));
+        json(ex, 200, Json.obj("object", "list", "data", data, "model", model, "usage", Texts.usage(embedded.tokens())));
     }
 
     /** The first n dimensions, normalised again (Qwen3-Embedding is trained for this: Matryoshka representation). */
@@ -679,6 +681,45 @@ public final class FornaxServer implements AutoCloseable {
         return Base64.getEncoder().encodeToString(b.array());
     }
 
+    // ---- /v1/rerank ----
+
+    /**
+     * The most documents {@code /v1/rerank} scores in one request: Cohere's cap, so a client written for Cohere never
+     * meets this one. Fewer than {@link #MAX_EMBEDDING_INPUTS}, as each document is read with the query, so costs more
+     * than an input to embed.
+     */
+    static final int MAX_RERANK_DOCUMENTS = 1000;
+
+    /**
+     * Scores each document against the query, in the shape llama-server, Jina and Cohere use, so their clients work
+     * unchanged: {@code results} best first, each its document's {@code index} and {@code relevance_score}, at most
+     * {@code top_n} of them (all by default, and all for a {@code top_n} past the documents). A document is a string, or
+     * an object with a {@code text} string, as Cohere's and Jina's are. No model by default: the first reranker the
+     * server was started with, if any, else a request names one (none is downloaded by default). An empty document is
+     * scored (its pair with the query has tokens to read); an empty query is refused.
+     */
+    private void rerank(HttpExchange ex) throws IOException {
+        Map<String, Object> body = Json.object(body(ex));
+        String model = ChatRequest.model(body, engines.defaultModel(Capability.RERANK));
+        if (!(body.get("query") instanceof String query) || query.isBlank())
+            throw ApiError.badRequest("query must be a non-empty string", "query");
+        Texts.noNul(query, "query");
+        List<String> documents = Texts.of(body.get("documents"), "documents", MAX_RERANK_DOCUMENTS,
+                "documents must be a non-empty array of strings, or of objects with a text string", FornaxServer::documentText);
+        Object n = body.get("top_n");
+        long topN = n == null ? documents.size() : ChatRequest.whole(n, "top_n", 1);
+        var ranking = engines.rerank(model, query, documents);
+        List<Object> results = ranking.scores().stream().sorted(org.liberationdata.fornax.Scored.BEST_FIRST).limit(topN)
+                .map(s -> (Object) Json.obj("index", s.index(), "relevance_score", s.score())).toList();
+        json(ex, 200, Json.obj("model", model, "results", results, "usage", Texts.usage(ranking.tokens())));
+    }
+
+    /** A document's text: a string, or an object's {@code text} string (Cohere's and Jina's); else null. */
+    private static String documentText(Object document) {
+        if (document instanceof String s) return s;
+        return Json.map(document) instanceof Map<String, Object> m && m.get("text") instanceof String s ? s : null;
+    }
+
     // ---- /v1/images/generations ----
 
     private void images(HttpExchange ex) throws IOException {
@@ -687,8 +728,8 @@ public final class FornaxServer implements AutoCloseable {
         String model = ChatRequest.model(body, engines.defaultModel(Capability.IMAGE));
         List<Object> data = new ArrayList<>();
         for (Image img : engines.images(model, job))   // the provider's PNGs, as the server encoded them (ImageGeneration.png)
-            data.add(Json.obj("b64_json", Base64.getEncoder().encodeToString(img.png())));
-        json(ex, 200, Json.obj("created", System.currentTimeMillis() / 1000, "data", data, "output_format", "png",
+            data.add(Json.obj("b64_json", Base64Json.Binary.of(img.png())));
+        base64Json(ex, Json.obj("created", System.currentTimeMillis() / 1000, "data", data, "output_format", "png",
                 "size", job.width() + "x" + job.height()));
     }
 
@@ -735,9 +776,6 @@ public final class FornaxServer implements AutoCloseable {
 
     // ---- /v1/audio ----
 
-    /** The sample rates a WAV to transcribe may have: telephone audio's to studio audio's, as fornax-api's clients check. */
-    static final int MIN_SAMPLE_RATE = Requests.MIN_SAMPLE_RATE, MAX_SAMPLE_RATE = Requests.MAX_SAMPLE_RATE;
-
     /** The most characters {@code /v1/audio/speech} speaks in one request, as OpenAI's ({@link Requests#MAX_SPEECH_INPUT}). */
     static final int MAX_SPEECH_INPUT = Requests.MAX_SPEECH_INPUT;
 
@@ -761,38 +799,24 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     private void transcriptions(HttpExchange ex) throws IOException {
-        var parts = Multipart.parse(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex));
-        var file = parts.get("file");
-        if (file == null) throw ApiError.badRequest("file is required (a WAV)", "file");
-        String model = parts.containsKey("model") && !parts.get("model").text().isBlank() ? parts.get("model").text().strip()
-                : engines.defaultModel(Capability.TRANSCRIPTION);
-        if (model == null) throw ApiError.badRequest("model is required", "model");
-        String format = parts.containsKey("response_format") ? parts.get("response_format").text().strip() : "json";
+        var form = AudioForm.parse(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex),
+                engines.defaultModel(Capability.TRANSCRIPTION));
+        String model = form.model();
+        String format = form.field("response_format", "json");
         if (!Set.of("json", "text", "verbose_json", "srt", "vtt").contains(format))
             throw ApiError.badRequest("response_format must be json, text, verbose_json, srt or vtt", "response_format");
-        String language = parts.containsKey("language") && !parts.get("language").text().isBlank() ? parts.get("language").text().strip() : null;
-        String prompt = parts.containsKey("prompt") && !parts.get("prompt").text().isBlank() ? parts.get("prompt").text() : null;
+        String language = form.given("language") == null ? null : form.given("language").strip();
+        String prompt = form.given("prompt");
         // Decoded, a WAV is floats for two channels: an 8-bit mono file is 8 times its size, more again resampled and
         // mixed down, which {@link #buffering} doesn't count. So one is decoded at a time, and held only while it is
         // transcribed (as each whisper model takes one request at a time anyway); others wait with just their bytes.
-        try { transcribing.acquire(); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new ApiError(503, "server_error", "the server is stopping", null, "server_busy");
-        }
+        enter(transcribing);
         Audio audio;
         Transcript t;
         try {
-            try { audio = Audio.readWav(file.bytes()); }
-            catch (IOException | RuntimeException e) {
-                throw ApiError.badRequest("file must be a WAV (" + e.getMessage() + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav", "file");
-            }
-            // it is resampled to whisper's 16 kHz, so a header's rate sizes the work: 1 Hz would be 16000 times the samples
-            if (audio.sampleRate() < MIN_SAMPLE_RATE || audio.sampleRate() > MAX_SAMPLE_RATE)
-                throw ApiError.badRequest("file's sample rate must be from " + MIN_SAMPLE_RATE + " to " + MAX_SAMPLE_RATE + " Hz, not "
-                        + audio.sampleRate(), "file");
-            noNul(language, "language");
-            noNul(prompt, "prompt");
+            audio = form.audio();
+            Texts.noNul(language, "language");
+            Texts.noNul(prompt, "prompt");
             try { t = engines.transcribe(model, audio, language, prompt); }
             catch (IllegalArgumentException e) { throw transcriptionError(e); }
         } finally { transcribing.release(); }
@@ -812,6 +836,87 @@ public final class FornaxServer implements AutoCloseable {
                         "segments", segments, "words", words));
             }
             default -> json(ex, 200, Json.obj("text", text));
+        }
+    }
+
+    /**
+     * The longest song {@code /v1/audio/stems} separates, in seconds: 15 minutes. A song's stems are held whole (as
+     * floats: a 15-minute stereo song's four are about 1.3 GB at 44.1 kHz) until they are sent, and their WAVs as base64
+     * are over 5 times the 16-bit input's size, so the bound is on what a request makes, not only what it sends: a WAV
+     * at a low rate or in 8 bits is long for its size. A longer one is split first.
+     */
+    static final int MAX_STEMS_SECONDS = 15 * 60;
+
+    /**
+     * The most frames (samples a side) {@code /v1/audio/stems} separates: {@link #MAX_STEMS_SECONDS} at 48 kHz. The stems
+     * come back at the file's rate, so what a song makes (its stems as floats, held whole in the engine and again here,
+     * and resampled from the model's 44.1 kHz) grows with its frames, not its seconds: an 8-bit mono WAV at 384 kHz
+     * fills the 64 MB body with 64M frames in under 3 minutes, whose four stereo stems are 2 GB of floats, more than a
+     * 15-minute song's at 48 kHz, and a larger body limit would allow more. So a file above 48 kHz is bounded as one at
+     * 48 kHz is, by its frames.
+     */
+    static final long MAX_STEMS_FRAMES = MAX_STEMS_SECONDS * 48_000L;
+
+    /**
+     * Splits a song into its stems: the multipart form {@code /v1/audio/transcriptions} takes ({@link AudioForm}), a
+     * WAV {@code file} and the {@code model}, a stems.cpp GGUF (no default but the first the server was started with);
+     * {@code response_format} {@code wav}, the only one yet (no FLAC or MP3 encoder here), taken so that a client can
+     * name it. The reply is {@code model}, {@code sample_rate} (the file's: the stems are at its rate and length),
+     * {@code channels} (2: the stems are stereo, a mono file's each side the same) and {@code stems}, each stem by the
+     * model's name for it, in the model's order, as base64 16-bit WAV, streamed ({@link Base64Json}). A song longer
+     * than {@link #MAX_STEMS_SECONDS}, or with more frames than {@link #MAX_STEMS_FRAMES} (a rate above 48 kHz), is a
+     * 400 on {@code file}, before any model is loaded; one larger than the body limit, a 413 before its body is read. One song at a time is decoded, separated and sent, as its stems are large;
+     * others wait with their bytes, which the buffering limit counts.
+     */
+    private void stems(HttpExchange ex) throws IOException {
+        var form = AudioForm.parse(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex), engines.defaultModel(Capability.STEMS));
+        String model = form.model();
+        if (!"wav".equals(form.field("response_format", "wav")))
+            throw ApiError.badRequest("response_format must be wav (no other format is encoded yet)", "response_format");
+        enter(separating);
+        try {
+            Stems stems = separated(model, form);
+            form = null;   // the song's bytes and samples aren't held while its stems are sent, only the stems
+            Map<String, Object> named = new LinkedHashMap<>();   // in the model's order
+            stems.asMap().forEach((name, stem) -> named.put(name, new Base64Json.Binary(stem::wav)));
+            base64Json(ex, Json.obj("model", model, "sample_rate", stems.sampleRate(), "channels", 2, "stems", named));
+        } finally { separating.release(); }
+    }
+
+    /** The form's song, decoded and checked, split into stems: its samples are let go once this returns. */
+    private Stems separated(String model, AudioForm form) {
+        Audio audio = form.audio();
+        checkSong(audio.left().length, audio.sampleRate());
+        return engines.separate(model, audio);
+    }
+
+    /**
+     * Refuses a song of this many frames at this rate that {@code /v1/audio/stems} doesn't separate: none, longer than
+     * {@link #MAX_STEMS_SECONDS}, or more frames than {@link #MAX_STEMS_FRAMES}.
+     *
+     * @throws ApiError a 400 on {@code file} that names the limit
+     */
+    static void checkSong(long frames, int rate) {
+        if (frames == 0) throw ApiError.badRequest("file has no samples to separate", "file");
+        double seconds = (double) frames / rate;
+        if (seconds > MAX_STEMS_SECONDS)
+            throw ApiError.badRequest(String.format(Locale.ROOT, "file is %.1f minutes long; /v1/audio/stems separates at "
+                    + "most %d minutes of audio: split it first", seconds / 60, MAX_STEMS_SECONDS / 60), "file");
+        if (frames > MAX_STEMS_FRAMES)
+            throw ApiError.badRequest(String.format(Locale.ROOT, "file has %d samples a side; /v1/audio/stems separates at "
+                    + "most %d (%d minutes at 48 kHz): split it, or resample it to 48 kHz first", frames, MAX_STEMS_FRAMES,
+                    MAX_STEMS_SECONDS / 60), "file");
+    }
+
+    /**
+     * Waits for {@code gate}, which an audio route holds while it decodes and runs one request's audio; a server stopping
+     * meanwhile is a 503.
+     */
+    private static void enter(java.util.concurrent.Semaphore gate) {
+        try { gate.acquire(); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ApiError(503, "server_error", "the server is stopping", null, "server_busy");
         }
     }
 
@@ -880,6 +985,15 @@ public final class FornaxServer implements AutoCloseable {
 
     private void json(HttpExchange ex, int status, Object body) throws IOException {
         send(ex, status, "application/json", Json.write(body).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * A 200 whose JSON has base64 values in it, written as it is encoded and chunked ({@link Base64Json#send}); one cut
+     * off once it has begun is a {@link Base64Json.Cut}, which {@link #handle} answers by closing the connection.
+     */
+    private void base64Json(HttpExchange ex, Object body) throws IOException {
+        release(ex);
+        Base64Json.send(ex, body);
     }
 
     private void send(HttpExchange ex, int status, String type, byte[] body) throws IOException {
@@ -1116,9 +1230,12 @@ public final class FornaxServer implements AutoCloseable {
 
         /**
          * A model to download and load at start: a catalogue alias ({@code qwen3-4b}), an {@code org/name[:TAG]}
-         * reference or a path. The first chat model answers requests that name none. A reference or path is loaded for
-         * embeddings when its GGUF header's pooling type says it is an embedding model, and for chat when the type says
-         * otherwise; with no pooling type, for embeddings when its name says "embed", else for chat.
+         * reference or a path. The first chat model answers requests that name none (the first reranker, reranking
+         * requests that name none; the first stems model, stem separation's). A reference or path is loaded for stem
+         * separation when its GGUF header is stems.cpp's, for reranking when its header's pooling type is rank, for
+         * embeddings when it says it is an embedding model, and for chat when the type says otherwise; with no pooling
+         * type, for embeddings when its name says "embed", else for chat (and before it is downloaded, with no header to
+         * read, for stem separation when its name says "demucs", for reranking when it says "rerank").
          */
         public Builder model(String model) { models.add(Objects.requireNonNull(model, "model").strip()); return this; }
 
