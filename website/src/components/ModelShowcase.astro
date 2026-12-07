@@ -4,8 +4,8 @@
  * chosen trait, then a link to all of that trait's models on the Models page. From src/data/catalog.json, so it follows
  * the catalogue. Each card's engine badge links to its module's tile in the Engines strip below.
  *
- * Searching shows the trait's first six models with every word typed (in name, line, traits, engine or repo), featured
- * or not, and counts them, said politely once typing pauses. Escape clears it. Enter, or the "See all" link, takes the
+ * Searching shows the trait's first six models with every word typed (in id, name, line, traits, engine, module or
+ * repo), featured or not, and counts them, said politely once typing pauses. Escape clears it. Enter, or the "See all" link, takes the
  * search to the Models page (/docs/models/?trait=…&q=…); without script the box is a plain GET form to that page.
  *
  * Wide screens show the cards side by side. Narrow ones get the control as a select and the cards as a strip that
@@ -95,10 +95,11 @@ const first = segments[0].id;
     .model .facts a.engine { position: relative; padding: 2px 8px; border-radius: 999px; border: 1px solid #c9a58c; color: #8a2f08; font-weight: 500; text-decoration: none; }
     .model .facts a.engine:hover { border-color: var(--ember); text-decoration: underline; }
     .model .facts a.engine:focus-visible { outline: 3px solid #a33a0c; outline-offset: 2px; }
-    .empty { margin: 0; font-size: 17px; color: var(--muted); }
+    .empty { margin: 0; font-size: 17px; color: var(--muted); overflow-wrap: anywhere; }
+    .all a { overflow-wrap: anywhere; }
     .empty[hidden] { display: none; }
     .strip { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-    .model { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+    .model { display: flex; flex-direction: column; gap: 10px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
     .model h3 { margin: 0; font-size: 19px; font-weight: 700; }
     .model .line { margin: 0; flex: 1; font-size: 15px; line-height: 1.5; color: var(--muted); }
     .model .facts { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
@@ -127,8 +128,9 @@ const first = segments[0].id;
         .showcase { padding: 64px 0; }
         .showcase header, .tools, .all, .empty { padding: 0 16px; }
         /* under the select, as wide as the screen */
-        .tools { flex-direction: column; align-items: stretch; }
+        .tools { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
         .find { flex: 1 1 auto; }
+        .find input { width: 0; }
         .strip {
             display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory;
             scroll-padding: 0 16px; padding: 4px 16px 8px; scrollbar-width: none; scroll-behavior: smooth;
@@ -329,8 +331,11 @@ const first = segments[0].id;
             }, 600);
         };
         const run = () => {
+            const shownNow = () => shownCards(current().querySelector<HTMLElement>('.strip')!).map((c) => c.dataset.text).join('\n');
+            const before = shownNow();
             search();
-            current().querySelector<HTMLElement>('.strip')!.scrollLeft = 0;
+            // back to the start only when the cards changed, so refining a search keeps the page swiped to
+            if (shownNow() !== before) current().querySelector<HTMLElement>('.strip')!.scrollLeft = 0;
             layout();
             say();
         };

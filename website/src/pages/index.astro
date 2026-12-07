@@ -1,8 +1,8 @@
 ---
 /**
- * The landing page: the splash, then what Fornax is, the code, the engines, what it measured, the all-in-one demo, Fornax
- * Studio and its downloads, and how to build it. Every number here comes from the repository's README, from
- * out/bench/results.md, or (the Studio's) from its screenshot.
+ * The landing page: the splash, then what Fornax is, the code, the models and their engines, what it measured, the
+ * all-in-one demo, Fornax Studio and its downloads, and how to build it. Every number here comes from the repository's
+ * README, from out/bench/results.md, or (the Studio's) from its screenshot.
  */
 import '@fontsource/ubuntu/latin-400.css';
 import '@fontsource/ubuntu/latin-500.css';
@@ -417,7 +417,7 @@ const theme = 'vitesse-dark';
             .engine-list code { font-family: 'JetBrains Mono', monospace; font-size: 15px; font-weight: 500; color: var(--ink); background: none; padding: 0; }
             /* A model card's engine badge lands here: the tile it names is marked. */
             .engine-list li:target { border-color: var(--ember); outline: 2px solid var(--ember); outline-offset: 0; }
-            .engine-list li:focus { outline: 2px solid var(--ember); }
+            .engine-list li:focus-visible { outline: 2px solid var(--ember); }
             @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
             .engine-notes { margin: 16px 0 0; max-width: 820px; font-size: 15px; line-height: 1.6; color: var(--muted); }
 
