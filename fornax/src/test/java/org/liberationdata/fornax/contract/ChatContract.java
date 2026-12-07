@@ -6,6 +6,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ChatRequest;
+import org.liberationdata.fornax.api.ContextFullException;
 import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Image;
@@ -69,13 +70,17 @@ abstract class ChatContract {
         assertTrue(next.text().contains("4"), next.text());
     }
 
+    /**
+     * A bad request, and of its own type, {@link ContextFullException}, in-process as from a server's
+     * {@code context_length_exceeded}: what a caller catches to offer a shorter conversation or a larger context.
+     */
     @Test
     void aPromptLongerThanTheContextIsABadRequest() {
         String tooLong = "kiln ".repeat(20_000);   // past the 8192 tokens both load a model with
-        assertThrows(IllegalArgumentException.class, () -> chat().chat(List.of(Message.user(tooLong))));
+        assertThrows(ContextFullException.class, () -> chat().chat(List.of(Message.user(tooLong))));
         var async = assertThrows(ExecutionException.class,
                 () -> chat().chatAsync(List.of(Message.user(tooLong))).get(5, TimeUnit.MINUTES));
-        assertInstanceOf(IllegalArgumentException.class, async.getCause(), "off the calling thread too");
+        assertInstanceOf(ContextFullException.class, async.getCause(), "off the calling thread too");
     }
 
     /**

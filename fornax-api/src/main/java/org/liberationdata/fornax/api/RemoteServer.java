@@ -45,10 +45,11 @@ import java.util.function.UnaryOperator;
  * {@link Fornax#load} and the other model routes. Its errors become the local side's exceptions, by their status and
  * code, never by their words: a 404 {@code model_not_found} is {@link UnknownModelException}, a 400 on {@code model}
  * {@link ModelRefusedException}, a 400 {@code context_too_large} or {@code context_length_unsupported}
- * {@link ContextLengthException}, any other 400 or 404 {@link IllegalArgumentException}, a 409
- * {@code insufficient_memory} {@link NoRoomException}, a 409 {@code model_not_loaded} {@link NotLoadedException} and a
- * 409 {@code context_mismatch} {@link ContextMismatchException}, a
- * 401 or 403 {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
+ * {@link ContextLengthException}, a 400 {@code context_length_exceeded} (a request longer than the model's context;
+ * from a streamed chat, an error event with that code too) {@link ContextFullException}, any other 400 or 404
+ * {@link IllegalArgumentException}, a 409 {@code insufficient_memory} {@link NoRoomException}, a 409
+ * {@code model_not_loaded} {@link NotLoadedException} and a 409 {@code context_mismatch}
+ * {@link ContextMismatchException}, a 401 or 403 {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
  * or an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is
  * the in-process one, anything else {@link IllegalStateException}, and a server that can't be reached
  * {@link UncheckedIOException}. The fields beside an error are read where they are there, and are -1, 0 or null where
@@ -76,6 +77,13 @@ final class RemoteServer {
      * can't have (a 400) are {@link ContextLengthException.Reason}'s.
      */
     private static final String CONTEXT_MISMATCH = "context_mismatch";
+
+    /**
+     * The error code of a request longer than the context its model was loaded with (OpenAI's, for a prompt too long):
+     * {@link ContextFullException}, from a 400 or from an error event in a streamed chat, by the code alone, whatever
+     * {@code param} says (a chat's is {@code messages}, a song's none).
+     */
+    private static final String CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded";
 
     /**
      * {@code /health}'s flag for a server that takes a context size with a load or pin ({@code {"context_length": N}})
@@ -483,7 +491,8 @@ final class RemoteServer {
      * server-sent events do; it ends at a blank line. A Fornax4j Server's load comments ({@link ChatAssembly#comment})
      * are the load's deltas; other lines (other comments, keep-alives among them, and other fields) are
      * passed over, as other clients pass these over. An error
-     * event is the exception its type stands for, as an error status is; data that isn't JSON is the server's fault;
+     * event is the exception its code stands for ({@code model_failed}, {@code context_length_exceeded}), else its
+     * type, as an error status is; data that isn't JSON is the server's fault;
      * and a stream that ends before {@code [DONE]} lost its connection, rather than being an answer.
      */
     Reply events(InputStream in, ChatAssembly into) throws IOException {
@@ -509,7 +518,9 @@ final class RemoteServer {
             if (chunk == null) continue;
             if (chunk.get("error") instanceof Map<?, ?> error) {
                 String message = error.get("message") instanceof String m ? m : "an error mid-stream";
+                // by its code first, as an error status is read; then by its type
                 if (MODEL_FAILED.equals(error.get("code"))) throw new ModelFailedException(message);
+                if (CONTEXT_LENGTH_EXCEEDED.equals(error.get("code"))) throw new ContextFullException(message);
                 if ("invalid_request_error".equals(error.get("type"))) throw new IllegalArgumentException(message);
                 throw new IllegalStateException(shown + ": " + message);
             }
@@ -559,6 +570,7 @@ final class RemoteServer {
         var sizeRefused = code instanceof String c ? ContextLengthException.Reason.of(c) : null;
         if (status == 400 && sizeRefused != null)
             throw new ContextLengthException(message, sizeRefused, tokens(reply.get("max_context_length")));
+        if (status == 400 && CONTEXT_LENGTH_EXCEEDED.equals(code)) throw new ContextFullException(message);
         if (status == 400 && error != null && "model".equals(error.get("param"))) throw new ModelRefusedException(message);
         if (status == 409 && CONTEXT_MISMATCH.equals(code))
             throw new ContextMismatchException(message, reply.get("id") instanceof String id ? id : null,

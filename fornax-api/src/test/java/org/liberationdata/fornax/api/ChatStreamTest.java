@@ -82,6 +82,14 @@ class ChatStreamTest {
             case "slow" -> slow(ex);
             case "midway" -> send(ex, 200, "text/event-stream", CHUNK.formatted("{\"content\":\"Hal\"}", "null")
                     + "data: {\"error\":{\"message\":\"" + ModelFailedException.FAILED + "\",\"type\":\"server_error\",\"code\":\"model_failed\"}}\n\n");
+            // a prompt longer than the context, as Fornax4j Server refuses one: a 400, code context_length_exceeded,
+            // with its message or (a proxy's trimming, say) without; or, once its stream has begun, an error event
+            case "full" -> send(ex, 400, "application/json", "{\"error\":{\"message\":\"" + FULL + "\","
+                    + "\"type\":\"invalid_request_error\",\"param\":\"messages\",\"code\":\"context_length_exceeded\"}}");
+            case "full-unsaid" -> send(ex, 400, "application/json", "{\"error\":{\"code\":\"context_length_exceeded\"}}");
+            case "full-midway" -> send(ex, 200, "text/event-stream", ": fornax loading\n\n"
+                    + "data: {\"error\":{\"message\":\"" + FULL + "\",\"type\":\"invalid_request_error\","
+                    + "\"param\":\"messages\",\"code\":\"context_length_exceeded\"}}\n\n");
             default -> send(ex, 200, "text/event-stream", STREAM);
         }
     }
@@ -111,6 +119,9 @@ class ChatStreamTest {
         ex.sendResponseHeaders(status, b.length);
         try (var out = ex.getResponseBody()) { out.write(b); }
     }
+
+    /** The server's words for a prompt longer than the context. */
+    static final String FULL = "the prompt is 9000 tokens, longer than the model's context of 8192";
 
     private Fornax remote() { return Fornax.open(FornaxConfig.builder().server(url, "k1").build()); }
 
@@ -288,15 +299,23 @@ class ChatStreamTest {
     }
 
     @Test
-    void anErrorEventIsTheExceptionItsTypeStandsFor() {
+    void anErrorEventIsTheExceptionItsCodeOrTypeStandsFor() {
         var server = new RemoteServer(url, null);
         try {
             String start = CHUNK.formatted("{\"content\":\"Hal\"}", "null");
             var failed = assertThrows(ModelFailedException.class, () -> server.events(stream(start
                     + "data: {\"error\":{\"message\":\"" + ModelFailedException.FAILED + "\",\"code\":\"model_failed\"}}\n\n"), new ChatAssembly(d -> {})));
             assertEquals(ModelFailedException.FAILED, failed.getMessage());
-            assertEquals("bad schema", assertThrows(IllegalArgumentException.class, () -> server.events(stream(start
-                    + "data: {\"error\":{\"message\":\"bad schema\",\"type\":\"invalid_request_error\"}}\n\n"), new ChatAssembly(d -> {}))).getMessage());
+            var bad = assertThrows(IllegalArgumentException.class, () -> server.events(stream(start
+                    + "data: {\"error\":{\"message\":\"bad schema\",\"type\":\"invalid_request_error\"}}\n\n"), new ChatAssembly(d -> {})));
+            assertEquals("bad schema", bad.getMessage());
+            assertFalse(bad instanceof ContextFullException, "a bad request of another kind isn't one");
+            assertEquals(FULL, assertThrows(ContextFullException.class, () -> server.events(stream(start
+                    + "data: {\"error\":{\"message\":\"" + FULL + "\",\"type\":\"invalid_request_error\","
+                    + "\"code\":\"context_length_exceeded\"}}\n\n"), new ChatAssembly(d -> {}))).getMessage());
+            assertEquals("an error mid-stream", assertThrows(ContextFullException.class, () -> server.events(stream(start
+                    + "data: {\"error\":{\"code\":\"context_length_exceeded\"}}\n\n"), new ChatAssembly(d -> {}))).getMessage(),
+                    "by its code alone: no message, no type");
             var other = assertThrows(IllegalStateException.class, () -> server.events(stream(start
                     + "data: {\"error\":{\"type\":\"server_error\"}}\n\n"), new ChatAssembly(d -> {})));
             assertEquals(server.base() + ": an error mid-stream", other.getMessage());
@@ -570,6 +589,41 @@ class ChatStreamTest {
         try (Fornax fornax = remote()) {
             var e = assertThrows(ModelFailedException.class, () -> fornax.chat("midway").chat(ChatRequest.of(ASK), d -> {}));
             assertEquals(ModelFailedException.FAILED, e.getMessage());
+        }
+    }
+
+    /**
+     * A prompt longer than the context, refused with a status, is fornax-api's ContextFullException, by its code: with
+     * the server's message where it gave one, else the status, as every refusal is; whether the chat was streamed or
+     * not, and off the calling thread too.
+     */
+    @Test
+    void aPromptLongerThanTheContextIsAContextFullException() throws Exception {
+        try (Fornax fornax = remote()) {
+            assertEquals(FULL, assertThrows(ContextFullException.class, () -> fornax.chat("full").chat(ASK)).getMessage(),
+                    "not streamed");
+            assertEquals(FULL, assertThrows(ContextFullException.class,
+                    () -> fornax.chat("full").chat(ChatRequest.of(ASK), d -> {})).getMessage(), "streamed");
+            var async = assertThrows(ExecutionException.class,
+                    () -> fornax.chat("full").chatAsync(ASK).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(ContextFullException.class, async.getCause());
+            assertEquals(FULL, async.getCause().getMessage());
+
+            assertEquals("HTTP 400", assertThrows(ContextFullException.class,
+                    () -> fornax.chat("full-unsaid").chat(ASK)).getMessage(), "no message: the code alone");
+            assertEquals("HTTP 400", assertThrows(ContextFullException.class,
+                    () -> fornax.chat("full-unsaid").chat(ChatRequest.of(ASK), d -> {})).getMessage());
+        }
+    }
+
+    /** Once the stream has begun (a load said, here), the error event's code says it, as the status does before it. */
+    @Test
+    void aPromptLongerThanTheContextMidStreamIsAContextFullException() {
+        try (Fornax fornax = remote()) {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            var e = assertThrows(ContextFullException.class, () -> fornax.chat("full-midway").chat(ChatRequest.of(ASK), deltas::add));
+            assertEquals(FULL, e.getMessage());
+            assertEquals(List.of(ChatDelta.loading()), deltas, "the load said before it");
         }
     }
 

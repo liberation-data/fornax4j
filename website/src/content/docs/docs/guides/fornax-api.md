@@ -290,9 +290,11 @@ The same exceptions in-process and from a server, with the same messages:
 
 - `IllegalArgumentException`: the request's fault, refused before anything is sent or loaded where it can be (no
   messages, a temperature outside 0 to 2, a schema that isn't a JSON object, images of more than 67 megapixels in all),
-  or once the engine has it (a schema its grammar can't take, a conversation longer than the context); tools for a
-  model whose chat template can't be read, and tools with a response schema for one that calls them through the
-  generic format (`GENERIC_TOOLS`).
+  or once the engine has it (a schema its grammar can't take); tools for a model whose chat template can't be read,
+  and tools with a response schema for one that calls them through the generic format (`GENERIC_TOOLS`).
+- `ContextFullException` (an `IllegalArgumentException`): a conversation longer than the context the model was loaded
+  with (a server's 400 `context_length_exceeded`, or that code's error event in a streamed chat). Send a shorter one,
+  or load the model with a larger context (`load(id, contextLength)`, up to its `maxContextLength()`).
 - `UnsupportedCapabilityException`: images to a model without `VISION`.
 - `UnknownModelException` (an `IllegalArgumentException`): a model name that names nothing here, or, to load or pin,
   a model not on disk.
