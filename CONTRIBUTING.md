@@ -33,6 +33,9 @@ the pull request which ones you ran and on what hardware.
 - **Tests.** A new branch or failure path needs a test that drives it. A bug fix needs a test that failed before it.
 - **Docs in the same pull request.** If behaviour a user can see changes, update the Javadoc, the README and the
   guide under `website/src/content/docs/` that describes it.
+- **A changelog fragment, not an edit to `CHANGELOG.md`.** A change to shipped code adds its entry as
+  `changelog.d/<number>.<kind>.md` ([`changelog.d/README.md`](changelog.d/README.md)); CI fails without one unless
+  the pull request is labelled `no-changelog`, for a change nobody using Fornax4j would notice.
 - **Java examples in the docs come from compiled code.** Every ```` ```java ```` block in the README and the guides is
   copied from a region of a class in `fornax-examples/src/snippets/java/org/liberationdata/fornax/snippets/` (one
   class per page), between `// --8<-- [start:tag]` and `// --8<-- [end:tag]`, and is marked by a
