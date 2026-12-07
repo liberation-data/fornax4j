@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
@@ -503,7 +504,10 @@ final class Placement implements AutoCloseable {
         // TODO(fornax4j#387): match fornax-api's typed ServerRefusedException once it has one, not the client's words.
         if (said != null && said.contains(REFUSED))
             return new ServerFailure("the server refused the key (" + shown + ")", e);
-        return new ServerFailure(said != null && said.contains(shown) ? said : "the server (" + shown + "): " + said, e);
+        // the server's words, or fornax-api's naming it ("<server>/v1: ..."), always under its name: never by whether
+        // they mention it, which words the server writes could do to pass for Studio's
+        String words = said == null ? String.valueOf(e) : said.replaceFirst("^" + Pattern.quote(shown) + "(/[^\\s:]*)?: ", "");
+        return new ServerFailure("the server (" + shown + "): " + words, e);
     }
 
     /** The server failed the request: a 502, or the stream's error, with a message that names the server. */

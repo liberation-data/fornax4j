@@ -371,6 +371,19 @@ class ServerDownloadsTest {
         assertEquals(prefix + words, ((Map<?, ?>) catalogued("qwen3-4b").get("failure")).get("message"));
     }
 
+    /** A refusal of the download request itself, whatever its words, is said under the server's name. */
+    @Test void aRefusedRequestsWordsAreTheServersEvenWhenTheyNameIt() throws Exception {
+        String words = "see " + remote.url() + " for help";
+        for (int status : new int[] {500, 409}) {
+            remote.downloadStatus = status;
+            remote.downloadBody = "{\"error\": {\"message\": \"" + words + "\", \"type\": \"server_error\", \"code\": \""
+                    + (status == 409 ? "not_loaded" : "server_error") + "\"}}";
+            var e = event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error");
+            assertEquals("SERVER", e.get("reason"), status + ": " + e);
+            assertEquals("the server (" + remote.url() + "): " + words, e.get("message"), status + ": " + e);
+        }
+    }
+
     /** A server lost while its download is followed is out of reach, in Studio's words, not words put in its mouth. */
     @Test void aServerLostWhileFollowedIsOutOfReach() throws Exception {
         var stream = pullAsync("qwen3-4b");
