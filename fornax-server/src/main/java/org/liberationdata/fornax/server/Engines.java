@@ -209,10 +209,11 @@ interface Engines extends AutoCloseable {
     List<org.liberationdata.fornax.api.ContextEstimate> estimate(String model, List<Integer> contextLengths);
 
     /**
-     * The context the model was loaded with, if one was chosen for it (a size asked for, or a saved pin's), else 0:
-     * what the pins saved remember with a pin ({@link SavedPins}).
+     * The context, in tokens, a load of the model without a size (and without a saved pin's) would give it, as the
+     * listing says a model's ({@link Listed#contextLength}): what {@link SavedPins} weighs a pinned model's against, to
+     * remember a size with the pin only where one was chosen for it. -1 where not known, or for a model that has none.
      */
-    default int chosenContext(String model) { return 0; }
+    default int defaultContextLength(String model) { return -1; }
 
     /**
      * Downloads the model to the cache in the background, or joins its download under way, and gives it as

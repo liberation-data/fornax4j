@@ -1016,6 +1016,96 @@ class ModelPoolTest {
         assertEquals(List.of("load a", "close a"), log);
     }
 
+    // ---- variants ----
+
+    /**
+     * A lease that must have the model as one variant is refused for a model loaded as another, which is kept; one
+     * that needn't is lent it as it is, and its entry says the variant it was loaded as.
+     */
+    @Test
+    void aLeaseForAnotherVariantIsRefusedOnlyWhenItMustMatch() {
+        List<String> log = new ArrayList<>();
+        try (var pool = roomy(100)) {
+            pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "x", true, () -> new Fake("a", log)).close();
+            assertEquals("x", pool.entries().getFirst().variant());
+            var e = assertThrows(VariantMismatchException.class,
+                    () -> pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "y", true, () -> new Fake("a", log)));
+            assertEquals("x", e.held());
+            pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "y", false, () -> new Fake("a", log)).close();
+            pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "x", true, () -> new Fake("a", log)).close();
+            assertEquals(List.of("load a"), log, "loaded once, as x");
+            assertEquals("x", pool.entries().getFirst().variant());
+            pool.unload("a");
+            assertNull(pool.entries().getFirst().variant(), "unloaded: none");
+            pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "y", true, () -> new Fake("a", log)).close();
+            assertEquals("y", pool.entries().getFirst().variant(), "loaded again as y");
+        }
+    }
+
+    /** A pin for another variant of a loaded model is refused before it pins it: the model is kept as it was, unpinned. */
+    @Test
+    void aPinForAnotherVariantIsRefusedBeforeItPins() {
+        List<String> log = new ArrayList<>();
+        try (var pool = roomy(100)) {
+            pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "x", false, () -> new Fake("a", log)).close();
+            assertThrows(VariantMismatchException.class, () -> pool.pin("a", 10, 1, "y", true, () -> new Fake("a", log)));
+            assertFalse(pool.entries().getFirst().pinned());
+            assertTrue(pool.pin("a", 10, 1, "y", false, () -> new Fake("a", log)), "not bound to match: pinned as it is");
+            assertFalse(pool.pin("a", 10, 1, "x", true, () -> new Fake("a", log)));
+            assertEquals(List.of("load a"), log);
+        }
+    }
+
+    /** Finding a loaded model without a lease refuses another variant when it must match, and touches nothing else. */
+    @Test
+    void touchIfLoadedRefusesAnotherVariantWhenItMustMatch() {
+        List<String> log = new ArrayList<>();
+        try (var pool = roomy(100)) {
+            assertFalse(pool.touchIfLoaded("a", "y", true), "not loaded: nothing to refuse");
+            pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "x", false, () -> new Fake("a", log)).close();
+            assertEquals("x", assertThrows(VariantMismatchException.class, () -> pool.touchIfLoaded("a", "y", true)).held());
+            assertTrue(pool.touchIfLoaded("a", "y", false));
+            assertTrue(pool.touchIfLoaded("a", "x", true));
+        }
+    }
+
+    /**
+     * The variant is the slot's from before its loader runs, so a lease asking for another while it loads is refused
+     * once it waits its turn; a load that fails leaves none, and the next loads as its own.
+     */
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void theVariantHoldsFromTheLoadsStartAndGoesWithAFailedLoad() throws Exception {
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var pool = roomy(100)) {
+            var loading = new CountDownLatch(1);
+            var go = new CountDownLatch(1);
+            var first = java.util.concurrent.CompletableFuture.runAsync(() ->
+                    pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "x", true, () -> {
+                        loading.countDown();
+                        try { go.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                        return new Fake("a", log);
+                    }).close());
+            assertTrue(loading.await(10, TimeUnit.SECONDS));
+            ModelPool.Entry e = pool.entries().getFirst();
+            assertTrue(e.loading());
+            assertEquals("x", e.variant(), "while it loads");
+            var second = java.util.concurrent.CompletableFuture.runAsync(() ->
+                    pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "y", true, () -> new Fake("a", log)).close());
+            go.countDown();
+            first.get(10, TimeUnit.SECONDS);
+            var refused = assertThrows(java.util.concurrent.ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
+            assertInstanceOf(VariantMismatchException.class, refused.getCause());
+            assertEquals(List.of("load a"), log);
+
+            assertThrows(IllegalStateException.class, () -> pool.acquire("b", 10, 1, ModelPool.Admission.ON_DEMAND, "x",
+                    true, () -> { throw new IllegalStateException("no"); }));
+            assertNull(pool.entries().stream().filter(x -> x.key().equals("b")).findFirst().orElseThrow().variant(),
+                    "a failed load leaves no variant");
+            pool.acquire("b", 10, 1, ModelPool.Admission.ON_DEMAND, "y", true, () -> new Fake("b", log)).close();
+            assertEquals("y", pool.entries().stream().filter(x -> x.key().equals("b")).findFirst().orElseThrow().variant());
+        }
+    }
+
     static void sleep(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); }
     }

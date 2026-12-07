@@ -140,9 +140,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     @Override protected long extraBytes(Found f) { return extraBytes(f, runtime().context(f, 0)); }
 
     /**
-     * The KV cache of a chat model's slots at that context, as the server counts it ({@link ChatSlots#kvBytes}): 0 for
-     * one slot at the default context; counted for a context chosen for the load. An embedding model's or a reranker's
-     * isn't: it grows only as a text needs it.
+     * The KV cache of a chat model's slots at that context, as the server counts it ({@link ChatSlots#kvBytes}), one
+     * slot and the default context included. An embedding model's or a reranker's isn't: it grows only as a text needs
+     * it.
      */
     @Override protected long extraBytes(Found f, LocalRuntime.Context context) {
         return f.use() == Capability.CHAT ? chatSlots.kvBytes(f, slots(f), context) : 0;

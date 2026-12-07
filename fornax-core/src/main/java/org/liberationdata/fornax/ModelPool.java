@@ -108,10 +108,18 @@ public final class ModelPool implements AutoCloseable {
     /**
      * A snapshot of one pooled model. {@code loading} while its loader runs, with {@code loadFraction} from 0 to 1 where
      * the engine reports how far it has got ({@link LoadProgress}), else NaN. {@code pinned} when {@link #pin} keeps it
-     * loaded: it is never unloaded to make room or for being idle.
+     * loaded: it is never unloaded to make room or for being idle. {@code variant} is what its owner loaded it as, or is
+     * loading it as ({@link #acquire(String, long, int, Admission, Object, boolean, Supplier)}), null while it is
+     * neither or for none: the pool compares it and nothing more.
      */
     public record Entry(String key, long sizeBytes, boolean loaded, boolean inUse, Instant lastUsed, boolean loading,
-                        double loadFraction, boolean pinned) {}
+                        double loadFraction, boolean pinned, Object variant) {
+        /** An entry of no variant. */
+        public Entry(String key, long sizeBytes, boolean loaded, boolean inUse, Instant lastUsed, boolean loading,
+                     double loadFraction, boolean pinned) {
+            this(key, sizeBytes, loaded, inUse, lastUsed, loading, loadFraction, pinned, null);
+        }
+    }
 
     private final class Slot {
         final String key;
@@ -137,6 +145,11 @@ public final class ModelPool implements AutoCloseable {
          * pin cap and makeRoom see it at one with the model. A model that fails keeps it, and is pinned once reloaded.
          */
         volatile boolean pinned;
+        /**
+         * What the model was loaded as, or is loading as: set under budgetLock with {@link #reserved} before its loader
+         * runs, so that a lease asking for another sees it from then on; cleared when that load fails.
+         */
+        volatile Object variant;
 
         Slot(String key, int concurrency) {
             this.key = key;
@@ -254,7 +267,21 @@ public final class ModelPool implements AutoCloseable {
      */
     public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
                                                       Supplier<M> loader) {
-        return lease(key, sizeBytes, concurrency, admission, false, loader, new boolean[1]);
+        return acquire(key, sizeBytes, concurrency, admission, null, false, loader);
+    }
+
+    /**
+     * {@link #acquire(String, long, int, Admission, Supplier)}, loading it as {@code variant} if this loads it (a
+     * language model's context, to its owner; compared with {@code equals} and nothing more here). With
+     * {@code mustMatch}, a model loaded as another variant isn't lent: the caller asked for that variant, and would
+     * otherwise be given a model it didn't ask for. Without, it is lent whatever it was loaded as. The variant is the
+     * slot's from before the loader runs, so of two leases at once, the second is checked against the first's.
+     *
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     */
+    <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
+                                               Object variant, boolean mustMatch, Supplier<M> loader) {
+        return lease(key, sizeBytes, concurrency, admission, false, loader, new boolean[1], variant, mustMatch);
     }
 
     /**
@@ -273,6 +300,19 @@ public final class ModelPool implements AutoCloseable {
      * @throws IllegalArgumentException for a concurrency below 1, or other than the key's
      */
     public <M extends AutoCloseable> boolean pin(String key, long sizeBytes, int concurrency, Supplier<M> loader) {
+        return pin(key, sizeBytes, concurrency, null, false, loader);
+    }
+
+    /**
+     * {@link #pin(String, long, int, Supplier)}, loading it as {@code variant} if this loads it, and with
+     * {@code mustMatch} not pinning a model loaded as another variant, as
+     * {@link #acquire(String, long, int, Admission, Object, boolean, Supplier)} doesn't lend one: refused before it is
+     * pinned, so a pin asking for another variant leaves the model as it was.
+     *
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     */
+    <M extends AutoCloseable> boolean pin(String key, long sizeBytes, int concurrency, Object variant, boolean mustMatch,
+                                          Supplier<M> loader) {
         Slot slot = slot(key, concurrency);
         // Loaded and well: only the flag, without waiting for its users. Under its loading lock, so that a load under
         // way is waited for, and under budgetLock, so that an unload or eviction either has it gone or sees it pinned.
@@ -281,6 +321,7 @@ public final class ModelPool implements AutoCloseable {
             synchronized (budgetLock) {
                 AutoCloseable m = slot.model;
                 if (m != null && !(m instanceof FailableModel f && f.failed())) {
+                    mustMatch(slot, variant, mustMatch);
                     if (slot.pinned) return false;
                     checkPinCap(key, slot.size, slot);
                     slot.pinned = true;
@@ -289,7 +330,7 @@ public final class ModelPool implements AutoCloseable {
             }
         } finally { slot.loading.unlock(); }
         boolean[] pinned = new boolean[1];
-        lease(key, sizeBytes, concurrency, Admission.STRICT, true, loader, pinned).close();
+        lease(key, sizeBytes, concurrency, Admission.STRICT, true, loader, pinned, variant, mustMatch).close();
         return pinned[0];
     }
 
@@ -297,13 +338,28 @@ public final class ModelPool implements AutoCloseable {
      * Whether the model under {@code key} is loaded and well, its idle time restarted if it is: an explicit load of a
      * loaded model ({@link LocalRuntime#load}), which needn't wait for its users, as a lease would, to find it there.
      */
-    boolean touchIfLoaded(String key) {
+    boolean touchIfLoaded(String key) { return touchIfLoaded(key, null, false); }
+
+    /**
+     * {@link #touchIfLoaded(String)}, with {@code mustMatch} refusing a model loaded as another variant than
+     * {@code variant}, as a lease asking for it would be refused.
+     *
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     */
+    boolean touchIfLoaded(String key, Object variant, boolean mustMatch) {
         Slot slot;
         synchronized (slots) { slot = slots.get(key); }
         AutoCloseable m = slot == null ? null : slot.model;
         if (m == null || m instanceof FailableModel f && f.failed()) return false;
+        mustMatch(slot, variant, mustMatch);
         slot.lastUsed = Instant.now();
         return true;
+    }
+
+    /** Refuses, with {@code mustMatch}, a slot holding or loading another variant than {@code variant}. */
+    private static void mustMatch(Slot slot, Object variant, boolean mustMatch) {
+        Object held = slot.variant;
+        if (mustMatch && !Objects.equals(held, variant)) throw new VariantMismatchException(slot.key, held);
     }
 
     /**
@@ -343,7 +399,8 @@ public final class ModelPool implements AutoCloseable {
      */
     @SuppressWarnings("unchecked")
     private <M extends AutoCloseable> Lease<M> lease(String key, long sizeBytes, int concurrency, Admission admission,
-                                                     boolean pin, Supplier<M> loader, boolean[] pinnedNow) {
+                                                     boolean pin, Supplier<M> loader, boolean[] pinnedNow,
+                                                     Object variant, boolean mustMatch) {
         Slot slot = slot(key, concurrency);
         slot.use.acquireUninterruptibly();
         AutoCloseable lent;   // read under the lock: another key's load retires a model that has failed, whoever holds it
@@ -357,6 +414,7 @@ public final class ModelPool implements AutoCloseable {
                 try { retire(slot, all); } finally { if (all) slot.use.release(slot.concurrency - 1); }
                 lent = slot.model;
                 if (lent == null && admission == Admission.EXISTING) throw new NotLoadedException(key, sizeBytes);
+                if (lent != null) mustMatch(slot, variant, mustMatch);   // before a pin: one refused pins nothing
                 if (lent != null && pin) {
                     synchronized (budgetLock) {
                         if (!slot.pinned) {
@@ -372,6 +430,8 @@ public final class ModelPool implements AutoCloseable {
                         if (admission == Admission.STRICT) admitStrictly(key, sizeBytes, slot);
                         else makeRoomOrRefuse(key, sizeBytes, slot);   // each holds kept memory to the budget
                         slot.reserved = sizeBytes;
+                        // what it loads as, from its reservation on: a lease asking for another is refused meanwhile
+                        slot.variant = variant;
                         // pinned from its reservation on, so that a pin or a load meanwhile counts it as pinned
                         if (pin && !slot.pinned) slot.pinned = pinnedNow[0] = true;
                     }
@@ -393,6 +453,7 @@ public final class ModelPool implements AutoCloseable {
                             slot.model = loaded;
                             slot.reserved = 0;   // loaded (now counted by its size) or failed (given back)
                             if (loaded == null && pinnedNow[0]) slot.pinned = false;   // a pin's load failed: nothing kept
+                            if (loaded == null) slot.variant = null;   // nor what it was loading as
                         }
                         slot.progress = null;
                         progress.close();
@@ -476,10 +537,17 @@ public final class ModelPool implements AutoCloseable {
         return out;
     }
 
+    /**
+     * Its snapshot. The variant only while it is loaded or loading (reserved, its loader about to run): one left from a
+     * model since unloaded says nothing.
+     */
     private static Entry entry(Slot s) {
         LoadProgress p = s.progress;
-        return new Entry(s.key, s.size, s.model != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
-                p != null, p == null ? Double.NaN : p.value(), s.pinned);
+        AutoCloseable m = s.model;
+        Object variant = s.variant;
+        boolean loading = p != null || m == null && s.reserved > 0;
+        return new Entry(s.key, s.size, m != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
+                p != null, p == null ? Double.NaN : p.value(), s.pinned, m != null || loading ? variant : null);
     }
 
     /** Estimated bytes held by loaded models. */

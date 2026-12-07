@@ -184,7 +184,7 @@ manages memory itself (a desktop app sharing the machine) does that explicitly: 
 first call, `pin(id)` keeps it loaded until `unpin(id)` or `unload(id)`, and `unload(id)` frees it once its running
 calls are done. Each answers with the model as `models()` lists it after: its `state()` (`LOADED`, `LOADING`,
 `DOWNLOADING` or `NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`), what loading it takes of
-that budget (`sizeBytes()`: its files, and a language model's KV cache for its slots or a song model's working
+that budget (`sizeBytes()`: its files, and a llama.cpp chat model's KV cache for its context and slots or a song model's working
 memory) and its files' bytes on disk (`diskBytes()`), whether it is `pinned()`, and its `kind()`, as a server's
 listing says it (`chat`, `vision`, `embedding`, `rerank`, `image`, `song`, ...; null from a server too old to say). The sizes are there for a model not loaded too, worked out without
 loading it, so an app can order models by size or warn that one won't fit before it tries: `sizeBytes()` is the figure

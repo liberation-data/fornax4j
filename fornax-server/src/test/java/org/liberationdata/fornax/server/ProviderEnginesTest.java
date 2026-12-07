@@ -970,8 +970,8 @@ class ProviderEnginesTest {
         /** What loading a model takes besides its files, in the pool's budget: none unless a test says. */
         volatile java.util.function.ToLongFunction<Found> extra = f -> 0;
         /**
-         * What a chat model's KV cache takes besides that, for a load with a context chosen for it (as llama.cpp's
-         * provider counts one on a single slot): none unless a test says.
+         * What a chat model's KV cache takes besides that, for a load with a context of a known size, as llama.cpp's
+         * provider counts it whatever the size came from: none unless a test says.
          */
         volatile java.util.function.ToLongBiFunction<Found, LocalRuntime.Context> kv = (f, c) -> 0;
         /** The context each load was given, by pool key, in order: "CHAT:qwen3-0.6b@4096". */
@@ -1014,7 +1014,7 @@ class ProviderEnginesTest {
         @Override protected long extraBytes(Found f) { return extra.applyAsLong(f); }
 
         @Override protected long extraBytes(Found f, LocalRuntime.Context c) {
-            return extra.applyAsLong(f) + (f.use() == Capability.CHAT && c.chosen() ? kv.applyAsLong(f, c) : 0);
+            return extra.applyAsLong(f) + (f.use() == Capability.CHAT && c.size() > 0 ? kv.applyAsLong(f, c) : 0);
         }
 
         /** Whether a chat model takes a context size, as llama.cpp's does (and jitllm's doesn't). */

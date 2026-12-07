@@ -205,14 +205,6 @@ public final class LocalRuntime implements AutoCloseable {
     /** The context each model its host keeps pinned was pinned with ({@link #savedPins}), by id; 0 for none. */
     private volatile java.util.function.ToIntFunction<String> savedContext = id -> 0;
     /**
-     * The context each model in the pool was loaded with, by pool key, set as its load starts ({@link #loading}): what
-     * the listing says of a model loaded or loading, and what a load asking for another size is refused against. A
-     * key's entry outlives its model's unload, and is read only while the pool has it loaded or loading.
-     */
-    private final Map<String, Context> loadedWith = new ConcurrentHashMap<>();
-    /** The contexts loads and pins with a size under way claim, by pool key ({@link #claim}); guarded by itself. */
-    private final Map<String, Claim> claims = new java.util.HashMap<>();
-    /**
      * Each GGUF's facts ({@link ModelFacts}), by use, file and {@link LocalModels#stamp}: a file is read again only once
      * it changes.
      */
@@ -259,13 +251,23 @@ public final class LocalRuntime implements AutoCloseable {
          */
         default boolean takesContextSize(Found f) { return false; }
 
-        /** {@link #lease(Found, ModelPool.Admission, LoadListener)}, loading it with {@code context} if it loads it. */
-        default ModelPool.Lease<?> lease(Found f, Context context, ModelPool.Admission admission, LoadListener loads) {
+        /**
+         * {@link #lease(Found, ModelPool.Admission, LoadListener)}, loading it with {@code context} if it loads it: the
+         * pool's variant for it ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean,
+         * java.util.function.Supplier)}). With {@code exact} (a size asked for), a model loaded or loading with another
+         * isn't lent ({@link VariantMismatchException}); without, it is lent with whatever it has.
+         */
+        default ModelPool.Lease<?> lease(Found f, Context context, boolean exact, ModelPool.Admission admission,
+                                         LoadListener loads) {
             return lease(f, admission, loads);
         }
 
-        /** {@link #pin(Found, LoadListener)}, loading it with {@code context} if it loads it. */
-        default void pin(Found f, Context context, LoadListener loads) { pin(f, loads); }
+        /**
+         * {@link #pin(Found, LoadListener)}, loading it with {@code context} if it loads it, and with {@code exact} not
+         * pinning a model loaded or loading with another, as {@link #lease(Found, Context, boolean, ModelPool.Admission,
+         * LoadListener)} doesn't lend one.
+         */
+        default void pin(Found f, Context context, boolean exact, LoadListener loads) { pin(f, loads); }
 
         /** {@link #sizeBytes(Found)} for a load with {@code context}: what that load would claim of the budget. */
         default long sizeBytes(Found f, Context context) { return sizeBytes(f); }
@@ -280,11 +282,11 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * A context a model is loaded with: its {@code size} in tokens (each slot's), 0 for the model's own where its header
-     * doesn't say how long that is; and whether it was {@code chosen} (asked for by a load or pin, or the size its host
-     * saved with its pin) rather than the default ({@link Settings#contextSize}). A chosen context's KV cache always
-     * counts in the model's size; a host remembers a chosen one with its pin.
+     * doesn't say how long that is. Its KV cache, and so what the model takes, depends on the size alone, however it
+     * was come by: a size asked for, a saved pin's or the default. It is the pool's variant of the model
+     * ({@link ModelPool.Entry#variant}), so the pool says what a model is loaded, or loading, with.
      */
-    public record Context(int size, boolean chosen) {}
+    public record Context(int size) {}
 
     /**
      * A model's contexts as fornax-api's {@link ModelInfo} and the server's {@code /v1/models} list them, each -1 where
@@ -440,13 +442,16 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws IllegalStateException for a model whose use no provider here runs
      * @throws RuntimeException      as the provider's load throws
      */
-    public void load(Found f) { load(f, context(f, 0)); }
+    public void load(Found f) { load(f, context(f, 0), false); }
 
-    /** {@link #load(Found)} with this context, if it loads it ({@link #context}). */
-    void load(Found f, Context context) {
+    /**
+     * {@link #load(Found)} with this context, if it loads it ({@link #context}); with {@code exact}, refused for a model
+     * loaded or loading with another ({@link VariantMismatchException}), else left with the one it has.
+     */
+    void load(Found f, Context context, boolean exact) {
         var leases = leases(f.id(), f.use());
-        if (pool.touchIfLoaded(f.key())) return;
-        leases.lease(f, context, ModelPool.Admission.STRICT, loadedLog(f)).close();
+        if (pool.touchIfLoaded(f.key(), context, exact)) return;
+        leases.lease(f, context, exact, ModelPool.Admission.STRICT, loadedLog(f)).close();
     }
 
     /**
@@ -456,10 +461,10 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws NoRoomException       as {@link #load} throws it, or if the pinned models with it would be over the pin cap
      * @throws IllegalStateException for a model whose use no provider here runs
      */
-    public void pin(Found f) { pin(f, context(f, 0)); }
+    public void pin(Found f) { pin(f, context(f, 0), false); }
 
-    /** {@link #pin(Found)} with this context, if it loads it ({@link #context}). */
-    void pin(Found f, Context context) { leases(f.id(), f.use()).pin(f, context, loadedLog(f)); }
+    /** {@link #pin(Found)} with this context, if it loads it, and {@code exact} as {@link #load(Found, Context, boolean)}. */
+    void pin(Found f, Context context, boolean exact) { leases(f.id(), f.use()).pin(f, context, exact, loadedLog(f)); }
 
     /**
      * Does {@code action} to the model by this name, as a Fornax4j Server's model routes and fornax-api's
@@ -491,7 +496,10 @@ public final class LocalRuntime implements AutoCloseable {
      * ({@link Leases#takesContextSize}), and at most its trained window. A model loaded already (or loading) with that
      * size is left as it is, as a load of a loaded model is; one loaded with another size is refused, and kept as it is:
      * its context is fixed while it is loaded, and reloading it would hold up or cut off every other caller's calls on
-     * it, so the caller who wants another size unloads it first. Its KV cache for the size counts in its size
+     * it, so the caller who wants another size unloads it first. The pool holds the size a model is loaded or loading
+     * with ({@link ModelPool.Entry#variant}), from before its loader runs, so a load asking for another while the first
+     * is under way is refused too, and the model kept as the first loads it; a load or a call without a size takes the
+     * model with whatever size it has. Its KV cache for the size counts in its size
      * ({@link Leases#sizeBytes(Found, Context)}), so a size that doesn't fit is refused as any load that doesn't is.
      *
      * @throws ContextLengthException   for a size past the model's trained window, or for a model that takes none
@@ -513,13 +521,18 @@ public final class LocalRuntime implements AutoCloseable {
                 case LOAD, PIN -> {
                     runnable(f, check);
                     Context c = asked(f, contextSize);
-                    Runnable release = claim(f, c, contextSize);
+                    boolean exact = contextSize > 0;
+                    // at once, rather than once the load under way is done: the pool's check below is the one that holds
+                    Context has = exact ? loadedWith(f.key()) : null;
+                    if (has != null && !has.equals(c)) throw mismatch(f, has, c);
                     try {
-                        if (action == LocalProvider.Action.LOAD) load(f, c);
-                        else pin(f, c);
+                        if (action == LocalProvider.Action.LOAD) load(f, c, exact);
+                        else pin(f, c, exact);
+                    } catch (VariantMismatchException e) {
+                        throw mismatch(f, e.held() instanceof Context held ? held : new Context(0), c);
                     } catch (NoRoomException e) {   // the window, for a caller to weigh a smaller size against
                         throw takesContext(f) ? e.withMaxContextLength(window(f)) : e;
-                    } finally { release.run(); }
+                    }
                 }
                 case UNLOAD -> pool.unload(f.key());
                 case UNPIN -> pool.unpin(f.key());
@@ -536,8 +549,7 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * The context a load or pin of the model gets for {@code contextSize} asked (0 for none), checked as
      * {@link #manage(String, LocalProvider.Action, int, Consumer)} says: a size for a model that takes none, or past its
-     * window, refused; one other than the size it is loaded or loading with refused, as it is kept. The same size as it
-     * has is now its chosen one, which its host may remember with a pin.
+     * window, refused.
      */
     private Context asked(Found f, int contextSize) {
         if (contextSize > 0 && !leases(f.id(), f.use()).takesContextSize(f))
@@ -546,63 +558,11 @@ public final class LocalRuntime implements AutoCloseable {
         return context(f, contextSize);
     }
 
-    /**
-     * Claims the model's context for a load or pin with a size ({@code contextSize} above 0; none claims nothing here,
-     * but in its provider's lease, {@link #claim(Found, Context)}), for as long as it runs: until the load has told the
-     * runtime the size it loads with ({@link #loading}), another load or pin asking for a different size would otherwise
-     * find nothing loaded, join the first's load in the pool, and be answered with a model of a size it didn't ask for.
-     * So the check against the size the model is loaded or loading with, and the claims of loads under way, is one
-     * step: the second of two loads asking for different sizes is refused as it would be once the first had loaded, and
-     * the model is kept as the first loads it.
-     *
-     * @return what lets the claim go, run once the load or pin is done, whether it loaded or failed
-     * @throws ContextMismatchException for a size other than the one the model has, or that a load under way claims
-     */
-    private Runnable claim(Found f, Context c, int contextSize) {
-        return contextSize == 0 ? () -> {} : claim(f, c, true).release();
+    /** The refusal of a size {@code asked} for a model loaded, or loading, with {@code has}: it is kept as it is. */
+    private static ContextMismatchException mismatch(Found f, Context has, Context asked) {
+        return new ContextMismatchException(f.id() + " is loaded with a context of " + has.size() + " tokens, not "
+                + asked.size() + ": unload it first, then load it with the new size", f.id(), has.size());
     }
-
-    /**
-     * Claims the model's context for a provider's lease or pin of it that asked for no size (a call's, a load or pin
-     * without one, a warm load), from before it reaches the pool until it has the model, if its provider takes a size
-     * ({@link Leases#takesContextSize}): it gets the size the model is loaded or loading with, or that a load under way
-     * claims, rather than {@code c}, so that a load with a size arriving meanwhile is refused rather than joining a load
-     * of another size; else {@code c}, which it claims.
-     *
-     * @return the context to lease it with, and what lets the claim go once the lease has the model or failed
-     */
-    Claimed claim(Found f, Context c) {
-        return takesContext(f) ? claim(f, c, false) : new Claimed(c, () -> {});
-    }
-
-    /** The context a lease of a model is to load it with ({@link #claim(Found, Context)}), and what lets its claim go. */
-    record Claimed(Context context, Runnable release) {}
-
-    /** {@link #claim(Found, Context, int)} for a size {@code asked} for, else {@link #claim(Found, Context)}'s. */
-    private Claimed claim(Found f, Context c, boolean asked) {
-        String key = f.key();
-        Context used;
-        synchronized (claims) {
-            // a load under way holds its claim from before it reaches the pool: its size, ahead of what a load before it
-            // left in loadedWith, which the pool's entry says is loading before the load has told its own
-            Claim held = claims.get(key);
-            Context loaded = loadedWith(key), now = held != null ? held.context() : loaded;
-            if (asked && now != null && now.size() != c.size())
-                throw new ContextMismatchException(f.id() + " is loaded with a context of " + now.size() + " tokens, not "
-                        + c.size() + ": unload it first, then load it with the new size", f.id(), now.size());
-            used = asked || now == null ? c : now;
-            if (asked && loaded != null) loadedWith.put(key, c);   // the size it has, chosen now: a pin of it remembers it
-            claims.merge(key, new Claim(used, 1), (h, more) -> new Claim(h.context(), h.holders() + 1));
-        }
-        return new Claimed(used, () -> {
-            synchronized (claims) {
-                claims.computeIfPresent(key, (k, h) -> h.holders() == 1 ? null : new Claim(h.context(), h.holders() - 1));
-            }
-        });
-    }
-
-    /** A context claimed by the loads or pins with a size under way of one model, and how many there are. */
-    private record Claim(Context context, int holders) {}
 
     /**
      * The context a load of the model found gets, asked for {@code contextSize} tokens (0 for none): that size; else
@@ -619,13 +579,22 @@ public final class LocalRuntime implements AutoCloseable {
             if (window > 0 && contextSize > window)
                 throw new ContextLengthException(f.id() + " was trained for a context of at most " + window + " tokens, not "
                         + contextSize, window);
-            return new Context(contextSize, true);
+            return new Context(contextSize);
         }
         // a saved pin's size, where its provider takes one: one saved under another engine is kept, and not honoured here
         int saved = takesContext(f) ? savedContext.applyAsInt(f.id()) : 0;
-        if (saved > 0) return new Context(window > 0 ? Math.min(saved, window) : saved, true);
-        int set = settings.contextSize();
-        return new Context(set == 0 ? window : window > 0 ? Math.min(set, window) : set, false);
+        if (saved > 0) return new Context(window > 0 ? Math.min(saved, window) : saved);
+        return defaultContext(f);
+    }
+
+    /**
+     * The context a load of the model found gets when neither the caller nor a saved pin says one: the settings'
+     * {@link Settings#contextSize}, 0 meaning the model's own window, capped at that window. What a host weighs a
+     * loaded model's size against to tell whether it was chosen for it, to remember with a pin.
+     */
+    public Context defaultContext(Found f) {
+        int window = window(f), set = settings.contextSize();
+        return new Context(set == 0 ? window : window > 0 ? Math.min(set, window) : set);
     }
 
     /** Whether the model's provider, if one here runs its use, loads it with a context of the caller's choosing. */
@@ -656,23 +625,13 @@ public final class LocalRuntime implements AutoCloseable {
                 k -> ModelFacts.of(gguf, use == Capability.EMBEDDING));
     }
 
-    /** Told by a provider as it starts loading the model under {@code key}, with {@code context}. */
-    void loading(String key, Context context) { loadedWith.put(key, context); }
-
-    /** The context the model under {@code key} was loaded with, if the pool has it loaded or loading; else null. */
+    /**
+     * The context the model under {@code key} is loaded, or loading, with, as its pool entry has it
+     * ({@link ModelPool.Entry#variant}); else null.
+     */
     private Context loadedWith(String key) {
         ModelPool.Entry e = entry(key);
-        return e != null && (e.loaded() || e.loading()) ? loadedWith.get(key) : null;
-    }
-
-    /**
-     * The context the model was loaded with, in tokens, if it is loaded or loading with one chosen for it
-     * ({@link Context#chosen}): what a host remembers with its pin, so that the model is pinned with it again; else 0,
-     * for a model loaded with the default, which a pin then follows.
-     */
-    public int chosenContext(String id, Capability use) {
-        Context c = loadedWith(LocalModels.key(use, id));
-        return c != null && c.chosen() ? c.size() : 0;
+        return e != null && (e.loaded() || e.loading()) && e.variant() instanceof Context c ? c : null;
     }
 
     /** The context the model has now: the one it was loaded with, or, not loaded, the one a load would give it. */
@@ -715,7 +674,7 @@ public final class LocalRuntime implements AutoCloseable {
             if (n < 1) throw new IllegalArgumentException("a context size must be 1 or more, not " + n);
             boolean tooLarge = window > 0 && n > window;
             long bytes;
-            try { bytes = leases.sizeBytes(f, new Context(n, true)); }
+            try { bytes = leases.sizeBytes(f, new Context(n)); }
             catch (RuntimeException e) {   // a file gone, a header the engine can't size a KV cache from
                 // past the window, so many tokens in all its slots that no engine takes them: not a fault of the model's,
                 // and refused for its size alone
@@ -887,12 +846,23 @@ public final class LocalRuntime implements AutoCloseable {
      * reranking model wholly on disk, as {@link #sizes} says its sizes: {@link Contexts#UNKNOWN} for any other, and -1
      * for what its header doesn't say.
      */
-    public Contexts contexts(String id, Capability use) {
+    public Contexts contexts(String id, Capability use) { return contexts(id, use, this::contextNow); }
+
+    /**
+     * The {@link Contexts#contextLength} a load of the model without a size, and without a saved pin's, would give it
+     * ({@link #defaultContext}), as {@link #contexts} lists one: what a host compares a model's listed context with, to
+     * remember with a pin only a size chosen for it. -1 as {@link #contexts} has it.
+     */
+    public int defaultContextLength(String id, Capability use) {
+        return contexts(id, use, this::defaultContext).contextLength();
+    }
+
+    private Contexts contexts(String id, Capability use, java.util.function.Function<Found, Context> context) {
         if (!CONTEXT_USES.contains(use) || !leases.containsKey(use)) return Contexts.UNKNOWN;
         try {
             Found f = models.onDiskWithFiles(id, use).orElse(null);
             if (f == null) return Contexts.UNKNOWN;
-            int window = window(f), size = contextNow(f).size();
+            int window = window(f), size = context.apply(f).size();
             int has = size > 0 ? leases(f.id(), use).contextLength(f, size) : 0;
             return new Contexts(has > 0 ? has : -1, window > 0 ? window : -1);
         } catch (RuntimeException e) {

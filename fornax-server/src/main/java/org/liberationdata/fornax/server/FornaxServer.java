@@ -673,7 +673,8 @@ public final class FornaxServer implements AutoCloseable {
             }
             throw told.about(id, pinned(id));
         }
-        if (pins != null) pins.changed(engines, m.id(), action);
+        // after it succeeded, with the size asked and the one it has: a pin refused saves nothing
+        if (pins != null) pins.changed(engines, m.id(), action, context, m.contextLength());
         json(ex, 200, listed(m));
     }
 

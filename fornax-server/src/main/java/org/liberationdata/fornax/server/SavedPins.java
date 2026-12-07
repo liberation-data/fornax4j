@@ -24,10 +24,11 @@ import java.util.function.Consumer;
  * The models the server's user pinned, saved in its data directory ({@link FornaxServer.Builder#dataDir}) as
  * {@value #FILE}, so that a host's pins outlast a restart: {@code {"pinned": ["qwen3-4b", "org/name:Q4_K_M"]}}, each
  * model by its canonical id ({@link Engines#canonical}), as {@code GET /v1/models} lists it. A model pinned with a
- * context chosen for it (a pin's {@code context_length}, or one loaded so and then pinned: {@link Engines#chosenContext})
- * has its size too, by id, beside the list: {@code "context_lengths": {"qwen3-4b": 32768}}. A file without it (one
- * saved before sizes were) is read as pins at the default context, and a server from before sizes reads a file with
- * it, as it reads only {@code pinned}.
+ * context chosen for it has its size too, by id, beside the list: {@code "context_lengths": {"qwen3-4b": 32768}}. A
+ * file without it (one saved before sizes were) is read as pins at the default context, and a server from before sizes
+ * reads a file with it, as it reads only {@code pinned}. Which size a pin is saved with is worked out from what the
+ * route asked and what the model then has, once the pin has succeeded ({@link #changed}), so a pin refused saves
+ * nothing.
  *
  * <p>Pins are absolute, so the set is what the user pinned, not what the pool holds pinned now: a pin is taken out only
  * by an unpin or an unload of the model, never because the model couldn't be pinned. A pin that succeeds adds its model
@@ -97,10 +98,12 @@ final class SavedPins {
             // a size; one that takes none (jitllm) pins it with the default, the size kept for a start that takes it
             if (context > 0) contexts.put(engines.canonical(name), context);
             try {
-                id = engines.manage(name, LocalProvider.Action.PIN).id();
-                int had = engines.chosenContext(id);
-                log.accept("pinned " + id + " again" + (had > 0 ? " with a context of " + had + " tokens" : "")
-                        + ", as saved in " + file);
+                Engines.Listed m = engines.manage(name, LocalProvider.Action.PIN);
+                id = m.id();
+                int has = m.contextLength();
+                // its saved size, if it has it: an engine that takes none (jitllm) pinned it at the default
+                log.accept("pinned " + id + " again" + (context > 0 && has == context ? " with a context of " + has
+                        + " tokens" : "") + ", as saved in " + file);
             } catch (RuntimeException | Error e) {   // as a route's: an Error (a native library that won't link) too
                 if (closed) return;   // nothing saved: the file keeps every pin, for the next start
                 id = engines.canonical(name);
@@ -115,23 +118,29 @@ final class SavedPins {
     }
 
     /**
-     * After a model route's {@code action} on the model {@code id} (canonical) succeeded: a pin adds it, with the context
-     * chosen for it if any ({@link Engines#chosenContext}; one saved pinned already and pinned again with none keeps the
-     * size saved with it), an unpin or an unload removes it, each as the pool has it
-     * pinned now; and saves the pins if they changed, or the route was a pin or an unpin (which saves the whole set again
-     * after a save that failed). A load changes no pin.
+     * After a model route's {@code action} on the model {@code id} (canonical) succeeded, and only then: a pin adds it,
+     * an unpin or an unload removes it, each as the pool has it pinned now; and saves the pins if they changed, or the
+     * route was a pin or an unpin (which saves the whole set again after a save that failed). A load changes no pin.
+     *
+     * <p>A pin's size: {@code requested}, the {@code context_length} it asked for, if any; else, for a model saved as
+     * pinned already, the size saved with it, or none, kept (an engine that takes no size, jitllm, pins it at the default,
+     * and the size is for a start that takes one, as {@link #restore} keeps it; one that takes a size gave it that size);
+     * else {@code loaded}, the context the model has as listed, if it isn't the one a load without a size would give it
+     * ({@link Engines#defaultContextLength}), as a model loaded with a size and then pinned has; else none, so the pin
+     * follows {@code --ctx}. A model loaded with a size equal to the default and then pinned without one follows
+     * {@code --ctx} too: nothing tells that size from the default once loaded.
      */
-    synchronized void changed(Engines engines, String id, LocalProvider.Action action) {
+    synchronized void changed(Engines engines, String id, LocalProvider.Action action, int requested, int loaded) {
         if (action == LocalProvider.Action.LOAD) return;
         boolean changed;
         if (engines.pinned(id)) {
-            changed = ids.add(id);
-            int context = engines.chosenContext(id);
-            // pinned again at the default, the size saved with its pin kept: an engine that takes no size (jitllm) pins
-            // it so, and the size is for a start that takes one, as restore() keeps it. An engine that takes one gives a
-            // model saved with a size that size (LocalRuntime.context), so its pin here has it
-            Integer was = context > 0 ? contexts.put(id, context) : changed ? contexts.remove(id) : contexts.get(id);
-            changed |= was == null ? context > 0 : context > 0 && was != context;
+            boolean already = !ids.add(id);
+            changed = !already;
+            int context = requested > 0 ? requested
+                    : already ? contexts.getOrDefault(id, 0)
+                    : loaded > 0 && loaded != engines.defaultContextLength(id) ? loaded : 0;
+            Integer before = context > 0 ? contexts.put(id, context) : contexts.remove(id);
+            changed |= !java.util.Objects.equals(before, context > 0 ? context : null);
         } else {
             changed = ids.remove(id);
             contexts.remove(id);
@@ -187,7 +196,10 @@ final class SavedPins {
         for (var m : engines.models()) {
             if (closed) return;
             if (m.state().status() == Engines.Status.NOT_LOADED || m.pinned() || !saved(m.id())) continue;
-            try { changed(engines, engines.manage(m.id(), LocalProvider.Action.PIN).id(), LocalProvider.Action.PIN); }
+            try {
+                Engines.Listed pinned = engines.manage(m.id(), LocalProvider.Action.PIN);
+                changed(engines, pinned.id(), LocalProvider.Action.PIN, 0, pinned.contextLength());
+            }
             catch (RuntimeException e) {
                 throw new IllegalStateException(m.id() + " is saved as pinned, so it loads only as a pin, and it can't be "
                         + "pinned: " + e.getMessage(), e);

@@ -432,7 +432,7 @@ abstract class ModelsContract {
 
     /**
      * A model not loaded is listed with the context a load without a size would give it: the settings' (0 here, the
-     * model's own window), and its KV cache isn't counted, as a load without a size doesn't count it on one slot.
+     * model's own window), its KV cache for it counted, as a load without a size counts it on one slot too.
      */
     @Test void aModelNotLoadedIsListedWithTheContextALoadWouldGiveIt() {
         fornax.models();
@@ -440,7 +440,7 @@ abstract class ModelsContract {
         ModelInfo chat = listed().get(CHAT);
         assertEquals(WINDOW, chat.contextLength());
         assertEquals(WINDOW, chat.maxContextLength());
-        assertEquals(size(CHAT), chat.sizeBytes());
+        assertEquals(size(CHAT) + WINDOW * 1000L, chat.sizeBytes());
         assertEquals(chat.sizeBytes(), fornax.load(CHAT).residentBytes(), "what the load takes");
         assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), contextsOf(CHAT));
         ModelInfo image = listed().get(IMAGE);
@@ -502,28 +502,26 @@ abstract class ModelsContract {
 
     /**
      * Of two loads or pins under way at once asking for different sizes, the second is refused as it would be once the
-     * first had loaded, and the model is loaded once, with the first's size: here the first is held while it is sized,
-     * before the pool has anything of it to join. A third with the first's size joins it.
+     * first had loaded, and the model is loaded once, with the first's size: here the first is held inside its load,
+     * the pool holding the size it loads with. A third with the first's size joins it.
      */
     @Test void aSecondSizeWhileTheFirstIsLoadingIsRefused() throws Exception {
-        fornax.models();   // the provider made, its fake to hold the first load
-        var sizing = new java.util.concurrent.CountDownLatch(1);
+        fornax.models();
+        var inPool = new java.util.concurrent.CountDownLatch(1);
         var go = new java.util.concurrent.CountDownLatch(1);
-        var once = new java.util.concurrent.atomic.AtomicBoolean();
-        fake.kv = (f, c) -> {
-            if (c.size() == 4096 && once.compareAndSet(false, true)) {
-                sizing.countDown();
-                try { go.await(10, java.util.concurrent.TimeUnit.SECONDS); }
-                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            }
-            return 0;
+        logging = s -> {
+            if (!s.startsWith("loading " + CHAT)) return;
+            inPool.countDown();
+            try { go.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         };
         var first = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT, 4096));
         java.util.concurrent.CompletableFuture<ModelInfo> same;
         try {
-            assertTrue(sizing.await(10, java.util.concurrent.TimeUnit.SECONDS), "the first is being sized");
+            assertTrue(inPool.await(10, java.util.concurrent.TimeUnit.SECONDS), "the first is loading");
+            logging = s -> {};
             var e = assertThrows(ContextMismatchException.class, () -> fornax.load(CHAT, 8192));
-            assertEquals(4096, e.contextLength(), "the size the first claims");
+            assertEquals(4096, e.contextLength(), "the size the first loads with");
             assertEquals(4096, assertThrows(ContextMismatchException.class, () -> fornax.pin(CHAT, 8192)).contextLength());
             same = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT, 4096));
         } finally { go.countDown(); }
@@ -532,13 +530,28 @@ abstract class ModelsContract {
         assertEquals(List.of("CHAT:" + CHAT + "@4096"), contextsOf(CHAT), "loaded once, with the first's size");
         assertFalse(listed().get(CHAT).pinned(), "the pin refused");
         fornax.unload(CHAT);
-        assertEquals(8192, fornax.load(CHAT, 8192).contextLength(), "the claim let go with the load");
+        assertEquals(8192, fornax.load(CHAT, 8192).contextLength(), "unloaded, any size");
     }
 
     /**
-     * A load without a size under way, in the pool before it has said what size it loads with, is one a load with
-     * another size would otherwise join, and be answered with a model it didn't ask for: it is refused as it would be
-     * once the first had loaded, and the model loaded once, with the first's size.
+     * A model loaded with the default and then loaded with that same size asked for holds what it is listed as taking:
+     * its KV cache was counted from its first load, as it depends on the size alone.
+     */
+    @Test void aSameSizeLoadOfAModelLoadedWithTheDefaultListsWhatItHolds() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 1000L;
+        ModelInfo loaded = fornax.load(CHAT);
+        assertEquals(size(CHAT) + WINDOW * 1000L, loaded.residentBytes(), "the default's KV cache counted");
+        ModelInfo sized = fornax.load(CHAT, WINDOW);
+        assertEquals(sized.residentBytes(), sized.sizeBytes(), "listed as what it holds");
+        assertEquals(loaded, sized, "nothing changed");
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), contextsOf(CHAT), "loaded once");
+    }
+
+    /**
+     * A load without a size under way is one a load with another size would otherwise join, and be answered with a
+     * model it didn't ask for: it is refused as it would be once the first had loaded, and the model loaded once, with
+     * the first's size.
      */
     @Test void aSizeWhileALoadWithoutOneIsUnderWayIsRefused() throws Exception {
         fornax.models();

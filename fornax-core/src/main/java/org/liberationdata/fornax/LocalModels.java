@@ -771,8 +771,21 @@ public final class LocalModels {
      */
     public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                               ModelPool.Admission admission, Function<Found, M> loader) {
+        return lease(f, extraBytes, slots, admission, null, false, loader);
+    }
+
+    /**
+     * {@link #lease(Found, long, int, ModelPool.Admission, Function)}, loaded as {@code variant} if this loads it, and
+     * with {@code mustMatch} refused for a model loaded, or loading, as another
+     * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Supplier)}).
+     *
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     */
+    <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
+                                                       ModelPool.Admission admission, Object variant, boolean mustMatch,
+                                                       Function<Found, M> loader) {
         long size = sizeBytes(f, extraBytes);
-        try { return pool.acquire(f.key(), size, slots, admission, logged(f, loader)); }
+        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 
@@ -784,8 +797,20 @@ public final class LocalModels {
      *                         pinned models over the pin cap
      */
     public <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Function<Found, M> loader) {
+        pin(f, extraBytes, slots, null, false, loader);
+    }
+
+    /**
+     * {@link #pin(Found, long, int, Function)}, loaded as {@code variant} if this loads it, and with {@code mustMatch}
+     * not pinning a model loaded, or loading, as another ({@link ModelPool#pin(String, long, int, Object, boolean,
+     * Supplier)}).
+     *
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     */
+    <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
+                                       Function<Found, M> loader) {
         long size = sizeBytes(f, extraBytes);
-        try { pool.pin(f.key(), size, slots, logged(f, loader)); }
+        try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 

@@ -704,11 +704,11 @@ final class ProviderEngines implements Engines {
         catch (IllegalArgumentException e) { throw apiError(e); }
     }
 
-    @Override public int chosenContext(String model) {
+    @Override public int defaultContextLength(String model) {
         try {
             Capability use = models.use(model);
-            return runtime.chosenContext(models.canonical(model, use), use);
-        } catch (RuntimeException e) { return 0; }   // a name that names nothing was loaded with nothing
+            return runtime.defaultContextLength(models.canonical(model, use), use);
+        } catch (RuntimeException e) { return -1; }   // a name that names nothing has no context
     }
 
     @Override public boolean pinned(String model) {

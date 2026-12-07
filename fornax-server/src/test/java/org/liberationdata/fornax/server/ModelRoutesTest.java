@@ -1542,10 +1542,13 @@ class ModelRoutesTest {
 
     /** The trained window of the test's language models' files ({@link ProviderEnginesTest#header}). */
     static final int WINDOW = 32768;
-    /** What a token of context takes, by the fake engines' KV cache, once a size is asked for. */
+    /**
+     * What a token of context takes, by the fake engines' KV cache: enough that the window's (the default here, as
+     * {@code --ctx} is 0) doesn't fit the budget beside the model's files.
+     */
     static final long KV = 30_000;
 
-    /** A server whose language models' KV cache takes {@link #KV} bytes a token of a chosen context. */
+    /** A server whose language models' KV cache takes {@link #KV} bytes a token of context. */
     private void sized() throws Exception {
         made = f -> f.kv = (found, c) -> c.size() * KV;
         restart(LocalRuntime.Loading.ON_REQUEST);
@@ -1671,7 +1674,8 @@ class ModelRoutesTest {
 
     /**
      * A pin with a size is saved with it, and pinned again with it at start: loaded with that size, listed with it,
-     * and logged. Its unpin lets the size go with the pin; a pin without a size saves none.
+     * and logged. Its unpin lets the size go with the pin; a pin without a size saves none (on a server whose KV cache
+     * for the default, the window, fits the pin cap).
      */
     @Test void aPinsSizeSurvivesARestart() throws Exception {
         sized();
@@ -1691,11 +1695,12 @@ class ModelRoutesTest {
 
         assertEquals(200, send("DELETE", "/v1/models/" + CHAT + "/pin").statusCode());
         assertNull(pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
-        assertEquals(200, post("/v1/models/" + CHAT + "/unload").statusCode());
+        made = f -> {};
+        restart(LocalRuntime.Loading.ON_REQUEST);
         assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
         assertEquals(List.of(CHAT), saved());
         assertNull(pinsFile().get(SavedPins.CONTEXTS), "no size asked, none saved: " + pinsFile());
-        sized();
+        restart(LocalRuntime.Loading.ON_REQUEST);
         assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), chatContexts(), "the default");
     }
 
@@ -1711,6 +1716,53 @@ class ModelRoutesTest {
         assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
         sized();
         assertEquals(List.of("CHAT:" + CHAT + "@4096"), chatContexts(), "pinned again with it");
+    }
+
+    /**
+     * A pin with a size that is refused (over the pin cap) saves nothing of it: a pin without a size that then
+     * succeeds, of the model loaded with the default, saves none, and follows {@code --ctx}.
+     */
+    @Test void aRefusedPinWithASizeSavesNothingOfIt() throws Exception {
+        assertEquals(200, post("/v1/models/" + IMAGE + "/pin").statusCode());   // 300 MB of the 512 MB pin cap
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        var refused = manage(CHAT, "pin", WINDOW);
+        assertEquals(409, refused.statusCode(), refused.body());
+        assertEquals("insufficient_memory", get(json(refused), "error", "code"));
+        assertEquals(List.of(IMAGE), saved());
+        assertEquals(200, send("DELETE", "/v1/models/" + IMAGE + "/pin").statusCode());
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(List.of(CHAT), saved());
+        assertNull(pinsFile().get(SavedPins.CONTEXTS), "the default: no size saved: " + pinsFile());
+    }
+
+    /**
+     * A pin with a size beside a load without one under way, both giving the model the same size, saves that size: it
+     * was asked for, whatever else loads the model with it. Here the load is held while it is sized, before the pool
+     * has anything of it, so the pin loads the model.
+     */
+    @Test void aPinWithASizeBesideALoadWithoutOneSavesItsSize() throws Exception {
+        var sizing = new java.util.concurrent.CountDownLatch(1);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        var once = new java.util.concurrent.atomic.AtomicBoolean();
+        fake.extra = f -> {
+            if (f.use() == org.liberationdata.fornax.api.Capability.CHAT && once.compareAndSet(false, true)) {
+                sizing.countDown();
+                try { go.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return 300 * MB;
+        };
+        CompletableFuture<HttpResponse<String>> load = http.sendAsync(request("/v1/models/" + CHAT + "/load")
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> pinned;
+        try {
+            assertTrue(sizing.await(10, TimeUnit.SECONDS), "the load is being sized");
+            pinned = manage(CHAT, "pin", WINDOW);
+        } finally { go.countDown(); }
+        assertEquals(200, pinned.statusCode(), pinned.body());
+        assertEquals(200, load.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(Map.of(CHAT, (long) WINDOW), pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), chatContexts(), "loaded once");
     }
 
     /**
@@ -1742,7 +1794,7 @@ class ModelRoutesTest {
     @Test void anOldPinsFileRestoresAtTheDefaultSize() throws Exception {
         Files.createDirectories(data);
         Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"]}");
-        sized();
+        restart(LocalRuntime.Loading.ON_REQUEST);
         assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), chatContexts());
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("pinned " + CHAT + " again, as saved")), logged.toString());
         assertEquals(WINDOW, number(listed(CHAT), "context_length"));

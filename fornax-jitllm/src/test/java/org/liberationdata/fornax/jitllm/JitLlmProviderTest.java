@@ -142,7 +142,7 @@ class JitLlmProviderTest {
                     () -> p.estimate(chat, List.of(4096)));
             runtime.savedPins(id -> true, id -> 4096);
             var found = runtime.models().find(chat, Capability.CHAT, false);
-            assertEquals(new LocalRuntime.Context(2048, false), runtime.context(found, 0), "the runtime's, not the pin's");
+            assertEquals(new LocalRuntime.Context(2048), runtime.context(found, 0), "the runtime's, not the pin's");
             assertEquals(new LocalRuntime.Contexts(2048, 32768), runtime.contexts(chat, Capability.CHAT), "as listed");
         }
     }

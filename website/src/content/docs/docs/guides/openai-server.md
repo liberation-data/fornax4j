@@ -73,10 +73,10 @@ longest context it was trained for, and, for an embedding model, `dimensions`, t
 ```
 
 `resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,
-plus the KV cache of a model with slots, or a song model's working memory), and 0 otherwise, so a host can show what is
+plus a llama.cpp chat model's KV cache, or a song model's working memory), and 0 otherwise, so a host can show what is
 using the memory. `size_bytes` is what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its
-files' size: they differ for a language model with slots (`--parallel`), whose KV cache for `--ctx` and its slots
-counts too, and for a song model, whose working memory making a song of the longest `duration` (600 seconds),
+files' size: they differ for a llama.cpp chat model, whose KV cache for its context (`context_length`) and its slots
+(`--parallel`) counts too, and for a song model, whose working memory making a song of the longest `duration` (600 seconds),
 `lyrics` (8192 characters) and `prompt` (2048 characters) counts too: its lyric LM's KV cache, the encoders' and the
 engine's activations and the VAE's buffers, about 8–10 GiB besides its files, so that `ace-step`'s 8.1 GB of files is
 sized at about 17 GiB. They are worked out
@@ -423,7 +423,7 @@ trust, run the server with `FORNAX_ISOLATION=process`.
 An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-4b`), loaded once; an
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.
 
-A model is loaded on first use (unless [`--load explicit`](#loading-only-when-told-to---load-explicit)) and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus the KV cache of a model with slots), the least recently used are
+A model is loaded on first use (unless [`--load explicit`](#loading-only-when-told-to---load-explicit)) and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus a llama.cpp chat model's KV cache for its context and slots), the least recently used are
 unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If the models in use still leave too little
 of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory and at
 least 16 GiB, but at most a quarter); otherwise the request gets a `409` with code `insufficient_memory`, whose
@@ -498,6 +498,12 @@ start, before the `-m` models load and before it listens, it pins each saved mod
 either `--load`. The pins come first, so they win the budget: an `-m` model that doesn't fit beside them fails the
 start, as it would with no room, and its message names the pinned models holding the memory.
 
+A pin is saved with the `context_length` it asked for; a pin without one, of a model loaded with a size other than
+the default, with that size; a model pinned again without one keeps the size saved with it. Any other pin is saved
+without a size, and follows `--ctx` at the next start, a model loaded with a size equal to the default and then
+pinned without one included: once loaded, nothing tells that size from the default. A pin that is refused saves
+nothing.
+
 Pins are absolute, so the file says what you pinned, not only what is pinned now. A saved pin that can't be honoured
 at start (the model isn't on disk, say on a disk not mounted yet or while it is downloaded again; its name names
 nothing here; it doesn't fit the pin cap or the budget; or its load fails) is logged with the reason and kept, and the
@@ -534,7 +540,7 @@ curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json"
 ```
 
 The answer, as every model route's, is the model as listed, its `context_length` the size it now has. A size counts
-its KV cache in what the load takes, on one slot too, so it is held to the budget as any load is. `context_length` is
+its KV cache in what the load takes, as a load without one counts the default's, so it is held to the budget as any load is. `context_length` is
 a whole number of 1 or more; any other is a `400` on `context_length`. One past the model's trained window is a `400`
 too, `context_too_large`, with `max_context_length` beside the error; one for a model a size means nothing to (an
 embedding model, a reranker, an image, speech, transcription, stems or song model), and any with `--engine jitllm`,
@@ -693,7 +699,7 @@ fornax server [-m MODEL]... [options]
   --keys FILE          take the named keys in FILE, made with fornax server keys add (default
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
-  --budget-gb N        memory for loaded models, by their files' size (default 24)
+  --budget-gb N        memory for loaded models: their files and chat models' KV caches (default 24)
   --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                        at most all of it)
   --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:

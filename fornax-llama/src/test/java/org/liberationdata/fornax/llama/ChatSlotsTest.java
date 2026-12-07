@@ -26,7 +26,7 @@ class ChatSlotsTest {
     });
 
     /** The server's default context, 4096 tokens here, as a load without a size gets it. */
-    static final LocalRuntime.Context DEFAULT = new LocalRuntime.Context(4096, false);
+    static final LocalRuntime.Context DEFAULT = new LocalRuntime.Context(4096);
 
     static Found found(String id, Capability use, Map<String, Path> files) {
         return new Found(use + ":" + id, id, use, files, ModelCatalog.byName(id).orElse(null));
@@ -40,7 +40,7 @@ class ChatSlotsTest {
         assertEquals(1, slots.slots(found("/m/e.gguf", Capability.EMBEDDING, Map.of())));
     }
 
-    /** Each slot's context, from the GGUF's header once a file; nothing for one slot, without asking the engine. */
+    /** Each slot's context, from the GGUF's header once a file and size. */
     @Test
     void theKvCacheIsEachSlotsContextReadOnce(@TempDir Path dir) throws Exception {
         Path gguf = Files.write(dir.resolve("chat.gguf"), new byte[16]);
@@ -48,27 +48,25 @@ class ChatSlotsTest {
         assertEquals(10L * 4096 * 3, slots.kvBytes(f, 3, DEFAULT));
         assertEquals(10L * 4096 * 3, slots.kvBytes(f, 3, DEFAULT));
         assertEquals(List.of(gguf + "@" + 4096 * 3), asked);
-        assertEquals(0, slots.kvBytes(f, 1, DEFAULT));
-        assertEquals(0, slots.kvBytes(found("qwen3-vl-4b", Capability.CHAT, Map.of()), 1, DEFAULT), "no file needed for one slot");
-        assertEquals(1, asked.size());
     }
 
     /**
-     * A context chosen for the load (a size asked for, or a pin's) is counted on one slot too, each size read once; a
-     * context of no known size (the model's own, its header not saying) is counted as none.
+     * The KV cache depends on the size alone: it is counted on one slot too, the default as much as a size asked for,
+     * each size read once; a context of no known size (the model's own, its header not saying) is counted as none.
      */
     @Test
-    void aChosenContextIsCountedOnOneSlotToo(@TempDir Path dir) throws Exception {
+    void theKvCacheIsCountedOnOneSlotForAnySize(@TempDir Path dir) throws Exception {
         Path gguf = Files.write(dir.resolve("chat.gguf"), new byte[16]);
         var f = found(gguf.toString(), Capability.CHAT, Map.of("gguf", gguf));
-        var chosen = new LocalRuntime.Context(32768, true);
-        assertEquals(10L * 32768, slots.kvBytes(f, 1, chosen));
-        assertEquals(10L * 32768, slots.kvBytes(f, 1, chosen));
-        assertEquals(10L * 32768 * 3, slots.kvBytes(f, 3, chosen), "each slot that size");
-        assertEquals(List.of(gguf + "@" + 32768, gguf + "@" + 32768 * 3), asked);
-        assertEquals(0, slots.kvBytes(f, 3, new LocalRuntime.Context(0, false)), "no size known");
-        assertEquals(0, slots.kvBytes(f, 1, new LocalRuntime.Context(0, true)), "no size known");
-        assertThrows(IllegalArgumentException.class, () -> slots.kvBytes(f, 3, new LocalRuntime.Context(Integer.MAX_VALUE, true)),
+        assertEquals(10L * 4096, slots.kvBytes(f, 1, DEFAULT), "the default on one slot");
+        var large = new LocalRuntime.Context(32768);
+        assertEquals(10L * 32768, slots.kvBytes(f, 1, large));
+        assertEquals(10L * 32768, slots.kvBytes(f, 1, large));
+        assertEquals(10L * 32768 * 3, slots.kvBytes(f, 3, large), "each slot that size");
+        assertEquals(List.of(gguf + "@" + 4096, gguf + "@" + 32768, gguf + "@" + 32768 * 3), asked);
+        assertEquals(0, slots.kvBytes(f, 3, new LocalRuntime.Context(0)), "no size known");
+        assertEquals(0, slots.kvBytes(f, 1, new LocalRuntime.Context(0)), "no size known");
+        assertThrows(IllegalArgumentException.class, () -> slots.kvBytes(f, 3, new LocalRuntime.Context(Integer.MAX_VALUE)),
                 "more tokens in all than an engine takes");
     }
 
@@ -80,9 +78,9 @@ class ChatSlotsTest {
     void eachSlotsContextIsCountedRoundedUpTo256(@TempDir Path dir) throws Exception {
         Path gguf = Files.write(dir.resolve("chat.gguf"), new byte[16]);
         var f = found(gguf.toString(), Capability.CHAT, Map.of("gguf", gguf));
-        assertEquals(10L * 1024, slots.kvBytes(f, 1, new LocalRuntime.Context(1000, true)));
-        assertEquals(10L * 256 * 3, slots.kvBytes(f, 3, new LocalRuntime.Context(1, true)));
-        assertEquals(10L * 1024 * 3, slots.kvBytes(f, 3, new LocalRuntime.Context(1000, false)), "the default too");
+        assertEquals(10L * 1024, slots.kvBytes(f, 1, new LocalRuntime.Context(1000)));
+        assertEquals(10L * 256 * 3, slots.kvBytes(f, 3, new LocalRuntime.Context(1)));
+        assertEquals(10L * 1024 * 3, slots.kvBytes(f, 3, new LocalRuntime.Context(1000)));
         assertEquals(List.of(gguf + "@1024", gguf + "@768", gguf + "@3072"), asked);
     }
 

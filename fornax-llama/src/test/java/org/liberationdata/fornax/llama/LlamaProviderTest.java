@@ -357,7 +357,9 @@ class LlamaProviderTest {
 
     /**
      * With the runtime's parallel, a chat model has that many slots and their KV cache counted (each slot the
-     * runtime's context), as the server counts them; a vision model and an embedding model one slot and nothing extra.
+     * runtime's context), as the server counts them; a vision model one slot (its KV cache counted as any chat
+     * model's, {@link #theKvCacheIsCountedOnOneSlotAndOnlyAChatModelTakesASize}), and an embedding model one slot and
+     * nothing extra.
      */
     @Test
     void aChatModelsSlotsAndKvCacheAreTheRuntimes() throws Exception {
@@ -372,7 +374,6 @@ class LlamaProviderTest {
             assertEquals(List.of(chat + "@" + 2048 * 4), asked, "read from its header once");
             var vision = models.find("qwen3-vl-4b", Capability.CHAT, false);
             assertEquals(1, p.slots(vision), "a model with slots takes no images");
-            assertEquals(0, p.extraBytes(vision));
             String embedding = gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
             var e = models.find(embedding, Capability.EMBEDDING, false);
             assertEquals(1, p.slots(e));
@@ -384,7 +385,7 @@ class LlamaProviderTest {
     /**
      * A context past the model's trained window, the runtime's or a saved pin's, is capped at the window: the load is
      * given the window, and its slots' KV cache is counted for the window, not the larger size. A saved pin's size
-     * within the window is its own, chosen.
+     * within the window is its own.
      */
     @Test
     void aContextPastTheWindowIsCappedAtIt() throws Exception {
@@ -393,37 +394,42 @@ class LlamaProviderTest {
             var runtime = LocalRuntime.in(shared);
             String chat = gguf("chat.gguf", "general.architecture", "qwen3", "qwen3.context_length", 32768);
             var f = runtime.models().find(chat, Capability.CHAT, false);
-            assertEquals(new LocalRuntime.Context(32768, false), runtime.context(f, 0), "the runtime's, capped");
+            assertEquals(new LocalRuntime.Context(32768), runtime.context(f, 0), "the runtime's, capped");
             assertEquals(1000L * 32768 * 4, p.extraBytes(f), "counted for the window");
             runtime.savedPins(id -> true, id -> 100_000);
-            assertEquals(new LocalRuntime.Context(32768, true), runtime.context(f, 0), "a saved pin's, capped");
+            assertEquals(new LocalRuntime.Context(32768), runtime.context(f, 0), "a saved pin's, capped");
             runtime.savedPins(id -> true, id -> 4096);
-            assertEquals(new LocalRuntime.Context(4096, true), runtime.context(f, 0), "a saved pin's within it");
+            assertEquals(new LocalRuntime.Context(4096), runtime.context(f, 0), "a saved pin's within it");
+            assertEquals(new LocalRuntime.Context(32768), runtime.defaultContext(f), "the default, saved pins aside");
             assertEquals(1000L * 4096 * 4, p.extraBytes(f));
             assertEquals(new LocalRuntime.Contexts(4096, 32768), runtime.contexts(chat, Capability.CHAT), "as listed");
         }
     }
 
-    /** Fornax.open()'s runtime has one slot: nothing extra, and the engine isn't asked. */
+    /**
+     * Fornax.open()'s runtime has one slot, whose KV cache for the default context (8192 tokens, the header giving no
+     * window) is counted as a size asked for would be: what a model takes depends on its size alone.
+     */
     @Test
-    void byDefaultAChatModelHasOneSlotAndNothingExtra() throws Exception {
+    void byDefaultAChatModelHasOneSlotWithItsKvCacheCounted() throws Exception {
         var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
         shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(
                 FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build())));
-        try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf); return 1; })) {
-            var f = LocalRuntime.in(shared).models().find(gguf("chat.gguf", "general.architecture", "qwen3"), Capability.CHAT, false);
+        try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf + "@" + tokens); return 1; })) {
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            var f = LocalRuntime.in(shared).models().find(chat, Capability.CHAT, false);
             assertEquals(1, p.slots(f));
-            assertEquals(0, p.extraBytes(f));
-            assertEquals(List.of(), asked);
+            assertEquals(1, p.extraBytes(f));
+            assertEquals(List.of(chat + "@" + LocalRuntime.Settings.DEFAULT_CONTEXT), asked);
         }
     }
 
     /**
-     * A chat model takes a context size, and a size asked for (or a pin's saved one) has its KV cache counted on one
-     * slot too, as what it would take is what the caller chose; an embedding model takes none, and has nothing extra.
+     * A chat model takes a context size, and its KV cache is counted on one slot for whatever size it has, the default
+     * or one asked for alike; an embedding model takes none, and has nothing extra.
      */
     @Test
-    void aChosenContextIsCountedOnOneSlotAndOnlyAChatModelTakesOne() throws Exception {
+    void theKvCacheIsCountedOnOneSlotAndOnlyAChatModelTakesASize() throws Exception {
         var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
         runtime();
         try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf + "@" + tokens); return 1000L * tokens; })) {
@@ -431,13 +437,13 @@ class LlamaProviderTest {
             String chat = gguf("chat.gguf", "general.architecture", "qwen3");
             var f = models.find(chat, Capability.CHAT, false);
             assertTrue(p.takesContextSize(f));
-            assertEquals(0, p.extraBytes(f, new LocalRuntime.Context(4096, false)), "the default on one slot: files alone");
-            assertEquals(1000L * 4096, p.extraBytes(f, new LocalRuntime.Context(4096, true)));
-            assertEquals(List.of(chat + "@4096"), asked);
+            assertEquals(1000L * 4096, p.extraBytes(f, new LocalRuntime.Context(4096)));
+            assertEquals(1000L * 8192, p.extraBytes(f, new LocalRuntime.Context(8192)));
+            assertEquals(List.of(chat + "@4096", chat + "@8192"), asked);
             String embedding = gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
             var e = models.find(embedding, Capability.EMBEDDING, false);
             assertFalse(p.takesContextSize(e));
-            assertEquals(0, p.extraBytes(e, new LocalRuntime.Context(4096, true)));
+            assertEquals(0, p.extraBytes(e, new LocalRuntime.Context(4096)));
         }
     }
 

@@ -108,17 +108,17 @@ public abstract class InProcessProvider implements LocalProvider {
                 return InProcessProvider.this.lease(f, admission, loads);
             }
 
-            @Override public ModelPool.Lease<?> lease(Found f, LocalRuntime.Context context, ModelPool.Admission admission,
-                                                      LoadListener loads) {
-                return InProcessProvider.this.lease(f, context, admission, loads);
+            @Override public ModelPool.Lease<?> lease(Found f, LocalRuntime.Context context, boolean exact,
+                                                      ModelPool.Admission admission, LoadListener loads) {
+                return InProcessProvider.this.lease(f, context, exact, admission, loads);
             }
 
             @Override public void pin(Found f, LoadListener loads) {
-                InProcessProvider.this.pin(f, runtime.context(f, 0), loads);
+                InProcessProvider.this.pin(f, runtime.context(f, 0), false, loads);
             }
 
-            @Override public void pin(Found f, LocalRuntime.Context context, LoadListener loads) {
-                InProcessProvider.this.pin(f, context, loads);
+            @Override public void pin(Found f, LocalRuntime.Context context, boolean exact, LoadListener loads) {
+                InProcessProvider.this.pin(f, context, exact, loads);
             }
 
             @Override public long sizeBytes(Found f) { return sizeBytes(f, runtime.context(f, 0)); }
@@ -461,7 +461,7 @@ public abstract class InProcessProvider implements LocalProvider {
                         + String.join(" or ", new java.util.TreeSet<>(engines)));
             Found found = runtime.forCall(id, use);
             // its host keeps it pinned: its load is a pin
-            if (runtime.pinsOnCall(found)) pin(found, runtime.context(found, 0), loads);
+            if (runtime.pinsOnCall(found)) pin(found, runtime.context(found, 0), false, loads);
             leased = lease(found, runtime.callAdmission(), loads);
         }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
@@ -556,22 +556,20 @@ public abstract class InProcessProvider implements LocalProvider {
      * then gives back a model that has loaded, rather than leave the pool with a load it can't account for.
      */
     private ModelPool.Lease<AutoCloseable> lease(Found found, ModelPool.Admission admission, LoadListener loads) {
-        return lease(found, runtime.context(found, 0), admission, loads);
+        return lease(found, runtime.context(found, 0), false, admission, loads);
     }
 
     /**
-     * {@link #lease(Found, ModelPool.Admission, LoadListener)}, loaded with {@code context} if it loads it, or with the
-     * size the model is loaded or loading with, for a lease that asked for none ({@link LocalRuntime#claim(Found,
-     * LocalRuntime.Context)}).
+     * {@link #lease(Found, ModelPool.Admission, LoadListener)}, loaded with {@code context} if it loads it: the pool's
+     * variant for the model, so the pool says what it was loaded with. With {@code exact} (a size asked for), a model
+     * loaded or loading with another isn't lent; without (a call's, a load without a size), it is lent with whatever it
+     * has, which {@code context} only sized in case it loaded it.
      */
-    private ModelPool.Lease<AutoCloseable> lease(Found found, LocalRuntime.Context context, ModelPool.Admission admission,
-                                                 LoadListener loads) {
+    private ModelPool.Lease<AutoCloseable> lease(Found found, LocalRuntime.Context context, boolean exact,
+                                                 ModelPool.Admission admission, LoadListener loads) {
         long[] took = {-1};
-        LocalRuntime.Claimed claimed = runtime.claim(found, context);
-        LocalRuntime.Context c = claimed.context();
-        ModelPool.Lease<AutoCloseable> lease;
-        try { lease = models.lease(found, extraBytes(found, c), slots(found), admission, timed(loads, took, c)); }
-        finally { claimed.release().run(); }
+        ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found, context), slots(found), admission,
+                context, exact, timed(loads, took, context));
         if (took[0] >= 0) {
             try { loads.loaded(Duration.ofNanos(took[0])); }
             catch (RuntimeException | Error e) {
@@ -584,24 +582,20 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * Pins the model ({@link LocalModels#pin}), loading it with {@code context} as {@link #lease} does unless it is
-     * loaded (or with the size it is loading with, as a lease's claim gives it), telling {@code loads}.
+     * loaded, and with {@code exact} as a lease has it, telling {@code loads}.
      */
-    private void pin(Found found, LocalRuntime.Context context, LoadListener loads) {
+    private void pin(Found found, LocalRuntime.Context context, boolean exact, LoadListener loads) {
         long[] took = {-1};
-        LocalRuntime.Claimed claimed = runtime.claim(found, context);
-        LocalRuntime.Context c = claimed.context();
-        try { models.pin(found, extraBytes(found, c), slots(found), timed(loads, took, c)); }
-        finally { claimed.release().run(); }
+        models.pin(found, extraBytes(found, context), slots(found), context, exact, timed(loads, took, context));
         if (took[0] >= 0) loads.loaded(Duration.ofNanos(took[0]));
     }
 
     /**
-     * {@link #load(Found, LocalRuntime.Context)}, telling the runtime the context as it begins (what the listings say of
-     * the model from then on) and {@code loads}, and putting how long it took in {@code took[0]}.
+     * {@link #load(Found, LocalRuntime.Context)}, telling {@code loads} as it begins, and putting how long it took in
+     * {@code took[0]}.
      */
     private Function<Found, AutoCloseable> timed(LoadListener loads, long[] took, LocalRuntime.Context context) {
         return f -> {
-            runtime.loading(f.key(), context);
             loads.loading();
             long t0 = System.nanoTime();
             AutoCloseable model = load(f, context);
