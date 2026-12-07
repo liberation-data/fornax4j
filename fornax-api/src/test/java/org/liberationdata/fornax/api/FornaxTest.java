@@ -563,6 +563,8 @@ class FornaxTest {
                 var e = assertThrows(ServerUnreachableException.class, call);
                 assertEquals(url + "/v1", e.server());
                 assertEquals("lost the connection to " + url + "/v1: the reply ended before data: [DONE]", e.getMessage());
+                assertInstanceOf(IOException.class, e.getCause());
+                assertEquals("the reply ended before data: [DONE]", e.getCause().getMessage());
                 assertNoPassword(e);
             }
         } finally {
@@ -677,6 +679,54 @@ class FornaxTest {
                 assertEquals(List.of(), fornax.models());
             }
         } finally { b.stop(0); }
+    }
+
+    /**
+     * JSON of the wrong shape from each route, sync and async, is {@link UnexpectedReplyException} saying what it isn't,
+     * never a NullPointerException or ClassCastException: no choices, data that isn't a list, a text that isn't a string,
+     * an embedding missing or twice. (A streamed chat passes over an event that is JSON but no chunk, as before.)
+     */
+    @Test
+    void aReplyOfTheWrongShapeIsUnexpectedReplyExceptionFromEachRoute() throws Exception {
+        HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var body = new AtomicReference<String>();
+        b.createContext("/", ex -> {
+            ex.getRequestBody().readAllBytes();
+            send(ex, 200, body.get());
+        });
+        b.start();
+        URI bUrl = URI.create("http://127.0.0.1:" + b.getAddress().getPort());
+        var server = new RemoteServer(bUrl, null);
+        try {
+            var m = server.new RemoteModel("m", EnumSet.allOf(Capability.class));
+            List<Message> hi = List.of(Message.user("Hi"));
+            record Route(String what, List<Executable> calls, List<String> replies) {}
+            for (Route r : List.of(
+                    new Route("a model", List.of(() -> server.open("m")), List.of("{}", "[]", "{\"capabilities\":[\"chat\"]}")),
+                    new Route("a chat completion", List.of(() -> m.chat(hi)), List.of("{}", "[]", "{\"choices\":5}",
+                            "{\"choices\":[]}", "{\"choices\":[5]}", "{\"choices\":[{\"finish_reason\":\"stop\"}]}")),
+                    new Route("an embedding for each text", List.of(() -> m.embed(List.of("a kiln"))), List.of("{}", "[]",
+                            "{\"data\":5}", "{\"data\":[5]}", "{\"data\":[]}", "{\"data\":[{\"index\":0,\"embedding\":5}]}",
+                            "{\"data\":[{\"index\":0,\"embedding\":[\"a\"]}]}", "{\"data\":[{\"index\":3,\"embedding\":[1]}]}",
+                            "{\"data\":[{\"index\":0,\"embedding\":[1]},{\"index\":0,\"embedding\":[1]}]}")),
+                    new Route("a transcription", List.of(() -> m.transcribe(new float[16000], 16000)),
+                            List.of("{}", "[]", "{\"text\":5}", "{\"language\":\"english\"}")),
+                    new Route(null, List.of(() -> m.generate(ImageRequest.of("a kiln")), () -> unwrap(m.generateAsync(ImageRequest.of("a kiln")))),
+                            List.of("[]", "{\"data\":5}", "{\"data\":[5]}")))) {
+                for (String reply : r.replies()) {
+                    body.set(reply);
+                    for (Executable call : r.calls()) {
+                        var e = assertThrows(UnexpectedReplyException.class, call, reply);
+                        assertEquals(bUrl + "/v1", e.server());
+                        if (r.what() != null)
+                            assertEquals(bUrl + "/v1 answered with something that isn't " + r.what(), e.getMessage(), reply);
+                    }
+                }
+            }
+        } finally {
+            server.close();
+            b.stop(0);
+        }
     }
 
     @Test

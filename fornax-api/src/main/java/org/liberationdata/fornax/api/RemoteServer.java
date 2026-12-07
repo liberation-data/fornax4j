@@ -50,7 +50,8 @@ import java.util.function.UnaryOperator;
  * the in-process one, and an error event of type {@code invalid_request_error} {@link IllegalArgumentException}. Any
  * other error of the server's (another status, a 404 {@code download_route_off}, another error event) is
  * {@link ServerFailedException}, carrying its status, code and words; a success that isn't what was asked for (not
- * JSON, not a model, not the images or the speech asked for) {@link UnexpectedReplyException}, in this client's words;
+ * JSON, not a model, a chat completion, embeddings or a transcription, not the images or the speech asked for)
+ * {@link UnexpectedReplyException}, in this client's words;
  * and a server that can't be reached, or is lost during a call, {@link ServerUnreachableException} (an
  * {@link UncheckedIOException}). Each names the server as {@link #shown} has it. Once the {@link Fornax} is closed, its
  * models' calls, and calls it cut off, are a plain {@link IllegalStateException}.
@@ -102,6 +103,7 @@ final class RemoteServer {
     /** The model by this name on the server, its traits asked for now: a name it doesn't have fails here. */
     Model open(String id) {
         Map<String, Object> m = Json.map(json(get(modelPath(id))));
+        if (info(m) == null) throw notA("a model");
         return new RemoteModel(id, traits(m));
     }
 
@@ -128,7 +130,7 @@ final class RemoteServer {
         var req = request(path).method(action == LocalProvider.Action.UNPIN ? "DELETE" : "POST",
                 HttpRequest.BodyPublishers.noBody()).build();
         ModelInfo m = info(Json.map(json(req)));
-        if (m == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a model");
+        if (m == null) throw notA("a model");
         return m;
     }
 
@@ -146,7 +148,7 @@ final class RemoteServer {
         var req = request(modelPath(id) + "/download").POST(HttpRequest.BodyPublishers.noBody()).build();
         Map<String, Object> started = Json.map(json(req));
         ModelInfo m = info(started);
-        if (m == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a model");
+        if (m == null) throw notA("a model");
         var result = new CompletableFuture<ModelInfo>();
         RuntimeException failed = failure(started, m.id());   // it failed before the server answered
         if (failed != null) result.completeExceptionally(failed);
@@ -191,7 +193,7 @@ final class RemoteServer {
                     return;
                 }
                 ModelInfo m = info(listed);
-                if (m == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a model");
+                if (m == null) throw notA("a model");
                 RuntimeException failed = failure(listed, id);
                 if (failed != null) { result.completeExceptionally(failed); return; }
                 if (m.state() != ModelInfo.State.DOWNLOADING) { result.complete(m); return; }
@@ -233,10 +235,10 @@ final class RemoteServer {
     List<ModelInfo> models() {
         List<ModelInfo> out = new ArrayList<>();
         List<Object> data = Json.list(Json.get(json(get("models")), "data"));
-        if (data == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a list of models");
+        if (data == null) throw notA("a list of models");
         for (Object o : data) {
             ModelInfo m = info(Json.map(o));
-            if (m == null) throw new UnexpectedReplyException(shown, "answered with something that isn't a list of models");
+            if (m == null) throw notA("a list of models");
             out.add(m);
         }
         return out;
@@ -432,6 +434,28 @@ final class RemoteServer {
         throw new IOException("the reply ended before data: [DONE]");
     }
 
+    /**
+     * A reply of the wrong shape ({@code what} is what was asked for: {@code "a model"}, say), as every reply's reader
+     * says it: {@link UnexpectedReplyException}, in this client's words, never the reply's.
+     */
+    private UnexpectedReplyException notA(String what) {
+        return new UnexpectedReplyException(shown, "answered with something that isn't " + what);
+    }
+
+    /** {@code v} as a JSON object, else the reply isn't {@code what} ({@link #notA}). */
+    private Map<String, Object> object(Object v, String what) {
+        Map<String, Object> m = Json.map(v);
+        if (m == null) throw notA(what);
+        return m;
+    }
+
+    /** {@code v} as a JSON array, else the reply isn't {@code what} ({@link #notA}). */
+    private List<Object> list(Object v, String what) {
+        List<Object> l = Json.list(v);
+        if (l == null) throw notA(what);
+        return l;
+    }
+
     private static void quietlyClose(InputStream in) {
         try { in.close(); } catch (IOException ignored) { /* closing it is all that is asked */ }
     }
@@ -543,10 +567,14 @@ final class RemoteServer {
             return Map.of("model", id, "messages", Requests.messages(messages));
         }
 
-        private static Reply reply(Object json) {
-            Map<String, Object> r = Json.map(json);
-            Map<String, Object> choice = Json.map(Json.list(r.get("choices")).getFirst());
-            Map<String, Object> message = Json.map(choice.get("message"));
+        /** A chat completion's reply; one without a choice, or with one that has no message, isn't one. */
+        private Reply reply(Object json) {
+            String what = "a chat completion";
+            Map<String, Object> r = object(json, what);
+            List<Object> choices = list(r.get("choices"), what);
+            if (choices.isEmpty()) throw notA(what);
+            Map<String, Object> choice = object(choices.getFirst(), what);
+            Map<String, Object> message = object(choice.get("message"), what);
             Map<String, Object> usage = Json.map(r.get("usage"));
             return new Reply(message.get("content") instanceof String s ? s : "",
                     choice.get("finish_reason") instanceof String f ? f : null,
@@ -555,16 +583,25 @@ final class RemoteServer {
 
         @Override public Embeddings embed(List<String> texts) {
             need(Capability.EMBEDDING);
-            Map<String, Object> r = Json.map(json(post("embeddings", Map.of("model", id, "input", Requests.texts(texts)))));
-            List<Object> data = Json.list(r.get("data"));
+            // one vector of numbers for each text, by its index: anything else (one missing, out of range or twice, or
+            // not a vector) isn't the embeddings asked for, as other than the n images isn't
+            String what = "an embedding for each text";
+            Map<String, Object> r = object(json(post("embeddings", Map.of("model", id, "input", Requests.texts(texts)))), what);
+            List<Object> data = list(r.get("data"), what);
             float[][] vectors = new float[texts.size()][];
             for (Object o : data) {
-                Map<String, Object> d = Json.map(o);
-                List<Object> e = Json.list(d.get("embedding"));
+                Map<String, Object> d = object(o, what);
+                List<Object> e = list(d.get("embedding"), what);
                 float[] v = new float[e.size()];
-                for (int i = 0; i < v.length; i++) v[i] = ((Number) e.get(i)).floatValue();
-                vectors[Json.whole(d.get("index"))] = v;
+                for (int i = 0; i < v.length; i++) {
+                    if (!(e.get(i) instanceof Number n)) throw notA(what);
+                    v[i] = n.floatValue();
+                }
+                int index = Json.whole(d.get("index"));
+                if (index < 0 || index >= vectors.length || vectors[index] != null) throw notA(what);
+                vectors[index] = v;
             }
+            for (float[] v : vectors) if (v == null) throw notA(what);
             Map<String, Object> usage = Json.map(r.get("usage"));
             return new Embeddings(vectors, usage == null ? 0 : Json.whole(usage.get("prompt_tokens")));
         }
@@ -580,8 +617,9 @@ final class RemoteServer {
             String boundary = "fornax" + HexFormat.of().formatHex(randomBytes());
             var req = request("audio/transcriptions").header("Content-Type", "multipart/form-data; boundary=" + boundary)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, fields, Wav.write(sampleRate, samples)))).build();
-            Map<String, Object> r = Json.map(json(req));
-            return new Transcription(r.get("text") instanceof String t ? t.strip() : "",
+            Map<String, Object> r = object(json(req), "a transcription");
+            if (!(r.get("text") instanceof String t)) throw notA("a transcription");
+            return new Transcription(t.strip(),
                     r.get("language") instanceof String l ? Languages.code(l) : null);
         }
 

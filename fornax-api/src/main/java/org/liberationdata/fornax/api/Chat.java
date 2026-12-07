@@ -33,7 +33,7 @@ public interface Chat extends Model {
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
      * @throws ServerRefusedException from a Fornax4j Server that refuses the key (a 401 or 403): not tried again
      * @throws ServerFailedException from a Fornax4j Server that fails the request otherwise, its words its own
-     * @throws UnexpectedReplyException from a Fornax4j Server that answers with something that isn't JSON
+     * @throws UnexpectedReplyException from a Fornax4j Server that answers with something that isn't a chat completion
      * @throws ServerUnreachableException for a Fornax4j Server that can't be reached, or is lost during the call
      */
     Reply chat(List<Message> messages);
@@ -66,7 +66,7 @@ public interface Chat extends Model {
      * @throws ModelFailedException as {@link #chat(List)} does
      * @throws ServerRefusedException from a Fornax4j Server that refuses the key (a 401 or 403): not tried again
      * @throws ServerFailedException from a Fornax4j Server that fails the request otherwise, its words its own
-     * @throws UnexpectedReplyException from a Fornax4j Server that answers with something that isn't JSON
+     * @throws UnexpectedReplyException from a Fornax4j Server that answers with something that isn't a chat completion
      * @throws ServerUnreachableException for a Fornax4j Server that can't be reached, or is lost during the call
      * @throws IllegalStateException once the {@link Fornax} is closed
      */

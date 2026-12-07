@@ -67,7 +67,7 @@ public final class Fornax implements AutoCloseable {
      * @throws IllegalStateException if it would run in-process and no engine module is here
      * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
      * @throws ServerFailedException from a server that fails otherwise, in its own words
-     * @throws UnexpectedReplyException from a server that answers with something that isn't JSON
+     * @throws UnexpectedReplyException from a server that answers with something that isn't a model
      * @throws ServerUnreachableException for a server that can't be reached, naming it
      */
     public Model open(String id) {
