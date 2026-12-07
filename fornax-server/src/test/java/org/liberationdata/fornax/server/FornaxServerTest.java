@@ -920,7 +920,8 @@ class FornaxServerTest {
     }
 
     /**
-     * At most MAX_RERANK_DOCUMENTS documents, a 400 on documents past it; a method other than POST is a 405 saying POST,
+     * At most MAX_RERANK_DOCUMENTS documents, a 400 on documents past it, and a query of at most MAX_RERANK_QUERY
+     * characters, a 400 on query past it; a method other than POST is a 405 saying POST,
      * and a preflight from an origin it doesn't allow gets no CORS headers, as for the other POST routes.
      */
     @Test void rerankHasALimitAndTakesOnlyPost() throws Exception {
@@ -930,6 +931,16 @@ class FornaxServerTest {
         assertEquals("documents", get(json(tooMany), "error", "param"));
         String most = "[" + String.join(",", java.util.Collections.nCopies(FornaxServer.MAX_RERANK_DOCUMENTS, "\"a\"")) + "]";
         assertEquals(200, post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + most + "}").statusCode());
+        // the query: at most MAX_RERANK_QUERY characters, counted as Java counts them (an é is one), a 400 on query past it
+        var longQuery = post("/v1/rerank", "{\"model\": \"s\", \"query\": \"" + "a".repeat(FornaxServer.MAX_RERANK_QUERY + 1)
+                + "\", \"documents\": [\"a\"]}");
+        assertEquals(400, longQuery.statusCode(), longQuery.body());
+        assertEquals("query", get(json(longQuery), "error", "param"));
+        assertTrue(longQuery.body().contains("at most " + FornaxServer.MAX_RERANK_QUERY), longQuery.body());
+        int asked = engines.reranked.size();
+        assertEquals(200, post("/v1/rerank", "{\"model\": \"s\", \"query\": \"" + "\u00e9".repeat(FornaxServer.MAX_RERANK_QUERY)
+                + "\", \"documents\": [\"a\"]}").statusCode());
+        assertEquals(asked + 1, engines.reranked.size(), "only the query at the limit reached the engine");
         var get = getPath("/v1/rerank");
         assertEquals(405, get.statusCode());
         assertEquals("POST", get.headers().firstValue("Allow").orElseThrow());
