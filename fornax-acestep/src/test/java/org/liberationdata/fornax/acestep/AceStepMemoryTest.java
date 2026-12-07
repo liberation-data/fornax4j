@@ -41,12 +41,13 @@ class AceStepMemoryTest {
     void closeShared() { shared.close(); }
 
     /**
-     * How far above its measured peak a set's size may be, each run sized at the song and the lyrics it made: 1.5, as
-     * {@code Yue2MemoryTest}'s. The sets come to 1.02–1.09 times their largest peak (HIP's), the LM sets the most, for a
+     * How far above its measured peak a set's size may be, each run sized at the song, lyrics and caption it made: 1.5, as
+     * {@code Yue2MemoryTest}'s. The sets come to 1.03–1.09 times their largest peak (HIP's), the LM sets the most, for a
      * prompt as long as the lyric LM's context takes (1.1 GiB), where the runs' prompts were a caption and the lyrics;
      * 1.5 leaves room for a backend that holds less and fails a figure that has lost touch with what generating takes.
-     * The lyrics the server takes are longer than any run's (up to 3.5 GiB more), so the provider's figure, which counts
-     * them, isn't held to the margin, only checked to be at least the runs'.
+     * The lyrics the server takes are longer than any run's (up to 3.5 GiB more), as are its captions (under 0.5 GiB
+     * more), so the provider's figure, which counts them, isn't held to the margin, only checked to be at least the
+     * runs'.
      */
     static final double MARGIN = 1.5;
 
@@ -55,13 +56,16 @@ class AceStepMemoryTest {
      * ({@code requests/acestep-rusty.json}, the catalogue runs' own not being recorded), at most one token a byte of
      * their UTF-8, and {@link AceStepMemory#LYRIC_PROMPT}.
      */
-    static final long BENCH_LYRIC_TOKENS = benchLyricTokens();
+    static final long BENCH_LYRIC_TOKENS = benchTokens("lyrics", AceStepMemory.LYRIC_PROMPT);
+    /** The text encoder's tokens in the benchmark's runs: the same request's caption, and {@link AceStepMemory#TEXT_PROMPT}. */
+    static final long BENCH_TEXT_TOKENS = benchTokens("caption", AceStepMemory.TEXT_PROMPT);
 
-    static long benchLyricTokens() {
+    /** The bytes of this field of fornax-bench's song request, in UTF-8, and its template's tokens. */
+    static long benchTokens(String field, int template) {
         try {
             String request = Files.readString(Path.of("../fornax-bench/src/main/resources/requests/acestep-rusty.json"));
-            String lyrics = (String) Json.get(Json.parse(request), "lyrics");
-            return lyrics.getBytes(StandardCharsets.UTF_8).length + AceStepMemory.LYRIC_PROMPT;
+            String text = (String) Json.get(Json.parse(request), field);
+            return text.getBytes(StandardCharsets.UTF_8).length + template;
         } catch (java.io.IOException e) {
             throw new java.io.UncheckedIOException(e);
         }
@@ -87,39 +91,52 @@ class AceStepMemoryTest {
 
     /**
      * Every measured ACE-Step set's size (its files and its working memory for the song measured, 30 seconds, and the
-     * benchmark's lyrics, {@link #BENCH_LYRIC_TOKENS}) is at least every peak measured for it, and at most
-     * {@link #MARGIN} times the largest ({@link MeasuredSongs#check}). The provider sizes a set for the server's longest
-     * song ({@link Songs#MAX_SECONDS}) and lyrics ({@link AceStepMemory#lyricTokens}), which no run measured: that adds
-     * the DiT's and the lyric encoder's activations, masks and kept tensors and the samples of 10 minutes, and is at
-     * least the measured figure.
+     * benchmark's lyrics and caption, {@link #BENCH_LYRIC_TOKENS} and {@link #BENCH_TEXT_TOKENS}) is at least every
+     * peak measured for it, and at most {@link #MARGIN} times the largest ({@link MeasuredSongs#check}). The provider
+     * sizes a set for the server's longest song ({@link Songs#MAX_SECONDS}), lyrics ({@link AceStepMemory#lyricTokens})
+     * and caption ({@link AceStepMemory#TEXT_TOKENS}), which no run measured: that adds the DiT's and the encoders'
+     * activations, masks and kept tensors and the samples of 10 minutes, and is at least the measured figure.
      */
     @Test void aSetsSizeIsWithinTheMarginOfItsMeasuredPeak() throws Exception {
         assertTrue(BENCH_LYRIC_TOKENS > AceStepMemory.LYRIC_PROMPT, "the benchmark's lyrics");
+        assertTrue(BENCH_TEXT_TOKENS > AceStepMemory.TEXT_PROMPT, "the benchmark's caption");
         MeasuredSongs.check(AceStepProvider.ENGINE, MARGIN, (id, seconds) -> {
             AceStepMemory.Shape shape = SHAPES.get(id);
             assertNotNull(shape, id + ": its headers' figures");
-            return AceStepMemory.bytes(shape, seconds, BENCH_LYRIC_TOKENS);
+            return AceStepMemory.bytes(shape, seconds, BENCH_LYRIC_TOKENS, BENCH_TEXT_TOKENS);
         }, id -> AceStepMemory.largest(SHAPES.get(id)));
     }
 
     /**
-     * Each term, by hand, for the set with the LM and a 30-second song: 750 latent frames, 375 DiT tokens; the lyric
-     * encoder's for the lyrics asked for; and the encoder's states the DiT attends to, those lyrics, the timbre's token
-     * and the caption's template, 400 + 1 + 192.
+     * Each term, by hand, for the set with the LM and a 30-second song: 750 latent frames, 375 DiT tokens; the text
+     * encoder's for a caption and its template of 300 tokens, 1024 wide with a 3072-wide feed-forward and a causal mask;
+     * the lyric encoder's for the lyrics asked for; and the encoder's states the DiT attends to, those lyrics, the
+     * timbre's token and the caption, 400 + 1 + 300.
      */
-    @Test void addsTheLmTheDitTheVaeAndTheSamples() {
+    @Test void addsTheLmTheEncodersTheDitTheVaeAndTheSamples() {
         long lm = 2L * 36 * 2 * 128 * 8192 * 8 * 2 + LM_4B_EMBEDDINGS * (217204 - 151645) / 217204
                 + 8192L * 4 * (2560 + 3 * 9728) + 8192L * 8192 * 2;
-        long enc = 400 + 1 + 192;
+        long enc = 400 + 1 + 300;
         long dit = 375L * 4 * (2048 + 3 * 6144) + 375L * 375 * 2 + crossAttentionMask(375, enc) + kept(375, enc);
         long vae = 11L * 512 * 1920 * 128 * 4 / 2;
         long samples = 3L * 30 * 48_000 * 2 * 4;
+        long text = 300L * 4 * (1024 + 3 * 3072) + 300L * 300 * 2;
         long lyrics = 400L * 4 * (2048 + 3 * 6144) + 400L * 400 * 2;
-        assertEquals(lm + lyrics + dit + vae + samples, AceStepMemory.bytes(withLm(TURBO), 30, 400));
-        assertEquals(lyrics + dit + vae + samples, AceStepMemory.bytes(TURBO, 30, 400), "no LM: none of its part");
-        long short4 = lyrics + 50L * 4 * (2048 + 3 * 6144) + 50L * 50 * 2 + crossAttentionMask(50, enc) + kept(50, enc)
+        assertEquals(lm + text + lyrics + dit + vae + samples, AceStepMemory.bytes(withLm(TURBO), 30, 400, 300));
+        assertEquals(text + lyrics + dit + vae + samples, AceStepMemory.bytes(TURBO, 30, 400, 300), "no LM: none of its part");
+        long short4 = text + lyrics + 50L * 4 * (2048 + 3 * 6144) + 50L * 50 * 2 + crossAttentionMask(50, enc) + kept(50, enc)
                 + 11L * 100 * 1920 * 128 * 4 / 2 + 3L * 4 * 48_000 * 2 * 4;
-        assertEquals(short4, AceStepMemory.bytes(TURBO, 4, 400), "a song shorter than a tile: a tile of its own 100 frames");
+        assertEquals(short4, AceStepMemory.bytes(TURBO, 4, 400, 300), "a song shorter than a tile: a tile of its own 100 frames");
+    }
+
+    /**
+     * The longest caption the server takes, 2048 characters, is at most 6144 tokens and the template's 192: the text
+     * encoder's activations and mask over them are 324 MiB, a few hundred, as {@link Songs#MAX_PROMPT} says.
+     */
+    @Test void theTextEncoderIsSizedForTheLongestCaption() {
+        assertEquals(3 * 2048 + 192, AceStepMemory.TEXT_TOKENS);
+        assertEquals(6336L * 4 * (1024 + 3 * 3072) + 6336L * 6336 * 2, AceStepMemory.textBytes(AceStepMemory.TEXT_TOKENS));
+        assertEquals(324, AceStepMemory.textBytes(AceStepMemory.TEXT_TOKENS) >> 20);
     }
 
     /** The DiT's cross-attention mask, F16: the encoder's states by its tokens ({@code ca_mask [enc_S, S]}). */
@@ -133,30 +150,32 @@ class AceStepMemoryTest {
     static long kept(long tokens, long enc) { return enc * 2048 * 4 + tokens * 10 * 2048 * 4; }
 
     /**
-     * At the caps, the cross-attention mask is the longest lyrics' by the longest song's DiT tokens (600 seconds: 15000
-     * latent frames, 7500 tokens): 355 MiB without the LM, 120 MiB with it. A DiT of fewer than 19 layers keeps fewer
-     * layers' streams.
+     * At the caps, the cross-attention mask is the longest lyrics' and caption's by the longest song's DiT tokens (600
+     * seconds: 15000 latent frames, 7500 tokens): 443 MiB without the LM, 208 MiB with it, the caption's share 87 MiB
+     * of each. A DiT of fewer than 19 layers keeps fewer layers' streams.
      */
     @Test void theDitsCrossAttentionMaskIsTheLyricsAndTheCaptionsByItsTokens() {
         assertEquals(7500, AceStepMemory.ditTokens(TURBO, 600));
-        assertEquals(24_640 + 1 + 192, AceStepMemory.encoderTokens(AceStepMemory.lyricTokens(TURBO)));
-        assertEquals(8256 + 1 + 192, AceStepMemory.encoderTokens(AceStepMemory.lyricTokens(withLm(TURBO))));
-        assertEquals(355, crossAttentionMask(7500, 24_833) >> 20);
-        assertEquals(120, crossAttentionMask(7500, 8449) >> 20);
-        assertEquals(kept(7500, 24_833), AceStepMemory.ditKept(TURBO, 7500, 24_833));
+        assertEquals(24_640 + 1 + 6336, AceStepMemory.encoderTokens(AceStepMemory.lyricTokens(TURBO), AceStepMemory.TEXT_TOKENS));
+        assertEquals(8256 + 1 + 6336, AceStepMemory.encoderTokens(AceStepMemory.lyricTokens(withLm(TURBO)), AceStepMemory.TEXT_TOKENS));
+        assertEquals(443, crossAttentionMask(7500, 30_977) >> 20);
+        assertEquals(208, crossAttentionMask(7500, 14_593) >> 20);
+        assertEquals(87, crossAttentionMask(7500, 6144) >> 20);
+        assertEquals(kept(7500, 30_977), AceStepMemory.ditKept(TURBO, 7500, 30_977));
         var shallow = new AceStepMemory.Shape(null, 0, 2048, 6144, 7, 2, 512);   // layers 0, 6: last is 6
         assertEquals(4L * (10 * 2048 + 5 * 7 * 2048), AceStepMemory.ditKept(shallow, 5, 10));
     }
 
     /**
-     * The provider's figure is for the longest song and the longest lyrics a set takes: without the LM, 8192 characters
-     * at 3 bytes each, and 64; with it, what fits in its 8192-token context, and 64.
+     * The provider's figure is for the longest song and the longest lyrics and caption a set takes: lyrics without the
+     * LM, 8192 characters at 3 bytes each, and 64; with it, what fits in its 8192-token context, and 64; the caption
+     * 2048 characters at 3 bytes each, and 192.
      */
-    @Test void theLargestIsTheLongestSongFromTheLongestLyrics() {
+    @Test void theLargestIsTheLongestSongFromTheLongestLyricsAndCaption() {
         assertEquals(3 * 8192 + 64, AceStepMemory.lyricTokens(TURBO));
         assertEquals(8192 + 64, AceStepMemory.lyricTokens(withLm(TURBO)), "the LM's context bounds them");
-        assertEquals(AceStepMemory.bytes(TURBO, 600, 24_640), AceStepMemory.largest(TURBO));
-        assertEquals(AceStepMemory.bytes(withLm(XL), 600, 8256), AceStepMemory.largest(withLm(XL)));
+        assertEquals(AceStepMemory.bytes(TURBO, 600, 24_640, 6336), AceStepMemory.largest(TURBO));
+        assertEquals(AceStepMemory.bytes(withLm(XL), 600, 8256, 6336), AceStepMemory.largest(withLm(XL)));
     }
 
     @Test void theTileIsFornaxsUnlessTheEnvironmentSetsOne() {

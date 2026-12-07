@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.Downloads;
 import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.LocalModels;
@@ -294,7 +295,7 @@ final class ProviderEngines implements Engines {
         if (!EngineFailure.byRequest(e)) return e;
         String msg = EngineFailure.withoutCode(e);
         return EngineFailure.code(e).getAsInt() == EngineFailure.CONTEXT_EXCEEDED
-                ? new ApiError(400, "invalid_request_error", msg, "messages", "context_length_exceeded")
+                ? ApiError.contextLengthExceeded(msg, "messages")
                 : ApiError.badRequest(msg, null);
     }
 
@@ -428,7 +429,9 @@ final class ProviderEngines implements Engines {
     /**
      * The provider for the set's engine, fornax-acestep's or fornax-yue2's, through {@link Songs}: the model found and
      * leased as every route's is ({@link #find}), so a model of another kind is a 400 on {@code model}, and one not
-     * loaded where models load only when told to a 409. A request the engine refuses is a 400.
+     * loaded where models load only when told to a 409. A request the engine refuses is a 400; one whose prompt and
+     * lyrics its LM's context can't hold ({@link ContextFullException}) has OpenAI's {@code context_length_exceeded}
+     * code, as chat's prompt too long has ({@link #songError}).
      */
     @Override public Audio song(String model, Songs.Request request) {
         Found f = find(model, Capability.SONG, true);
@@ -437,9 +440,19 @@ final class ProviderEngines implements Engines {
                 .orElseThrow(() -> new IllegalStateException(f.id() + " runs on " + engine + ", which no provider here has"));
         try { return provider.song(f.id(), request); }
         catch (RuntimeException e) {
-            RuntimeException told = provided(e, null);   // the engine's refusal of the request: no one field's
-            throw told instanceof IllegalArgumentException ? ApiError.badRequest(told.getMessage(), null) : told;
+            throw songError(provided(e, null));   // the engine's refusal of the request: no one field's
         }
+    }
+
+    /**
+     * The song engine's refusal of a request as a 400, on no one field: a prompt and lyrics longer than its LM's context
+     * ({@link ContextFullException}) with {@code context_length_exceeded}, another refusal (an
+     * {@link IllegalArgumentException}) plain. Any other failure is the engine's own.
+     */
+    static RuntimeException songError(RuntimeException e) {
+        if (e instanceof ContextFullException full)
+            return ApiError.contextLengthExceeded("the prompt and lyrics don't fit the model's context: " + full.getMessage(), null);
+        return e instanceof IllegalArgumentException ? ApiError.badRequest(e.getMessage(), null) : e;
     }
 
     /**

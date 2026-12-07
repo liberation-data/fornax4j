@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.yue2;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.SingleModelEngine;
@@ -25,6 +26,12 @@ public final class Yue2Model implements FailableModel {
     public record Result(Audio audio, String resolvedRequestJson, String abcScore) {}
 
     private final SingleModelEngine engine;
+
+    /**
+     * fornax_yue2.cpp's return code for {@code lm_context_full}: the prompt, or the song written from it, is longer than the LM's
+     * context. A call that gets it throws a {@link ContextFullException}.
+     */
+    static final int CONTEXT_FULL = 6;
 
     private static final ModelReferences.Engine SET = new ModelReferences.Engine("Yue2Model", "YuE2 song models",
             Set.of(ModelSet.Kind.SONG), Set.of(), "a YuE2 set");
@@ -55,7 +62,7 @@ public final class Yue2Model implements FailableModel {
         vaePath = ModelReferences.path(vaePath, FILE);
         String config = "{\"model\": " + Json.quote(modelPath) + ", \"vae\": " + Json.quote(vaePath) + ", \"keep_loaded\": "
                 + keepLoaded + ", \"max_seq\": " + maxSeq + "}";
-        engine = SingleModelEngine.open("fornax_yue2", "fornax_yue2", config, "yue2");
+        engine = SingleModelEngine.open("fornax_yue2", "fornax_yue2", config, "yue2", CONTEXT_FULL);
     }
 
     /**
@@ -68,7 +75,12 @@ public final class Yue2Model implements FailableModel {
     /** {@link #generate}, on this model's own platform thread. Cancelling the future stops the generation. */
     public CompletableFuture<Result> generateAsync(String requestJson) { return engine.runAsync(requestJson, null, null, Yue2Model::result); }
 
-    /** Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}). */
+    /**
+     * Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}).
+     *
+     * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
+     * @throws IllegalArgumentException for another request the engine refuses
+     */
     public Result generate(String requestJson) { return result(engine.run(requestJson)); }
 
     /** The result from fornax_yue2_run's output: its json is {"request": the replay request as a string, "score": ...}. */

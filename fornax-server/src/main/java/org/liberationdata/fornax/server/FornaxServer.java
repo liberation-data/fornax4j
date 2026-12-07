@@ -956,14 +956,16 @@ public final class FornaxServer implements AutoCloseable {
     static final int SONG_SECONDS = 30;
     /** The most characters of lyrics a song takes: {@link Songs#MAX_LYRICS}, which an ACE-Step set is sized for. */
     static final int MAX_LYRICS = Songs.MAX_LYRICS;
+    /** The most characters of a song's {@code prompt}: {@link Songs#MAX_PROMPT}, which an ACE-Step set is sized for. */
+    static final int MAX_SONG_PROMPT = Songs.MAX_PROMPT;
     /** The largest seed: yue2.cpp seeds its noise with 32 bits of it, so a larger one would make another's song. */
     static final long MAX_SONG_SEED = 0xffff_ffffL;
 
     /**
      * Makes a song: {@code model}, a catalogue song set ({@code ace-step-turbo}, {@code ace-step}, {@code yue2}, ...; no
-     * default but the first the server was started with); {@code prompt}, its style; and, each optional,
-     * {@code lyrics} (null for the set's own: its lyric LM writes them where it has one, else an instrumental),
-     * {@code duration} in whole seconds (1 to {@link #MAX_SONG_SECONDS}, {@link #SONG_SECONDS} by default),
+     * default but the first the server was started with); {@code prompt}, its style (at most {@link #MAX_SONG_PROMPT}
+     * characters); and, each optional, {@code lyrics} (at most {@link #MAX_LYRICS} characters; null for the set's own:
+     * its lyric LM writes them where it has one, else an instrumental), {@code duration} in whole seconds (1 to {@link #MAX_SONG_SECONDS}, {@link #SONG_SECONDS} by default),
      * {@code seed} (0 to {@link #MAX_SONG_SEED}, random by default), {@code steps} (1 to {@link #MAX_STEPS}, the set's
      * own by default) and {@code response_format}, {@code wav} only yet (no FLAC or MP3 encoder here). The reply is
      * {@code model}, {@code response_format}, {@code sample_rate}, {@code channels}, {@code duration} (the song's, in
@@ -987,6 +989,8 @@ public final class FornaxServer implements AutoCloseable {
     static Songs.Request songRequest(Map<String, Object> body) {
         if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
         ProviderEngines.checkField("prompt", () -> Requests.prompt(prompt));
+        if (prompt.length() > MAX_SONG_PROMPT)
+            throw ApiError.badRequest("prompt can be at most " + MAX_SONG_PROMPT + " characters", "prompt");
         Object words = body.get("lyrics");
         if (words != null && !(words instanceof String)) throw ApiError.badRequest("lyrics must be a string", "lyrics");
         String lyrics = (String) words;

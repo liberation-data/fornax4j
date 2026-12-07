@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.acestep;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.SingleModelEngine;
@@ -24,6 +25,12 @@ public final class AceStepModel implements FailableModel {
     public record Result(Audio audio, String resolvedRequestJson) {}
 
     private final SingleModelEngine engine;
+
+    /**
+     * fornax_acestep.cpp's return code for {@code lm_context_full}: the prompt, or the song written from it, is longer than the LM's
+     * context. A call that gets it throws a {@link ContextFullException}.
+     */
+    static final int CONTEXT_FULL = 6;
 
     private static final ModelReferences.Engine SET = new ModelReferences.Engine("AceStepModel", "ACE-Step song models",
             Set.of(ModelSet.Kind.SONG), Set.of(), "an ACE-Step set");
@@ -60,7 +67,7 @@ public final class AceStepModel implements FailableModel {
                 .append(Json.quote(ditPath)).append(", \"vae\": ").append(Json.quote(vaePath)).append(", \"keep_loaded\": ")
                 .append(keepLoaded);
         if (lmPath != null) config.append(", \"lm\": ").append(Json.quote(lmPath));
-        engine = SingleModelEngine.open("fornax_acestep", "fornax_acestep", config.append('}').toString(), "acestep");
+        engine = SingleModelEngine.open("fornax_acestep", "fornax_acestep", config.append('}').toString(), "acestep", CONTEXT_FULL);
     }
 
     /**
@@ -73,7 +80,12 @@ public final class AceStepModel implements FailableModel {
     /** {@link #generate}, on this model's own platform thread. Cancelling the future stops the generation. */
     public CompletableFuture<Result> generateAsync(String requestJson) { return engine.runAsync(requestJson, null, null, AceStepModel::result); }
 
-    /** Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}). */
+    /**
+     * Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}).
+     *
+     * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
+     * @throws IllegalArgumentException for another request the engine refuses
+     */
     public Result generate(String requestJson) { return result(engine.run(requestJson)); }
 
     private static Result result(SingleModelEngine.Output out) { return new Result(out.audio(), out.json()); }
