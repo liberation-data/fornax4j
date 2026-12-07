@@ -72,6 +72,13 @@ test('the figure is the highest need of any run, on any machine and backend, wit
     assert.equal(figureOf(fixture, 'nothing', 'chat'), undefined);
 });
 
+test('a profile or backend the data does not name keeps its own id in the figure', () => {
+    const odd: Benchmarks = { ...fixture, models: { m: { kind: 'CHAT', results: { rig: { cuda: { peakRssGiB: 1, peakGpuGiB: 2, caveats: [] } } } } } };
+    const f = figureOf(odd, 'm', 'chat')!;
+    assert.equal(f.profile, 'rig');
+    assert.equal(f.backend, 'cuda');
+});
+
 test('settings read as words for each kind of run, and are empty where the data gives none', () => {
     const r = { peakRssGiB: 1, peakGpuGiB: null, caveats: [] };
     assert.equal(settingsOf('pictures', { ...r, image: { width: 1024, height: 768, steps: 8 } }, 4096), '1024×768, 8 steps');
