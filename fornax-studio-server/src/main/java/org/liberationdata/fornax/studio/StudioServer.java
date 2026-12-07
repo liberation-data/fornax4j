@@ -11,6 +11,7 @@ import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.internal.EngineRequest;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
@@ -604,8 +605,9 @@ public final class StudioServer {
                     "output_format", "wav16");
         }
         if (Json.dbl(ace, "duration", 0) > 600) throw new IllegalArgumentException("at most 600 seconds");
-        if (yue2) Yue2Model.checkRequest(ace);   // a 400 here, not an error once the stream has begun
         String requestJson = Json.write(ace);
+        // A 400 here, not an error once the stream has begun: the request read as Yue2Model reads it (EngineRequest)
+        if (yue2) Yue2Model.checkRequest(EngineRequest.parse(requestJson));
 
         try (var sse = new Sse(ex)) {
             try (var lease = leaseSaying(sse, m, Engines.Singer.class)) {

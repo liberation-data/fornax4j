@@ -45,17 +45,17 @@ index f5a2159..703a7c2 100644
      out->clear();
      const char * p = csv.c_str();
      while (*p) {
-@@ -91,6 +94,10 @@ static bool pipeline_parse_tokens(const std::string & csv, std::vector<int> * ou
-         if (!*p) {
-             break;
+@@ -97,6 +100,10 @@ static bool pipeline_parse_tokens(const std::string & csv, std::vector<int> * ou
+             fprintf(stderr, "[Pipeline] FATAL: semantic token outside [0, %d)\n", YUE2_CODEC_SIZE);
+             return false;
          }
-+        if (out->size() >= max_frames) {
++        if (out->size() >= max_frames) {   // after the value's check: a bad value there is named as one
 +            fprintf(stderr, "[Pipeline] FATAL: semantic stream longer than %zu frames\n", max_frames);
 +            return false;
 +        }
-         char * end   = nullptr;
-         long   value = strtol(p, &end, 10);
-         if (end == p || value < 0 || value >= YUE2_CODEC_SIZE) {
+         out->push_back((int) value);
+         p = end;
+     }
 @@ -226,7 +233,13 @@ static bool pipeline_decode(Yue2Pipeline *       p,
                              int *                T_audio,
                              bool (*cancelled)(void *),

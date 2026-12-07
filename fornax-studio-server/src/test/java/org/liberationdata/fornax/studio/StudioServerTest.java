@@ -530,6 +530,16 @@ class StudioServerTest {
         }
     }
 
+    /** Half a surrogate pair, which Yue2Model refuses, is a 400 before the stream begins, in a request given or built. */
+    @Test void aYue2RequestWithHalfASurrogatePairIsA400() throws Exception {
+        for (String body : List.of("{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"lyrics\": \"la\\ud800\"}}",
+                "{\"model\": \"song:yue2-3b\", \"caption\": \"s\", \"lyrics\": \"la\\udd1e\"}")) {
+            var r = call("POST", "/api/song", body);
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("half a surrogate pair"), r.body());
+        }
+    }
+
     /** The requests the examples send are ones Studio would take. */
     @Test void theExamplesSongRequestsSetNothingElse() throws Exception {
         Path root = Path.of(System.getProperty("user.dir"));

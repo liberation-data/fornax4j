@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unistd.h>
 #include <vector>
 #include "pipeline.h"
 #include "model-store.cpp"
@@ -18,8 +19,24 @@ static std::string csv(int n, const char * sep) {   // n codec values, as yue2.c
     for (int i = 0; i < n; i++) s += (i ? sep : "") + std::to_string(i % YUE2_CODEC_SIZE);
     return s;
 }
+static std::string refusal(const std::string & list, size_t max_frames) {   // what the parser prints, refusing list
+    std::vector<int> v;
+    fflush(stderr);
+    int saved = dup(2);
+    FILE * f  = tmpfile();
+    dup2(fileno(f), 2);
+    pipeline_parse_tokens(list, &v, max_frames);
+    fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    char text[256] = {};
+    rewind(f);
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    return std::string(text, n);
+}
 int main() {
-    // The replay and continuation size check: at most max_frames values, refused as the next would be parsed
+    // The replay and continuation size check: at most max_frames values, refused as the next is parsed
     std::vector<int> v;
     CHECK(pipeline_parse_tokens(csv(YUE2_CONTEXT, ","), &v, YUE2_CONTEXT) && v.size() == (size_t) YUE2_CONTEXT);
     CHECK(!pipeline_parse_tokens(csv(YUE2_CONTEXT + 1, ","), &v, YUE2_CONTEXT) && v.size() == (size_t) YUE2_CONTEXT);
@@ -28,6 +45,10 @@ int main() {
     CHECK(!pipeline_parse_tokens("1,2,3,4", &v, 3) && v.size() == 3);
     CHECK(pipeline_parse_tokens(csv(YUE2_CONTEXT + 1, ","), &v) && v.size() == (size_t) YUE2_CONTEXT + 1);   // no bound given
     CHECK(!pipeline_parse_tokens("1,-2", &v, 3));   // a value out of range, as before
+    // A bad value just past max_frames is named as one; a good one there, as a list too long
+    for (const char * bad : {"1,2,3,x", "1,2,3,-1", "1,2,3,4096000"})
+        CHECK(refusal(bad, 3).find("semantic token outside") != std::string::npos);
+    CHECK(refusal("1,2,3,4", 3).find("longer than 3 frames") != std::string::npos);
     // The shim's too_long, for a context of 3, parses with a bound of 4 and reads more than 3 values as too long: 4 values,
     // or more, are; 3 values and then one refused (x, -1) aren't, nor fewer, nor exactly 3
     CHECK(pipeline_parse_tokens("1,2,3,4", &v, 4) && v.size() == 4);
