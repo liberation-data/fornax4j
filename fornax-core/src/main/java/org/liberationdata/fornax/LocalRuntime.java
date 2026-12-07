@@ -424,8 +424,8 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * The model as fornax-api lists it, its state, resident bytes and pin from the pool now: what {@link #manage}'s
-     * callers in-process give after it.
+     * The model as fornax-api lists it, its state, resident bytes and pin from the pool now, and its {@link #sizes}:
+     * what {@link #manage}'s callers in-process give after it.
      */
     public ModelInfo info(String id, Capability use, Set<Capability> traits) {
         return info(id, traits, entry(LocalModels.key(use, id)), sizes(id, use));

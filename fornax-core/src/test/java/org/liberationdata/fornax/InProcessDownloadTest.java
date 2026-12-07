@@ -83,13 +83,16 @@ class InProcessDownloadTest {
             assertTrue(listed(p, REF).isEmpty(), "not served: downloads aren't allowed");
             Download d = p.download(REF, heard::add);
             assertEquals(REF, d.id());
-            assertEquals(ModelInfo.State.DOWNLOADING, listed(p, REF).orElseThrow().state());
+            ModelInfo downloading = listed(p, REF).orElseThrow();
+            assertEquals(ModelInfo.State.DOWNLOADING, downloading.state());
+            assertEquals(List.of(-1L, -1L), List.of(downloading.sizeBytes(), downloading.diskBytes()), "not all here: no sizes");
             Download joined = p.download(REF, NONE);
             assertEquals(REF, joined.id());
 
             ModelInfo m = d.result().get(30, TimeUnit.SECONDS);
             assertEquals(REF, m.id());
             assertEquals(ModelInfo.State.NOT_LOADED, m.state());
+            assertEquals(List.of(600_000L, 600_000L), List.of(m.sizeBytes(), m.diskBytes()), "on disk: its file");
             assertEquals(m, joined.result().get(30, TimeUnit.SECONDS), "one download, two followers");
             assertEquals(1.0, heard.getLast().fraction());
             assertEquals(REF, heard.getLast().id());
