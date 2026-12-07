@@ -189,7 +189,7 @@ Package `org.liberationdata.fornax.acestep`. See [Songs](/docs/guides/songs/).
 | `generate(requestJson)` | a song from acestep.cpp's JSON request; returns a `Result` |
 | `generateAsync(requestJson)`, `cancel()` | the same on the model's own thread, as a `CompletableFuture`; `cancel()` stops it between LM tokens, DiT steps and VAE tiles (it throws `CancellationException`) |
 | `AceStepModel.Result` | `audio` (48 kHz stereo) and `resolvedRequestJson` |
-| `AceStepProvider` | `Fornax.open()`'s ACE-Step sets in-process (each opens and lists with the `SONG` trait alone, which has no interface yet; YuE2's sets are fornax-yue2's): found through `ServiceLoader` when fornax-acestep is on the classpath, keeping its models in the pool the other engines share. `request(set, caption, lyrics, seconds, seed, steps)` is acestep.cpp's request as `fornax song` and the server send it. Fornax4j Server makes songs through `internal.Songs`, which is internal plumbing, not API |
+| `AceStepProvider` | `Fornax.open()`'s ACE-Step sets in-process (each opens and lists with the `SONG` trait alone, which has no interface yet; YuE2's sets are fornax-yue2's): found through `ServiceLoader` when fornax-acestep is on the classpath, keeping its models in the pool the other engines share. `request(set, caption, lyrics, seconds, seed, steps)` is acestep.cpp's request as `fornax song` and the server send it. A set's size in the pool (`sizeBytes()`) is its files and what making the longest song the server makes (600 seconds) takes besides, worked out from the files' headers: the lyric LM's KV cache and buffers, the lyric encoder's activations for the longest lyrics the server takes (8192 characters, or as many as the lyric LM's context takes), the DiT's activations, its attention masks over the song and the lyrics and the tensors its graph keeps, the VAE's tile and the samples. Fornax4j Server makes songs through `internal.Songs`, which is internal plumbing, not API |
 
 ## fornax-yue2
 
@@ -201,7 +201,7 @@ Package `org.liberationdata.fornax.yue2`. See [Songs](/docs/guides/songs/#yue2).
 | `generate(requestJson)` | a song from yue2.cpp's JSON request; returns a `Result` |
 | `generateAsync(requestJson)`, `cancel()` | the same on the model's own thread, as a `CompletableFuture`; `cancel()` stops it between LM tokens, diffusion steps and VAE tiles (it throws `CancellationException`) |
 | `Yue2Model.Result` | `audio` (48 kHz stereo), `resolvedRequestJson` and `abcScore` |
-| `Yue2Provider` | `Fornax.open()`'s YuE2 set in-process, as `AceStepProvider` is ACE-Step's: the `SONG` trait alone; `request(style, lyrics, seconds, seed, steps)` is yue2.cpp's request as `fornax song` and the server send it |
+| `Yue2Provider` | `Fornax.open()`'s YuE2 set in-process, as `AceStepProvider` is ACE-Step's: the `SONG` trait alone; `request(style, lyrics, seconds, seed, steps)` is yue2.cpp's request as `fornax song` and the server send it. Its size in the pool is its files and what making a 600-second song takes besides, from the model's header: the KV cache of its whole context, both halves' activations, the VAE's tile and the samples |
 
 ## fornax-whisper
 

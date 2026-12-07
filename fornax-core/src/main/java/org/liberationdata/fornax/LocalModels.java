@@ -714,7 +714,7 @@ public final class LocalModels {
     /**
      * The model, from the pool: loaded with {@code loader} now unless it already is, logging "loading ...". Its size in
      * the pool's budget is {@link #sizeBytes}: its files' and {@code extraBytes}, what loading it takes besides (a
-     * language model's KV cache for its slots), which only the engine module can work out.
+     * language model's KV cache for its slots, a song set's working memory), which only the engine module can work out.
      *
      * @param slots requests it takes at once ({@link ModelPool#acquire(String, long, int, Supplier)})
      * @throws UncheckedIOException when the files can't be sized or the loader fails reading them; the latter's message
