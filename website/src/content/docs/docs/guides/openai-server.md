@@ -614,6 +614,9 @@ fornax server [-m MODEL]... [options]
   --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                        stdin, which closes when that program ends, however it ends. A terminal,
                        /dev/null or a file as stdin is refused (Linux and macOS)
+  --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
+                       load or call under way before it exits anyway, naming the model in the log
+                       (default 10)
   --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
                        that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
                        just before the URL is printed
@@ -639,6 +642,11 @@ Python's `subprocess.Popen(..., stdin=subprocess.PIPE)`. On Linux and macOS the 
 when its stdin can't do this: a terminal (which doesn't end when the app does), `/dev/null` (which ends at once) or a
 file (which ends once read); leave the flag out to run it by hand. On Windows stdin isn't checked: the end of whatever
 stdin is stops the server.
+
+However it is stopped (stdin's end, Ctrl-C or a signal), the server waits at most `--shutdown-seconds` (10 by default)
+for the models' loads and calls under way before it unloads them. A load stuck in native code can't be cancelled, so
+when the time runs out the server logs which model it stopped waiting for (`stopped waiting after 10 s for qwen3-4b
+(chat) to finish loading`) and exits anyway: the process's end frees the model's memory.
 
 ### Show its startup: `--progress-file`
 

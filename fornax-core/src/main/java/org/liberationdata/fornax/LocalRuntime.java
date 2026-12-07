@@ -555,6 +555,18 @@ public final class LocalRuntime implements AutoCloseable {
         pool.close();
     }
 
+    /**
+     * {@link #close()}, but waiting at most {@code timeout} for the calls and loads under way
+     * ({@link ModelPool#close(Duration)}): for a server about to exit.
+     *
+     * @return the models still loading or in use when the time ran out; empty when every model was unloaded
+     */
+    public List<ModelPool.Entry> close(Duration timeout) {
+        downloads.close();
+        executor.shutdownNow();
+        return pool.close(timeout);
+    }
+
     // ---- downloads asked for ----
 
     /**

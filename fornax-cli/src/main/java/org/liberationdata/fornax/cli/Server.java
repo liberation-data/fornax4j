@@ -24,7 +24,7 @@ import java.util.Set;
  * ({@link org.liberationdata.fornax.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds");
     static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
@@ -84,6 +84,9 @@ final class Server {
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                                    stdin, which closes when that program ends, however it ends. A terminal,
                                    /dev/null or a file as stdin is refused (Linux and macOS)
+              --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
+                                   load or call under way before it exits anyway, naming the model in the log
+                                   (default 10)
               --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
                                    that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
                                    just before the URL is printed
@@ -176,6 +179,8 @@ final class Server {
         Path dataDir = dataDir(a, System::getenv);
         int idle = a.intOption("idle-minutes", 15);
         if (idle < 0) throw new UsageException("--idle-minutes must be 0 or more");
+        int shutdown = a.intOption("shutdown-seconds", 10);
+        if (shutdown < 0) throw new UsageException("--shutdown-seconds must be 0 or more");
         int ctx = a.intOption("ctx", 8192);
         if (ctx < 0) throw new UsageException("--ctx must be 0 or more");
         int parallel = a.intOption("parallel", 1);
@@ -243,8 +248,9 @@ final class Server {
         try { server.start(); }
         finally { if (progress != null) progress.stop(); }
         // "Shutdown in progress" when stdin ended just as it started: the exit under way ends the server, and this
-        // isn't an error to print
-        try { Runtime.getRuntime().addShutdownHook(new Thread(server::close, "fornax-server-shutdown")); }
+        // isn't an error to print. Bounded: a load stuck in native code would otherwise keep the process from exiting
+        Duration bound = Duration.ofSeconds(shutdown);
+        try { Runtime.getRuntime().addShutdownHook(new Thread(() -> server.close(bound), "fornax-server-shutdown")); }
         catch (IllegalStateException ignored) { }
         if (progress != null) progress.finish();
         err.println("[fornax] serving an OpenAI-compatible API at " + server.url() + (key != null && !key.isBlank() || keys != null ? " (API key required)" : "")

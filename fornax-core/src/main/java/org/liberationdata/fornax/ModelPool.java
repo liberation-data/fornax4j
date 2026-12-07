@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -325,10 +326,12 @@ public final class ModelPool implements AutoCloseable {
     }
 
     private Slot slot(String key, int concurrency) {
-        if (closed) throw new IllegalStateException("pool is closed");
         if (concurrency < 1) throw new IllegalArgumentException("concurrency must be at least 1");
         Slot slot;
-        synchronized (slots) { slot = slots.computeIfAbsent(key, k -> new Slot(k, concurrency)); }
+        synchronized (slots) {   // under the lock close sets it with, so a slot made is one its snapshot sees
+            if (closed) throw new IllegalStateException("pool is closed");
+            slot = slots.computeIfAbsent(key, k -> new Slot(k, concurrency));
+        }
         if (slot.concurrency != concurrency)
             throw new IllegalArgumentException(key + " was pooled with concurrency " + slot.concurrency + ", not " + concurrency);
         return slot;
@@ -469,12 +472,14 @@ public final class ModelPool implements AutoCloseable {
 
     public List<Entry> entries() {
         List<Entry> out = new ArrayList<>();
-        for (Slot s : snapshot()) {
-            LoadProgress p = s.progress;
-            out.add(new Entry(s.key, s.size, s.model != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
-                    p != null, p == null ? Double.NaN : p.value(), s.pinned));
-        }
+        for (Slot s : snapshot()) out.add(entry(s));
         return out;
+    }
+
+    private static Entry entry(Slot s) {
+        LoadProgress p = s.progress;
+        return new Entry(s.key, s.size, s.model != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
+                p != null, p == null ? Double.NaN : p.value(), s.pinned);
     }
 
     /** Estimated bytes held by loaded models. */
@@ -541,13 +546,85 @@ public final class ModelPool implements AutoCloseable {
         return n;
     }
 
+    /**
+     * Unloads every model, in use or not, and takes no more leases. It waits for each load and call under way to end
+     * first, however long that takes: a native load can't be cancelled safely, so a load that never ends means a close
+     * that never returns. {@link #close(Duration)} waits only so long. A model whose close fails doesn't keep the rest
+     * loaded: they are unloaded, and the first failure thrown after, with the others suppressed in it. Once a pool is
+     * closed, closing it again does nothing, even after a {@link #close(Duration)} that gave up on a model: it doesn't
+     * wait for that model again.
+     */
     @Override public void close() {
-        closed = true;
-        if (reaper != null) reaper.shutdownNow();
+        if (!markClosed()) return;
+        RuntimeException first = null;
         for (Slot s : snapshot()) {
             s.acquireAll();
-            try { closeModel(s); } finally { s.releaseAll(); }
+            try { closeModel(s); }
+            catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
+            finally { s.releaseAll(); }
         }
+        if (first != null) throw first;
+    }
+
+    /**
+     * {@link #close()}, but waiting at most {@code timeout} in all for the loads and calls under way: for a process
+     * about to exit, whose end frees what a load stuck in native code holds. The models it couldn't unload in time are
+     * unloaded on daemon threads, each once its load or call ends, if it ever does; a failure there is logged. An
+     * interrupt of the caller ends the wait as the time running out would, and is kept. A model whose close fails
+     * doesn't keep the rest loaded: the first failure is thrown once the others are unloaded or left. Once a pool is
+     * closed, closing it again does nothing, and gives back an empty list.
+     *
+     * @return the models still loading or in use when the time ran out, as {@link #entries} gave them then (a load
+     *         under way is {@code loading}); empty when every model was unloaded in time
+     */
+    public List<Entry> close(Duration timeout) {
+        long nanos = Math.max(0, saturatedNanos(Objects.requireNonNull(timeout, "timeout"))), start = System.nanoTime();
+        if (!markClosed()) return List.of();
+        List<Slot> left = new ArrayList<>();
+        boolean interrupted = false;
+        RuntimeException first = null;
+        for (Slot s : snapshot()) {
+            boolean got = false;
+            if (!interrupted) {
+                try { got = s.use.tryAcquire(s.concurrency, nanos - (System.nanoTime() - start), TimeUnit.NANOSECONDS); }
+                catch (InterruptedException e) { interrupted = true; }   // as if the time ran out: it is the caller's
+            }
+            if (!got && !s.tryAcquireAll()) { left.add(s); continue; }
+            try { closeModel(s); }
+            catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
+            finally { s.releaseAll(); }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+        List<Entry> stuck = left.stream().map(ModelPool::entry).toList();
+        // one thread each: a load that never ends mustn't keep another model, whose call has ended, from being unloaded
+        for (Slot s : left) {
+            Thread.ofPlatform().daemon().name("fornax-model-pool-close-" + s.key).start(() -> {
+                s.acquireAll();
+                try { closeModel(s); }
+                catch (RuntimeException e) {
+                    System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, e.getMessage(), e);
+                }
+                finally { s.releaseAll(); }
+            });
+        }
+        if (first != null) throw first;
+        return stuck;
+    }
+
+    /** Sets {@link #closed} and stops the reaper; false if it was set already. */
+    private boolean markClosed() {
+        synchronized (slots) {
+            if (closed) return false;
+            closed = true;
+        }
+        if (reaper != null) reaper.shutdownNow();
+        return true;
+    }
+
+    /** {@code d} in nanoseconds, a duration too long for a long as the longest one. */
+    private static long saturatedNanos(Duration d) {
+        try { return d.toNanos(); }
+        catch (ArithmeticException e) { return d.isNegative() ? Long.MIN_VALUE : Long.MAX_VALUE; }
     }
 
     // ---- internals ----

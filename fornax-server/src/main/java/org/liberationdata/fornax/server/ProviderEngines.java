@@ -49,6 +49,7 @@ import org.liberationdata.fornax.whisper.internal.Transcripts;
 import org.liberationdata.fornax.yue2.Yue2Provider;
 
 import java.io.UncheckedIOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -718,6 +719,18 @@ final class ProviderEngines implements Engines {
     @Override public void close() {
         RuntimeException first = state.closeAfter(providers);
         if (first != null) throw first;
+    }
+
+    /**
+     * {@link #close()}, but the pool waits at most {@code timeout} for the loads and calls under way
+     * ({@link LocalRuntime#close(Duration)}). The runtime is closed between the providers and the state, which then
+     * finds it closed already and doesn't wait again.
+     */
+    @Override public List<ModelPool.Entry> close(Duration timeout) {
+        List<ModelPool.Entry> stuck = new ArrayList<>();
+        RuntimeException first = state.closeAfter(providers, () -> stuck.addAll(runtime.close(timeout)));
+        if (first != null) throw first;
+        return stuck;
     }
 
     // ---- finding ----

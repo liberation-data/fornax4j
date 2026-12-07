@@ -902,6 +902,120 @@ class ModelPoolTest {
     /** A pool with this budget on a machine with plenty free, so that going over the budget is up to the floor alone. */
     static ModelPool roomy(long budget) { return new ModelPool(budget, null, 0, budget / 2, MadeUp.roomy(), new Stranded()); }
 
+    /**
+     * A bounded close gives up on a load past its time and names it, unloading the idle models meanwhile; the model that
+     * load gives is unloaded once it ends, off the caller's thread. Closing again does nothing.
+     */
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void aBoundedCloseNamesALoadStuckPastItAndUnloadsItOnceItEnds() throws Exception {
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var pool = roomy(100);
+        pool.acquire("idle", 10, () -> new Fake("idle", log)).close();
+        CountDownLatch loading = new CountDownLatch(1), finish = new CountDownLatch(1), closedStuck = new CountDownLatch(1);
+        var request = Thread.ofPlatform().start(() -> pool.acquire("stuck", 30, () -> {
+            loading.countDown();
+            // bounded, so a failed assertion can't leave it waiting for ever
+            try { finish.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
+            log.add("load stuck");
+            return (AutoCloseable) () -> { log.add("close stuck"); closedStuck.countDown(); };
+        }).close());
+        assertTrue(loading.await(10, TimeUnit.SECONDS));
+
+        List<ModelPool.Entry> stuck = pool.close(Duration.ofMillis(50));
+        assertEquals(List.of("stuck"), stuck.stream().map(ModelPool.Entry::key).toList());
+        assertTrue(stuck.getFirst().loading());
+        assertEquals(List.of("load idle", "close idle"), log, "the idle model is unloaded all the same");
+        assertEquals(List.of(), pool.close(Duration.ofMillis(50)), "closed already");
+        pool.close();   // returns at once too: it doesn't wait for the load again
+
+        finish.countDown();
+        request.join(10_000);
+        assertTrue(closedStuck.await(10, TimeUnit.SECONDS), "unloaded once its load ended");
+        assertEquals(List.of("load idle", "close idle", "load stuck", "close stuck"), log);
+    }
+
+    /**
+     * Each model a bounded close leaves is unloaded once its own call ends, not after a load stuck before it; and an
+     * interrupted caller doesn't wait at all, still unloading the idle models and keeping its interrupt.
+     */
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void aBoundedCloseUnloadsEachModelLeftOnceItsOwnCallEndsAndAnInterruptEndsItsWait() throws Exception {
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var pool = roomy(100);
+        CountDownLatch loading = new CountDownLatch(1), finish = new CountDownLatch(1), closedHeld = new CountDownLatch(1);
+        var request = Thread.ofPlatform().start(() -> pool.acquire("stuck", 30, () -> {   // first in the pool's order
+            loading.countDown();
+            try { finish.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
+            return new Fake("stuck", log);
+        }).close());
+        assertTrue(loading.await(10, TimeUnit.SECONDS));
+        var held = pool.acquire("held", 10, () -> (AutoCloseable) () -> { log.add("close held"); closedHeld.countDown(); });
+        pool.acquire("idle", 10, () -> new Fake("idle", log)).close();
+
+        long t0 = System.nanoTime();
+        Thread.currentThread().interrupt();
+        List<ModelPool.Entry> stuck = pool.close(Duration.ofSeconds(10));
+        assertTrue(Thread.interrupted(), "the interrupt is kept");
+        assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5), "an interrupt ends the wait");
+        assertEquals(List.of("stuck", "held"), stuck.stream().map(ModelPool.Entry::key).toList());
+        assertTrue(log.contains("close idle"), log::toString);
+
+        held.close();
+        assertTrue(closedHeld.await(10, TimeUnit.SECONDS), "unloaded with the stuck load still under way");
+        finish.countDown();
+        request.join(10_000);
+        for (int i = 0; i < 1000 && !log.contains("close stuck"); i++) sleep(10);
+        assertTrue(log.contains("close stuck"), log::toString);
+    }
+
+    /** A model whose close fails doesn't keep the rest loaded, bounded close or not: the failure is thrown after. */
+    @Test
+    void aModelWhoseCloseFailsDoesntKeepTheRestLoaded() {
+        for (boolean bounded : new boolean[] {false, true}) {
+            List<String> log = new ArrayList<>();
+            var pool = roomy(100);
+            pool.acquire("bad", 10, () -> (AutoCloseable) () -> { throw new java.io.IOException("device gone"); }).close();
+            pool.acquire("good", 10, () -> new Fake("good", log)).close();
+            var e = assertThrows(IllegalStateException.class,
+                    () -> { if (bounded) pool.close(Duration.ZERO); else pool.close(); });
+            assertEquals("closing bad failed", e.getMessage());
+            assertEquals(List.of("load good", "close good"), log, bounded ? "bounded" : "unbounded");
+        }
+    }
+
+    /** A bounded close with nothing under way unloads everything and names nothing. */
+    @Test
+    void aBoundedCloseWithNothingUnderWayUnloadsEverything() {
+        List<String> log = new ArrayList<>();
+        var pool = roomy(100);
+        pool.acquire("a", 10, () -> new Fake("a", log)).close();
+        assertEquals(List.of(), pool.close(Duration.ZERO));
+        assertEquals(List.of("load a", "close a"), log);
+        assertThrows(IllegalStateException.class, () -> pool.acquire("a", 10, () -> new Fake("a", log)));
+    }
+
+    /** The library's close, without a bound, still waits for a load under way, and unloads what it gives. */
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void closeWithoutABoundWaitsForALoadUnderWay() throws Exception {
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var pool = roomy(100);
+        CountDownLatch loading = new CountDownLatch(1), finish = new CountDownLatch(1);
+        var request = Thread.ofPlatform().start(() -> pool.acquire("a", 30, () -> {
+            loading.countDown();
+            try { finish.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { throw new RuntimeException(e); }
+            return new Fake("a", log);
+        }).close());
+        assertTrue(loading.await(10, TimeUnit.SECONDS));
+        CountDownLatch closed = new CountDownLatch(1);
+        var closing = Thread.ofPlatform().start(() -> { pool.close(); closed.countDown(); });
+        while (closing.getState() != Thread.State.WAITING) Thread.onSpinWait();   // queued for the load's lease
+        assertEquals(1, closed.getCount(), "returned while the load was under way");
+        finish.countDown();
+        assertTrue(closed.await(10, TimeUnit.SECONDS));
+        request.join(10_000);
+        assertEquals(List.of("load a", "close a"), log);
+    }
+
     static void sleep(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); }
     }

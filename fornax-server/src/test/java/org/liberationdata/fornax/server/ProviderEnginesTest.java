@@ -1615,6 +1615,54 @@ class ProviderEnginesTest {
         }
     }
 
+    /** A pool key names its use after the model ("CHAT:id" as "id (chat)"), a key with no use is the model; in use is not loading. */
+    @Test void aStuckModelIsNamedByItsIdAndUse() {
+        var at = java.time.Instant.EPOCH;
+        var timeout = Duration.ofSeconds(5);
+        assertEquals("stopped waiting after 5 s for qwen3-0.6b (chat), still in use: leaving it to the process's end",
+                FornaxServer.stuckWords(new ModelPool.Entry("CHAT:qwen3-0.6b", 1, true, true, at, false, Double.NaN, false), timeout));
+        assertEquals("stopped waiting after 5 s for plain to finish loading: leaving it to the process's end",
+                FornaxServer.stuckWords(new ModelPool.Entry("plain", 1, false, true, at, true, 0.5, false), timeout));
+    }
+
+    /**
+     * A server's bounded close (its process's shutdown) doesn't wait past its time for a load stuck under way: it
+     * returns, naming the model in the log, with the runtime closed. A close with nothing under way names nothing, and
+     * one whose time is already up doesn't wait.
+     */
+    @Test void aBoundedCloseDoesntWaitForAStuckLoadAndNamesItsModel() throws Exception {
+        var e = faked(List.of(), s -> {});
+        List<String> logged = new CopyOnWriteArrayList<>();
+        var server = FornaxServer.builder().port(0).engines(e).log(logged::add).build();
+        var gate = new CountDownLatch(1);
+        fake.loadGate = gate;
+        try {
+            var running = CompletableFuture.supplyAsync(() -> e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
+            assertTrue(fake.loadStarted.await(10, TimeUnit.SECONDS));
+            assertFalse(server.close(Duration.ofMillis(100)), "the load was still under way");
+            assertTrue(e.runtime().closed());
+            assertTrue(logged.contains("stopped waiting after 100 ms for qwen3-0.6b (chat) to finish loading: leaving it to the"
+                    + " process's end"), logged::toString);
+            gate.countDown();
+            var x = assertThrows(ExecutionException.class, () -> running.get(10, TimeUnit.SECONDS));
+            assertEquals("this Fornax is closed", x.getCause().getMessage());
+        } finally { gate.countDown(); }
+
+        var idle = faked(List.of(), s -> {});
+        var other = FornaxServer.builder().port(0).engines(idle).log(logged::add).build();
+        idle.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE);
+        assertTrue(other.close(Duration.ofSeconds(10)));
+        assertTrue(idle.runtime().closed());
+        assertFalse(idle.runtime().pool().entries().stream().anyMatch(ModelPool.Entry::loaded));
+
+        // a time already up waits for nothing (the HTTP server's stop refuses a negative delay); none isn't a time
+        var none = faked(List.of(), s -> {});
+        var third = FornaxServer.builder().port(0).engines(none).log(logged::add).build();
+        assertThrows(NullPointerException.class, () -> third.close(null));
+        assertTrue(third.close(Duration.ofSeconds(-1)));
+        assertTrue(none.runtime().closed());
+    }
+
     /** A model that failed is the engine's own exception, with its detail for the log, and still a 503 model_failed. */
     @Test void aModelThatFailedIsTheEnginesException() throws Exception {
         var failed = new ModelFailedException("ggml: device fault in /home/someone/models/flux.gguf");

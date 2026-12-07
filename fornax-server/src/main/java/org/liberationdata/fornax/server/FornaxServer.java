@@ -19,6 +19,7 @@ import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.WarmListener;
+import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.ImageJob;
@@ -272,19 +273,50 @@ public final class FornaxServer implements AutoCloseable {
      * Stops answering, waits a moment for requests in flight, stops the generations still running (chats, images,
      * transcriptions, separations and songs; speech, which the engine decodes in one go, is waited for), and unloads every model.
      */
-    @Override public void close() {
+    @Override public void close() { stop(null); }
+
+    /**
+     * {@link #close()}, but waiting at most {@code timeout} in all for the models' loads and calls under way, as for a
+     * process about to exit: {@code fornax server} stops so (its {@code --shutdown-seconds}). A load stuck in native
+     * code can't be cancelled, and would keep {@code close()} waiting for ever; when the time runs out, each model still
+     * loading or in use is named in the log, and left: the process's end frees its memory. The models it couldn't
+     * unload in time are unloaded later, should their loads or calls end.
+     *
+     * @return whether every model was unloaded in time
+     */
+    public boolean close(Duration timeout) { return stop(Objects.requireNonNull(timeout, "timeout")); }
+
+    /** {@link #close(Duration)}, or with a null {@code timeout}, {@link #close()}. */
+    private boolean stop(Duration timeout) {
+        long t0 = System.nanoTime();
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
         synchronized (stopped) { if (!started) { started = true; http.start(); } }
-        http.stop(1);
+        http.stop(timeout == null ? 1 : Math.clamp(timeout.toSeconds(), 0, 1));   // stop() refuses a negative delay
         generating.forEach(Stopper::stop);   // else unloading waits for each to run to its end
         executor.shutdownNow();
         try {
-            engines.close();
+            if (timeout == null) {
+                engines.close();
+                return true;
+            }
+            Duration left = timeout.minusNanos(System.nanoTime() - t0);
+            List<ModelPool.Entry> stuck = engines.close(left.isNegative() ? Duration.ZERO : left);
+            for (ModelPool.Entry e : stuck) log.accept(stuckWords(e, timeout.isNegative() ? Duration.ZERO : timeout));
+            return stuck.isEmpty();
         } finally {   // await() returns whatever the engines' close threw, or a caller waiting on it would wait for ever
             synchronized (stopped) { running = false; stopped.notifyAll(); }
         }
+    }
+
+    /** What the log says of a model a bounded close left: its id and use, and whether it was loading or in use. */
+    static String stuckWords(ModelPool.Entry e, Duration timeout) {
+        String key = e.key();
+        int colon = key.indexOf(':');
+        String model = colon < 0 ? key
+                : key.substring(colon + 1) + " (" + key.substring(0, colon).toLowerCase(Locale.ROOT) + ")";
+        return StoppedWaiting.words(model, e.loading(), timeout);
     }
 
     // ---- routing ----
