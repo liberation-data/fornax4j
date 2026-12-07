@@ -36,6 +36,7 @@ final class Server {
               POST /v1/chat/completions (streaming, tools, JSON schemas, images for a vision model)
               GET  /v1/models
               POST /v1/embeddings          (%s, or an embedding GGUF)
+              POST /v1/rerank              (documents scored against a query by a reranker GGUF, best first)
               POST /v1/images/generations  (b64_json PNGs)
               POST /v1/audio/speech        (WAV)
               POST /v1/audio/transcriptions (a WAV file)
@@ -189,7 +190,7 @@ final class Server {
             var set = ModelCatalog.byName(spec);
             if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
                 throw new Main.Failure(set.get().id() + " is " + set.get().kind().aNoun() + "; fornax server serves chat, "
-                        + "vision-language, embedding, image, speech and speech-to-text models");
+                        + "vision-language, embedding, reranker, image, speech and speech-to-text models");
             // else it would be downloaded first, and only then refused as the server warms it
             if (set.isPresent() && set.get().kind() == Kind.VISION && engine == FornaxServer.LanguageEngine.JITLLM)
                 throw new Main.Failure(set.get().id() + " is " + Kind.VISION.aNoun() + ", which --engine jitllm doesn't run; vision-language "

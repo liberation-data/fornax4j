@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.internal;
 
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.Scored;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 
@@ -10,7 +11,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * Chat and embeddings as Fornax4j Server's routes run them, on a language engine's in-process provider (fornax-llama's,
+ * Chat, embeddings and reranking as Fornax4j Server's routes run them, on a language engine's in-process provider (fornax-llama's,
  * or fornax-jitllm's): the request as OpenAI-style JSON and the engine's whole reply as JSON, with its tool calls and
  * reasoning. The server runs these on the same provider, pool and {@code close()} a {@code Fornax.open()} caller gets,
  * so each capability has one implementation.
@@ -109,4 +110,30 @@ public interface JsonChat {
      *                                  {@code InProcessProvider.call} throws
      */
     Embeddings embed(String model, List<String> texts);
+
+    /**
+     * A reranking's scores, one per document, and the tokens it took.
+     *
+     * @param scores each document's score, its {@link Scored#index} its place in the documents given, in no particular
+     *               order: the caller sorts them as it answers
+     * @param tokens the tokens the engine read for them: every query and document pair counted whole, as the model read
+     *               it (the query, the document and the reranker's prompt template around them)
+     */
+    record Ranking(List<Scored> scores, int tokens) {
+        public Ranking { scores = List.copyOf(scores); }
+    }
+
+    /**
+     * How well each document answers the query, the model found for reranking ({@code LocalModels.find}), its GGUF's own
+     * rerank prompt making each pair. The query and documents are the caller's to check: the query not empty, none with
+     * a NUL in it. An engine that doesn't rerank (jitllm) says so; its provider then lists no {@code RERANK} capability,
+     * which the server checks first.
+     *
+     * @throws IllegalArgumentException a pair the engine refused (one longer than the context), with the engine's
+     *                                  message without its code, and the engine's exception as its cause; and as
+     *                                  {@code InProcessProvider.call} throws
+     */
+    default Ranking rerank(String model, String query, List<String> documents) {
+        throw new UnsupportedOperationException("this language engine doesn't rerank");
+    }
 }

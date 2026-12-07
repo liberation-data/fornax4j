@@ -69,6 +69,9 @@ import java.util.function.Consumer;
  *       unpinned ({@link LocalProvider.Action}); the pins saved in the {@link Builder#dataDir}, if any, and restored at
  *       start, before the models it starts with</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
+ *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
+ *       Jina and Cohere use ({@code query}, {@code documents}, {@code top_n}; {@code results} of {@code index} and
+ *       {@code relevance_score})</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
  *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart)</li>
@@ -285,6 +288,7 @@ public final class FornaxServer implements AutoCloseable {
         return switch (path) {
             case "/v1/chat/completions" -> post ? this::chat : null;
             case "/v1/embeddings" -> post ? this::embeddings : null;
+            case "/v1/rerank" -> post ? this::rerank : null;
             case "/v1/images/generations" -> post ? this::images : null;
             case "/v1/audio/speech" -> post ? this::speech : null;
             case "/v1/audio/transcriptions" -> post ? this::transcriptions : null;
@@ -623,33 +627,19 @@ public final class FornaxServer implements AutoCloseable {
     /** The most inputs {@code /v1/embeddings} embeds in one request, as OpenAI's. */
     static final int MAX_EMBEDDING_INPUTS = 2048;
 
-    /** Engines take C strings, which a NUL ends: refused, rather than answered for the part before it. */
-    private static void noNul(String text, String param) {
-        if (text != null && text.indexOf('\0') >= 0) throw ApiError.badRequest(param + " has a NUL character in it", param);
-    }
-
     private void embeddings(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.EMBEDDING));
-        List<String> texts = new ArrayList<>();
         Object input = body.get("input");
-        if (input instanceof String s) texts.add(s);
-        else if (Json.list(input) != null) {
-            for (Object o : Json.list(input)) {
-                if (!(o instanceof String s)) throw ApiError.badRequest("input must be a string or an array of strings (token arrays aren't taken)", "input");
-                texts.add(s);
-            }
-        }
-        if (texts.isEmpty()) throw ApiError.badRequest("input must be a string or a non-empty array of strings", "input");
-        if (texts.size() > MAX_EMBEDDING_INPUTS)   // as OpenAI: else a body of short strings is a vector each, gigabytes of them
-            throw ApiError.badRequest("input can have at most " + MAX_EMBEDDING_INPUTS + " strings; split it into several requests", "input");
+        // as OpenAI: at most MAX_EMBEDDING_INPUTS, else a body of short strings is a vector each, gigabytes of them
+        List<String> texts = Texts.of(input instanceof String s ? List.of(s) : input, "input", MAX_EMBEDDING_INPUTS,
+                "input must be a string or a non-empty array of strings (token arrays aren't taken)", o -> o instanceof String s ? s : null);
         if (texts.contains("")) throw ApiError.badRequest("input can't be an empty string", "input");   // as OpenAI: it has no tokens to embed
         Object format = body.getOrDefault("encoding_format", "float");
         if (!"float".equals(format) && !"base64".equals(format)) throw ApiError.badRequest("encoding_format must be float or base64", "encoding_format");
         Object dims = body.get("dimensions");
         int dimensions = dims == null ? 0 : (int) Math.min(Integer.MAX_VALUE, ChatRequest.whole(dims, "dimensions", 1));
 
-        for (String t : texts) noNul(t, "input");
         var embedded = engines.embed(model, texts);
         float[][] vectors = embedded.vectors();
         List<Object> data = new ArrayList<>();
@@ -657,8 +647,7 @@ public final class FornaxServer implements AutoCloseable {
             float[] v = dimensions == 0 ? vectors[i] : truncate(vectors[i], dimensions);
             data.add(Json.obj("object", "embedding", "index", i, "embedding", "base64".equals(format) ? base64(v) : v));
         }
-        json(ex, 200, Json.obj("object", "list", "data", data, "model", model,
-                "usage", Json.obj("prompt_tokens", embedded.tokens(), "total_tokens", embedded.tokens())));
+        json(ex, 200, Json.obj("object", "list", "data", data, "model", model, "usage", Texts.usage(embedded.tokens())));
     }
 
     /** The first n dimensions, normalised again (Qwen3-Embedding is trained for this: Matryoshka representation). */
@@ -677,6 +666,45 @@ public final class FornaxServer implements AutoCloseable {
         ByteBuffer b = ByteBuffer.allocate(v.length * 4).order(ByteOrder.LITTLE_ENDIAN);
         for (float x : v) b.putFloat(x);
         return Base64.getEncoder().encodeToString(b.array());
+    }
+
+    // ---- /v1/rerank ----
+
+    /**
+     * The most documents {@code /v1/rerank} scores in one request: Cohere's cap, so a client written for Cohere never
+     * meets this one. Fewer than {@link #MAX_EMBEDDING_INPUTS}, as each document is read with the query, so costs more
+     * than an input to embed.
+     */
+    static final int MAX_RERANK_DOCUMENTS = 1000;
+
+    /**
+     * Scores each document against the query, in the shape llama-server, Jina and Cohere use, so their clients work
+     * unchanged: {@code results} best first, each its document's {@code index} and {@code relevance_score}, at most
+     * {@code top_n} of them (all by default, and all for a {@code top_n} past the documents). A document is a string, or
+     * an object with a {@code text} string, as Cohere's and Jina's are. No model by default: the first reranker the
+     * server was started with, if any, else a request names one (none is downloaded by default). An empty document is
+     * scored (its pair with the query has tokens to read); an empty query is refused.
+     */
+    private void rerank(HttpExchange ex) throws IOException {
+        Map<String, Object> body = Json.object(body(ex));
+        String model = ChatRequest.model(body, engines.defaultModel(Capability.RERANK));
+        if (!(body.get("query") instanceof String query) || query.isBlank())
+            throw ApiError.badRequest("query must be a non-empty string", "query");
+        Texts.noNul(query, "query");
+        List<String> documents = Texts.of(body.get("documents"), "documents", MAX_RERANK_DOCUMENTS,
+                "documents must be a non-empty array of strings, or of objects with a text string", FornaxServer::documentText);
+        Object n = body.get("top_n");
+        long topN = n == null ? documents.size() : ChatRequest.whole(n, "top_n", 1);
+        var ranking = engines.rerank(model, query, documents);
+        List<Object> results = ranking.scores().stream().sorted(org.liberationdata.fornax.Scored.BEST_FIRST).limit(topN)
+                .map(s -> (Object) Json.obj("index", s.index(), "relevance_score", s.score())).toList();
+        json(ex, 200, Json.obj("model", model, "results", results, "usage", Texts.usage(ranking.tokens())));
+    }
+
+    /** A document's text: a string, or an object's {@code text} string (Cohere's and Jina's); else null. */
+    private static String documentText(Object document) {
+        if (document instanceof String s) return s;
+        return Json.map(document) instanceof Map<String, Object> m && m.get("text") instanceof String s ? s : null;
     }
 
     // ---- /v1/images/generations ----
@@ -791,8 +819,8 @@ public final class FornaxServer implements AutoCloseable {
             if (audio.sampleRate() < MIN_SAMPLE_RATE || audio.sampleRate() > MAX_SAMPLE_RATE)
                 throw ApiError.badRequest("file's sample rate must be from " + MIN_SAMPLE_RATE + " to " + MAX_SAMPLE_RATE + " Hz, not "
                         + audio.sampleRate(), "file");
-            noNul(language, "language");
-            noNul(prompt, "prompt");
+            Texts.noNul(language, "language");
+            Texts.noNul(prompt, "prompt");
             try { t = engines.transcribe(model, audio, language, prompt); }
             catch (IllegalArgumentException e) { throw transcriptionError(e); }
         } finally { transcribing.release(); }
@@ -1116,9 +1144,11 @@ public final class FornaxServer implements AutoCloseable {
 
         /**
          * A model to download and load at start: a catalogue alias ({@code qwen3-4b}), an {@code org/name[:TAG]}
-         * reference or a path. The first chat model answers requests that name none. A reference or path is loaded for
-         * embeddings when its GGUF header's pooling type says it is an embedding model, and for chat when the type says
-         * otherwise; with no pooling type, for embeddings when its name says "embed", else for chat.
+         * reference or a path. The first chat model answers requests that name none (the first reranker, reranking
+         * requests that name none). A reference or path is loaded for reranking when its GGUF header's pooling type is
+         * rank, for embeddings when it says it is an embedding model, and for chat when the type says otherwise; with no
+         * pooling type, for embeddings when its name says "embed", else for chat (and before it is downloaded, with no
+         * header to read, for reranking when its name says "rerank").
          */
         public Builder model(String model) { models.add(Objects.requireNonNull(model, "model").strip()); return this; }
 

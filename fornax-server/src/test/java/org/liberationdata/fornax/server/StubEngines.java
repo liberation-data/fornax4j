@@ -120,6 +120,31 @@ class StubEngines implements Engines {
         return new Embeddings(out, tokens);
     }
 
+    /** What rerank was asked: "query|document|document". */
+    final List<String> reranked = new CopyOnWriteArrayList<>();
+    /** Thrown by rerank, or null for none: a pool that won't load the reranker. */
+    volatile RuntimeException rerankFailure;
+
+    /**
+     * Each document scores its length over 100, given in the documents' order (unsorted, as an engine may give them),
+     * and the pairs take the query's and each document's length in tokens. "missing" names nothing; "qwen3-4b" is a
+     * chat model, a 400 on model as the lookup refuses one.
+     */
+    @Override public JsonChat.Ranking rerank(String model, String query, List<String> documents) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        if (model.equals("qwen3-4b")) throw ApiError.badRequest("qwen3-4b isn't a reranker (it is for chat)", "model");
+        if (rerankFailure != null) throw rerankFailure;
+        models.add(model);
+        reranked.add(query + "|" + String.join("|", documents));
+        List<org.liberationdata.fornax.Scored> scores = new ArrayList<>();
+        int tokens = 0;
+        for (int i = 0; i < documents.size(); i++) {
+            scores.add(new org.liberationdata.fornax.Scored(i, documents.get(i).length() / 100f));
+            tokens += query.length() + documents.get(i).length();
+        }
+        return new JsonChat.Ranking(scores, tokens);
+    }
+
     /** Black PNGs of the size asked for, encoded as fornax-sd's provider encodes them. */
     @Override public List<Image> images(String model, ImageJob job) {
         models.add(model);

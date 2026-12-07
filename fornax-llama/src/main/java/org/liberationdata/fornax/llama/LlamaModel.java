@@ -115,7 +115,7 @@ public final class LlamaModel implements FailableModel {
         static final MethodHandle EMBED = LIB.function("fornax_llama_embed", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle RERANK = LIB.function("fornax_llama_rerank", FunctionDescriptor.of(JAVA_INT,
-                ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+                ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle CREATE_BATCHED = LIB.function("fornax_llama_create_batched",
                 FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
         static final MethodHandle BATCH_ADD_JSON = LIB.function("fornax_llama_batch_add_json",
@@ -592,6 +592,15 @@ public final class LlamaModel implements FailableModel {
      * the vocab's BOS/EOS), as an OpenAI usage report counts them.
      */
     public record Embeddings(float[][] vectors, int tokens) {}
+
+    /**
+     * A reranking with what it cost: the documents' scores, best first, and the tokens the model read for them, every
+     * query and document pair counted whole (the query, the document and the GGUF's rerank template around them), as a
+     * usage report counts them.
+     */
+    public record Reranking(List<Scored> scores, int tokens) {
+        public Reranking { scores = List.copyOf(scores); }
+    }
 
     /**
      * How {@link #embed(List, EmbedOptions)} embeds. prefix (null for none) goes before each text, verbatim; normalize
@@ -1100,7 +1109,7 @@ public final class LlamaModel implements FailableModel {
 
     /** {@link #rerank(String, List)}, on this model's thread. */
     public CompletableFuture<List<Scored>> rerankAsync(String query, List<String> documents) {
-        return thread.submit(c -> rerankOn(c, query, documents));
+        return thread.submit(c -> rerankOn(c, query, documents).scores());
     }
 
     // ---- blocking: on the calling thread ----
@@ -1441,23 +1450,29 @@ public final class LlamaModel implements FailableModel {
      * probability, 0 to 1, that the document answers the query. {@link #cancel()} stops it with a
      * {@link CancellationException}: on CPU within the batch being computed, on a GPU after it.
      */
-    public List<Scored> rerank(String query, List<String> documents) {
+    public List<Scored> rerank(String query, List<String> documents) { return reranking(query, documents).scores(); }
+
+    /** {@link #rerank}, with the tokens the pairs took, as {@link #embeddings} gives an embedding's. */
+    public Reranking reranking(String query, List<String> documents) {
         return thread.run(c -> rerankOn(c, query, documents));
     }
 
-    List<Scored> rerankOn(Call call, String query, List<String> documents) {
+    Reranking rerankOn(Call call, String query, List<String> documents) {
         requireMode(Mode.RERANK, "rerank");
         int n = documents.size();
-        if (n == 0) return List.of();
-        if (remote != null) return LlamaService.decodeScores(remote(call, "rerank", LlamaService.rerankArgs(query, documents), null));
+        if (n == 0) return new Reranking(List.of(), 0);
+        if (remote != null) return LlamaService.decodeReranking(remote(call, "rerank", LlamaService.rerankArgs(query, documents), null));
         try (Arena a = Arena.ofConfined()) {
             MemorySegment docs = strings(a, documents, null);
             MemorySegment out = a.allocate(JAVA_FLOAT, n);
+            MemorySegment counts = a.allocate(JAVA_INT, n);
             MemorySegment cb = callback(a, call, null);
             startPooled(call);
-            int rc = (int) N.RERANK.invokeExact(handle, NativeLibrary.cString(a, query), docs, n, out, cb, MemorySegment.NULL);
+            int rc = (int) N.RERANK.invokeExact(handle, NativeLibrary.cString(a, query), docs, n, out, counts, cb, MemorySegment.NULL);
             pooledResult(rc, call, "rerank");
-            return Vectors.rank(out.toArray(JAVA_FLOAT));
+            int tokens = 0;
+            for (int t : counts.toArray(JAVA_INT)) tokens += t;
+            return new Reranking(Vectors.rank(out.toArray(JAVA_FLOAT)), tokens);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { SINK.remove(); }
     }

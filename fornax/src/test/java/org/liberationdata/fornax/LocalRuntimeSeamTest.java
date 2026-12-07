@@ -63,7 +63,7 @@ public class LocalRuntimeSeamTest {
             try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
                 assertNotNull(fornax.chat("qwen3-4b"), "makes the providers; loads nothing");
                 LocalRuntime r = LocalRuntime.in(seen);
-                assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.TRANSCRIPTION, Capability.IMAGE,
+                assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION, Capability.IMAGE,
                         Capability.SPEECH), r.leasable(), "every engine's provider on this one runtime, so one pool");
                 var s = r.settings();
                 assertEquals(ModelPool.DEFAULT_BUDGET_BYTES, s.budgetBytes());
@@ -99,7 +99,7 @@ public class LocalRuntimeSeamTest {
                     new DiffusionProvider.Factory(), new TtsProvider.Factory()))
                 providers.add(f.create(FornaxConfig.local(), state));
             assertSame(runtime, LocalRuntime.in(state));
-            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.TRANSCRIPTION, Capability.IMAGE,
+            assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION, Capability.IMAGE,
                     Capability.SPEECH), runtime.leasable());
             assertEquals(Set.of(Capability.CHAT), providers.getFirst().open("qwen3-4b").capabilities(), "one it was started with");
             var e = assertThrows(UnknownModelException.class, () -> providers.getLast().open("kokoro"));

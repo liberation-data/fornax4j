@@ -74,9 +74,11 @@ abstract class ModelsContract {
         Path odd = odd();
         Files.createDirectories(odd.getParent());
         Files.write(odd, ProviderEnginesTest.header(1024));
+        Files.write(reranker(),
+                org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
-        var settings = new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 0, 1, List.of(odd.toString()), false,
+        var settings = new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 0, 1, List.of(odd.toString(), reranker().toString()), false,
                 LocalRuntime.Loading.ON_REQUEST, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
                 PullListener.NONE, s -> {});
         fornax = open(settings, MemoryReader.linux(dir.resolve("machine")));
@@ -87,6 +89,9 @@ abstract class ModelsContract {
      * the side is started with (a path is served only then).
      */
     Path odd() { return dir.resolve("odd dir #1 ?50% +é").resolve("m é.gguf"); }
+
+    /** A reranker (a GGUF whose header's pooling is rank), which the side is started with too. */
+    Path reranker() { return dir.resolve("scorer.gguf"); }
 
     @AfterEach void stop() {
         try { if (fornax != null) fornax.close(); }
@@ -204,6 +209,18 @@ abstract class ModelsContract {
         assertFalse(fornax.unpin(id).pinned());
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
         assertEquals(List.of("CHAT:" + id), fake.loaded);
+    }
+
+    /** A reranker (a GGUF whose header's pooling is rank) loads and pins as its own use, listed with {@code RERANK} alone. */
+    @Test void aRerankerLoadsAndPinsAsItsOwnUse() {
+        String id = reranker().toString();
+        ModelInfo pinned = fornax.pin(id);
+        assertEquals(new ModelInfo(id, Set.of(Capability.RERANK), ModelInfo.State.LOADED, pinned.residentBytes(), true), pinned);
+        assertTrue(pinned.residentBytes() >= 300 * MB, pinned.toString());
+        assertEquals(pinned, listed().get(id));
+        assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
+        assertEquals(ModelInfo.State.LOADED, fornax.load(id).state());
+        assertEquals(List.of("RERANK:" + id, "RERANK:" + id), fake.loaded);
     }
 
     /**

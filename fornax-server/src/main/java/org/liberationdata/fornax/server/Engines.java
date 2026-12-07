@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.whisper.Transcript;
@@ -69,6 +70,12 @@ interface Engines extends AutoCloseable {
     /** One embedding per text, normalised, and the tokens they took. */
     Embeddings embed(String model, List<String> texts);
 
+    /**
+     * Each document's score against the query, in no particular order (the route sorts them), and the tokens they took
+     * where the engine counts them. A model that isn't a reranker is a 400 on {@code model}.
+     */
+    JsonChat.Ranking rerank(String model, String query, List<String> documents);
+
     /** The images, as PNGs: the bytes the route sends as {@code b64_json}. */
     List<Image> images(String model, ImageJob job);
 
@@ -106,7 +113,10 @@ interface Engines extends AutoCloseable {
      */
     String canonical(String model);
 
-    /** The model a request for use (chat, embeddings, images, speech or transcription) that names none gets, or null. */
+    /**
+     * The model a request for use (chat, embeddings, reranking, images, speech or transcription) that names none gets,
+     * or null.
+     */
     String defaultModel(Capability use);
 
     @Override void close();
