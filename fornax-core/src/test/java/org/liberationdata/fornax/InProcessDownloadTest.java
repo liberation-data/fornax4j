@@ -109,7 +109,8 @@ class InProcessDownloadTest {
             Download d = p.download("Tiny-Embedding", NONE);
             assertEquals("tiny-embedding", d.id());
             ModelInfo m = d.result().get(30, TimeUnit.SECONDS);
-            assertEquals(new ModelInfo("tiny-embedding", java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING)), m);
+            assertEquals(new ModelInfo("tiny-embedding", java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING),
+                    ModelInfo.State.NOT_LOADED, 0, 1000, 1000, false), m, "on disk, so sized");
             assertEquals(m, listed(p, "tiny-embedding").orElseThrow(), "listed once on disk");
         }
     }
@@ -121,7 +122,8 @@ class InProcessDownloadTest {
         fake.add(repo, "tiny-bge-Q8_0.gguf", Arrays.copyOf(header, 1000), true);
         try (var p = provider(hub().build())) {
             ModelInfo m = p.download(ref, NONE).result().get(30, TimeUnit.SECONDS);
-            assertEquals(new ModelInfo(ref, java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING)), m);
+            assertEquals(new ModelInfo(ref, java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING),
+                    ModelInfo.State.NOT_LOADED, 0, 1000, 1000, false), m);
             assertEquals(m, listed(p, ref).orElseThrow(), "as listed");
         }
     }

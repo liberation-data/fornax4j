@@ -6,18 +6,30 @@ import java.util.Set;
 /**
  * A model {@link Fornax#models} lists, and {@link Fornax#load}, {@link Fornax#unload}, {@link Fornax#pin} and
  * {@link Fornax#unpin} give after: its name and its traits where it would run, whether it is loaded, the bytes it holds
- * of the memory budget, and whether it is pinned. The same in-process and from a Fornax4j Server, whose
- * {@code GET /v1/models} says them as {@code state}, {@code resident_bytes} and {@code pinned}.
+ * of the memory budget, what loading it would take of that budget and of the disk, and whether it is pinned. The same
+ * in-process and from a Fornax4j Server, whose {@code GET /v1/models} says them as {@code state},
+ * {@code resident_bytes}, {@code size_bytes}, {@code disk_bytes} and {@code pinned}.
+ *
+ * <p>{@code sizeBytes} is there so that a caller choosing what to load (ordering models by size, or warning that one
+ * won't fit in the memory free) needn't try a load to find out: it is the figure a load is held to, and the one a
+ * refusal names ({@link NotLoadedException#sizeBytes}, {@link NoRoomException#needed}), so the caller's check and the
+ * refusal agree. Both sizes are -1 (as {@link DownloadProgress} says a size it doesn't know) for a model not wholly on
+ * disk (being downloaded, say), or whose size can't be worked out without loading it; a server leaves them out then.
  *
  * @param residentBytes what it holds of the memory budget while loading or loaded (its files, and a language model's
  *                      KV cache), else 0
+ * @param sizeBytes     what loading it takes of the memory budget, whether it is loaded or not: its files, and a
+ *                      language model's KV cache for the context and slots it would be loaded with; -1 where not known
+ * @param diskBytes     the bytes of its files on disk; -1 where not known. Less than {@code sizeBytes} for a language
+ *                      model with a KV cache
  * @param pinned        whether it is kept loaded until it is unpinned or unloaded: never unloaded to make room or for
  *                      being idle. A Fornax4j Server with a data directory saves its pins, and counts a saved pin it
  *                      couldn't honour yet (its model wasn't on disk when it started) as pinned, so from a server a
  *                      model may be pinned and {@link State#NOT_LOADED}: it loads as a pin once it can. In-process,
  *                      pins last as long as the {@code Fornax}, so a pinned model is always loading or loaded.
  */
-public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, boolean pinned) {
+public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
+                        long diskBytes, boolean pinned) {
 
     /**
      * Whether a model is loaded now, being loaded (by a call, or by {@link Fornax#load}), being downloaded
@@ -31,8 +43,8 @@ public record ModelInfo(String id, Set<Capability> capabilities, State state, lo
         capabilities = Set.copyOf(capabilities);
     }
 
-    /** A model not loaded: holding nothing, and not pinned. */
+    /** A model not loaded: holding nothing, of sizes not known, and not pinned. */
     public ModelInfo(String id, Set<Capability> capabilities) {
-        this(id, capabilities, State.NOT_LOADED, 0, false);
+        this(id, capabilities, State.NOT_LOADED, 0, -1, -1, false);
     }
 }

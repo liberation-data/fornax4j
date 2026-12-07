@@ -608,9 +608,11 @@ class FornaxServerTest {
             // Qwen3's template, both: llama.cpp says each thinks, but the catalogue knows Qwen3 4B Instruct 2507 doesn't
             fake[0].template = ProviderEnginesTest::qwen3Template;
             List<ModelInfo> inProcess = fake[0].models();
-            assertTrue(inProcess.contains(new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING))),
-                    inProcess.toString());
-            assertTrue(inProcess.contains(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT, Capability.TOOLS))), inProcess.toString());
+            // each file a byte, on disk, so sized: a byte in the budget and on disk, the same on both sides
+            assertTrue(inProcess.contains(new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+                    ModelInfo.State.NOT_LOADED, 0, 1, 1, false)), inProcess.toString());
+            assertTrue(inProcess.contains(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT, Capability.TOOLS),
+                    ModelInfo.State.NOT_LOADED, 0, 1, 1, false)), inProcess.toString());
             assertEquals(inProcess, client.models());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), client.open("qwen3-4b").capabilities());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), client.open("qwen3-0.6b").capabilities());
@@ -702,6 +704,14 @@ class FornaxServerTest {
         assertEquals("chat", get(j, "data", 0, "capabilities", 0));
         assertEquals(32768, ((Number) get(j, "data", 0, "context_length")).intValue());
         assertFalse(r.body().contains("\"dimensions\""), r.body());
+        assertEquals(2500L, ((Number) get(j, "data", 0, "size_bytes")).longValue());
+        assertEquals(2300L, ((Number) get(j, "data", 0, "disk_bytes")).longValue());
+        // sizes not known: left out, not null or -1, as a client takes a size there as known
+        Map<?, ?> klein = (Map<?, ?>) get(j, "data", 1);
+        assertFalse(klein.containsKey("size_bytes") || klein.containsKey("disk_bytes"), klein.toString());
+        assertEquals(List.of("id", "object", "created", "owned_by", "kind", "loaded", "state", "resident_bytes",
+                "size_bytes", "disk_bytes", "pinned", "context_length", "capabilities"),
+                List.copyOf(((Map<?, ?>) get(j, "data", 0)).keySet()), "the sizes beside resident_bytes");
         assertEquals("flux2-klein", get(json(getPath("/v1/models/flux2-klein")), "id"));
         assertEquals(404, getPath("/v1/models/nope").statusCode());
         assertEquals("ok", get(json(getPath("/health")), "status"));

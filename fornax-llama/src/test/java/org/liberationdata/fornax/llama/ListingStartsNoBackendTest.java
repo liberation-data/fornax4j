@@ -54,6 +54,25 @@ class ListingStartsNoBackendTest {
         assertTrue(out.contains("after: library=false"), "read in the helper, not here: " + out);
     }
 
+    /**
+     * With slots, a listing sizes each chat model with its KV cache ({@code size_bytes}), read from the header through
+     * the library: still no backend started.
+     */
+    @Test
+    void listingWithSlotsSizesTheKvCacheAndStartsNoBackend() throws Exception {
+        String out = listInAChild("-Dfornax.test.parallel=2");
+        assertTrue(out.contains("sized: "), out);
+        assertTrue(out.contains("after: library=true backend=false"), "no backend to size it: " + out);
+    }
+
+    /** With slots and fornax.isolation=process, the listing's KV sizing is read in the helper: no library here. */
+    @Test
+    void underProcessIsolationListingWithSlotsLeavesTheLibraryOutOfThisJvm() throws Exception {
+        String out = listInAChild("-Dfornax.isolation=process", "-Dfornax.test.parallel=2");
+        assertTrue(out.contains("sized: "), out);
+        assertTrue(out.contains("after: library=false"), "read in the helper, not here: " + out);
+    }
+
     /** Lists the models in a child JVM with {@code jvmArgs}, and checks what both kinds of listing share. */
     private String listInAChild(String... jvmArgs) throws Exception {
         String libs = System.getProperty("fornax.library.path");
@@ -90,7 +109,12 @@ class ListingStartsNoBackendTest {
             FornaxHub hub = FornaxHub.builder().cacheRoot(Path.of(args[0], "hf"))
                     .modelFolders(new ModelFolders(List.of(Path.of(args[0], "models")))).offline(true).token(null).build();
             try (var shared = new SharedState()) {
-                shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+                var d = LocalRuntime.Settings.defaults(hub);
+                int parallel = Integer.getInteger("fornax.test.parallel", 1);   // above 1: a chat model's KV cache sized
+                var settings = parallel == 1 ? d : new LocalRuntime.Settings(d.hub(), d.budgetBytes(), d.idleTimeout(),
+                        d.contextSize(), parallel, d.models(), d.allowDownloads(), d.embeddings(), d.embeddingSha256(),
+                        d.wording(), d.pulls(), d.log());
+                shared.get(LocalRuntime.class, () -> new LocalRuntime(settings));
                 try (var provider = new LlamaProvider(shared)) {
                     System.out.println("before: library=" + libraryLoaded());
                     long t0 = System.nanoTime();
@@ -99,6 +123,8 @@ class ListingStartsNoBackendTest {
                     provider.models();
                     long t2 = System.nanoTime();
                     System.out.println("listed: " + listed);
+                    // -1 where the made-up header has too little to size a cache by: still read, through the library
+                    System.out.println("sized: " + listed.getFirst().sizeBytes());
                     System.out.printf("first listing %.1f ms (the library's load included), second %.2f ms%n",
                             (t1 - t0) / 1e6, (t2 - t1) / 1e6);
                     if (Boolean.getBoolean("fornax.test.kvSizing")) {

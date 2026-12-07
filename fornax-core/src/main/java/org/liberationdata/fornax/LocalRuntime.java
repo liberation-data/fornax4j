@@ -208,6 +208,23 @@ public final class LocalRuntime implements AutoCloseable {
 
         /** Pins the model ({@link ModelPool#pin}), loading it strictly first if it isn't; {@code loads} as for a lease. */
         void pin(Found f, LoadListener loads);
+
+        /**
+         * What loading the model claims of the pool's budget, as {@link #lease} and {@link #pin} size it
+         * ({@link LocalModels#sizeBytes}), worked out without loading it: what {@link #sizes} lists.
+         *
+         * @throws RuntimeException as the provider's sizing fails: a file gone, a header it can't read
+         */
+        long sizeBytes(Found f);
+    }
+
+    /**
+     * A model's sizes as fornax-api's {@link ModelInfo} and the server's {@code /v1/models} list them, each -1 where not
+     * known: what loading it claims of the budget ({@link Leases#sizeBytes}) and its files' bytes.
+     */
+    public record Sizes(long sizeBytes, long diskBytes) {
+        /** For a model not wholly on disk, or one whose size can't be worked out: neither is listed. */
+        public static final Sizes UNKNOWN = new Sizes(-1, -1);
     }
 
     /**
@@ -411,19 +428,19 @@ public final class LocalRuntime implements AutoCloseable {
      * callers in-process give after it.
      */
     public ModelInfo info(String id, Capability use, Set<Capability> traits) {
-        return info(id, traits, entry(LocalModels.key(use, id)));
+        return info(id, traits, entry(LocalModels.key(use, id)), sizes(id, use));
     }
 
     /**
-     * The model as fornax-api lists it, from its pool entry ({@code null} for none: not loaded), as a Fornax4j Server
-     * lists it too. A model loading holds its size of the budget already, as the pool counts it (and a refusal names it
-     * holding it), so its resident bytes are that size, not 0.
+     * The model as fornax-api lists it, from its pool entry ({@code null} for none: not loaded) and its {@link #sizes},
+     * as a Fornax4j Server lists it too. A model loading holds its size of the budget already, as the pool counts it
+     * (and a refusal names it holding it), so its resident bytes are that size, not 0.
      */
-    public static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e) {
+    public static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e, Sizes sizes) {
         ModelInfo.State state = e == null ? ModelInfo.State.NOT_LOADED : e.loaded() ? ModelInfo.State.LOADED
                 : e.loading() ? ModelInfo.State.LOADING : ModelInfo.State.NOT_LOADED;
         return new ModelInfo(id, traits, state, state == ModelInfo.State.NOT_LOADED ? 0 : e.sizeBytes(),
-                e != null && e.pinned());
+                sizes.sizeBytes(), sizes.diskBytes(), e != null && e.pinned());
     }
 
     /** Logs "loaded ... in ...s" once a load it is told of is done, as {@link #warm} logs each. */
@@ -479,6 +496,26 @@ public final class LocalRuntime implements AutoCloseable {
             throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT)
                     + ", which no engine module here runs");
         return lease;
+    }
+
+    /**
+     * What the model by this name would claim of the budget if loaded for {@code use}, and its files' bytes, as its
+     * use's provider sizes a load ({@link Leases#sizeBytes}), so that a client's "won't fit" agrees with a load's
+     * refusal; for a model loaded, what it was sized at unless its files have changed since. Only a model wholly on
+     * disk is sized ({@link LocalModels#onDiskWithFiles}, found as a load finds it): nothing is downloaded or loaded,
+     * and the Hub isn't asked. {@link Sizes#UNKNOWN} for one that isn't (a download under way, a catalogue model not
+     * pulled), one no provider here runs, or one that can't be sized (a file gone since it was found, a header the
+     * engine can't read, its library missing): a listing leaves out what it can't say rather than fail or guess.
+     */
+    public Sizes sizes(String id, Capability use) {
+        Leases sizing = leases.get(use);
+        if (sizing == null) return Sizes.UNKNOWN;
+        try {
+            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            return f == null ? Sizes.UNKNOWN : new Sizes(sizing.sizeBytes(f), LocalModels.diskBytes(f));
+        } catch (RuntimeException | LinkageError e) {   // LinkageError: the engine's library, for a header, isn't here
+            return Sizes.UNKNOWN;
+        }
     }
 
     /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */

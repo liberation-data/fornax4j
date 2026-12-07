@@ -24,15 +24,25 @@ interface Engines extends AutoCloseable {
     /**
      * One served model, for {@code GET /v1/models}. Its capabilities are what this server does with it.
      * {@code residentBytes} is what it holds of the memory budget while loading or loaded (its pool size: its files,
-     * and a language model's KV cache), else 0; {@code pinned} whether it is kept loaded until unpinned or unloaded ({@link LocalProvider.Action#PIN}).
+     * and a language model's KV cache), else 0; {@code sizeBytes} what loading it takes of that budget, loaded or not,
+     * and {@code diskBytes} its files' bytes, each -1 where not known (a model not wholly on disk:
+     * {@code LocalRuntime.sizes}); {@code pinned} whether it is kept loaded until unpinned or unloaded
+     * ({@link LocalProvider.Action#PIN}).
      */
     record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
-                  boolean pinned) {
+                  long sizeBytes, long diskBytes, boolean pinned) {
         /** {@code "loaded"} in the listing: kept for the clients that read it, as {@code state} loaded. */
         boolean loaded() { return state.status() == Status.LOADED; }
 
-        /** The same model in another state: a download's, over the pool's. */
-        Listed with(State s) { return new Listed(id, kind, s, facts, capabilities, residentBytes, pinned); }
+        /**
+         * The same model in another state: a download's, over the pool's. One being downloaded has no sizes, as its
+         * files aren't all here yet, whatever its parts on disk would say.
+         */
+        Listed with(State s) {
+            boolean downloading = s.status() == Status.DOWNLOADING;
+            return new Listed(id, kind, s, facts, capabilities, residentBytes, downloading ? -1 : sizeBytes,
+                    downloading ? -1 : diskBytes, pinned);
+        }
     }
 
     /**

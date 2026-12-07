@@ -251,14 +251,17 @@ public final class LocalModels {
      *                                  that isn't a GGUF), or a use not among {@link #USES}
      * @throws UncheckedIOException     when the Hub or the disk fails
      */
-    public Found find(String model, Capability use, boolean fetch) {
+    public Found find(String model, Capability use, boolean fetch) { return find(model, use, fetch, fetch); }
+
+    /** {@link #find}, keeping what it found with its files only if {@code keep}. */
+    private Found find(String model, Capability use, boolean fetch, boolean keep) {
         if (!USES.contains(use))
             throw new IllegalArgumentException(use + " isn't a use a model is found for; those are " + USES);
         String name = canonical(model, use);
         Found known = found.get(key(use, name));   // a name found once needs no hub (nor its progress line) again
         if (known != null) return known;
         Found f = locate(name, use, fetch);
-        if (fetch) found.put(key(use, name), f);
+        if (keep) found.put(key(use, name), f);
         return f;
     }
 
@@ -349,6 +352,21 @@ public final class LocalModels {
                     + ref + ". " + wording.whereListed());
         }
         return find(model, use, true);   // on disk: its files, without the Hub
+    }
+
+    /**
+     * The model a name names, for use, with its files, if they are on disk, found as {@link #findDownloaded} finds it
+     * (so sized as a load sizes it) but not kept: a listing that sizes every model on disk leaves what a later load or
+     * {@link #downloaded} finds as it was. Empty for one not wholly on disk. Nothing is fetched.
+     *
+     * @throws UnknownModelException    for a name that names nothing here, or that this doesn't serve
+     * @throws IllegalArgumentException as {@link #find} throws it
+     * @throws UncheckedIOException     when the disk fails
+     */
+    public Optional<Found> onDiskWithFiles(String model, Capability use) {
+        Found f = find(model, use, false);
+        if (!f.files().isEmpty()) return Optional.of(f);
+        return downloaded(model, use) ? Optional.of(find(model, use, true, false)) : Optional.empty();
     }
 
     /**
@@ -585,8 +603,8 @@ public final class LocalModels {
 
     /**
      * The model, from the pool: loaded with {@code loader} now unless it already is, logging "loading ...". Its size in
-     * the pool's budget is its files' ({@link ModelPool#sizeOf}) and {@code extraBytes}, what loading it takes besides
-     * (a language model's KV cache for its slots), which only the engine module can work out.
+     * the pool's budget is {@link #sizeBytes}: its files' and {@code extraBytes}, what loading it takes besides (a
+     * language model's KV cache for its slots), which only the engine module can work out.
      *
      * @param slots requests it takes at once ({@link ModelPool#acquire(String, long, int, Supplier)})
      * @throws UncheckedIOException when the files can't be sized or the loader fails reading them; the latter's message
@@ -604,7 +622,7 @@ public final class LocalModels {
      */
     public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                               ModelPool.Admission admission, Function<Found, M> loader) {
-        long size = size(f, extraBytes);
+        long size = sizeBytes(f, extraBytes);
         try { return pool.acquire(f.key(), size, slots, admission, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
@@ -617,14 +635,26 @@ public final class LocalModels {
      *                         pinned models over the pin cap
      */
     public <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Function<Found, M> loader) {
-        long size = size(f, extraBytes);
+        long size = sizeBytes(f, extraBytes);
         try { pool.pin(f.key(), size, slots, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 
-    private static long size(Found f, long extraBytes) {
-        return ModelPool.sizeOf(f.files().values().toArray(Path[]::new)) + extraBytes;
-    }
+    /**
+     * What loading the model claims of the pool's budget: its files ({@link #diskBytes}) and {@code extraBytes}. The one
+     * sum {@link #lease} and {@link #pin} size a model by, and the listings' {@code size_bytes} too
+     * ({@link LocalRuntime#sizes}), so that what a client is told a model takes is what a load or a refusal says.
+     *
+     * @throws UncheckedIOException when a file can't be sized (it is gone)
+     */
+    public static long sizeBytes(Found f, long extraBytes) { return diskBytes(f) + extraBytes; }
+
+    /**
+     * The bytes of the model's files on disk ({@link ModelPool#sizeOf}): a stat each, so cheap enough for every listing.
+     *
+     * @throws UncheckedIOException when a file can't be sized (it is gone)
+     */
+    public static long diskBytes(Found f) { return ModelPool.sizeOf(f.files().values().toArray(Path[]::new)); }
 
     private <M extends AutoCloseable> Supplier<M> logged(Found f, Function<Found, M> loader) {
         return () -> {

@@ -98,6 +98,8 @@ public abstract class InProcessProvider implements LocalProvider {
             }
 
             @Override public void pin(Found f, LoadListener loads) { InProcessProvider.this.pin(f, loads); }
+
+            @Override public long sizeBytes(Found f) { return LocalModels.sizeBytes(f, extraBytes(f)); }
         };
         for (Capability use : uses) runtime.leases(use, leases);
     }
@@ -121,7 +123,9 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * What loading a model takes besides its files, counted in its size in the pool's budget: a language model's KV
-     * cache for its slots, which only the engine module can work out. 0 by default.
+     * cache for its slots, which only the engine module can work out. 0 by default. The listings call it too, for every
+     * model on disk ({@link LocalRuntime#sizes}), without loading it, so it must be cheap once worked out (cached by
+     * file) and start no engine.
      */
     protected long extraBytes(Found found) { return 0; }
 
@@ -182,7 +186,8 @@ public abstract class InProcessProvider implements LocalProvider {
     /**
      * The models it would run without a download: those loaded now or loading, the catalogue's downloaded models for
      * its uses, and its embedding models known by name that are downloaded, as Fornax4j Server lists its own, with the
-     * same traits, a chat model's template's among them ({@link #templateTraits}).
+     * same traits, a chat model's template's among them ({@link #templateTraits}), and the same sizes
+     * ({@link LocalRuntime#sizes}): none for a model being downloaded, as its files aren't all here yet.
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
@@ -193,7 +198,8 @@ public abstract class InProcessProvider implements LocalProvider {
         List<Downloads.Status> downloads = runtime.downloads().statuses();
         Map<String, ModelInfo> out = new LinkedHashMap<>();
         for (LocalModels.Here h : models.here(uses, this::templateTraits))
-            out.put(h.id(), LocalRuntime.info(h.id(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id()))));
+            out.put(h.id(), LocalRuntime.info(h.id(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id())),
+                    runtime.sizes(h.id(), h.use())));
         // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading
         for (Downloads.Status d : downloads) {
             Capability use = d.failed() ? null : models.use(d.id());
@@ -201,7 +207,7 @@ public abstract class InProcessProvider implements LocalProvider {
             ModelInfo m = out.get(d.id());
             if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
                 out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
-                        ModelInfo.State.DOWNLOADING, 0, m != null && m.pinned()));
+                        ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned()));
         }
         return List.copyOf(out.values());
     }

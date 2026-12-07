@@ -39,7 +39,8 @@ class ApiChatTest {
     private final StubEngines engines = new StubEngines() {
         @Override public List<Listed> models() {
             List<Listed> out = new ArrayList<>(super.models());
-            out.add(new Listed("vision", "vision", Engines.State.LOADED, ModelFacts.NONE, List.of("chat", "vision"), 0, false));
+            out.add(new Listed("vision", "vision", Engines.State.LOADED, ModelFacts.NONE, List.of("chat", "vision"), 0, -1,
+                    -1, false));
             return out;
         }
     };

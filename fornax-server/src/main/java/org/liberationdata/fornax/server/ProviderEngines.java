@@ -482,18 +482,20 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * The model as listed: its state, its resident bytes and its pin from the pool's entry for it, as fornax-api's
-     * in-process providers list them ({@link LocalRuntime#info}), and how far a load under way has got.
+     * The model as listed: its state, its resident bytes and its pin from the pool's entry for it, and its sizes as a
+     * load would claim them ({@link LocalRuntime#sizes}), as fornax-api's in-process providers list them
+     * ({@link LocalRuntime#info}), and how far a load under way has got.
      */
     private Listed listed(String id, Capability use, Map<String, ModelPool.Entry> pooled) {
         ModelPool.Entry e = pooled.get(LocalModels.key(use, id));
-        var info = LocalRuntime.info(id, Set.of(), e);
+        var info = LocalRuntime.info(id, Set.of(), e, runtime.sizes(id, use));
         State state = switch (info.state()) {
             case LOADED -> State.LOADED;
             case LOADING -> State.loading(e.loadFraction());
             case NOT_LOADED, DOWNLOADING -> State.NOT_LOADED;   // the pool's: a download is told apart in models()
         };
-        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use), info.residentBytes(), info.pinned());
+        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use), info.residentBytes(),
+                info.sizeBytes(), info.diskBytes(), info.pinned());
     }
 
     // ---- load, unload, pin ----

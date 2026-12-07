@@ -53,6 +53,8 @@ class LocalRuntimeTest {
             @Override public void pin(Found f, org.liberationdata.fornax.internal.LoadListener loads) {
                 throw new AssertionError("warm doesn't pin");
             }
+
+            @Override public long sizeBytes(Found f) { return LocalModels.sizeBytes(f, 0); }
         };
     }
 
@@ -429,6 +431,8 @@ class LocalRuntimeTest {
                         return () -> {};
                     });
                 }
+
+                @Override public long sizeBytes(Found f) { return LocalModels.sizeBytes(f, 0); }
             });
             r.load(r.models().findDownloaded(a, Capability.CHAT));
             r.load(r.models().findDownloaded(a, Capability.CHAT));
@@ -457,6 +461,60 @@ class LocalRuntimeTest {
             var e = assertThrows(NoRoomException.class, () -> r.models().pin(f, 100, 1, x -> () -> {}));
             assertTrue(e.getMessage().contains("can't be pinned"), e.getMessage());
             assertEquals(List.of(), r.pool().entries().stream().filter(ModelPool.Entry::pinned).toList());
+        }
+    }
+
+    /** Leases that size a model as its files and {@code extra} besides, by {@code sizing}, and lease or pin nothing. */
+    static LocalRuntime.Leases sizing(java.util.function.ToLongFunction<Found> sizing) {
+        return new LocalRuntime.Leases() {
+            @Override public ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission,
+                                                     org.liberationdata.fornax.internal.LoadListener loads) {
+                throw new AssertionError("sizing loads nothing");
+            }
+
+            @Override public void pin(Found f, org.liberationdata.fornax.internal.LoadListener loads) {
+                throw new AssertionError("sizing pins nothing");
+            }
+
+            @Override public long sizeBytes(Found f) { return sizing.applyAsLong(f); }
+        };
+    }
+
+    /**
+     * A model on disk is sized as its use's provider sizes a load (its files and what it takes besides) without being
+     * loaded, and without being kept as found, so that a later load or {@code downloaded} finds it as it would have.
+     * A model not on disk, one of a use nothing here runs, and one the provider can't size (a file it can't read, its
+     * engine's library missing) have no sizes, rather than failing the listing that asks.
+     */
+    @Test
+    void sizesAreWhatALoadWouldClaimForAModelOnDiskElseUnknown() throws Exception {
+        Path a = chatGguf("a.gguf");
+        long file = Files.size(a);
+        try (var r = new LocalRuntime(settings(List.of(a.toString(), "qwen3-4b")), MadeUp.small())) {
+            assertEquals(LocalRuntime.Sizes.UNKNOWN, r.sizes(a.toString(), Capability.CHAT), "no provider runs chat yet");
+            java.util.concurrent.atomic.AtomicReference<RuntimeException> fails = new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.atomic.AtomicReference<Error> breaks = new java.util.concurrent.atomic.AtomicReference<>();
+            r.leases(Capability.CHAT, sizing(f -> {
+                if (fails.get() != null) throw fails.get();
+                if (breaks.get() != null) throw breaks.get();
+                return LocalModels.sizeBytes(f, 1000);
+            }));
+            assertEquals(new LocalRuntime.Sizes(file + 1000, file), r.sizes(a.toString(), Capability.CHAT));
+            assertEquals(Optional.empty(), r.models().found(Capability.CHAT, a.toString()), "sized, not kept as found");
+            var listed = r.info(a.toString(), Capability.CHAT, Set.of());   // as fornax-api lists it
+            assertEquals(file + 1000, listed.sizeBytes());
+            assertEquals(file, listed.diskBytes());
+
+            assertEquals(LocalRuntime.Sizes.UNKNOWN, r.sizes("qwen3-4b", Capability.CHAT), "started with it, not downloaded");
+            assertEquals(LocalRuntime.Sizes.UNKNOWN, r.sizes("nobody/Nothing-GGUF:Q4_K_M", Capability.CHAT), "not served");
+            fails.set(new IllegalStateException("its header can't be read"));
+            assertEquals(LocalRuntime.Sizes.UNKNOWN, r.sizes(a.toString(), Capability.CHAT));
+            fails.set(null);
+            breaks.set(new UnsatisfiedLinkError("no fornax_llama"));
+            assertEquals(LocalRuntime.Sizes.UNKNOWN, r.sizes(a.toString(), Capability.CHAT));
+            breaks.set(null);
+            Files.delete(a);
+            assertEquals(LocalRuntime.Sizes.UNKNOWN, r.sizes(a.toString(), Capability.CHAT), "gone");
         }
     }
 }
