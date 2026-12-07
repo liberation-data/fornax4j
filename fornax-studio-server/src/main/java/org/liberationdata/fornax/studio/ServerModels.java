@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.FutureTask;
 
 /**
@@ -150,7 +151,8 @@ final class ServerModels implements ModelListing {
 
     /**
      * Unloads the model on the server, unpinning it ({@code POST /v1/models/{id}/unload}). {@code "*"}: every model the
-     * server lists loaded or loading, but the pinned ones unless {@code includePinned}, each asked at once; one that a
+     * server lists loaded or loading, of any kind and whoever loaded it, but the pinned ones unless {@code includePinned},
+     * each asked at once (the page doesn't ask it of a server, whose other clients may be using them); one that a
      * request is using is unloaded once its requests are done, as the server does it.
      */
     @Override public Map<String, Object> unload(String id, boolean includePinned) {
@@ -234,7 +236,7 @@ final class ServerModels implements ModelListing {
         boolean underway = false;
         for (FutureTask<ModelInfo> task : asked) {
             try { underway |= placement.answer(task, deadline) == null; }
-            catch (java.util.concurrent.CancellationException e) { throw e; }   // interrupted: the rest isn't waited for
+            catch (CancellationException e) { throw e; }   // interrupted: the rest isn't waited for
             catch (RuntimeException e) { if (first == null) first = e; }   // the others are still asked, and waited for
         }
         if (first != null) throw first;
