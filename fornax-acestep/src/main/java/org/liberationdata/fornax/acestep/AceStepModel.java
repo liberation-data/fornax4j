@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.acestep;
 
+import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.FailableModel;
@@ -38,7 +39,7 @@ public final class AceStepModel implements FailableModel {
      * Server takes them. The lyric encoder reads them whole, its mask growing with the square of their length in
      * tokens: about 24,600 at most here, a mask of about 1.2 GB.
      */
-    public static final int MAX_LYRICS = 8192;
+    public static final int MAX_LYRICS = Songs.MAX_LYRICS;
 
     private final SingleModelEngine engine;
 

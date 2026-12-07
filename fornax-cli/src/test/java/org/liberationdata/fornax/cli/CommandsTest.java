@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -181,6 +182,13 @@ class CommandsTest {
         assertTrue(yue.contains("\"style\":\"folk\"") && yue.contains("\"lyrics\":\"\"") && yue.contains("\"duration\":20"), yue);
         assertFalse(yue.contains("caption"), yue);
         assertEquals(Yue2Model.checked(yue), yue, "YuE2's request is the one its check returns");
+        // ACE-Step's bounds, before the set loads
+        var turboSet = ModelCatalog.require("ace-step-turbo");
+        assertEquals("caption can be at most 2048 characters, not 2049", assertThrows(IllegalArgumentException.class,
+                () -> Song.request(turboSet, "a".repeat(AceStepModel.MAX_CAPTION + 1), null, 30, 1)).getMessage());
+        assertEquals("lyrics can be at most 8192 characters, not 8193", assertThrows(IllegalArgumentException.class,
+                () -> Song.request(turboSet, "folk", "a".repeat(AceStepModel.MAX_LYRICS + 1), 30, 1)).getMessage());
+        assertDoesNotThrow(() -> Song.request(turboSet, "a".repeat(AceStepModel.MAX_CAPTION), "a".repeat(AceStepModel.MAX_LYRICS), 30, 1));
     }
 
     /**
