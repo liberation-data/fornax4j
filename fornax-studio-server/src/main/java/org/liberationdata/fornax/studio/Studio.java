@@ -91,6 +91,29 @@ final class Studio implements AutoCloseable, ModelListing {
     /** Every model not in use; pinned ones only with {@code includePinned}, as {@link ModelPool#unloadAll(boolean)}. */
     void unloadAll(boolean includePinned) { pool.unloadAll(includePinned); }
 
+    /** Loads the catalogue's model {@code id} into the pool, unless it is loaded: its files must be here. */
+    @Override public Map<String, Object> load(String id) {
+        var m = catalog.find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id));
+        try (var lease = lease(model(id, m.kind()), AutoCloseable.class)) {
+            lease.model();
+        }
+        return Json.obj("id", id, "loaded", true, "loadSeconds", loadSeconds(id));
+    }
+
+    /** {@code "*"}: every model not in use, as {@link #unloadAll}; else that one, whether it was loaded. */
+    @Override public Map<String, Object> unload(String id, boolean includePinned) {
+        if (id.equals("*")) {
+            unloadAll(includePinned);
+            return Json.obj("id", id, "unloaded", true, "includePinned", includePinned);
+        }
+        return Json.obj("id", id, "unloaded", unload(id));
+    }
+
+    /** Studio pins no model on this computer: a model here stays loaded while there is room for it, or until it is idle. */
+    @Override public Map<String, Object> pin(String id, boolean pinned) {
+        throw new IllegalArgumentException("Studio pins models on a Fornax4j Server only, not on this computer");
+    }
+
     private AutoCloseable load(Catalog.Model m) {
         loading.add(m.id());
         long t0 = System.nanoTime();
