@@ -4,7 +4,7 @@
   "segments" : [ {
     "id" : "chat",
     "label" : "Chat",
-    "count" : 7
+    "count" : 10
   }, {
     "id" : "tools",
     "label" : "Tools",
@@ -220,6 +220,102 @@
     "downloadBytes" : 5145531232,
     "memory" : {
       "bytes" : 8267812045,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "deepseek-r1-8b",
+    "aliases" : [ ],
+    "title" : "DeepSeek-R1-0528-Qwen3-8B",
+    "kind" : "chat",
+    "engine" : "llama.cpp",
+    "line" : "A chat model, on llama.cpp.",
+    "capabilities" : [ ],
+    "segments" : [ "chat" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "mit",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF",
+      "revision" : "eb48357c179d34dbf515983f798dfb8752a0f261"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF",
+      "file" : "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf",
+      "revision" : "eb48357c179d34dbf515983f798dfb8752a0f261",
+      "bytes" : 5027785216
+    } ],
+    "downloadBytes" : 5027785216,
+    "memory" : {
+      "bytes" : 7849052733,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "deepseek-r1-14b",
+    "aliases" : [ ],
+    "title" : "DeepSeek-R1-Distill-Qwen-14B",
+    "kind" : "chat",
+    "engine" : "llama.cpp",
+    "line" : "A chat model, on llama.cpp.",
+    "capabilities" : [ ],
+    "segments" : [ "chat" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "apache-2.0",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF",
+      "revision" : "7b05b58b41f623e66fc74cd27b35475267b2f3e3"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF",
+      "file" : "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf",
+      "revision" : "7b05b58b41f623e66fc74cd27b35475267b2f3e3",
+      "bytes" : 8988109984
+    } ],
+    "downloadBytes" : 8988109984,
+    "memory" : {
+      "bytes" : 12498354831,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "deepseek-r1-32b",
+    "aliases" : [ ],
+    "title" : "DeepSeek-R1-Distill-Qwen-32B",
+    "kind" : "chat",
+    "engine" : "llama.cpp",
+    "line" : "A chat model, on llama.cpp.",
+    "capabilities" : [ ],
+    "segments" : [ "chat" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "apache-2.0",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF",
+      "revision" : "1938d05cc893a60f37be1dc16e7465038f4fca63"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF",
+      "file" : "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf",
+      "revision" : "1938d05cc893a60f37be1dc16e7465038f4fca63",
+      "bytes" : 19851335584
+    } ],
+    "downloadBytes" : 19851335584,
+    "memory" : {
+      "bytes" : 24159191040,
       "basis" : "measured",
       "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
@@ -1920,6 +2016,24 @@
       "license" : "apache-2.0",
       "files" : {
         "Hy-MT3-7B-Q4_K_M.gguf" : 5145531232
+      }
+    },
+    "unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF@eb48357c179d34dbf515983f798dfb8752a0f261" : {
+      "license" : "mit",
+      "files" : {
+        "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf" : 5027785216
+      }
+    },
+    "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF@7b05b58b41f623e66fc74cd27b35475267b2f3e3" : {
+      "license" : "apache-2.0",
+      "files" : {
+        "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf" : 8988109984
+      }
+    },
+    "unsloth/DeepSeek-R1-Distill-Qwen-32B-GGUF@1938d05cc893a60f37be1dc16e7465038f4fca63" : {
+      "license" : "apache-2.0",
+      "files" : {
+        "DeepSeek-R1-Distill-Qwen-32B-Q4_K_M.gguf" : 19851335584
       }
     },
     "unsloth/ERNIE-Image-Turbo-GGUF@a38270280633a5d318a9f51c18ef95eefb07c423" : {

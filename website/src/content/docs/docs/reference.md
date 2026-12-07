@@ -65,6 +65,9 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 | `qwen3-coder-30b` | `CHAT` |  |
 | `hy-mt3-1.8b` | `CHAT` |  |
 | `hy-mt3-7b` | `CHAT` |  |
+| `deepseek-r1-8b` | `CHAT` |  |
+| `deepseek-r1-14b` | `CHAT` |  |
+| `deepseek-r1-32b` | `CHAT` |  |
 | `gpt-oss-120b` | `CHAT` |  |
 | `qwen3-vl-4b` | `VISION` | `vision:qwen3-vl-4b` |
 | `paddleocr-vl` | `VISION` | `vision:paddleocr-vl` |
