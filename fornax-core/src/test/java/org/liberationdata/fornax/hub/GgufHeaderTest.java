@@ -100,6 +100,17 @@ public class GgufHeaderTest {
         assertFalse(GgufHeader.reranker(dir.resolve("missing.gguf")));
     }
 
+    /** A stems.cpp GGUF by its stems.model key, whatever its architecture; nothing else is one. */
+    @Test void aStemsModelIsToldByItsStemsModelKey() throws Exception {
+        assertTrue(GgufHeader.stems(write("htdemucs.gguf", gguf("general.architecture", "htdemucs", "stems.model", "htdemucs",
+                "stems.sources", new String[] {"drums", "bass", "other", "vocals"}, "stems.samplerate", 44100))));
+        assertTrue(GgufHeader.stems(write("roformer.gguf", gguf("general.architecture", "mel_band_roformer", "stems.model", "kim"))));
+        assertFalse(GgufHeader.stems(write("qwen3.gguf", gguf("general.architecture", "qwen3"))));
+        assertFalse(GgufHeader.stems(write("arch-only.gguf", gguf("general.architecture", "htdemucs"))), "stems.cpp writes the key");
+        assertFalse(GgufHeader.stems(write("text.gguf", "not a gguf".getBytes(StandardCharsets.US_ASCII))));
+        assertFalse(GgufHeader.stems(dir.resolve("missing.gguf")));
+    }
+
     @Test void readsScalarsAndStringsPastArrays() throws Exception {
         Path p = write("m.gguf", gguf("tokenizer.ggml.tokens", new String[] {"a", "bc"}, "scores", new float[] {1f, 2f},
                 "general.architecture", "qwen3", "qwen3.block_count", 28, "clip.has_vision_encoder", true));

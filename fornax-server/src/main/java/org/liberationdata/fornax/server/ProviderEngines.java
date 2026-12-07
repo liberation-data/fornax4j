@@ -23,6 +23,9 @@ import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.demucs.DemucsProvider;
+import org.liberationdata.fornax.demucs.Stems;
+import org.liberationdata.fornax.demucs.internal.Separations;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelReferences;
@@ -55,9 +58,9 @@ import java.util.stream.Stream;
 /**
  * The server's engines, on the in-process providers a Java caller gets through fornax-api ({@code Fornax.open()}), so
  * each capability has one implementation: chat and embeddings run on fornax-llama's provider (or fornax-jitllm's, when
- * jitllm is the language engine), reranking on fornax-llama's (jitllm doesn't rerank), images, speech and transcription
- * on fornax-sd's, fornax-tts's and fornax-whisper's, all made here over one {@link LocalRuntime} with the server's
- * settings. Nothing is loaded here: the providers load
+ * jitllm is the language engine), reranking on fornax-llama's (jitllm doesn't rerank), images, speech, transcription
+ * and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs', all made here over one
+ * {@link LocalRuntime} with the server's settings. Nothing is loaded here: the providers load
  * their own models. What stays is the server's: each request's model looked up first (a name that names nothing is a
  * 404 before anything is downloaded), what the providers throw as HTTP errors, and the listing.
  *
@@ -72,19 +75,20 @@ import java.util.stream.Stream;
  * <p>A name is a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, {@code kokoro}, {@code whisper-base.en}), an
  * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, or a path to one. Embeddings take
  * the embedding models known by name ({@link LocalRuntime#EMBEDDINGS}: {@link #EMBEDDING}, {@code bge-m3}), or a
- * reference or path to an embedding GGUF; reranking, a reference or path to a reranker GGUF, which is for nothing else.
+ * reference or path to an embedding GGUF; reranking, a reference or path to a reranker GGUF, and stem separation, one
+ * to a stems.cpp GGUF, each of which is for nothing else.
  */
 final class ProviderEngines implements Engines {
     /** The embedding model a request that names none gets. */
     static final String EMBEDDING = "qwen3-embedding-0.6b";
 
     /**
-     * The providers the server runs transcription, images and speech on, made from their factories rather than found
-     * with {@link java.util.ServiceLoader}: the server depends on these engine modules, and a provider found on the
-     * classpath besides would serve a route the server's own code doesn't.
+     * The providers the server runs transcription, images, speech and stem separation on, made from their factories
+     * rather than found with {@link java.util.ServiceLoader}: the server depends on these engine modules, and a provider
+     * found on the classpath besides would serve a route the server's own code doesn't.
      */
-    static final List<LocalProvider.Factory> PROVIDERS =
-            List.of(new WhisperProvider.Factory(), new DiffusionProvider.Factory(), new TtsProvider.Factory());
+    static final List<LocalProvider.Factory> PROVIDERS = List.of(new WhisperProvider.Factory(), new DiffusionProvider.Factory(),
+            new TtsProvider.Factory(), new DemucsProvider.Factory());
 
     /**
      * The language engine's provider, for chat and embeddings, then {@link #PROVIDERS}: fornax-llama's, or fornax-jitllm's
@@ -103,6 +107,7 @@ final class ProviderEngines implements Engines {
     private final List<LocalProvider> providers;
     private final LocalProvider imageProvider, speechProvider;
     private final Transcripts transcripts;
+    private final Separations separations;
     private final JsonChat chats, embedder;
     /** The provider that reranks, through {@link JsonChat#rerank}; null where none does (jitllm). */
     private final JsonChat reranker;
@@ -146,9 +151,10 @@ final class ProviderEngines implements Engines {
      * routes here do; each registers its uses with the runtime, for {@link #warm}.
      *
      * @param languageEngine what the listing says a vision model can do: nothing on jitllm, which doesn't run one
-     * @param factories      the providers' factories, among them one for each of chat, embeddings, images, speech and
-     *                       transcription (chat's and embeddings' a {@link JsonChat}, transcription's a
-     *                       {@link Transcripts}): {@link #providers}, or a test's
+     * @param factories      the providers' factories, among them one for each of chat, embeddings, images, speech,
+     *                       transcription and stem separation (chat's and embeddings' a {@link JsonChat},
+     *                       transcription's a {@link Transcripts}, stem separation's a {@link Separations}):
+     *                       {@link #providers}, or a test's
      * @throws IllegalArgumentException as {@link LocalRuntime.Settings} refuses settings, and for parallel above 1 on
      *                                  jitllm (its provider's refusal; the runtime made is closed again)
      */
@@ -184,6 +190,9 @@ final class ProviderEngines implements Engines {
             if (!(provider(Capability.TRANSCRIPTION) instanceof Transcripts t))
                 throw new IllegalStateException("the transcription provider gives no whole transcripts (Transcripts)");
             this.transcripts = t;
+            if (!(provider(Capability.STEMS) instanceof Separations s))
+                throw new IllegalStateException("the stem separation provider gives no stems (Separations)");
+            this.separations = s;
         } catch (RuntimeException e) {   // nobody else could close what was made: the runtime's pool has a reaper thread
             RuntimeException c = state.closeAfter(made);
             if (c != null) e.addSuppressed(c);
@@ -389,6 +398,20 @@ final class ProviderEngines implements Engines {
         Found f = find(model, Capability.TRANSCRIPTION, true);
         try { return transcripts.transcript(f.id(), audio, language, prompt); }
         catch (RuntimeException e) { throw provided(e, null); }
+    }
+
+    // ---- stem separation ----
+
+    /**
+     * fornax-demucs' provider, through {@link Separations}: the model found and leased as every route's is
+     * ({@link #find}, through the runtime's {@link LocalRuntime#forCall}), so a model of another kind is a 400 on
+     * {@code model}, and one not loaded where models load only when told to a 409. Audio the engine refuses is a 400 on
+     * {@code file}.
+     */
+    @Override public Stems separate(String model, Audio audio) {
+        Found f = find(model, Capability.STEMS, true);
+        try { return separations.stems(f.id(), audio); }
+        catch (RuntimeException e) { throw provided(e, "file"); }
     }
 
     /**
@@ -602,8 +625,8 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * The first model the server was started with for that use, else Fornax's usual one (none for chat, images or
-     * reranking: no reranker is downloaded by default).
+     * The first model the server was started with for that use, else Fornax's usual one (none for chat, images,
+     * reranking or stem separation: no reranker or stems model is downloaded by default).
      */
     @Override public String defaultModel(Capability use) {
         return configured.stream().filter(n -> models.use(n) == use).findFirst().orElse(switch (use) {
@@ -622,8 +645,8 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * Closes the providers, which stops the chat, embedding, image or transcription each is running (speech, which the
-     * engine decodes in one go, finishes first), and then the state, which closes the runtime: its pool unloads every
+     * Closes the providers, which stops the chat, embedding, image, transcription or separation each is running (speech,
+     * which the engine decodes in one go, finishes first), and then the state, which closes the runtime: its pool unloads every
      * model.
      */
     @Override public void close() {

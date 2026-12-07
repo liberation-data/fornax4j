@@ -227,6 +227,84 @@ class LocalModelsTest {
         assertEquals("CHAT:" + ref, m.find(ref, Capability.CHAT, true).key());
     }
 
+    /** A header as stems.cpp's converter writes HTDemucs': no pooling type, which would otherwise say chat. */
+    static final Object[] HTDEMUCS = {"general.architecture", "htdemucs", "general.name", "htdemucs", "stems.model", "htdemucs",
+            "stems.samplerate", 44100, "stems.audio_channels", 2};
+
+    /**
+     * A stems.cpp GGUF is for stem separation by its header's stems.model, whatever its name, as a RoFormer's is; with no
+     * header to read, by its own name saying "demucs" (a path's file name, a reference's repository or tag, not its org).
+     * A header without stems.model is no stem model, whatever its name.
+     */
+    @Test void aStemsHeaderIsForStemSeparationWhateverItsName() throws Exception {
+        String demucs = gguf("htdemucs-42M-v1.0-F32.gguf", HTDEMUCS).toString();
+        String unnamed = gguf("separator.gguf", "general.architecture", "bs_roformer", "stems.model", "bs_roformer_viperx_317").toString();
+        String named = gguf("demucs-chat.gguf", "general.architecture", "qwen3").toString();
+        var m = models(false, demucs, unnamed, named);
+        assertEquals(Capability.STEMS, m.use(demucs));
+        assertEquals(Capability.STEMS, m.use(unnamed), "no \"demucs\" in its name: its header says so");
+        assertEquals(Capability.CHAT, m.use(named), "a header without stems.model: stems.cpp couldn't load it, whatever its name");
+        assertEquals(Capability.STEMS, LocalModels.use("thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf", Optional.empty()),
+                "not downloaded: its repository's name says so");
+        assertEquals(Capability.STEMS, LocalModels.use("someone/Separators-GGUF:htdemucs_6s-27M-v1.0-F32.gguf", Optional.empty()),
+                "or its tag");
+        assertEquals(Capability.CHAT, LocalModels.use("demucs-lab/Qwen3-4B-GGUF:Q4_K_M", Optional.empty()), "not its org");
+        assertEquals(Capability.STEMS, LocalModels.use(dir.resolve("absent-htdemucs.gguf").toString(), Optional.empty()));
+        assertEquals(Set.of(Capability.STEMS), LocalModels.traits(Capability.STEMS, null));
+    }
+
+    /**
+     * A stem-separation model is refused for every other use, and every other model for stem separation, before
+     * anything is fetched or loaded, as a reranker is: by its header once it is on disk, a catalogue alias by its kind.
+     * One is found for stem separation, keyed for it in the pool.
+     */
+    @Test void aStemsModelIsOnlyForStemSeparation() throws Exception {
+        String demucs = gguf("htdemucs.gguf", HTDEMUCS).toString();
+        String chat = gguf("chat.gguf", "general.architecture", "qwen3").toString();
+        String reranker = gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
+        var m = models(true, demucs, chat, reranker);
+        for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION))
+            assertEquals(demucs + " is a stem-separation model, which " + LocalModelsTest.what(use) + " can't use: it splits a "
+                    + "song into stems (stem separation)", badRequest(() -> m.find(demucs, use, false)));
+        assertEquals(chat + " isn't a stem-separation model (it is for chat); stem separation takes a stems.cpp GGUF (such as "
+                + "HTDemucs) by org/name:TAG or path", badRequest(() -> m.find(chat, Capability.STEMS, false)));
+        assertTrue(badRequest(() -> m.find(reranker, Capability.STEMS, false)).startsWith(reranker + " is a reranker, which "
+                + "stem separation can't use"));
+        assertTrue(badRequest(() -> m.find("qwen3-4b", Capability.STEMS, false)).endsWith("; stem separation takes a stems.cpp GGUF "
+                + "(such as HTDemucs) by org/name:TAG or path"));
+        assertTrue(badRequest(() -> m.find("tiny-embed", Capability.STEMS, false)).startsWith("tiny-embed isn't a stem-separation model"));
+        var f = m.find(demucs, Capability.STEMS, true);
+        assertEquals("STEMS:" + demucs, f.key());
+        assertEquals(Map.of("gguf", Path.of(demucs)), f.files());
+        assertTrue(m.downloaded(demucs, Capability.STEMS));
+    }
+
+    /** A reference in the cache whose header is stems.cpp's is for stem separation, and refused for chat before any fetch. */
+    @Test void aCachedStemsModelIsForStemSeparation() throws Exception {
+        String ref = "someone/Separator-GGUF:separator-F32.gguf";
+        String commit = "c".repeat(40);
+        Path repo = dir.resolve("hf/models--someone--Separator-GGUF");
+        Files.createDirectories(repo.resolve("snapshots/" + commit));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), commit);
+        Files.write(repo.resolve("snapshots/" + commit + "/separator-F32.gguf"), GgufHeaderTest.gguf(HTDEMUCS));
+        var m = models(false, ref);
+        assertEquals(Capability.STEMS, m.use(ref), "its header, though its name doesn't say so");
+        assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, false)).startsWith(ref + " is a stem-separation model"));
+        assertEquals("STEMS:" + ref, m.find(ref, Capability.STEMS, true).key());
+    }
+
+    /** How a refusal names each use. */
+    static String what(Capability use) {
+        return switch (use) {
+            case CHAT -> "chat";
+            case EMBEDDING -> "embeddings";
+            case RERANK -> "reranking";
+            case TRANSCRIPTION -> "transcription";
+            default -> throw new IllegalArgumentException(use.toString());
+        };
+    }
+
     /** An embedding model known by name is for embeddings, though its name doesn't say so and its file isn't here. */
     @Test void anEmbeddingKnownByNameIsForEmbeddings() {
         var m = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false,

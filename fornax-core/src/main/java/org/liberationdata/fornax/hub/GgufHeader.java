@@ -142,6 +142,17 @@ public final class GgufHeader {
         return h.get(h.get("general.architecture") + ".pooling_type") instanceof Number n && n.longValue() == RANK_POOLING;
     }
 
+    /**
+     * Whether a GGUF is a stem-separation model (HTDemucs, a RoFormer, ...), by its header rather than its name: the
+     * {@code stems.model} key that every stems.cpp converter writes beside its architecture. Without it, such a file
+     * has no pooling type, so it would look like a chat model's; with it, it is no language model at all. False for a
+     * header without it, or a file that can't be read as a GGUF.
+     */
+    public static boolean stems(Path gguf) { return stems(read(gguf)); }
+
+    /** {@link #stems(Path)} for a model's metadata already {@link #read}, as a caller that keeps headers has it. */
+    public static boolean stems(Map<String, Object> h) { return h.get("stems.model") instanceof String; }
+
     /** The header as it is read, and how far into the file that is. */
     private static final class Reader implements AutoCloseable {
         private final DataInputStream in;
