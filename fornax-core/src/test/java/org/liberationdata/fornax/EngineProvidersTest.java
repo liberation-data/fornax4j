@@ -121,6 +121,32 @@ class EngineProvidersTest {
         }
     }
 
+    /**
+     * fornax-api's load, unload and pin ({@link InProcessProvider#manage}) leave another engine's set to the provider
+     * that runs it, as open does: null, so that {@code Fornax.load} asks the next provider, never an answer from this one.
+     */
+    @Test
+    void manageLeavesAnotherEnginesSetToItsProvider() throws Exception {
+        runtime();
+        try (var ace = new Singer(shared, Set.of("acestep.cpp")); var yue = new Singer(shared, Set.of("yue2.cpp"))) {
+            for (var action : org.liberationdata.fornax.api.spi.LocalProvider.Action.values()) {
+                assertNull(ace.manage("yue2", action), action + ": YuE2's set, the other provider's");
+                assertNull(ace.manage("song:yue2-3b", action), action + ": by its alias too");
+                assertNull(yue.manage("ace-step-turbo", action), action.toString());
+            }
+            assertEquals(List.of(), yue.loaded);
+            var pinned = yue.manage("yue2", org.liberationdata.fornax.api.spi.LocalProvider.Action.PIN);
+            assertEquals(ModelInfo.State.LOADED, pinned.state());
+            assertTrue(pinned.pinned());
+            assertEquals(List.of("SONG:yue2"), yue.loaded);
+            assertEquals(List.of(pinned), yue.models());
+            assertEquals(List.of(new ModelInfo("ace-step-turbo", Set.of(Capability.SONG))), ace.models(), "not listing YuE2's");
+            assertEquals(ModelInfo.State.LOADED,
+                    ace.manage("ace-step-turbo", org.liberationdata.fornax.api.spi.LocalProvider.Action.LOAD).state());
+            assertEquals(List.of("SONG:ace-step-turbo"), ace.loaded);
+        }
+    }
+
     /** A song set is for songs, by its catalogue kind, and found as a set of several files, never one file. */
     @Test
     void aSongSetIsForSongs() throws Exception {
