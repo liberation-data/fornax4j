@@ -52,7 +52,8 @@ record ImageFile(String param, byte[] bytes, String format, int width, int heigh
     }
 
     /**
-     * The image, decoded: up to 4 bytes a pixel, so the route decodes one request's images at a time.
+     * The image, decoded: up to 8 bytes a pixel (a 16-bit PNG with alpha), so the route decodes one request's images at
+     * a time.
      *
      * @throws ApiError a 400 on {@link #param} for a file whose header read but whose image doesn't
      */

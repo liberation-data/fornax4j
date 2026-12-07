@@ -22,6 +22,12 @@ final class Multipart {
         String text() { return new String(bytes, StandardCharsets.UTF_8); }
     }
 
+    /**
+     * The most parts a body may have: more than any form here takes (an edit's few images and a dozen fields). Each part
+     * is copied out of the body and kept, with its name, so without a bound a body of empty parts would hold several
+     * times its size.
+     */
+    static final int MAX_PARTS = 100;
     /** The longest boundary RFC 2046 allows. */
     static final int MAX_BOUNDARY = 70;
     private static final Pattern BOUNDARY =Pattern.compile("(?i)boundary=(\"([^\"]+)\"|[^;\\s]+)");
@@ -51,7 +57,8 @@ final class Multipart {
      * Every part of body, in order, a name given twice each time: for a field a request repeats, as OpenAI's
      * {@code /v1/images/edits} does {@code image}.
      *
-     * @throws ApiError a 400 for a body that isn't {@code multipart/form-data} or doesn't parse as one
+     * @throws ApiError a 400 for a body that isn't {@code multipart/form-data}, doesn't parse as one, or has more than
+     *                  {@link #MAX_PARTS} parts
      */
     static List<Part> all(String contentType, byte[] body) {
         if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("multipart/form-data"))
@@ -82,7 +89,11 @@ final class Multipart {
                 if (line.regionMatches(true, 0, "Content-Disposition:", 0, 20)) disposition = line.substring(20).strip();
             if (disposition != null) {
                 Matcher n = NAME.matcher(disposition), f = FILE_NAME.matcher(disposition);
-                if (n.find()) parts.add(new Part(n.group(1), f.find() ? f.group(1) : null, Arrays.copyOfRange(body, dataStart, end)));
+                if (n.find()) {
+                    if (parts.size() == MAX_PARTS)
+                        throw ApiError.badRequest("a multipart body can have at most " + MAX_PARTS + " parts", null);
+                    parts.add(new Part(n.group(1), f.find() ? f.group(1) : null, Arrays.copyOfRange(body, dataStart, end)));
+                }
             }
             at = end + 2;
         }

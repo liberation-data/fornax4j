@@ -134,6 +134,12 @@ interface Engines extends AutoCloseable {
     List<Image> edit(String model, EditJob job);
 
     /**
+     * Throws as {@link #edit} would for the model's name and the job, with nothing downloaded, loaded or decoded: so
+     * that an edit refused for its model, its images' count or its mask is a 400 before the route waits its turn.
+     */
+    void checkEdit(String model, EditJob job);
+
+    /**
      * voice null for the model's own default; speed 0 for its own pace. Mono samples on the 16-bit grid, as a
      * {@code Speaker} gives them, which the route writes back to the 16-bit WAV they came from.
      */

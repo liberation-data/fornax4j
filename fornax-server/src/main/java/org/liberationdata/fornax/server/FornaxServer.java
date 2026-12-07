@@ -915,8 +915,8 @@ public final class FornaxServer implements AutoCloseable {
     static final int MAX_EDIT_IMAGE_BYTES = 50 << 20;
     /**
      * The most pixels an image to edit may have: 16 megapixels (4096 x 4096), read from its header before it is decoded,
-     * as the bytes don't bound it: a PNG of one colour is a few KB at any size. Decoded, an image is up to 4 bytes a
-     * pixel, 64 MB at this size, held until its edit is done; past {@link #MAX_IMAGE_PIXELS} it is scaled down to that
+     * as the bytes don't bound it: a PNG of one colour is a few KB at any size. Decoded, an image is up to 8 bytes a
+     * pixel (a 16-bit PNG with alpha), 128 MB at this size, held until its edit is done; past {@link #MAX_IMAGE_PIXELS} it is scaled down to that
      * before the engine encodes it, as the models make nothing larger.
      */
     static final long MAX_EDIT_IMAGE_PIXELS = 4096L * 4096;
@@ -933,8 +933,9 @@ public final class FornaxServer implements AutoCloseable {
      * every model yet: none takes one); {@code model} (no default but the first edit model the server was started
      * with); and {@code n}, {@code size} ({@code auto}, the default, is the first image's, within the size limits), and
      * Fornax4j's {@code seed}, {@code steps} and {@code cfg_scale}, checked as {@code /v1/images/generations} checks
-     * them ({@link #imageJob}). The reply is as that route's: PNGs as {@code b64_json}. One edit at a time decodes its
-     * images and runs; others wait with their bytes.
+     * them ({@link #imageJob}). The reply is as that route's: PNGs as {@code b64_json}. Every refusal, the model's
+     * and what it takes included ({@link Engines#checkEdit}), comes before the request waits its turn: one edit at a
+     * time decodes its images and runs; others wait with their bytes.
      */
     private void edits(HttpExchange ex) throws IOException {
         var parts = Multipart.all(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex));
@@ -942,6 +943,7 @@ public final class FornaxServer implements AutoCloseable {
         Map<String, Multipart.Part> named = new LinkedHashMap<>();
         for (var p : parts) named.put(p.name(), p);
         String model = Multipart.model(named, engines.defaultModel(Capability.IMAGE_EDIT));
+        engines.checkEdit(model, job);   // refused before it waits for another edit, or its set downloads
         List<Image> images;
         enter(editing);
         try { images = engines.edit(model, job); }

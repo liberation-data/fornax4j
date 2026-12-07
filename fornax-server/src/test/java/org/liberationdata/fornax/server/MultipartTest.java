@@ -41,6 +41,17 @@ class MultipartTest {
         assertEquals("model", assertThrows(ApiError.class, () -> Multipart.model(java.util.Map.of(), null)).param);
     }
 
+    /** A body of more parts than any form here has is refused before its parts are copied out of it. */
+    @Test void tooManyPartsAreRefused() {
+        String part = "--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n\r\n";
+        byte[] most = (part.repeat(Multipart.MAX_PARTS) + "--b--\r\n").getBytes(StandardCharsets.UTF_8);
+        assertEquals(Multipart.MAX_PARTS, Multipart.all("multipart/form-data; boundary=b", most).size());
+        byte[] more = (part.repeat(Multipart.MAX_PARTS + 1) + "--b--\r\n").getBytes(StandardCharsets.UTF_8);
+        var e = assertThrows(ApiError.class, () -> Multipart.all("multipart/form-data; boundary=b", more));
+        assertEquals(400, e.status);
+        assertEquals("a multipart body can have at most " + Multipart.MAX_PARTS + " parts", e.getMessage());
+    }
+
     @Test void mistakes() {
         byte[] b = "x".getBytes(StandardCharsets.UTF_8);
         assertThrows(ApiError.class, () -> Multipart.parse("application/json", b));

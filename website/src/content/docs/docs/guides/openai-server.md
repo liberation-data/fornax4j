@@ -725,14 +725,16 @@ listener told which `-m` model loads next and how far it has got (`preloading`),
 So that one request can't take all the memory, or a model for days, a request beyond these is refused (400, or 413
 for the body):
 
-- the body: 64 MB (`maxBodyBytes`), with JSON nested at most 128 levels deep
+- the body: 64 MB (`maxBodyBytes`), with JSON nested at most 128 levels deep, and a multipart form of at most 100
+  parts
 - chat: images of up to 67 megapixels in all; 4 `stop` sequences of up to 256 characters each; the reply is at most
   the context (`--ctx`), less the prompt
 - embeddings: 2048 inputs, each within the context
 - rerank: a query of 32768 characters; 1000 documents, each within the context together with the query
 - images: 4 megapixels each, 8 a request, 100 steps; a prompt of up to 4000 characters, as OpenAI's
 - image edits: as images, and each file sent a PNG or JPEG of at most 50 MB and 16 megapixels, as many as the model
-  takes (3 or 4); one edit is decoded and run at a time, others wait with just their bytes
+  takes (3 or 4); one edit is decoded and run at a time, others wait with just their bytes, and an edit refused for
+  its model, its images or its mask is refused before it waits
 - speech: 4096 characters
 - transcription: a WAV at 8 to 384 kHz (the body limit is about 35 minutes of 16 kHz 16-bit mono). Decoded, a WAV
   is several times its size, so one is decoded at a time, while it is transcribed; others wait with just their bytes

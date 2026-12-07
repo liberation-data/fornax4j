@@ -590,12 +590,17 @@ class ProviderEnginesTest {
                             "image", "qwen-image-edit takes at most 3 reference images, not 4"),
                     new Refused("flux2-klein", new Engines.EditJob(JOB, List.of(png(64, 64)), png(64, 64)), "mask",
                             "flux2-klein takes no mask"))) {
-                ApiError x = assertThrows(ApiError.class, () -> e.edit(r.model(), r.job()), r.says());
-                assertEquals(400, x.status, r.says());
-                assertEquals(r.param(), x.param, r.says());
-                assertTrue(x.getMessage().startsWith(r.says()), x.getMessage());
+                for (var call : List.<org.junit.jupiter.api.function.Executable>of(() -> e.edit(r.model(), r.job()),
+                        () -> e.checkEdit(r.model(), r.job()))) {
+                    ApiError x = assertThrows(ApiError.class, call, r.says());
+                    assertEquals(400, x.status, r.says());
+                    assertEquals(r.param(), x.param, r.says());
+                    assertTrue(x.getMessage().startsWith(r.says()), x.getMessage());
+                }
             }
+            e.checkEdit("qwen-image-edit", job);   // taken, with nothing loaded or edited for it
             assertEquals(List.of(), fake.loaded, "nothing loaded for a refused edit");
+            assertEquals(1, fake.edited.size());
             assertEquals("qwen-image-edit", e.defaultModel(Capability.IMAGE_EDIT));
             assertEquals("flux2-klein", e.defaultModel(Capability.IMAGE), "qwen-image-edit draws nothing from a prompt");
         }

@@ -403,8 +403,7 @@ final class ProviderEngines implements Engines {
      * are decoded only then, and a request the provider refuses is a 400 on {@code prompt}, as a draw's is.
      */
     @Override public List<Image> edit(String model, EditJob job) {
-        checkField("prompt", () -> Requests.imagePrompt(job.image().prompt()));
-        checkEdit(find(model, Capability.IMAGE, false), job);
+        checkEdit(model, job);
         Found f = find(model, Capability.IMAGE, true);
         List<BufferedImage> images = new ArrayList<>();
         for (ImageFile i : job.images()) images.add(i.decode());
@@ -412,6 +411,12 @@ final class ProviderEngines implements Engines {
         var request = new ImageRequest(j.prompt(), j.width(), j.height(), j.n(), j.steps(), j.cfg(), j.seed());
         try { return edits.edit(f.id(), request, images); }
         catch (RuntimeException e) { throw provided(e, "prompt"); }
+    }
+
+    /** The prompt, then the model's name checked as {@link #edit} finds it, but with nothing downloaded; then the job. */
+    @Override public void checkEdit(String model, EditJob job) {
+        checkField("prompt", () -> Requests.imagePrompt(job.image().prompt()));
+        checkEdit(find(model, Capability.IMAGE, false), job);
     }
 
     /**

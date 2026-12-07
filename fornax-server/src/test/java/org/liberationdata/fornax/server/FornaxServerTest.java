@@ -1149,6 +1149,38 @@ class FornaxServerTest {
     }
 
     /**
+     * An edit the engines refuse (a model that edits nothing, more images than it takes, a mask) is a 400 at once: it
+     * doesn't wait for the edit being run, and no engine is asked to edit it.
+     */
+    @Test void anEditTheEnginesRefuseDoesntWaitItsTurn() throws Exception {
+        engines.editHeld = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        byte[] png = picture("png", 64, 64);
+        try {
+            var first = pool.submit(() -> edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                    FormPart.file("image", png)));
+            assertTrue(engines.editStarted.await(10, TimeUnit.SECONDS), "the first edit is running");
+            record Refused(String param, FormPart... parts) {}
+            for (var refused : List.of(
+                    new Refused("image", FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                            FormPart.file("image", png), FormPart.file("image", png), FormPart.file("image", png),
+                            FormPart.file("image", png)),
+                    new Refused("model", FormPart.field("model", "z-image-turbo"), FormPart.field("prompt", "p"),
+                            FormPart.file("image", png)),
+                    new Refused("mask", FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                            FormPart.file("image", png), FormPart.file("mask", png)))) {
+                // held until the first is let go: one that waited its turn would time out here
+                var r = pool.submit(() -> edit(refused.parts())).get(10, TimeUnit.SECONDS);
+                assertEquals(400, r.statusCode(), r.body());
+                assertEquals(refused.param(), get(json(r), "error", "param"), r.body());
+            }
+            engines.editHeld.countDown();
+            assertEquals(200, first.get(10, TimeUnit.SECONDS).statusCode());
+            assertEquals(1, engines.edited.size(), "only the first was edited");
+        } finally { engines.editHeld.countDown(); pool.shutdownNow(); }
+    }
+
+    /**
      * An image over the byte limit (OpenAI's 50 MB) is a 400 on image, on a server whose body limit lets it in; on this
      * test's, the body limit's 413 comes first.
      */
