@@ -65,6 +65,8 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 | `qwen3-coder-30b` | `CHAT` |  |
 | `hy-mt3-1.8b` | `CHAT` |  |
 | `hy-mt3-7b` | `CHAT` |  |
+| `llama3.2-3b` | `CHAT` |  |
+| `llama3.1-8b` | `CHAT` |  |
 | `gpt-oss-120b` | `CHAT` |  |
 | `qwen3-vl-4b` | `VISION` | `vision:qwen3-vl-4b` |
 | `paddleocr-vl` | `VISION` | `vision:paddleocr-vl` |
@@ -78,6 +80,7 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 | `gemma4-26b` | `VISION` | `vision:gemma4-26b` |
 | `qwen3.8-27b` | `VISION` | `vision:qwen3.8-27b` |
 | `inkling-2-mini` | `VISION` | `vision:inkling-2-mini` |
+| `llama4-scout` | `VISION` | `vision:llama4-scout` |
 | `kokoro` | `SPEECH` |  |
 | `zonos3-mini` | `SPEECH` |  |
 | `voxcpm2` | `SPEECH` |  |

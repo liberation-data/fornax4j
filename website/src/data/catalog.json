@@ -4,7 +4,7 @@
   "segments" : [ {
     "id" : "chat",
     "label" : "Chat",
-    "count" : 7
+    "count" : 9
   }, {
     "id" : "tools",
     "label" : "Tools",
@@ -12,7 +12,7 @@
   }, {
     "id" : "vision",
     "label" : "Vision",
-    "count" : 15
+    "count" : 16
   }, {
     "id" : "image",
     "label" : "Image",
@@ -220,6 +220,70 @@
     "downloadBytes" : 5145531232,
     "memory" : {
       "bytes" : 8267812045,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "llama3.2-3b",
+    "aliases" : [ ],
+    "title" : "Llama 3.2 3B Instruct",
+    "kind" : "chat",
+    "engine" : "llama.cpp",
+    "line" : "A chat model, on llama.cpp.",
+    "capabilities" : [ ],
+    "segments" : [ "chat" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "llama3.2",
+      "note" : "Llama 3.2 Community License: use within Meta's Acceptable Use Policy; a licensee whose services had more than 700 million monthly active users on its release date needs Meta's own license; whoever distributes it, or a product built on it, passes the license on with it and shows \"Built with Llama\""
+    },
+    "hf" : {
+      "repo" : "unsloth/Llama-3.2-3B-Instruct-GGUF",
+      "revision" : "e7d0997e49c9cb00d88b4c1a6a16aa894b0bbc31"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "unsloth/Llama-3.2-3B-Instruct-GGUF",
+      "file" : "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+      "revision" : "e7d0997e49c9cb00d88b4c1a6a16aa894b0bbc31",
+      "bytes" : 2019377600
+    } ],
+    "downloadBytes" : 2019377600,
+    "memory" : {
+      "bytes" : 4692251771,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "llama3.1-8b",
+    "aliases" : [ ],
+    "title" : "Llama 3.1 8B Instruct",
+    "kind" : "chat",
+    "engine" : "llama.cpp",
+    "line" : "A chat model, on llama.cpp.",
+    "capabilities" : [ ],
+    "segments" : [ "chat" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "llama3.1",
+      "note" : "Llama 3.1 Community License: use within Meta's Acceptable Use Policy; a licensee whose services had more than 700 million monthly active users on its release date needs Meta's own license; whoever distributes it, or a product built on it, passes the license on with it and shows \"Built with Llama\""
+    },
+    "hf" : {
+      "repo" : "unsloth/Llama-3.1-8B-Instruct-GGUF",
+      "revision" : "600b0020115fd6b17f0752848fe7b5a1be686bcd"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "unsloth/Llama-3.1-8B-Instruct-GGUF",
+      "file" : "Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+      "revision" : "600b0020115fd6b17f0752848fe7b5a1be686bcd",
+      "bytes" : 4920739200
+    } ],
+    "downloadBytes" : 4920739200,
+    "memory" : {
+      "bytes" : 7913477243,
       "basis" : "measured",
       "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
@@ -708,6 +772,50 @@
     "downloadBytes" : 28166010208,
     "memory" : {
       "bytes" : 32953136579,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "llama4-scout",
+    "aliases" : [ "vision:llama4-scout" ],
+    "title" : "Llama 4 Scout 17B-16E Instruct",
+    "kind" : "vision",
+    "engine" : "llama.cpp",
+    "line" : "A vision-language model, on llama.cpp.",
+    "capabilities" : [ ],
+    "segments" : [ "vision" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "llama4",
+      "note" : "Llama 4 Community License: use within Meta's Acceptable Use Policy; a licensee whose services had more than 700 million monthly active users on its release date needs Meta's own license; whoever distributes it, or a product built on it, passes the license on with it and shows \"Built with Llama\"; and no rights to people living in the EU or companies based there, except as end users of a product built on it"
+    },
+    "hf" : {
+      "repo" : "unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF",
+      "revision" : "72a6853f56a66dc13a3a4b6bdc9cf7ee4c364b47"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF",
+      "file" : "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00001-of-00002.gguf",
+      "revision" : "72a6853f56a66dc13a3a4b6bdc9cf7ee4c364b47",
+      "bytes" : 49867901152
+    }, {
+      "role" : "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00002-of-00002.gguf",
+      "repo" : "unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF",
+      "file" : "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00002-of-00002.gguf",
+      "revision" : "72a6853f56a66dc13a3a4b6bdc9cf7ee4c364b47",
+      "bytes" : 7783982560
+    }, {
+      "role" : "mmproj",
+      "repo" : "unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF",
+      "file" : "mmproj-F16.gguf",
+      "revision" : "72a6853f56a66dc13a3a4b6bdc9cf7ee4c364b47",
+      "bytes" : 1746780928
+    } ],
+    "downloadBytes" : 59398664640,
+    "memory" : {
+      "bytes" : 61063697531,
       "basis" : "measured",
       "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
@@ -1926,6 +2034,26 @@
       "license" : "apache-2.0",
       "files" : {
         "ernie-image-turbo-Q8_0.gguf" : 8694907584
+      }
+    },
+    "unsloth/Llama-3.1-8B-Instruct-GGUF@600b0020115fd6b17f0752848fe7b5a1be686bcd" : {
+      "license" : "llama3.1",
+      "files" : {
+        "Llama-3.1-8B-Instruct-Q4_K_M.gguf" : 4920739200
+      }
+    },
+    "unsloth/Llama-3.2-3B-Instruct-GGUF@e7d0997e49c9cb00d88b4c1a6a16aa894b0bbc31" : {
+      "license" : "llama3.2",
+      "files" : {
+        "Llama-3.2-3B-Instruct-Q4_K_M.gguf" : 2019377600
+      }
+    },
+    "unsloth/Llama-4-Scout-17B-16E-Instruct-GGUF@72a6853f56a66dc13a3a4b6bdc9cf7ee4c364b47" : {
+      "license" : "llama4",
+      "files" : {
+        "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00001-of-00002.gguf" : 49867901152,
+        "IQ4_XS/Llama-4-Scout-17B-16E-Instruct-IQ4_XS-00002-of-00002.gguf" : 7783982560,
+        "mmproj-F16.gguf" : 1746780928
       }
     },
     "unsloth/Ministral-3-3B-Instruct-2512-GGUF@7564922f37fa5bbb62b87f09a55c12f1f91d7a6a" : {
