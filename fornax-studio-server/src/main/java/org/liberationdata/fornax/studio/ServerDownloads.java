@@ -2,9 +2,9 @@ package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
+import org.liberationdata.fornax.api.HubAccessDeniedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
-import org.liberationdata.fornax.api.HubAccessDeniedException;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.hub.ModelSet;
