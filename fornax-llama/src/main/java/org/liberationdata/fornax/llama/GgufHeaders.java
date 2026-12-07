@@ -61,14 +61,26 @@ final class GgufHeaders {
 
     /**
      * The bytes of the KV cache for a context of {@code contextTokens}, as {@link LlamaModel#kvCacheBytes} says.
-     * @throws IllegalStateException if the file can't be read as a GGUF
+     * @throws Unreadable if the file can't be read as a GGUF
      */
     long kvBytes(String gguf, int contextTokens) {
         try (Arena a = Arena.ofConfined()) {
             long n = (long) kvBytes.invokeExact(NativeLibrary.cString(a, gguf), contextTokens);
-            if (n < 0) throw new IllegalStateException(error());
+            if (n < 0) throw new Unreadable(error());
             return n;
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+    }
+
+    /**
+     * A file whose header the engine can't size a KV cache from (not a GGUF, or one without what it needs), or that
+     * crashed or hung the helper reading it: said of the file, so a cache may keep it until the file changes, as
+     * {@link ChatTemplates} keeps an unreadable template. A failure of the reader itself (its library, its helper not
+     * starting) is any other exception, and isn't kept.
+     */
+    static final class Unreadable extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        Unreadable(String message) { super(message); }
     }
 
     private String error() {
