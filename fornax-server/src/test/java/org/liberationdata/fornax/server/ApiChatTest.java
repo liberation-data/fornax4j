@@ -11,6 +11,7 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.ServerRefusedException;
 import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.ToolCall;
 import org.liberationdata.fornax.hub.ModelFacts;
@@ -184,8 +185,9 @@ class ApiChatTest {
     @Test void aServerWithAKeyRefusesAWrongOneAndTakesItsOwn() throws Exception {
         try (var locked = FornaxServer.builder().port(0).engines(engines).apiKey("the-key").log(s -> {}).build().start()) {
             try (Fornax wrong = client(locked, "not-the-key")) {
-                var e = assertThrows(IllegalStateException.class, () -> wrong.chat("qwen3-4b"));
-                assertTrue(e.getMessage().contains("refused the request") && e.getMessage().contains("check its key"), e.getMessage());
+                var e = assertThrows(ServerRefusedException.class, () -> wrong.chat("qwen3-4b"));
+                assertEquals(401, e.status());
+                assertTrue(e.getMessage().contains("check its key"), e.getMessage());
                 assertFalse(e.getMessage().contains("not-the-key") || e.getMessage().contains("the-key"), "no key in it");
             }
             try (Fornax right = client(locked, "the-key")) {

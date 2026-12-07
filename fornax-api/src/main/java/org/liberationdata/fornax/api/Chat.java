@@ -31,6 +31,7 @@ public interface Chat extends Model {
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
      *         be sent again as it is; the same message in-process and from a server. The next call loads the model
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
+     * @throws ServerRefusedException from a Fornax4j Server that refuses the key (a 401 or 403): not tried again
      */
     Reply chat(List<Message> messages);
 
@@ -60,8 +61,8 @@ public interface Chat extends Model {
      * @throws UnsupportedCapabilityException before anything is sent or loaded, for images to a model without
      *         {@link Capability#VISION}
      * @throws ModelFailedException as {@link #chat(List)} does
-     * @throws IllegalStateException from a Fornax4j Server that refuses the key (a 401, which isn't tried again), or that
-     *         fails otherwise; and once the {@link Fornax} is closed
+     * @throws ServerRefusedException from a Fornax4j Server that refuses the key (a 401 or 403): not tried again
+     * @throws IllegalStateException from a Fornax4j Server that fails otherwise; and once the {@link Fornax} is closed
      * @throws java.io.UncheckedIOException for a Fornax4j Server that can't be reached, naming it
      */
     default Reply chat(ChatRequest request, Consumer<ChatDelta> onDelta) {

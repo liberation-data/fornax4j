@@ -172,9 +172,8 @@ class DownloadModelsTest {
             // a refusal of access
             for (int status : new int[] {401, 403}) for (String code : new String[] {"invalid_api_key", "hub_access_denied"}) {
                 reply("POST " + PATH + "/download", status, "{\"error\":{\"message\":\"no\",\"code\":\"" + code + "\"}}");
-                var refused = assertThrows(IllegalStateException.class, () -> f.download(ID));
-                assertFalse(refused instanceof HubAccessDeniedException, status + " " + code);
-                assertTrue(refused.getMessage().contains("check its key"), refused.getMessage());
+                var refused = assertThrows(ServerRefusedException.class, () -> f.download(ID), status + " " + code);
+                assertEquals(status, refused.status());
             }
             reply("POST " + PATH + "/download", 502, "{\"error\":{\"message\":\"slow down\",\"code\":\"hub_rate_limited\"}}");
             assertFalse(assertThrows(IllegalStateException.class, () -> f.download(ID)) instanceof HubAccessDeniedException);

@@ -753,7 +753,9 @@ first, which `add` tells you to do if it is needed. The server, and `add` and `r
 it too, as they refuse any directory on the path that group or others may write.
 
 `--file` defaults to `FORNAX_KEYS_FILE`; with neither, `keys` refuses rather than guess a place. A client sends its
-key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key="fxk_..."`.
+key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key="fxk_..."`. fornax-api's client throws
+a key the server refuses (a 401 or 403) as a `ServerRefusedException`, naming the server and the status, never the key
+([When it fails](/docs/guides/fornax-api/#when-it-fails)).
 
 - **Making one.** `add NAME` makes a key, `fxk_` and 32 random bytes (base64url), adds its line to the file (making
   the file, and its directory, if missing), and prints the key to stdout, once, with "Shown once: store it now." on stderr. Nothing

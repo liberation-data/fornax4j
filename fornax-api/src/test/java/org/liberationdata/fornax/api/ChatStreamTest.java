@@ -553,11 +553,14 @@ class ChatStreamTest {
     @Test
     void aServerThatRefusesTheKeySaysSoWithoutIt() {
         try (Fornax fornax = remote()) {
-            var e = assertThrows(IllegalStateException.class, () -> fornax.chat("locked").chat(ChatRequest.of(ASK), d -> {}));
-            assertTrue(e.getMessage().contains("refused the request") && e.getMessage().contains("check its key"), e.getMessage());
+            var e = assertThrows(ServerRefusedException.class, () -> fornax.chat("locked").chat(ChatRequest.of(ASK), d -> {}));
+            assertEquals(401, e.status());
+            assertTrue(e.getMessage().contains("check its key"), e.getMessage());
             assertFalse(e.getMessage().contains("k1"), "never the key");
+            assertFalse(e.getMessage().contains("a valid API key is required"), "nor the server's words");
             var async = assertThrows(ExecutionException.class,
                     () -> fornax.chat("locked").chatAsync(ChatRequest.of(ASK), d -> {}).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(ServerRefusedException.class, async.getCause());
             assertEquals(e.getMessage(), async.getCause().getMessage());
         }
     }

@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
@@ -19,6 +20,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +29,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -58,6 +61,7 @@ class FornaxTest {
         String auth = ex.getRequestHeaders().getFirst("Authorization");
         if (auth != null) seen.put("auth", auth);
         if ("Bearer wrong".equals(auth)) { send(ex, 401, "{\"error\":{\"message\":\"no such key\",\"type\":\"invalid_request_error\"}}"); return; }
+        if ("Bearer barred".equals(auth)) { send(ex, 403, "<html>a proxy's page: no such key</html>"); return; }
         // a failed model, as Fornax4j Server answers for one: a 503, code model_failed (in a JSON body or a form field)
         if (!path.startsWith("/v1/models") && seen.get(path).contains("gpu-")) {
             String message = seen.get(path).contains("gpu-lost")
@@ -390,10 +394,55 @@ class FornaxTest {
             assertEquals("no model nope here (GET /v1/models lists them)", e.getMessage());
         }
         try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(url, "wrong").build())) {
-            var e = assertThrows(IllegalStateException.class, () -> fornax.open("qwen3-4b"));
-            assertTrue(e.getMessage().contains("no such key") && e.getMessage().contains("fornax.api.key")
-                    && e.getMessage().contains("fornax.model.<id>.api.key"), e.getMessage());
+            var e = assertThrows(ServerRefusedException.class, () -> fornax.open("qwen3-4b"));
+            assertTrue(e.getMessage().contains("fornax.api.key") && e.getMessage().contains("fornax.model.<id>.api.key"),
+                    e.getMessage());
         }
+    }
+
+    /**
+     * A refused key (a 401 or 403) is {@link ServerRefusedException} from every call, each route and the async ones too:
+     * the server, as shown, and the status, never the key nor the server's words (its error message, or a proxy's page).
+     */
+    @Test
+    void aRefusedKeyIsServerRefusedExceptionFromEveryCall() throws Exception {
+        for (String key : List.of("wrong", "barred")) {
+            int status = key.equals("wrong") ? 401 : 403;
+            var refusing = new RemoteServer(URI.create(url.toString().replace("http://", "http://me:hunter2@")), key);
+            try {
+                var m = refusing.new RemoteModel("qwen3-4b", EnumSet.allOf(Capability.class));
+                List<Message> hi = List.of(Message.user("Hi"));
+                List<Executable> calls = List.of(
+                        () -> refusing.open("qwen3-4b"),
+                        refusing::models,
+                        () -> refusing.manage("qwen3-4b", LocalProvider.Action.LOAD),
+                        () -> refusing.download("qwen3-4b", p -> {}),
+                        () -> m.chat(hi),
+                        () -> m.chat(ChatRequest.of(hi), d -> {}),   // streamed
+                        () -> unwrap(m.chatAsync(hi)),
+                        () -> m.embed(List.of("a kiln")),
+                        () -> m.transcribe(new float[16000], 16000),
+                        () -> m.generate(ImageRequest.of("a kiln")),
+                        () -> unwrap(m.generateAsync(ImageRequest.of("a kiln"))),
+                        () -> m.speak("Hi"));
+                for (Executable call : calls) {
+                    var e = assertThrows(ServerRefusedException.class, call);
+                    assertEquals(url + "/v1", e.server());
+                    assertEquals(status, e.status());
+                    assertEquals(url + "/v1 refused the request (HTTP " + status + "): check its key (fornax.api.key for "
+                            + "fornax.server, fornax.model.<id>.api.key for a model's own server)", e.getMessage());
+                    assertNull(e.getCause());
+                }
+            } finally {
+                refusing.close();
+            }
+        }
+    }
+
+    /** What a future fails with, as it is. */
+    private static void unwrap(Future<?> future) throws Throwable {
+        try { future.get(10, TimeUnit.SECONDS); }
+        catch (ExecutionException e) { throw e.getCause(); }
     }
 
     @Test
