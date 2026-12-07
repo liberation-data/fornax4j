@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.internal;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.api.internal.Requests;
 
 import java.util.Set;
 
@@ -42,7 +43,49 @@ public interface Songs {
     int MAX_PROMPT = 2048;
 
     /**
-     * What a song is asked for, checked by the server.
+     * Refuses a request past the bounds a set's working memory is sized for: a {@link Request#prompt} that
+     * {@link #checkPrompt} refuses, {@link Request#lyrics} that {@link #checkLyrics} refuses, or {@link Request#seconds}
+     * outside 1 to {@link #MAX_SECONDS}. YuE2's provider calls it before it looks a model up, so that its songs don't
+     * rely on the server alone for these bounds; the server checks the prompt and lyrics with the same
+     * {@link #checkPrompt} and {@link #checkLyrics}, and the duration as it reads it.
+     *
+     * @throws IllegalArgumentException naming the first value past its bound, worded as the server's 400 is
+     */
+    static void check(Request r) {
+        checkPrompt(r.prompt());
+        checkLyrics(r.lyrics());
+        // named as the server's field, duration, as Requests' messages are
+        if (r.seconds() < 1) throw new IllegalArgumentException("duration must be a whole number (1 or more)");
+        if (r.seconds() > MAX_SECONDS) throw new IllegalArgumentException("duration can be at most " + MAX_SECONDS);
+    }
+
+    /**
+     * Refuses what {@link Requests#prompt} refuses (a blank prompt, or one with a NUL in it), or a prompt longer than
+     * {@link #MAX_PROMPT}.
+     *
+     * @throws IllegalArgumentException {@link Requests#prompt}'s, or "prompt can be at most 2048 characters"
+     */
+    static void checkPrompt(String prompt) {
+        Requests.prompt(prompt);
+        if (prompt.length() > MAX_PROMPT)
+            throw new IllegalArgumentException("prompt can be at most " + MAX_PROMPT + " characters");
+    }
+
+    /**
+     * Refuses lyrics longer than {@link #MAX_LYRICS}, or with a NUL in them, as the prompt is refused; null, the set's
+     * own, is taken.
+     *
+     * @throws IllegalArgumentException "lyrics can be at most 8192 characters", or "lyrics has a NUL character in it"
+     */
+    static void checkLyrics(String lyrics) {
+        if (lyrics == null) return;
+        if (lyrics.length() > MAX_LYRICS)
+            throw new IllegalArgumentException("lyrics can be at most " + MAX_LYRICS + " characters");
+        if (lyrics.indexOf('\0') >= 0) throw new IllegalArgumentException("lyrics has a NUL character in it");
+    }
+
+    /**
+     * What a song is asked for, checked by the server and by YuE2's provider ({@link #check}).
      *
      * @param prompt  the song's style: its genre, mood, instruments, voice (ACE-Step's caption, YuE2's style)
      * @param lyrics  the words to sing, or null for the set's own: its lyric LM writes them where it has one, else it

@@ -65,7 +65,16 @@ public final class Yue2Provider extends InProcessProvider implements Songs {
      */
     @Override protected long extraBytes(Found f) { return working.bytes(f); }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The request is checked first ({@link Songs#check}), before the model is looked up or loaded: this provider
+     * doesn't rely on the server alone for the bounds its working memory is sized for.
+     *
+     * @throws IllegalArgumentException also for a prompt, lyrics or length past {@link Songs}'s bounds
+     */
     @Override public Audio song(String model, Songs.Request r) {
+        Songs.check(r);
         String json = request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps());
         return call(model, Capability.SONG, (Yue2Model m) -> m.generate(json).audio());
     }

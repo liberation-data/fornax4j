@@ -79,6 +79,32 @@ class Yue2ProviderTest {
         assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> p.song("yue2", r)).getMessage());
     }
 
+    /**
+     * A prompt, lyrics or length past {@link Songs}'s bounds is refused before the model is looked up, so with the
+     * server's own message; at each bound the request passes the check and reaches the lookup, which knows no such model.
+     */
+    @Test
+    void songsRefuseARequestPastItsBoundsBeforeTheLookup() {
+        try (var p = provider()) {
+            String prompt = "p".repeat(Songs.MAX_PROMPT), lyrics = "l".repeat(Songs.MAX_LYRICS);
+            Map<String, Songs.Request> past = Map.of(
+                    "prompt can be at most 2048 characters", new Songs.Request(prompt + "p", null, 1, 7, null),
+                    "prompt is required", new Songs.Request(" ", null, 1, 7, null),
+                    "lyrics can be at most 8192 characters", new Songs.Request("rock", lyrics + "l", 1, 7, null),
+                    "lyrics has a NUL character in it", new Songs.Request("rock", "a\0b", 1, 7, null),
+                    "duration must be a whole number (1 or more)", new Songs.Request("rock", null, 0, 7, null),
+                    "duration can be at most 600", new Songs.Request("rock", null, Songs.MAX_SECONDS + 1, 7, null));
+            past.forEach((message, r) -> {
+                var e = assertThrows(IllegalArgumentException.class, () -> p.song("no such model", r));
+                assertFalse(e instanceof UnknownModelException, message);
+                assertEquals(message, e.getMessage());
+            });
+            for (var r : new Songs.Request[] {new Songs.Request(prompt, lyrics, Songs.MAX_SECONDS, 7, null),
+                    new Songs.Request("p", null, 1, 7, null)})
+                assertThrows(UnknownModelException.class, () -> p.song("no such model", r), "taken at the bound");
+        }
+    }
+
     /** The style, lyrics, length and both seeds; steps only where asked, else the engine's own. */
     @Test void carriesTheRequestWithTheEnginesStepsByDefault() {
         var r = (Map<?, ?>) Json.parse(Yue2Provider.request("rock\n\"loud\"", "[verse] yeah", 60, 9, null));
