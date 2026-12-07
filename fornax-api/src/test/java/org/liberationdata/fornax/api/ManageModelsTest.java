@@ -1,0 +1,188 @@
+package org.liberationdata.fornax.api;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * {@link Fornax#load}, {@link Fornax#unload}, {@link Fornax#pin}, {@link Fornax#unpin} and the listing's state against
+ * a stand-in Fornax4j Server, which answers each request with the reply a test set for it (its model routes' shapes),
+ * and in-process through a stand-in local provider ({@link FakeProvider}). The contract both sides keep alike, on the
+ * real server and pool, is fornax-server's {@code ModelsContract}.
+ */
+class ManageModelsTest {
+
+    HttpServer server;
+    URI url;
+    /** Each request: "METHOD raw-path auth". */
+    final List<String> requests = new CopyOnWriteArrayList<>();
+    /** The status and body to answer a request with, by "METHOD decoded-path". */
+    final Map<String, String[]> replies = new ConcurrentHashMap<>();
+
+    @BeforeEach
+    void start() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", this::handle);
+        server.start();
+        url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+    }
+
+    @AfterEach
+    void stop() { server.stop(0); }
+
+    private void handle(HttpExchange ex) throws IOException {
+        ex.getRequestBody().readAllBytes();
+        String method = ex.getRequestMethod();
+        requests.add(method + " " + ex.getRequestURI().getRawPath() + " " + ex.getRequestHeaders().getFirst("Authorization"));
+        String[] reply = replies.getOrDefault(method + " " + ex.getRequestURI().getPath(),
+                new String[] {"404", "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}"});
+        byte[] b = reply[1].getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json");
+        ex.sendResponseHeaders(Integer.parseInt(reply[0]), b.length);
+        try (var out = ex.getResponseBody()) { out.write(b); }
+    }
+
+    private void reply(String request, int status, String body) { replies.put(request, new String[] {"" + status, body}); }
+
+    /** A model as the server's 200 gives it (FornaxServer.modelJson). */
+    static String model(String id, String status, long resident, boolean pinned) {
+        return "{\"id\":\"" + id + "\",\"object\":\"model\",\"created\":0,\"owned_by\":\"fornax\",\"kind\":\"chat\","
+                + "\"loaded\":" + status.equals("loaded") + ",\"state\":{\"status\":\"" + status + "\"},"
+                + "\"resident_bytes\":" + resident + ",\"pinned\":" + pinned + ",\"capabilities\":[\"chat\",\"tools\"]}";
+    }
+
+    private Fornax remote() { return Fornax.open(FornaxConfig.builder().server(url, "k1").build()); }
+
+    /**
+     * Each action is its model route, with the key, the id encoded whole (a reference's slash and colon too), which the
+     * server decodes before it reads the id; the answer is the model as the server lists it.
+     */
+    @Test
+    void eachActionIsItsModelRouteWithTheKey() {
+        String id = "org/name:TAG", path = "/v1/models/org/name:TAG";
+        reply("POST " + path + "/load", 200, model(id, "loaded", 300, false));
+        reply("POST " + path + "/pin", 200, model(id, "loaded", 300, true));
+        reply("DELETE " + path + "/pin", 200, model(id, "loaded", 300, false));
+        reply("POST " + path + "/unload", 200, model(id, "not_loaded", 0, false));
+        try (Fornax fornax = remote()) {
+            var tools = Set.of(Capability.CHAT, Capability.TOOLS);
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, false), fornax.load(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, true), fornax.pin(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, false), fornax.unpin(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.NOT_LOADED, 0, false), fornax.unload(id));
+        }
+        String raw = "/v1/models/org%2Fname%3ATAG";
+        assertEquals(List.of("POST " + raw + "/load Bearer k1", "POST " + raw + "/pin Bearer k1",
+                "DELETE " + raw + "/pin Bearer k1", "POST " + raw + "/unload Bearer k1"), requests);
+    }
+
+    /** The listing gives each model's state, resident bytes and pin, and an older server's {@code loaded} alone. */
+    @Test
+    void theListingSaysWhatEachModelHolds() {
+        reply("GET /v1/models", 200, "{\"object\":\"list\",\"data\":[" + model("a", "loaded", 300, true) + ","
+                + model("b", "loading", 200, false) + "," + model("c", "not_loaded", 0, false) + ","
+                + "{\"id\":\"old\",\"loaded\":true,\"capabilities\":[\"chat\"]},{\"id\":\"older\"}]}");
+        try (Fornax fornax = remote()) {
+            var tools = Set.of(Capability.CHAT, Capability.TOOLS);
+            assertEquals(List.of(new ModelInfo("a", tools, ModelInfo.State.LOADED, 300, true),
+                    new ModelInfo("b", tools, ModelInfo.State.LOADING, 200, false),
+                    new ModelInfo("c", tools, ModelInfo.State.NOT_LOADED, 0, false),
+                    new ModelInfo("old", Set.of(Capability.CHAT), ModelInfo.State.LOADED, 0, false),
+                    new ModelInfo("older", Set.of())), fornax.models());
+        }
+    }
+
+    /** A reply to a model route that isn't a model is the server's fault, not a model of no name. */
+    @Test
+    void anAnswerThatIsntAModelIsTheServersFault() {
+        reply("POST /v1/models/a/load", 200, "{\"status\":\"ok\"}");
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(IllegalStateException.class, () -> fornax.load("a"));
+            assertEquals(url + "/v1 answered with something that isn't a model", e.getMessage());
+        }
+    }
+
+    /**
+     * The server's errors are typed by their status and code, never by their words: a model not there is unknown, one
+     * no route runs refused, a load that doesn't fit names the holders from the body's figures, and a request for a
+     * model not loaded says its size. Any other 404 or 400 is a plain bad request.
+     */
+    @Test
+    void theServersErrorsAreTypedByTheirCodes() {
+        reply("POST /v1/models/gone/load", 404, "{\"error\":{\"message\":\"gone isn't downloaded\",\"type\":\"invalid_request_error\","
+                + "\"param\":\"model\",\"code\":\"model_not_found\"},\"id\":\"gone\",\"pinned\":false}");
+        reply("POST /v1/models/qwen-image-edit/pin", 400, "{\"error\":{\"message\":\"qwen-image-edit edits an image\","
+                + "\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":null},\"id\":\"qwen-image-edit\",\"pinned\":false}");
+        reply("POST /v1/models/big/load", 409, "{\"error\":{\"message\":\"big needs 9 GB; 1 GB of the 24 GB budget is free: a "
+                + "(pinned, 20 GB), b (in use, 3 GB) hold it\",\"type\":\"invalid_request_error\",\"param\":\"model\","
+                + "\"code\":\"insufficient_memory\"},\"id\":\"big\",\"pinned\":false,\"needed_bytes\":9663676416,"
+                + "\"available_bytes\":1073741824,\"holders\":[{\"id\":\"a\",\"resident_bytes\":21474836480,\"pinned\":true,"
+                + "\"in_use\":false},{\"id\":\"b\",\"resident_bytes\":3221225472,\"pinned\":false,\"in_use\":true}]}");
+        reply("POST /v1/models/bare/pin", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"}}");
+        reply("POST /v1/models/odd/load", 404, "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}");
+        reply("POST /v1/chat/completions", 409, "{\"error\":{\"message\":\"qwen3-4b is not loaded; load it first (it needs 2.5 GB)\","
+                + "\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":\"model_not_loaded\"},\"id\":\"qwen3-4b\","
+                + "\"pinned\":false,\"size_bytes\":2684354560}");
+        reply("GET /v1/models/qwen3-4b", 200, "{\"id\":\"qwen3-4b\",\"capabilities\":[\"chat\"]}");
+        try (Fornax fornax = remote()) {
+            assertEquals("gone isn't downloaded", assertThrows(UnknownModelException.class, () -> fornax.load("gone")).getMessage());
+            var refused = assertThrows(ModelRefusedException.class, () -> fornax.pin("qwen-image-edit"));
+            assertEquals("qwen-image-edit edits an image", refused.getMessage());
+
+            var noRoom = assertThrows(NoRoomException.class, () -> fornax.load("big"));
+            assertTrue(noRoom.getMessage().startsWith("big needs 9 GB"), noRoom.getMessage());
+            assertEquals("big", noRoom.model());
+            assertEquals(9L << 30, noRoom.needed());
+            assertEquals(1L << 30, noRoom.available());
+            assertEquals(List.of(new NoRoomException.Holder("a", 20L << 30, true, false),
+                    new NoRoomException.Holder("b", 3L << 30, false, true)), noRoom.holders());
+            var bare = assertThrows(NoRoomException.class, () -> fornax.pin("bare"));
+            assertEquals("no room", bare.getMessage());
+            assertNull(bare.model());
+            assertEquals(List.of(), bare.holders());
+
+            var odd = assertThrows(IllegalArgumentException.class, () -> fornax.load("odd"));
+            assertFalse(odd instanceof UnknownModelException, "a 404 without model_not_found isn't a model's");
+
+            var notLoaded = assertThrows(NotLoadedException.class, () -> fornax.chat("qwen3-4b").chat(List.of(Message.user("hi"))));
+            assertEquals("qwen3-4b", notLoaded.model());
+            assertEquals(2684354560L, notLoaded.sizeBytes());
+            assertTrue(notLoaded.getMessage().startsWith("qwen3-4b is not loaded"), notLoaded.getMessage());
+        }
+    }
+
+    /**
+     * In-process, an action goes to the first provider that runs the model, and one none runs is unknown; a model the
+     * config puts on a server goes there, whatever runs here.
+     */
+    @Test
+    void inProcessAnActionGoesToTheProviderThatRunsTheModel() {
+        FakeProvider.managed.clear();
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            assertEquals(new ModelInfo("echo", Set.of(Capability.CHAT), ModelInfo.State.LOADED, 42, true), fornax.pin("echo"));
+            assertEquals(new ModelInfo("echo", Set.of(Capability.CHAT)), fornax.unload("echo"));
+            var e = assertThrows(UnknownModelException.class, () -> fornax.load("nope"));
+            assertEquals("no model nope here (models() lists them)", e.getMessage());
+        }
+        assertEquals(List.of("PIN echo", "UNLOAD echo"), FakeProvider.managed);
+        reply("POST /v1/models/echo/load", 200, model("echo", "loaded", 7, false));
+        try (Fornax fornax = Fornax.open(FornaxConfig.builder().model("echo", url, "k1").build())) {
+            assertEquals(7, fornax.load("echo").residentBytes());
+        }
+        assertEquals(List.of("PIN echo", "UNLOAD echo"), FakeProvider.managed, "not in-process");
+    }
+}

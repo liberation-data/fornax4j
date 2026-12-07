@@ -466,6 +466,13 @@ class PlacementTest {
             var lost = p.failure(new UncheckedIOException(new IOException("lost the connection to SERVER-SAID")));
             assertEquals(Placement.ServerFailure.class, lost.getClass());
             assertEquals("can't reach the server (" + server.url() + "); nothing ran on this computer instead", lost.getMessage());
+            var left = new java.util.concurrent.CancellationException("the page has gone");
+            assertSame(left, p.failure(left));
+            // A server's own refusal, whatever fornax-api's type for it, is the server's, naming it: by where it came from.
+            var notLoaded = p.failure(new org.liberationdata.fornax.api.NotLoadedException("qwen3-0.6b isn't loaded", "qwen3-0.6b", 1));
+            assertEquals(Placement.ServerFailure.class, notLoaded.getClass());
+            assertTrue(notLoaded.getMessage().contains(server.url()) && notLoaded.getMessage().contains("isn't loaded"),
+                    notLoaded.getMessage());
         }
     }
 

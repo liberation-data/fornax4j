@@ -184,6 +184,34 @@ class FornaxServerTest {
         assertTrue(message.contains(": qwen3-4b (loaded, "), message);
         assertFalse(r.body().contains("/home/someone") || r.body().contains("CHAT:"), r.body());
         assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+        // the figures beside the error, for a client that shows them its own way (fornax-api's NoRoomException)
+        assertEquals(50, ((Number) get(json(r), "needed_bytes")).longValue());
+        assertEquals(40, ((Number) get(json(r), "available_bytes")).longValue());
+        assertEquals(1, ((List<?>) get(json(r), "holders")).size(), r.body());
+        assertEquals("qwen3-4b", get(json(r), "holders", 0, "id"));
+        assertEquals(60, ((Number) get(json(r), "holders", 0, "resident_bytes")).longValue());
+        assertEquals(false, get(json(r), "holders", 0, "pinned"));
+        assertEquals(false, get(json(r), "holders", 0, "in_use"));
+    }
+
+    /**
+     * A holder named by a path is named by its file in the 409's message, and whole in its figures, as
+     * {@code GET /v1/models} lists it, so that a client can unload it by that name.
+     */
+    @Test void aHolderNamedByAPathIsNamedByItsFile() throws Exception {
+        org.liberationdata.fornax.NoRoomException refused;
+        try (var pool = new org.liberationdata.fornax.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:/home/someone/models/held.gguf", 60, () -> () -> {}).close();
+            refused = assertThrows(org.liberationdata.fornax.NoRoomException.class, () -> pool.acquire(
+                    "CHAT:qwen3-4b", 50, 1, org.liberationdata.fornax.ModelPool.Admission.STRICT, () -> () -> {}));
+        }
+        engines.failure = refused;
+        var r = post("/v1/chat/completions", "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("/home/someone/models/held.gguf", get(json(r), "holders", 0, "id"));
+        String message = (String) get(json(r), "error", "message");
+        assertTrue(message.contains(": held.gguf (loaded, "), r.body());
+        assertFalse(message.contains("/home/someone"), message);
     }
 
     /** A failure mid-stream is told the same short message, in an error event; the detail goes to the server's log. */

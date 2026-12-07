@@ -31,6 +31,10 @@ import java.util.stream.Collectors;
  * {@code org.fornax4j:fornax-sd} (images) or {@code org.fornax4j:fornax-tts} (speech), for an app that carries only
  * what it uses. Its engines share one memory budget for the models they load
  * ({@link LocalProvider.Shared}); another {@code Fornax} has its own.
+ *
+ * <p>A model loads on its first call, and may be unloaded to make room or once idle. {@link #load} loads one ahead of
+ * time, {@link #pin} keeps one loaded, {@link #unload} and {@link #unpin} let it go, and {@link #models} says what each
+ * holds: in-process, or on a Fornax4j Server, alike.
  */
 public final class Fornax implements AutoCloseable {
 
@@ -58,7 +62,7 @@ public final class Fornax implements AutoCloseable {
      * The model by this name, where the config puts it, as every interface its traits allow ({@link Model#as}).
      * Nothing loads yet; a server is asked for the model's traits.
      *
-     * @throws IllegalArgumentException if no server or engine here has a model by this name
+     * @throws UnknownModelException if no server or engine here has a model by this name
      * @throws IllegalStateException if it would run in-process and no engine module is here
      */
     public Model open(String id) {
@@ -70,7 +74,11 @@ public final class Fornax implements AutoCloseable {
             if (m != null) return m;
         }
         if (providers().isEmpty()) throw noProvider(null);
-        throw new IllegalArgumentException("no model " + id + " here (models() lists them)");
+        throw noModel(id);
+    }
+
+    private static UnknownModelException noModel(String id) {
+        return new UnknownModelException("no model " + id + " here (models() lists them)");
     }
 
     /**
@@ -112,6 +120,65 @@ public final class Fornax implements AutoCloseable {
         if (config.server() != null) all.addAll(server(config.fallback()).models());
         else for (LocalProvider p : providers()) all.addAll(p.models());
         return all.stream().filter(m -> m.capabilities().containsAll(want)).toList();
+    }
+
+    /**
+     * Loads the model, where the config puts it, unless it is loaded, and gives it as {@link #models} lists it after:
+     * so that the first call doesn't wait for it. Nothing is unloaded to make room, and nothing is downloaded: it must be
+     * on disk. A load under way is waited for. In-process and on a Fornax4j Server ({@code POST /v1/models/{id}/load})
+     * alike; idempotent.
+     *
+     * @throws UnknownModelException  for a name that names nothing there, or a model not on disk
+     * @throws ModelRefusedException  for a model there that nothing there runs (an image set that edits a picture)
+     * @throws NoRoomException        if it doesn't fit as things are: it names the models holding the memory
+     * @throws IllegalStateException  if it would run in-process and no engine module is here, from a server that
+     *                                refuses the key or fails, and as the model's load throws
+     * @throws java.io.UncheckedIOException for a server that can't be reached
+     */
+    public ModelInfo load(String id) { return manage(id, LocalProvider.Action.LOAD); }
+
+    /**
+     * Unloads the model once the calls running on it are done (a reply under way runs to its end), and unpins it if it
+     * was pinned, and gives it as {@link #models} lists it after. A call that comes meanwhile waits, and then loads it
+     * again as a call would. Unloading a model not loaded does nothing.
+     *
+     * @throws UnknownModelException for a name that names nothing there, or a model neither in memory nor on disk
+     * @throws IllegalStateException as {@link #load} throws it
+     */
+    public ModelInfo unload(String id) { return manage(id, LocalProvider.Action.UNLOAD); }
+
+    /**
+     * Keeps the model loaded, loading it first as {@link #load} does unless it is loaded: a pinned model is never
+     * unloaded to make room or for being idle, only by {@link #unpin} or {@link #unload}. Pinning a pinned model does
+     * nothing. Gives it as {@link #models} lists it after.
+     *
+     * @throws NoRoomException as {@link #load} throws it, or if the pinned models with it would be over the pin cap
+     * @throws UnknownModelException as {@link #load} throws it
+     * @throws ModelRefusedException as {@link #load} throws it
+     * @throws IllegalStateException as {@link #load} throws it
+     */
+    public ModelInfo pin(String id) { return manage(id, LocalProvider.Action.PIN); }
+
+    /**
+     * Lets a pinned model go: it stays loaded, and is unloaded as any other is, to make room or once idle. Unpinning a
+     * model not pinned does nothing. Gives it as {@link #models} lists it after.
+     *
+     * @throws UnknownModelException as {@link #unload} throws it
+     * @throws IllegalStateException as {@link #load} throws it
+     */
+    public ModelInfo unpin(String id) { return manage(id, LocalProvider.Action.UNPIN); }
+
+    /** {@code action} on the model, on its server or by the first engine here that runs it. */
+    private ModelInfo manage(String id, LocalProvider.Action action) {
+        Objects.requireNonNull(id, "id");
+        FornaxConfig.Target target = config.target(id);
+        if (target.server() != null) return server(target).manage(id, action);
+        for (LocalProvider p : providers()) {
+            ModelInfo m = p.manage(id, action);
+            if (m != null) return m;
+        }
+        if (providers().isEmpty()) throw noProvider(null);
+        throw noModel(id);
     }
 
     private synchronized RemoteServer server(FornaxConfig.Target target) {
