@@ -325,7 +325,7 @@ While it runs, the listing says how far it has got, so one poll of `GET /v1/mode
 
 The bytes count only the files still missing (a model partly downloaded resumes where it was), and are left out where
 not known yet. Once it is done the model is `not_loaded`; one that failed says why in `state.error`, until its next
-download:
+download (the `202` itself says so for one that failed before the server answered):
 
 ```json
 "state": {"status": "not_loaded", "error": {"code": "checksum_mismatch", "message": "..."}}

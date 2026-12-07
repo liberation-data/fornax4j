@@ -501,7 +501,8 @@ It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `respo
 images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/images/generations` (base64 PNGs),
 `POST /v1/audio/speech` (WAV) and `POST /v1/audio/transcriptions` (a WAV file), and loads, unloads and pins models on
 disk for a host that manages memory (`POST /v1/models/{id}/load`, `/unload`, `/pin`, `DELETE /v1/models/{id}/pin`;
-pins are saved in `--data-dir` and outlast a restart). A request may name the `-m`
+pins are saved in `--data-dir` and outlast a restart), and downloads one to its cache when a client asks
+(`POST /v1/models/{id}/download`, with its progress in `GET /v1/models`; off with `--no-download-route`). A request may name the `-m`
 models and catalogue models already downloaded (with `--allow-downloads`, any model Fornax loads: alias,
 `org/name:TAG` or path, downloaded on first use), kept loaded in a `ModelPool` within `--budget-gb`; with
 `--load explicit`, a request loads nothing (a model not loaded is a 409) and only `/load` and `/pin` load one. It listens on 127.0.0.1, refuses a foreign `Host` (DNS rebinding) and web pages unless `--cors`

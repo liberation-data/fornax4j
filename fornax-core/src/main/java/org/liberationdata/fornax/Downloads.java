@@ -214,9 +214,10 @@ public final class Downloads implements AutoCloseable {
             if (under != null && !under.cancelled()) return under;   // started meanwhile
             if (closed) throw new IllegalStateException("closed");
             Download d = new Download(set, hub, plan, downloaded);
+            // its thread before it is listed: a cancel that finds it waiting for its turn interrupts the wait
+            synchronized (d) { d.thread = Thread.ofVirtual().name("fornax-download-" + set.id()).unstarted(d::run); }
             failed.remove(set.id());
             active.put(set.id(), d);   // over a cancelled one, which removes only itself as it stops
-            synchronized (d) { d.thread = Thread.ofVirtual().name("fornax-download-" + set.id()).unstarted(d::run); }
             d.thread.start();
             return d;
         }

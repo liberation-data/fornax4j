@@ -16,7 +16,10 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -30,31 +33,52 @@ class DownloadModelsTest {
     static final String ID = "org/name:TAG", PATH = "/v1/models/org/name:TAG";
 
     HttpServer server;
+    final ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor();
     URI url;
     final List<String> requests = new CopyOnWriteArrayList<>();
     final Map<String, String[]> replies = new ConcurrentHashMap<>();
     final ConcurrentLinkedQueue<String[]> polls = new ConcurrentLinkedQueue<>();
     volatile String[] lastPoll;
+    /**
+     * When set, the DELETE stops the download (its GET then lists it not loaded) and answers only a while after the
+     * next GET, or once none has come for two seconds.
+     */
+    volatile CountDownLatch polledDuringDelete;
 
     @BeforeEach void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", this::handle);
+        server.setExecutor(handlers);   // a slow DELETE doesn't hold up the GETs
         server.start();
         url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
     }
 
-    @AfterEach void stop() { server.stop(0); }
+    @AfterEach void stop() {
+        server.stop(0);
+        handlers.shutdownNow();
+    }
 
     private void handle(HttpExchange ex) throws IOException {
         ex.getRequestBody().readAllBytes();
         String request = ex.getRequestMethod() + " " + ex.getRequestURI().getPath();
         requests.add(request + " " + ex.getRequestHeaders().getFirst("Authorization"));
         String[] reply;
+        CountDownLatch deleting = polledDuringDelete;
         if (request.equals("GET " + PATH)) {
             String[] next = polls.poll();
             if (next != null) lastPoll = next;
             reply = lastPoll;
-        } else reply = replies.get(request);
+            if (deleting != null && reply != null && reply[1].contains("not_loaded")) deleting.countDown();
+        } else {
+            reply = replies.get(request);
+            if (deleting != null && request.equals("DELETE " + PATH + "/download")) {
+                polls.clear();
+                lastPoll = new String[] {"200", model("{\"status\":\"not_loaded\"}")};   // stopped, but still listed
+                // after a poll, its answer read before this one
+                try { if (deleting.await(2, TimeUnit.SECONDS)) Thread.sleep(300); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+        }
         if (reply == null) reply = new String[] {"404", "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}"};
         byte[] b = reply[1].getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "application/json");
@@ -145,6 +169,35 @@ class DownloadModelsTest {
             assertThrows(CancellationException.class, () -> d.result().get(30, TimeUnit.SECONDS));
         }
         assertTrue(requests.contains("DELETE /v1/models/org/name:TAG/download Bearer k1"), requests.toString());
+    }
+
+    /**
+     * A model the server still lists once its download is stopped (one it was started with, or downloaded before):
+     * a poll that lands between the server stopping it and the DELETE's answer sees it not loaded, which isn't its
+     * download done.
+     */
+    @Test void aCancelIsNotTakenForDoneByAPollWhileTheDeleteIsAnswered() throws Exception {
+        reply("POST " + PATH + "/download", 202, downloading(0, 100));
+        reply("DELETE " + PATH + "/download", 200, model("{\"status\":\"not_loaded\"}"));
+        poll(downloading(10, 100));
+        polledDuringDelete = new CountDownLatch(1);
+        try (Fornax f = remote()) {
+            Download d = f.download(ID);
+            d.cancel();
+            assertThrows(CancellationException.class, () -> d.result().get(30, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test void aDownloadThatFailedBeforeTheServerAnsweredFailsAtOnce() {
+        reply("POST " + PATH + "/download", 202,
+                model("{\"status\":\"not_loaded\",\"error\":{\"code\":\"checksum_mismatch\",\"message\":\"bad bytes\"}}"));
+        try (Fornax f = remote()) {
+            Download d = f.download(ID);
+            var e = assertThrows(ExecutionException.class, () -> d.result().get(30, TimeUnit.SECONDS));
+            assertTrue(e.getCause().getMessage().contains("checksum_mismatch"), e.getCause().getMessage());
+            d.cancel();   // nothing to cancel
+        }
+        assertEquals(1, requests.size(), "nothing followed, nothing cancelled");
     }
 
     @Test void aDownloadThatVanishesFromTheListingWasCancelledElsewhere() throws Exception {

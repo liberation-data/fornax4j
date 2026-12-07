@@ -133,6 +133,35 @@ class DownloadsTest {
         assertThrows(IllegalStateException.class, () -> downloads.start(set("a", "a.gguf"), hub), "closed");
     }
 
+    /** A part another pull is downloading now is its own: discarding leaves it, and deletes it once that pull stops. */
+    @Test void discardingLeavesAPartAnotherPullIsDownloading() throws Exception {
+        fake.add(REPO, "a.gguf", 2_000_000, true);
+        fake.pauseMillis = 20;
+        FornaxHub hub = hub().build();
+        var set = set("a", "a.gguf");
+        var holding = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        PullTask other = hub.pullAsync(set, p -> {   // holds the part's lock while it waits, as a pull under way does
+            if (p.setBytesDone() <= 0) return;
+            holding.countDown();
+            try { release.await(30, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        try {
+            assertTrue(holding.await(30, TimeUnit.SECONDS));
+            assertEquals(1, partials());
+            assertEquals(0, hub.discardPartial(set), "being downloaded: not ours to delete");
+            assertEquals(1, partials());
+        } finally {
+            other.cancel();
+            release.countDown();
+        }
+        assertThrows(CancellationException.class, () -> other.result().join());
+        assertEquals(1, partials(), "a cancelled pull keeps its partial file");
+        assertTrue(hub.discardPartial(set) > 0);
+        assertEquals(0, partials());
+    }
+
     @Test void aDownloadAskedForAgainRightAfterACancelStartsAfresh() throws Exception {
         fake.add(REPO, "a.gguf", 2_000_000, true);
         fake.pauseMillis = 20;

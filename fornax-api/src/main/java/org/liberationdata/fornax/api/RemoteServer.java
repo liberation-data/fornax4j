@@ -128,7 +128,8 @@ final class RemoteServer {
 
     /**
      * Downloads the model on the server ({@code POST /v1/models/{id}/download}), with this server's key: done at once
-     * for its 200 (on disk already), else followed by asking for the model ({@code GET /v1/models/{id}}) every
+     * for its 200 (on disk already), failed at once where its answer already says why (a download that failed before
+     * the server answered), else followed by asking for the model ({@code GET /v1/models/{id}}) every
      * {@link #DOWNLOAD_POLL} on a virtual thread, {@code progress} told what its listing says, until it is no longer
      * downloading: then done, or failed as its {@code state.error} says ({@link DownloadFailures}). Cancelling it is a
      * {@code DELETE /v1/models/{id}/download}, which stops the server's download and deletes its partial files.
@@ -138,14 +139,27 @@ final class RemoteServer {
         Map<String, Object> started = Json.map(json(req));
         ModelInfo m = info(started);
         if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a model");
-        if (m.state() != ModelInfo.State.DOWNLOADING) return Download.done(m);
         var result = new CompletableFuture<ModelInfo>();
-        tell(progress, m.id(), started);
-        Thread.ofVirtual().name("fornax-download-" + m.id()).start(() -> follow(m.id(), progress, result));
+        RuntimeException failed = failure(started, m.id());   // it failed before the server answered
+        if (failed != null) result.completeExceptionally(failed);
+        else if (m.state() != ModelInfo.State.DOWNLOADING) return Download.done(m);
+        else {
+            tell(progress, m.id(), started);
+            Thread.ofVirtual().name("fornax-download-" + m.id()).start(() -> follow(m.id(), progress, result));
+        }
         return new Download(m.id(), result, () -> {
-            try { json(request(modelPath(m.id()) + "/download").DELETE().build()); }
-            finally { result.completeExceptionally(new CancellationException(m.id() + "'s download was cancelled")); }
+            // cancelled before the DELETE, so a poll that sees the download stopped by it doesn't take it for done
+            result.completeExceptionally(new CancellationException(m.id() + "'s download was cancelled"));
+            json(request(modelPath(m.id()) + "/download").DELETE().build());
         });
+    }
+
+    /** What a model's listing says its last download failed with ({@code state.error}), else null. */
+    private static RuntimeException failure(Map<String, Object> listed, String id) {
+        Map<String, Object> error = Json.map(Json.get(listed, "state", "error"));
+        if (error == null) return null;
+        return DownloadFailures.of(error.get("code") instanceof String c ? c : null,
+                error.get("message") instanceof String msg ? msg : id + "'s download failed", id);
     }
 
     /** Asks after a download under way until it is done, failed or cancelled, or this is closed. */
@@ -161,12 +175,8 @@ final class RemoteServer {
                 }
                 ModelInfo m = info(listed);
                 if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a model");
-                Map<String, Object> error = Json.map(Json.get(listed, "state", "error"));
-                if (error != null) {
-                    result.completeExceptionally(DownloadFailures.of(error.get("code") instanceof String c ? c : null,
-                            error.get("message") instanceof String msg ? msg : id + "'s download failed", id));
-                    return;
-                }
+                RuntimeException failed = failure(listed, id);
+                if (failed != null) { result.completeExceptionally(failed); return; }
                 if (m.state() != ModelInfo.State.DOWNLOADING) { result.complete(m); return; }
                 tell(progress, id, listed);
             }
