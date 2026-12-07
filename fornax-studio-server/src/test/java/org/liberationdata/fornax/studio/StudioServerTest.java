@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
@@ -569,6 +570,20 @@ class StudioServerTest {
             assertEquals(message, Json.str(Json.object(r.body()), "error", null), body);
         });
         assertEquals(200, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"request\": {\"style\": \"s\", \"duration\": 2}}").statusCode());
+    }
+
+    /** An ACE-Step caption past AceStepModel.MAX_CAPTION is a 400 that says so, before the stream begins, either way it is sent. */
+    @Test void aCaptionTooLongIsA400() throws Exception {
+        String longest = "a".repeat(AceStepModel.MAX_CAPTION), over = longest + "a";
+        for (String body : List.of("{\"model\": \"song:acestep-turbo\", \"caption\": \"%s\", \"duration\": 2}",
+                "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"%s\", \"duration\": 2}}")) {
+            var r = call("POST", "/api/song", body.formatted(over));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("caption can be at most " + AceStepModel.MAX_CAPTION + " characters"), r.body());
+            var ok = call("POST", "/api/song", body.formatted(longest));
+            assertEquals(200, ok.statusCode(), ok.body());
+            assertEquals(longest, ((Map<?, ?>) event(ok.body(), "done").get("request")).get("caption"));
+        }
     }
 
     /** The requests the examples send are ones Studio would take. */

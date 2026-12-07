@@ -24,6 +24,14 @@ public final class AceStepModel implements FailableModel {
     /** resolvedRequestJson is the request after the LM filled in metadata, lyrics and seeds. */
     public record Result(Audio audio, String resolvedRequestJson) {}
 
+    /**
+     * The most UTF-16 units a request's {@code caption} may have. The text encoder reads the caption whole, and its
+     * working memory grows with the square of its length in tokens. Byte-level BPE gives at most 3 tokens per UTF-16
+     * unit, so a caption this long is at most 6144 tokens, under 7000 with the prompt around it (whose metadata lines
+     * are cut at 511 bytes), and the encoder's causal mask stays under 100 MB. A song's description is a few hundred.
+     */
+    public static final int MAX_CAPTION = 2048;
+
     private final SingleModelEngine engine;
 
     /**
@@ -77,16 +85,47 @@ public final class AceStepModel implements FailableModel {
      */
     public void cancel() { engine.cancel(); }
 
-    /** {@link #generate}, on this model's own platform thread. Cancelling the future stops the generation. */
-    public CompletableFuture<Result> generateAsync(String requestJson) { return engine.runAsync(requestJson, null, null, AceStepModel::result); }
+    /**
+     * {@link #generate}, on this model's own platform thread. Cancelling the future stops the generation.
+     *
+     * @throws IllegalArgumentException as {@link #generate} does, before anything runs
+     */
+    public CompletableFuture<Result> generateAsync(String requestJson) {
+        return engine.runAsync(checked(requestJson), null, null, AceStepModel::result);
+    }
 
     /**
      * Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}).
      *
      * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
-     * @throws IllegalArgumentException for another request the engine refuses
+     * @throws IllegalArgumentException for a request that isn't a JSON object, or whose caption is longer than
+     *                                  {@link #MAX_CAPTION}, before anything reaches the engine; or for another
+     *                                  request the engine refuses
      */
-    public Result generate(String requestJson) { return result(engine.run(requestJson)); }
+    public Result generate(String requestJson) { return result(engine.run(checked(requestJson))); }
+
+    /**
+     * Refuses a caption longer than {@link #MAX_CAPTION}, for a caller that builds the request and wants it refused
+     * before anything else happens (an HTTP route, before its reply starts). {@link #generate} checks it too.
+     *
+     * @param caption the request's {@code caption}; one that isn't a String the engine ignores, and so does this
+     * @throws IllegalArgumentException naming {@code caption}
+     */
+    public static void checkCaption(Object caption) {
+        if (caption instanceof String s && s.length() > MAX_CAPTION)
+            throw new IllegalArgumentException("caption can be at most " + MAX_CAPTION + " characters, not " + s.length());
+    }
+
+    /**
+     * The request as the engine is to read it: parsed, its caption checked, and written again, so that the engine reads
+     * the caption checked here (acestep.cpp takes a key's first value, the parser here its last).
+     */
+    static String checked(String requestJson) {
+        if (!(Json.parse(Objects.requireNonNull(requestJson, "requestJson")) instanceof Map<?, ?> request))
+            throw new IllegalArgumentException("the request must be a JSON object");
+        checkCaption(request.get("caption"));
+        return org.liberationdata.fornax.api.internal.Json.write(request);
+    }
 
     private static Result result(SingleModelEngine.Output out) { return new Result(out.audio(), out.json()); }
 

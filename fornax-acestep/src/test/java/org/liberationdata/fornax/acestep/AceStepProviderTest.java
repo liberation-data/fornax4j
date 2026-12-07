@@ -77,6 +77,16 @@ class AceStepProviderTest {
         assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> p.song("ace-step-turbo", r)).getMessage());
     }
 
+    /** A description past AceStepModel.MAX_CAPTION is refused before a model is looked for, let alone loaded. */
+    @Test
+    void songsRefuseACaptionTooLong() {
+        try (var p = provider()) {
+            var r = new Songs.Request("a".repeat(AceStepModel.MAX_CAPTION + 1), null, 1, 7, null);
+            var e = assertThrows(IllegalArgumentException.class, () -> p.song("ace-step-turbo", r));
+            assertTrue(e.getMessage().startsWith("caption can be at most 2048 characters"), e.getMessage());
+        }
+    }
+
     private static Map<?, ?> request(String set, String lyrics, Integer steps) {
         return (Map<?, ?>) Json.parse(AceStepProvider.request(ModelCatalog.require(set), "folk, \"warm\" voice", lyrics, 30, 42, steps));
     }
