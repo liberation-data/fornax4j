@@ -89,17 +89,17 @@ class Yue2ProviderTest {
             String prompt = "p".repeat(Songs.MAX_PROMPT), lyrics = "l".repeat(Songs.MAX_LYRICS);
             Map<String, Songs.Request> past = Map.of(
                     "prompt can be at most 2048 characters", new Songs.Request(prompt + "p", null, 1, 7, null),
-                    "prompt is required", new Songs.Request(null, null, 1, 7, null),
+                    "prompt is required", new Songs.Request(" ", null, 1, 7, null),
                     "lyrics can be at most 8192 characters", new Songs.Request("rock", lyrics + "l", 1, 7, null),
-                    "seconds must be 1 or more", new Songs.Request("rock", null, 0, 7, null),
-                    "seconds can be at most 600", new Songs.Request("rock", null, Songs.MAX_SECONDS + 1, 7, null));
+                    "duration must be a whole number (1 or more)", new Songs.Request("rock", null, 0, 7, null),
+                    "duration can be at most 600", new Songs.Request("rock", null, Songs.MAX_SECONDS + 1, 7, null));
             past.forEach((message, r) -> {
                 var e = assertThrows(IllegalArgumentException.class, () -> p.song("no such model", r));
                 assertFalse(e instanceof UnknownModelException, message);
                 assertEquals(message, e.getMessage());
             });
             for (var r : new Songs.Request[] {new Songs.Request(prompt, lyrics, Songs.MAX_SECONDS, 7, null),
-                    new Songs.Request("", null, 1, 7, null)})
+                    new Songs.Request("p", null, 1, 7, null)})
                 assertThrows(UnknownModelException.class, () -> p.song("no such model", r), "taken at the bound");
         }
     }

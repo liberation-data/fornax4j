@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.internal;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.api.internal.Requests;
 
 import java.util.Set;
 
@@ -42,10 +43,10 @@ public interface Songs {
     int MAX_PROMPT = 2048;
 
     /**
-     * Refuses a request past the bounds a set's working memory is sized for: a {@link Request#prompt} missing or longer
-     * than {@link #MAX_PROMPT}, {@link Request#lyrics} longer than {@link #MAX_LYRICS}, or {@link Request#seconds}
-     * outside 1 to {@link #MAX_SECONDS}. The song providers call it before they look a model up, so that no song path
-     * relies on the server alone for these bounds; the server checks the prompt and lyrics with the same
+     * Refuses a request past the bounds a set's working memory is sized for: a {@link Request#prompt} that
+     * {@link #checkPrompt} refuses, {@link Request#lyrics} longer than {@link #MAX_LYRICS}, or {@link Request#seconds}
+     * outside 1 to {@link #MAX_SECONDS}. YuE2's provider calls it before it looks a model up, so that its songs don't
+     * rely on the server alone for these bounds; the server checks the prompt and lyrics with the same
      * {@link #checkPrompt} and {@link #checkLyrics}, and the duration as it reads it.
      *
      * @throws IllegalArgumentException naming the first value past its bound, worded as the server's 400 is
@@ -53,17 +54,19 @@ public interface Songs {
     static void check(Request r) {
         checkPrompt(r.prompt());
         checkLyrics(r.lyrics());
-        if (r.seconds() < 1) throw new IllegalArgumentException("seconds must be 1 or more");
-        if (r.seconds() > MAX_SECONDS) throw new IllegalArgumentException("seconds can be at most " + MAX_SECONDS);
+        // named as the server's field, duration, as Requests' messages are
+        if (r.seconds() < 1) throw new IllegalArgumentException("duration must be a whole number (1 or more)");
+        if (r.seconds() > MAX_SECONDS) throw new IllegalArgumentException("duration can be at most " + MAX_SECONDS);
     }
 
     /**
-     * Refuses a missing prompt, or one longer than {@link #MAX_PROMPT}.
+     * Refuses what {@link Requests#prompt} refuses (a blank prompt, or one with a NUL in it), or a prompt longer than
+     * {@link #MAX_PROMPT}.
      *
-     * @throws IllegalArgumentException "prompt is required" or "prompt can be at most 2048 characters"
+     * @throws IllegalArgumentException {@link Requests#prompt}'s, or "prompt can be at most 2048 characters"
      */
     static void checkPrompt(String prompt) {
-        if (prompt == null) throw new IllegalArgumentException("prompt is required");
+        Requests.prompt(prompt);
         if (prompt.length() > MAX_PROMPT)
             throw new IllegalArgumentException("prompt can be at most " + MAX_PROMPT + " characters");
     }

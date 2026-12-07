@@ -991,7 +991,6 @@ public final class FornaxServer implements AutoCloseable {
      */
     static Songs.Request songRequest(Map<String, Object> body) {
         if (!(body.get("prompt") instanceof String prompt)) throw ApiError.badRequest("prompt is required", "prompt");
-        ProviderEngines.checkField("prompt", () -> Requests.prompt(prompt));
         ProviderEngines.checkField("prompt", () -> Songs.checkPrompt(prompt));
         Object words = body.get("lyrics");
         if (words != null && !(words instanceof String)) throw ApiError.badRequest("lyrics must be a string", "lyrics");

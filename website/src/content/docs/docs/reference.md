@@ -202,7 +202,7 @@ Package `org.liberationdata.fornax.yue2`. See [Songs](/docs/guides/songs/#yue2).
 | `generate(requestJson)` | a song from yue2.cpp's JSON request; returns a `Result` |
 | `generateAsync(requestJson)`, `cancel()` | the same on the model's own thread, as a `CompletableFuture`; `cancel()` stops it between LM tokens, diffusion steps and VAE tiles (it throws `CancellationException`) |
 | `Yue2Model.Result` | `audio` (48 kHz stereo), `resolvedRequestJson` and `abcScore` |
-| `Yue2Provider` | `Fornax.open()`'s YuE2 set in-process, as `AceStepProvider` is ACE-Step's: the `SONG` trait alone; `request(style, lyrics, seconds, seed, steps)` is yue2.cpp's request as `fornax song` and the server send it. Its size in the pool is its files and what making a 600-second song takes besides, from the model's header: the KV cache of its whole context, both halves' activations, the VAE's tile and the samples |
+| `Yue2Provider` | `Fornax.open()`'s YuE2 set in-process, as `AceStepProvider` is ACE-Step's: the `SONG` trait alone; `request(style, lyrics, seconds, seed, steps)` is yue2.cpp's request as `fornax song` and the server send it; `song` refuses a request past `internal.Songs`' bounds (a blank prompt or one over 2048 characters, lyrics over 8192, a length outside 1 to 600 seconds) before it looks the model up, with the server's messages. Its size in the pool is its files and what making a 600-second song takes besides, from the model's header: the KV cache of its whole context, both halves' activations, the VAE's tile and the samples |
 
 ## fornax-whisper
 
