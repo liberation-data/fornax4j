@@ -108,9 +108,30 @@ public abstract class InProcessProvider implements LocalProvider {
                 return InProcessProvider.this.lease(f, admission, loads);
             }
 
-            @Override public void pin(Found f, LoadListener loads) { InProcessProvider.this.pin(f, loads); }
+            @Override public ModelPool.Lease<?> lease(Found f, LocalRuntime.Context context, ModelPool.Admission admission,
+                                                      LoadListener loads) {
+                return InProcessProvider.this.lease(f, context, admission, loads);
+            }
 
-            @Override public long sizeBytes(Found f) { return LocalModels.sizeBytes(f, extraBytes(f)); }
+            @Override public void pin(Found f, LoadListener loads) {
+                InProcessProvider.this.pin(f, runtime.context(f, 0), loads);
+            }
+
+            @Override public void pin(Found f, LocalRuntime.Context context, LoadListener loads) {
+                InProcessProvider.this.pin(f, context, loads);
+            }
+
+            @Override public long sizeBytes(Found f) { return sizeBytes(f, runtime.context(f, 0)); }
+
+            @Override public long sizeBytes(Found f, LocalRuntime.Context context) {
+                return LocalModels.sizeBytes(f, extraBytes(f, context));
+            }
+
+            @Override public boolean takesContextSize(Found f) { return InProcessProvider.this.takesContextSize(f); }
+
+            @Override public int contextLength(Found f, int contextSize) {
+                return InProcessProvider.this.contextLength(f, contextSize);
+            }
         };
         for (Capability use : uses) runtime.leases(use, this.engines, leases);
     }
@@ -140,6 +161,32 @@ public abstract class InProcessProvider implements LocalProvider {
      * file) and start no engine.
      */
     protected long extraBytes(Found found) { return 0; }
+
+    /**
+     * Whether a load or pin of a model found for its use may ask for a context size of its own
+     * ({@link LocalRuntime#manage(String, Action, int, Consumer)}): false by default. An engine that loads a language
+     * model with a context of the caller's choosing says true for it, and loads and sizes it with that context
+     * ({@link #load(Found, LocalRuntime.Context)}, {@link #extraBytes(Found, LocalRuntime.Context)}).
+     */
+    protected boolean takesContextSize(Found found) { return false; }
+
+    /**
+     * {@link #load(Found)} with {@code context}, the one the runtime chose for this load ({@link LocalRuntime#context}):
+     * {@code load(found)} by default, for an engine that has no context, or reads its own from the runtime's settings.
+     */
+    protected AutoCloseable load(Found found, LocalRuntime.Context context) { return load(found); }
+
+    /**
+     * {@link #extraBytes(Found)} for a load with {@code context}: {@code extraBytes(found)} by default. An engine whose
+     * models take a context size counts its KV cache for it here, so that a load with a larger one is held to its cost.
+     */
+    protected long extraBytes(Found found, LocalRuntime.Context context) { return extraBytes(found); }
+
+    /**
+     * The context, in tokens, a model found for its use has once loaded with {@code contextSize}: what the listings say
+     * ({@link LocalRuntime#contexts}). {@code contextSize} by default.
+     */
+    protected int contextLength(Found found, int contextSize) { return contextSize; }
 
     /**
      * What the chat template in a chat model's GGUF can do beyond chat ({@code TOOLS}, {@code GENERIC_TOOLS},
@@ -236,8 +283,8 @@ public abstract class InProcessProvider implements LocalProvider {
         Map<String, ModelInfo> out = new LinkedHashMap<>();
         for (LocalModels.Here h : models.here(uses, templateReader())) {
             if (!runs(ModelCatalog.byName(h.id()).orElse(null))) continue;   // another engine's set, its provider's to list
-            out.put(h.id(), LocalRuntime.info(h.id(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id())),
-                    runtime.sizes(h.id(), h.use())));
+            out.put(h.id(), LocalRuntime.info(h.id(), h.use(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id())),
+                    runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use())));
         }
         // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading; and
         // one that failed, of a model not on disk, as not loaded with why (a server's state.error), until the next starts
@@ -248,10 +295,11 @@ public abstract class InProcessProvider implements LocalProvider {
             if (d.failed()) {   // once its model is on disk, by whatever route, the failure says nothing of it
                 if (m == null && !models.downloaded(d.id(), use))
                     out.put(d.id(), new ModelInfo(d.id(), traits(d.id(), use), ModelInfo.State.NOT_LOADED, 0, -1, -1,
-                            false, Downloads.error(d.cause())));
+                            false, Downloads.error(d.cause()), -1, -1, LocalModels.kind(d.id(), use)));
             } else if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
                 out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
-                        ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned()));
+                        ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned(), null, -1, -1,
+                        LocalModels.kind(d.id(), use)));
         }
         return List.copyOf(out.values());
     }
@@ -310,19 +358,43 @@ public abstract class InProcessProvider implements LocalProvider {
      *
      * @throws IllegalStateException if this provider is closed, or closes meanwhile
      */
-    @Override public final ModelInfo manage(String id, Action action) {
+    @Override public final ModelInfo manage(String id, Action action) { return manage(id, action, 0); }
+
+    /**
+     * {@link #manage(String, Action)}, a load or pin with a context of {@code contextLength} tokens (0 for the default),
+     * through its runtime ({@link LocalRuntime#manage(String, Action, int, Consumer)}), as a Fornax4j Server's routes
+     * take {@code context_length}: refused as the runtime refuses a size, with fornax-api's
+     * {@link org.liberationdata.fornax.api.ContextLengthException} and
+     * {@link org.liberationdata.fornax.api.ContextMismatchException}.
+     */
+    @Override public final ModelInfo manage(String id, Action action, int contextLength) {
         checkOpen();
         if (ModelReferences.isPath(id) && models.onDisk(id).isEmpty()) return null;   // no file there: names nothing
         Capability use = models.use(id);
         if (!uses.contains(use)) return null;
         if (!runs(ModelCatalog.byName(id).orElse(null))) return null;   // another engine's set, for the provider that runs it
         Found f;
-        try { f = runtime.manage(id, action, found -> {}); }
+        try { f = runtime.manage(id, action, contextLength, found -> {}); }
         catch (RuntimeException e) {
             if (closed || runtime.closed()) throw closed(e);
             throw told(e);
         }
         return runtime.info(f.id(), use, traits(f.id(), use));   // as models() lists a model in the pool
+    }
+
+    /**
+     * What loading the model with each context size would take, through its runtime ({@link LocalRuntime#estimate}),
+     * as a Fornax4j Server's {@code GET /v1/models/{id}/estimate} answers, if it is one of the uses this provider runs;
+     * else null, as {@link #open} gives.
+     */
+    @Override public final List<org.liberationdata.fornax.api.ContextEstimate> estimate(String id,
+            List<Integer> contextLengths) {
+        checkOpen();
+        if (ModelReferences.isPath(id) && models.onDisk(id).isEmpty()) return null;   // no file there: names nothing
+        Capability use = models.use(id);
+        if (!uses.contains(use)) return null;
+        if (!runs(ModelCatalog.byName(id).orElse(null))) return null;   // another engine's set, for the provider that runs it
+        return runtime.estimate(id, contextLengths, found -> {});
     }
 
     /**
@@ -383,7 +455,8 @@ public abstract class InProcessProvider implements LocalProvider {
                 throw new IllegalArgumentException(set.id() + " runs on " + set.engine() + ", not on "
                         + String.join(" or ", new java.util.TreeSet<>(engines)));
             Found found = runtime.forCall(id, use);
-            if (runtime.pinsOnCall(found)) pin(found, loads);   // its host keeps it pinned: its load is a pin
+            // its host keeps it pinned: its load is a pin
+            if (runtime.pinsOnCall(found)) pin(found, runtime.context(found, 0), loads);
             leased = lease(found, runtime.callAdmission(), loads);
         }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
@@ -478,8 +551,15 @@ public abstract class InProcessProvider implements LocalProvider {
      * then gives back a model that has loaded, rather than leave the pool with a load it can't account for.
      */
     private ModelPool.Lease<AutoCloseable> lease(Found found, ModelPool.Admission admission, LoadListener loads) {
+        return lease(found, runtime.context(found, 0), admission, loads);
+    }
+
+    /** {@link #lease(Found, ModelPool.Admission, LoadListener)}, loaded with {@code context} if it loads it. */
+    private ModelPool.Lease<AutoCloseable> lease(Found found, LocalRuntime.Context context, ModelPool.Admission admission,
+                                                 LoadListener loads) {
         long[] took = {-1};
-        ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found), slots(found), admission, timed(loads, took));
+        ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found, context), slots(found), admission,
+                timed(loads, took, context));
         if (took[0] >= 0) {
             try { loads.loaded(Duration.ofNanos(took[0])); }
             catch (RuntimeException | Error e) {
@@ -490,19 +570,26 @@ public abstract class InProcessProvider implements LocalProvider {
         return lease;
     }
 
-    /** Pins the model ({@link LocalModels#pin}), loading it as {@link #lease} does unless it is loaded, telling {@code loads}. */
-    private void pin(Found found, LoadListener loads) {
+    /**
+     * Pins the model ({@link LocalModels#pin}), loading it with {@code context} as {@link #lease} does unless it is
+     * loaded, telling {@code loads}.
+     */
+    private void pin(Found found, LocalRuntime.Context context, LoadListener loads) {
         long[] took = {-1};
-        models.pin(found, extraBytes(found), slots(found), timed(loads, took));
+        models.pin(found, extraBytes(found, context), slots(found), timed(loads, took, context));
         if (took[0] >= 0) loads.loaded(Duration.ofNanos(took[0]));
     }
 
-    /** {@link #load}, telling {@code loads} as it begins, and putting how long it took in {@code took[0]}. */
-    private Function<Found, AutoCloseable> timed(LoadListener loads, long[] took) {
+    /**
+     * {@link #load(Found, LocalRuntime.Context)}, telling the runtime the context as it begins (what the listings say of
+     * the model from then on) and {@code loads}, and putting how long it took in {@code took[0]}.
+     */
+    private Function<Found, AutoCloseable> timed(LoadListener loads, long[] took, LocalRuntime.Context context) {
         return f -> {
+            runtime.loading(f.key(), context);
             loads.loading();
             long t0 = System.nanoTime();
-            AutoCloseable model = load(f);
+            AutoCloseable model = load(f, context);
             took[0] = System.nanoTime() - t0;
             return model;
         };

@@ -652,6 +652,19 @@ public final class LocalModels {
     }
 
     /**
+     * A model's kind, as a Fornax4j Server's {@code GET /v1/models} says it and fornax-api's {@code ModelInfo.kind}
+     * gives it: {@code embedding} or {@code rerank} by its use, else its catalogue set's kind ({@code chat},
+     * {@code vision}, {@code image}, {@code song}, ...), else its use's name, lowercase. One mapping, so a model has the
+     * same kind in-process as on a server.
+     */
+    public static String kind(String name, Capability use) {
+        if (use == Capability.EMBEDDING) return "embedding";
+        if (use == Capability.RERANK) return "rerank";
+        return ModelCatalog.byName(name).map(s -> s.kind().name().toLowerCase(Locale.ROOT))
+                .orElse(use.name().toLowerCase(Locale.ROOT));
+    }
+
+    /**
      * {@link #traits(Capability, ModelSet, Set, boolean)} for an engine that reads chat templates, as llama.cpp does.
      */
     public static Set<Capability> traits(Capability use, ModelSet set, Set<Capability> template) {

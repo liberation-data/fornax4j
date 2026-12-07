@@ -87,10 +87,10 @@ class ManageModelsTest {
         reply("POST " + path + "/unload", 200, model(id, "not_loaded", 0, false));
         try (Fornax fornax = remote()) {
             var tools = Set.of(Capability.CHAT, Capability.TOOLS);
-            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, 300, 200, false), fornax.load(id));
-            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, 300, 200, true), fornax.pin(id));
-            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, 300, 200, false), fornax.unpin(id));
-            assertEquals(new ModelInfo(id, tools, ModelInfo.State.NOT_LOADED, 0, 300, 200, false), fornax.unload(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, 300, 200, false, null, -1, -1, "chat"), fornax.load(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, 300, 200, true, null, -1, -1, "chat"), fornax.pin(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.LOADED, 300, 300, 200, false, null, -1, -1, "chat"), fornax.unpin(id));
+            assertEquals(new ModelInfo(id, tools, ModelInfo.State.NOT_LOADED, 0, 300, 200, false, null, -1, -1, "chat"), fornax.unload(id));
         }
         String raw = "/v1/models/org%2Fname%3ATAG";
         assertEquals(List.of("POST " + raw + "/load Bearer k1", "POST " + raw + "/pin Bearer k1",
@@ -98,7 +98,8 @@ class ManageModelsTest {
     }
 
     /**
-     * The listing gives each model's state, resident bytes, sizes and pin, and an older server's {@code loaded} alone. A
+     * The listing gives each model's kind, state, resident bytes, sizes and pin, and an older server's {@code loaded} alone
+     * (and no kind: null). A
      * size the server leaves out (a model being downloaded, or a server from before sizes) is -1, not known; so is one
      * that isn't a count of bytes.
      */
@@ -111,10 +112,10 @@ class ManageModelsTest {
                 + "{\"id\":\"old\",\"loaded\":true,\"capabilities\":[\"chat\"]},{\"id\":\"older\"}]}");
         try (Fornax fornax = remote()) {
             var tools = Set.of(Capability.CHAT, Capability.TOOLS);
-            assertEquals(List.of(new ModelInfo("a", tools, ModelInfo.State.LOADED, 300, 300, 200, true),
-                    new ModelInfo("b", tools, ModelInfo.State.LOADING, 200, 300, 200, false),
-                    new ModelInfo("c", tools, ModelInfo.State.NOT_LOADED, 0, 2600, 2400, false),
-                    new ModelInfo("d", tools, ModelInfo.State.DOWNLOADING, 0, -1, -1, false),
+            assertEquals(List.of(new ModelInfo("a", tools, ModelInfo.State.LOADED, 300, 300, 200, true, null, -1, -1, "chat"),
+                    new ModelInfo("b", tools, ModelInfo.State.LOADING, 200, 300, 200, false, null, -1, -1, "chat"),
+                    new ModelInfo("c", tools, ModelInfo.State.NOT_LOADED, 0, 2600, 2400, false, null, -1, -1, "chat"),
+                    new ModelInfo("d", tools, ModelInfo.State.DOWNLOADING, 0, -1, -1, false, null, -1, -1, "chat"),
                     new ModelInfo("e", Set.of()),
                     new ModelInfo("old", Set.of(Capability.CHAT), ModelInfo.State.LOADED, 0, -1, -1, false),
                     new ModelInfo("older", Set.of())), fornax.models());

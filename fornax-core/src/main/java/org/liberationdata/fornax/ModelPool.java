@@ -677,20 +677,57 @@ public final class ModelPool implements AutoCloseable {
     }
 
     /**
+     * What an explicit load or a pin ({@link Admission#STRICT}) of {@code neededBytes} would find now, as the load's own
+     * check finds it, without loading anything: the budget free for it, and whether it would be let in (within that, the
+     * machine's floor kept). The model under {@code key}, if it is loaded, counts as unloaded, its size free: what a
+     * client weighing another size for it (an estimate) needs, as it would unload it first.
+     *
+     * @param budgetBytes the pool's whole budget
+     * @param freeBytes   the budget free for it, never negative
+     * @param fits        whether it would be let in: within {@code freeBytes}, and leaving the machine its floor
+     */
+    public record Room(long budgetBytes, long freeBytes, boolean fits) {}
+
+    /** {@link Room}: what a strict load of {@code neededBytes} under {@code key} would find now. */
+    public Room room(String key, long neededBytes) {
+        Slot own;
+        synchronized (slots) { own = slots.get(key); }
+        synchronized (budgetLock) {
+            Strictly w = strictly(neededBytes, own != null && own.model != null ? own.size : 0);
+            return new Room(budget, w.free(), w.inBudget() && w.keepsFloor());
+        }
+    }
+
+    /**
+     * How a strict load of {@code needed} bytes weighs now: the budget free for it, and the machine's memory it would
+     * leave free (empty where that can't be read), with {@code freed} bytes counted as unloaded first.
+     */
+    private record Strictly(long needed, long free, OptionalLong left, long floor) {
+        boolean inBudget() { return needed <= free; }
+
+        /** Where free memory can't be read, the budget alone decides ({@link #admitStrictly}). */
+        boolean keepsFloor() { return left.isEmpty() || left.getAsLong() >= floor; }
+    }
+
+    /** {@link Strictly}, for {@link #admitStrictly} and {@link #room} alike. Holds budgetLock. */
+    private Strictly strictly(long needed, long freed) {
+        return new Strictly(needed, Math.max(0, budget - heldBytes() + freed), leftAfter(needed, freed), floor);
+    }
+
+    /**
      * An explicit load or a pin ({@link Admission#STRICT}): it fits in the budget as things are, and leaves the floor.
      * Where free memory can't be read, the budget alone decides: the floor is a check on top of it, not a budget of its
      * own, and refusing every strict load on a machine whose memory can't be read would leave it unable to load at all.
-     * Holds budgetLock.
+     * {@link #room} weighs a load the same way, without one. Holds budgetLock.
      */
     private void admitStrictly(String key, long needed, Slot requester) {
-        long free = Math.max(0, budget - heldBytes());
-        if (needed > free)
-            throw noRoomFor(key, needed, free, ". Nothing is unloaded to make room for an explicit load or a pin:"
+        Strictly w = strictly(needed, 0);
+        if (!w.inBudget())
+            throw noRoomFor(key, needed, w.free(), ". Nothing is unloaded to make room for an explicit load or a pin:"
                     + " unload or unpin a model first, or raise the budget", requester);
-        OptionalLong left = leftAfter(needed, 0);
-        if (left.isPresent() && left.getAsLong() < floor)
-            throw noRoomFor(key, needed, free, ". It fits in the budget, but loading it would leave "
-                    + NoRoomException.gb(Math.max(0, left.getAsLong())) + " of the machine's memory free, under the "
+        if (!w.keepsFloor())
+            throw noRoomFor(key, needed, w.free(), ". It fits in the budget, but loading it would leave "
+                    + NoRoomException.gb(Math.max(0, w.left().getAsLong())) + " of the machine's memory free, under the "
                     + NoRoomException.gb(floor) + " kept for the rest of it", requester);
     }
 

@@ -395,6 +395,29 @@ class LlamaProviderTest {
         }
     }
 
+    /**
+     * A chat model takes a context size, and a size asked for (or a pin's saved one) has its KV cache counted on one
+     * slot too, as what it would take is what the caller chose; an embedding model takes none, and has nothing extra.
+     */
+    @Test
+    void aChosenContextIsCountedOnOneSlotAndOnlyAChatModelTakesOne() throws Exception {
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        runtime();
+        try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf + "@" + tokens); return 1000L * tokens; })) {
+            var models = LocalRuntime.in(shared).models();
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            var f = models.find(chat, Capability.CHAT, false);
+            assertTrue(p.takesContextSize(f));
+            assertEquals(0, p.extraBytes(f, new LocalRuntime.Context(4096, false)), "the default on one slot: files alone");
+            assertEquals(1000L * 4096, p.extraBytes(f, new LocalRuntime.Context(4096, true)));
+            assertEquals(List.of(chat + "@4096"), asked);
+            String embedding = gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+            var e = models.find(embedding, Capability.EMBEDDING, false);
+            assertFalse(p.takesContextSize(e));
+            assertEquals(0, p.extraBytes(e, new LocalRuntime.Context(4096, true)));
+        }
+    }
+
     /** A chat model's traits say what its template can do; an embedding model's don't, whatever its file holds. */
     @Test void aChatModelsTraitsSayWhatItsTemplateCanDo() throws Exception {
         try (var p = provider(STAND_IN)) {

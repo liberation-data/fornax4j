@@ -32,10 +32,18 @@ interface Engines extends AutoCloseable {
      * and a language model's KV cache or a song set's working memory), else 0; {@code sizeBytes} what loading it takes
      * of that budget, loaded or not, and {@code diskBytes} its files' bytes, each -1 where not known (a model not
      * wholly on disk: {@code LocalRuntime.sizes}); {@code pinned} whether it is kept loaded until unpinned or unloaded
-     * ({@link LocalProvider.Action#PIN}).
+     * ({@link LocalProvider.Action#PIN}); {@code contextLength} the context it has, in tokens: loaded with, or that a
+     * load without a size would give it ({@code LocalRuntime.contexts}), -1 where not known. Its trained window is its
+     * {@code facts}'.
      */
     record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
-                  long sizeBytes, long diskBytes, boolean pinned) {
+                  long sizeBytes, long diskBytes, boolean pinned, int contextLength) {
+        /** A model of no context known. */
+        Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
+               long sizeBytes, long diskBytes, boolean pinned) {
+            this(id, kind, state, facts, capabilities, residentBytes, sizeBytes, diskBytes, pinned, -1);
+        }
+
         /** {@code "loaded"} in the listing: kept for the clients that read it, as {@code state} loaded. */
         boolean loaded() { return state.status() == Status.LOADED; }
 
@@ -46,7 +54,7 @@ interface Engines extends AutoCloseable {
         Listed with(State s) {
             boolean downloading = s.status() == Status.DOWNLOADING;
             return new Listed(id, kind, s, facts, capabilities, residentBytes, downloading ? -1 : sizeBytes,
-                    downloading ? -1 : diskBytes, pinned);
+                    downloading ? -1 : diskBytes, pinned, downloading ? -1 : contextLength);
         }
     }
 
@@ -179,7 +187,32 @@ interface Engines extends AutoCloseable {
      * @throws org.liberationdata.fornax.NoRoomException for a load or pin that doesn't fit as things are, or a pin over
      *                  the pin cap (a 409)
      */
-    Listed manage(String model, LocalProvider.Action action);
+    default Listed manage(String model, LocalProvider.Action action) { return manage(model, action, 0); }
+
+    /**
+     * {@link #manage(String, LocalProvider.Action)}, a load or a pin with a context of {@code contextLength} tokens, or
+     * the default for 0 ({@code LocalRuntime.manage}).
+     *
+     * @throws ApiError as {@link #manage(String, LocalProvider.Action)} throws it; a 400 on {@code context_length} for a
+     *                  size past the model's trained window or a model that takes none ({@link ApiError#contextLength});
+     *                  a 409 for a size other than the one it is loaded with ({@link ApiError#contextMismatch})
+     */
+    Listed manage(String model, LocalProvider.Action action, int contextLength);
+
+    /**
+     * What loading the model with each context size would take, and whether each would fit now
+     * ({@code LocalRuntime.estimate}), in the order asked. Nothing is loaded or downloaded.
+     *
+     * @throws ApiError a 404 for a name that names nothing here or a model not on disk; a 400 on {@code model} for one
+     *                  the server can't run or size, and on {@code context_length} for one that takes no size
+     */
+    List<org.liberationdata.fornax.api.ContextEstimate> estimate(String model, List<Integer> contextLengths);
+
+    /**
+     * The context the model was loaded with, if one was chosen for it (a size asked for, or a saved pin's), else 0:
+     * what the pins saved remember with a pin ({@link SavedPins}).
+     */
+    default int chosenContext(String model) { return 0; }
 
     /**
      * Downloads the model to the cache in the background, or joins its download under way, and gives it as

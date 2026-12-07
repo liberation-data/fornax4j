@@ -6,6 +6,7 @@ import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.ChatDelta;
@@ -91,8 +92,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /** With the templates read by {@code templates}: the engine's, but in tests. */
     LlamaProvider(Shared shared, ToLongBiFunction<String, Integer> kvCacheBytes, ChatTemplates templates) {
         super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK));
-        var s = runtime().settings();
-        this.chatSlots = new ChatSlots(s.contextSize(), s.parallel(), kvCacheBytes);
+        this.chatSlots = new ChatSlots(runtime().settings().parallel(), kvCacheBytes);
         this.templates = templates;
     }
 
@@ -108,14 +108,17 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
+    /** {@link #load(Found, LocalRuntime.Context)} with the context a load without a size gets. */
+    @Override protected AutoCloseable load(Found f) { return load(f, runtime().context(f, 0)); }
+
     /**
      * A chat model with its mmproj when it is a vision model, or with its slots when it has several, or an embedding
-     * model or a reranker, all with the runtime's context (each slot's; an embedding model's or a reranker's grows to it
-     * only as a text needs it), as the server loads them.
+     * model or a reranker, all with the context the runtime chose for the load (each slot's; an embedding model's or a
+     * reranker's grows to it only as a text needs it), as the server loads them.
      */
-    @Override protected AutoCloseable load(Found f) {
+    @Override protected AutoCloseable load(Found f, LocalRuntime.Context c) {
         String gguf = f.file("gguf").toString();
-        int context = runtime().settings().contextSize();
+        int context = c.size();
         int slots = slots(f);
         if (slots > 1) return new LlamaModel(gguf, -1, context, slots);
         return switch (f.use()) {
@@ -133,8 +136,23 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /** The runtime's {@code parallel} for a chat model that isn't a vision model ({@link ChatSlots#slots}), else 1. */
     @Override protected int slots(Found f) { return chatSlots.slots(f); }
 
-    /** The KV cache of a chat model's slots, as the server counts it ({@link ChatSlots#kvBytes}); 0 for one slot. */
-    @Override protected long extraBytes(Found f) { return chatSlots.kvBytes(f, slots(f)); }
+    /** {@link #extraBytes(Found, LocalRuntime.Context)} at the context a load without a size gets. */
+    @Override protected long extraBytes(Found f) { return extraBytes(f, runtime().context(f, 0)); }
+
+    /**
+     * The KV cache of a chat model's slots at that context, as the server counts it ({@link ChatSlots#kvBytes}): 0 for
+     * one slot at the default context; counted for a context chosen for the load. An embedding model's or a reranker's
+     * isn't: it grows only as a text needs it.
+     */
+    @Override protected long extraBytes(Found f, LocalRuntime.Context context) {
+        return f.use() == Capability.CHAT ? chatSlots.kvBytes(f, slots(f), context) : 0;
+    }
+
+    /**
+     * A chat model, vision ones included, takes a context size of the caller's choosing. An embedding model's or a
+     * reranker's is the runtime's, the most a text may take, which it grows to only as one needs it.
+     */
+    @Override protected boolean takesContextSize(Found f) { return f.use() == Capability.CHAT; }
 
     // ---- JsonChat: the server's chat and embeddings ----
 

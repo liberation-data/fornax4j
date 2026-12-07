@@ -185,7 +185,8 @@ first call, `pin(id)` keeps it loaded until `unpin(id)` or `unload(id)`, and `un
 calls are done. Each answers with the model as `models()` lists it after: its `state()` (`LOADED`, `LOADING`,
 `DOWNLOADING` or `NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`), what loading it takes of
 that budget (`sizeBytes()`: its files, and a language model's KV cache for its slots or a song model's working
-memory) and its files' bytes on disk (`diskBytes()`), and whether it is `pinned()`. The sizes are there for a model not loaded too, worked out without
+memory) and its files' bytes on disk (`diskBytes()`), whether it is `pinned()`, and its `kind()`, as a server's
+listing says it (`chat`, `vision`, `embedding`, `rerank`, `image`, `song`, ...; null from a server too old to say). The sizes are there for a model not loaded too, worked out without
 loading it, so an app can order models by size or warn that one won't fit before it tries: `sizeBytes()` is the figure
 a load is held to, the one a `NoRoomException` (`needed()`) or `NotLoadedException` (`sizeBytes()`) names. Both are
 -1 for a model not wholly on disk (being downloaded), or one whose header can't be read. In-process they
@@ -221,6 +222,20 @@ them; a pin is refused too once the pinned models would take more than the pin c
 load of a loaded model, a pin of a pinned one and an unload of one not loaded do nothing. Unloading a pinned model
 unpins it without asking: a UI that wants to ask ("qwen3-4b is pinned. Unload it anyway?") checks `pinned()` first. A
 call that comes while its model is being unloaded waits, and then loads it again.
+
+A chat model's context is much of what it takes, as its KV cache grows with it. `contextLength()` in `models()` is
+the context a model has (each slot's): the one it was loaded with, or, not loaded, what a load would give it (a saved
+pin's size on a server, else the context size setting, never past what it was trained for); `maxContextLength()` is
+what it was trained for, and both are -1 where not known or for a model that takes no context. `load(id, contextLength)`
+and `pin(id, contextLength)` load it with another, its KV cache counted in what the load is held to, and
+`estimate(id, contextLengths...)` says, before any load, what each size would take (`memoryBytes()`), the budget
+(`budgetBytes()`) and what is free of it (`availableBytes()`, the model's own memory counted as free if it is loaded),
+and whether it `fits()`, with the `reason()` where it doesn't (`CONTEXT_TOO_LARGE`, `INSUFFICIENT_MEMORY`), each by
+the code a load would be refused with. A size past the trained window, or one for a model that takes none (an
+embedding model, a reranker, or one that isn't a language model), is a `ContextLengthException`
+(`maxContextLength()`); a size for a model loaded with another is a `ContextMismatchException` (its
+`contextLength()`), the model kept: unload it first. In-process and through a server they behave alike, as the
+[server's routes](/docs/guides/openai-server/#context-size) do.
 
 ### Downloading a model
 

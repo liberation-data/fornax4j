@@ -23,7 +23,11 @@ import java.util.function.Consumer;
 /**
  * The models the server's user pinned, saved in its data directory ({@link FornaxServer.Builder#dataDir}) as
  * {@value #FILE}, so that a host's pins outlast a restart: {@code {"pinned": ["qwen3-4b", "org/name:Q4_K_M"]}}, each
- * model by its canonical id ({@link Engines#canonical}), as {@code GET /v1/models} lists it.
+ * model by its canonical id ({@link Engines#canonical}), as {@code GET /v1/models} lists it. A model pinned with a
+ * context chosen for it (a pin's {@code context_length}, or one loaded so and then pinned: {@link Engines#chosenContext})
+ * has its size too, by id, beside the list: {@code "context_lengths": {"qwen3-4b": 32768}}. A file without it (one
+ * saved before sizes were) is read as pins at the default context, and a server from before sizes reads a file with
+ * it, as it reads only {@code pinned}.
  *
  * <p>Pins are absolute, so the set is what the user pinned, not what the pool holds pinned now: a pin is taken out only
  * by an unpin or an unload of the model, never because the model couldn't be pinned. A pin that succeeds adds its model
@@ -59,6 +63,8 @@ final class SavedPins {
     private final Consumer<String> log;
     /** The canonical ids saved, in the order pinned. Under this object's lock, with the save that follows a change. */
     private final Set<String> ids = new LinkedHashSet<>();
+    /** The context each of {@link #ids} was pinned with, where one was chosen, by id. Under this object's lock. */
+    private final Map<String, Integer> contexts = new java.util.LinkedHashMap<>();
     /**
      * Set as the server closes, before its engines: a {@link #restore} under way then stops, and a route failing then
      * clears nothing, as a closed pool refuses or unpins everything, which says nothing of the user's pins.
@@ -75,8 +81,8 @@ final class SavedPins {
      * saves the set again if any was saved under a name that isn't its canonical id. Never throws for a pin or a file.
      */
     synchronized void restore(Engines engines) {
-        List<String> saved;
-        try { saved = read(file); }
+        Saved saved;
+        try { saved = load(file); }
         catch (NoSuchFileException e) { return; }   // nothing pinned yet
         catch (IOException | RuntimeException e) {
             log.accept("can't read the saved pins in " + file + " (" + reason(e) + "): starting with no model pinned; the "
@@ -84,11 +90,13 @@ final class SavedPins {
             return;
         }
         boolean changed = false;
-        for (String name : saved) {
+        for (String name : saved.ids()) {
             String id;
+            int context = saved.contexts().getOrDefault(name, 0);
             try {
-                id = engines.manage(name, LocalProvider.Action.PIN).id();
-                log.accept("pinned " + id + " again, as saved in " + file);
+                id = engines.manage(name, LocalProvider.Action.PIN, context).id();
+                log.accept("pinned " + id + " again" + (context > 0 ? " with a context of " + context + " tokens" : "")
+                        + ", as saved in " + file);
             } catch (RuntimeException | Error e) {   // as a route's: an Error (a native library that won't link) too
                 if (closed) return;   // nothing saved: the file keeps every pin, for the next start
                 id = engines.canonical(name);
@@ -97,18 +105,29 @@ final class SavedPins {
                         + " (kept in the saved pins: pinned at the next start that can, or let go by an unpin or unload)");
             }
             changed |= !ids.add(id) || !id.equals(name);   // a model saved twice, or by another name: saved again
+            if (context > 0) contexts.put(id, context);
         }
         if (changed) save();
     }
 
     /**
-     * After a model route's {@code action} on the model {@code id} (canonical) succeeded: a pin adds it, an unpin or an
-     * unload removes it, each as the pool has it pinned now; and saves the pins if they changed, or the route was a pin or
-     * an unpin (which saves the whole set again after a save that failed). A load changes no pin.
+     * After a model route's {@code action} on the model {@code id} (canonical) succeeded: a pin adds it, with the context
+     * chosen for it if any ({@link Engines#chosenContext}), an unpin or an unload removes it, each as the pool has it
+     * pinned now; and saves the pins if they changed, or the route was a pin or an unpin (which saves the whole set again
+     * after a save that failed). A load changes no pin.
      */
     synchronized void changed(Engines engines, String id, LocalProvider.Action action) {
         if (action == LocalProvider.Action.LOAD) return;
-        boolean changed = engines.pinned(id) ? ids.add(id) : ids.remove(id);
+        boolean changed;
+        if (engines.pinned(id)) {
+            changed = ids.add(id);
+            int context = engines.chosenContext(id);
+            Integer was = context > 0 ? contexts.put(id, context) : contexts.remove(id);
+            changed |= was == null ? context > 0 : was != context;
+        } else {
+            changed = ids.remove(id);
+            contexts.remove(id);
+        }
         if (changed || action != LocalProvider.Action.UNLOAD) save();
     }
 
@@ -124,12 +143,21 @@ final class SavedPins {
         if (closed || action == LocalProvider.Action.LOAD || action == LocalProvider.Action.PIN) return false;
         String id = engines.canonical(name);
         if (engines.pinned(id) || !(ids.remove(id) | ids.remove(name))) return false;
+        contexts.remove(id);
+        contexts.remove(name);
         save();
         return true;
     }
 
     /** Whether the model {@code id} (canonical) is saved as pinned. */
     synchronized boolean saved(String id) { return ids.contains(id); }
+
+    /**
+     * The context the model {@code id} (canonical) was pinned with, if it is saved as pinned with one; else 0: what a
+     * load of it without a size gets ({@link org.liberationdata.fornax.LocalRuntime#savedPins(java.util.function.Predicate,
+     * java.util.function.ToIntFunction)}), as the pin is honoured with it.
+     */
+    synchronized int context(String id) { return contexts.getOrDefault(id, 0); }
 
     /**
      * Whether a load of the model is to be a pin: it is saved as pinned, but the pool hasn't it pinned (a pin kept from
@@ -163,7 +191,7 @@ final class SavedPins {
     void close() { closed = true; }
 
     private void save() {
-        try { write(file, ids); }
+        try { write(file, ids, contexts); }
         catch (IOException | RuntimeException e) {
             log.accept("warning: couldn't save the pins in " + file + " (" + reason(e) + "): they hold until the server "
                     + "stops, and the next pin or unpin saves them again");
@@ -174,14 +202,21 @@ final class SavedPins {
         return e.getMessage() != null ? e.getClass().getSimpleName() + ": " + e.getMessage() : e.toString();
     }
 
+    /** The ids a pins file holds ({@link #load}). */
+    static List<String> read(Path file) throws IOException { return load(file).ids(); }
+
+    /** What a pins file holds: the ids, in the order pinned, and the context each was pinned with where it has one. */
+    record Saved(List<String> ids, Map<String, Integer> contexts) {}
+
     /**
-     * The ids a pins file holds.
+     * What a pins file holds. Its {@code context_lengths}, if any, is an object of whole numbers of 1 or more, by id;
+     * a file without it has none.
      *
      * @throws NoSuchFileException for no file
      * @throws IllegalArgumentException for one that isn't a pins file (over {@link #MAX_BYTES} included), or isn't a
      *     regular file: a FIFO no one writes would hold the open, and the start, for ever
      */
-    static List<String> read(Path file) throws IOException {
+    static Saved load(Path file) throws IOException {
         if (!Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class).isRegularFile())
             throw new IllegalArgumentException("it " + ApiKeys.NOT_REGULAR);
         byte[] content;
@@ -196,22 +231,36 @@ final class SavedPins {
                 throw new IllegalArgumentException("its \"pinned\" has " + Json.write(id) + ", not a model's id");
             out.add(s);
         }
-        return out;
+        Map<String, Integer> contexts = new java.util.LinkedHashMap<>();
+        Object sizes = m.get(CONTEXTS);
+        if (sizes != null && !(sizes instanceof Map<?, ?>))
+            throw new IllegalArgumentException("its \"" + CONTEXTS + "\" isn't an object of context sizes by model");
+        if (sizes instanceof Map<?, ?> byId) for (var e : byId.entrySet()) {
+            if (!(e.getValue() instanceof Long n) || n < 1 || n > Integer.MAX_VALUE)
+                throw new IllegalArgumentException("its \"" + CONTEXTS + "\" has " + Json.write(e.getValue()) + " for "
+                        + e.getKey() + ", not a context size");
+            contexts.put((String) e.getKey(), n.intValue());
+        }
+        return new Saved(List.copyOf(out), contexts);
     }
 
+    /** The key of the sizes beside {@code pinned}: one a server from before sizes doesn't read. */
+    static final String CONTEXTS = "context_lengths";
+
     /**
-     * Writes the ids to the file at once: a temporary file beside it, flushed to disk, renamed over it, and the directory
+     * Writes the ids, and the sizes of those pinned with one, to the file at once: a temporary file beside it, flushed to disk, renamed over it, and the directory
      * flushed. Atomic where the platform renames atomically; where it doesn't, a plain replace. The directory is made if
      * need be; the temporary file is gone afterwards, whether or not the write worked.
      */
-    static void write(Path file, Set<String> ids) throws IOException {
+    static void write(Path file, Set<String> ids, Map<String, Integer> contexts) throws IOException {
         Path dir = file.toAbsolutePath().getParent();
         Files.createDirectories(dir);
         Path tmp = Files.createTempFile(dir, "." + file.getFileName() + ".", ".tmp");
         try {
             try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                ByteBuffer b = ByteBuffer.wrap((Json.write(Json.obj("pinned", List.copyOf(ids))) + "\n")
-                        .getBytes(StandardCharsets.UTF_8));
+                Map<String, Object> saved = Json.obj("pinned", List.copyOf(ids));
+                if (!contexts.isEmpty()) saved.put(CONTEXTS, new java.util.LinkedHashMap<>(contexts));
+                ByteBuffer b = ByteBuffer.wrap((Json.write(saved) + "\n").getBytes(StandardCharsets.UTF_8));
                 while (b.hasRemaining()) ch.write(b);
                 ch.force(true);
             }

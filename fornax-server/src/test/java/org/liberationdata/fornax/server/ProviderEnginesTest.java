@@ -777,13 +777,16 @@ class ProviderEnginesTest {
             var embed = byId.get(ProviderEngines.EMBEDDING);
             assertEquals(List.of("embedding"), embed.get("capabilities"));
             assertEquals(1024, ((Number) embed.get("dimensions")).intValue());
-            assertEquals(32768, ((Number) embed.get("context_length")).intValue());
+            assertEquals(8192, ((Number) embed.get("context_length")).intValue(), "the server's --ctx: the most a text takes");
+            assertEquals(32768, ((Number) embed.get("max_context_length")).intValue(), "the one it was trained for");
             var bge = byId.get("bge-m3");
             assertEquals("embedding", bge.get("kind"));
             assertEquals(List.of("embedding"), bge.get("capabilities"));
             assertEquals(1024, ((Number) bge.get("dimensions")).intValue(), "its file's facts, before it is loaded");
-            for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en"))
+            for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en")) {
                 assertFalse(byId.get(id).containsKey("context_length"), id);
+                assertFalse(byId.get(id).containsKey("max_context_length"), id);
+            }
             assertEquals(List.of("image_edit"), byId.get("qwen-image-edit").get("capabilities"));
             assertEquals("image", byId.get("qwen-image-edit").get("kind"));
         }
@@ -966,6 +969,13 @@ class ProviderEnginesTest {
         volatile String checkedRequest;
         /** What loading a model takes besides its files, in the pool's budget: none unless a test says. */
         volatile java.util.function.ToLongFunction<Found> extra = f -> 0;
+        /**
+         * What a chat model's KV cache takes besides that, for a load with a context chosen for it (as llama.cpp's
+         * provider counts one on a single slot): none unless a test says.
+         */
+        volatile java.util.function.ToLongBiFunction<Found, LocalRuntime.Context> kv = (f, c) -> 0;
+        /** The context each load was given, by pool key, in order: "CHAT:qwen3-0.6b@4096". */
+        final List<String> contexts = new CopyOnWriteArrayList<>();
         /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
         volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
 
@@ -1002,6 +1012,19 @@ class ProviderEnginesTest {
         @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
 
         @Override protected long extraBytes(Found f) { return extra.applyAsLong(f); }
+
+        @Override protected long extraBytes(Found f, LocalRuntime.Context c) {
+            return extra.applyAsLong(f) + (f.use() == Capability.CHAT && c.chosen() ? kv.applyAsLong(f, c) : 0);
+        }
+
+        /** As llama.cpp's: a chat model takes a context size of the caller's choosing. */
+        @Override protected boolean takesContextSize(Found f) { return f.use() == Capability.CHAT; }
+
+        @Override protected AutoCloseable load(Found f, LocalRuntime.Context c) {
+            AutoCloseable m = load(f);
+            contexts.add(f.key() + "@" + c.size());
+            return m;
+        }
 
         <T> T run(Engine e, T result) {
             started.countDown();

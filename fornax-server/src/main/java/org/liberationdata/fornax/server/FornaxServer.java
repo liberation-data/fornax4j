@@ -67,11 +67,16 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/chat/completions}: messages, tools and {@code tool_calls}, {@code response_format} (a JSON
  *       schema), {@code temperature}, {@code top_p}, {@code seed}, {@code max_tokens}, {@code stop}, images as
  *       {@code image_url} data: URIs for a vision model, and {@code stream: true} as server-sent events</li>
- *   <li>{@code GET /v1/models}: the models it was started with, those loaded, and those downloaded</li>
+ *   <li>{@code GET /v1/models}: the models it was started with, those loaded, and those downloaded, a language
+ *       model's with the context it has ({@code context_length}) and the longest it was trained for
+ *       ({@code max_context_length})</li>
  *   <li>{@code POST /v1/models/{id}/load}, {@code /unload} and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}:
  *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
- *       unpinned ({@link LocalProvider.Action}); the pins saved in the {@link Builder#dataDir}, if any, and restored at
- *       start, before the models it starts with</li>
+ *       unpinned ({@link LocalProvider.Action}), a load or pin with the body's {@code context_length} if it has one;
+ *       the pins saved in the {@link Builder#dataDir}, if any, with their sizes, and restored at start, before the
+ *       models it starts with</li>
+ *   <li>{@code GET /v1/models/{id}/estimate?context_length=N}: what loading a language model with each size asked
+ *       about would take of the memory budget, and whether it would fit now ({@link #estimate})</li>
  *   <li>{@code POST /v1/models/{id}/download} and {@code DELETE /v1/models/{id}/download}: a model downloaded to the
  *       cache in the background, by {@code fornax pull}'s names and checks, its progress in {@code GET /v1/models};
  *       or its download stopped, its partial files deleted ({@link Builder#downloadRoute})</li>
@@ -191,7 +196,9 @@ public final class FornaxServer implements AutoCloseable {
         this.warm = engines instanceof ProviderEngines provided
                 ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
         // a request's load of a model saved as pinned is a pin, wherever the request comes in (InProcessProvider.call)
-        if (pins != null && engines instanceof ProviderEngines provided) provided.runtime().savedPins(pins::saved);
+        // and with the context it was pinned with, if any: the size the pin is honoured with
+        if (pins != null && engines instanceof ProviderEngines provided)
+            provided.runtime().savedPins(pins::saved, pins::context);
         this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
         this.executor = Executors.newCachedThreadPool(r -> {
@@ -339,6 +346,10 @@ public final class FornaxServer implements AutoCloseable {
                 String id = rest.substring(0, rest.length() - "/download".length());
                 if (post) return ex -> download(ex, id);
                 if (method.equals("DELETE")) return ex -> cancelDownload(ex, id);
+            }
+            if (rest.endsWith("/estimate") && rest.length() > "/estimate".length() && get) {
+                String id = rest.substring(0, rest.length() - "/estimate".length());
+                return ex -> estimate(ex, id);
             }
             LocalProvider.Action action = action(method, rest);
             if (action != null) return ex -> manage(ex, rest.substring(0, rest.lastIndexOf('/')), action);
@@ -626,7 +637,13 @@ public final class FornaxServer implements AutoCloseable {
      * Loads, unloads, pins or unpins a model on disk, and answers with the model as {@code GET /v1/models} lists it.
      * Every answer says the model's {@code id} and whether it is {@code pinned}: an error's beside the error
      * ({@link ApiError#about}), so that a client can tell whatever happened. Nothing is downloaded; a load or pin that
-     * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}). A pin, an unpin, or an unload of a
+     * doesn't fit is a 409 that says why ({@link ApiError#insufficientMemory}), with the model's
+     * {@code max_context_length} beside it where its file says it. A load or pin may have a body,
+     * {@code {"context_length": N}}: the model is loaded with that context (each slot's), not the server's
+     * {@code --ctx} ({@link #contextLength}). A size past its trained window, or one for a model that takes none, is a
+     * 400 on {@code context_length} ({@link ApiError#contextLength}); one for a model loaded, or loading, with another
+     * size a 409 ({@link ApiError#contextMismatch}), the model kept as it is: unload it first. A pin's size is saved
+     * with it, and it is pinned again with it at start. A pin, an unpin, or an unload of a
      * pinned model is saved in the data directory, if there is one ({@link SavedPins}). An unpin or an unload of a model
      * saved as pinned that isn't on disk now, or isn't known here, lets its saved pin go, and is a 200 with the model as
      * listed, or, as it isn't listed, its id, unpinned and not loaded: not the 404 it is for any other such name. A load of
@@ -634,13 +651,15 @@ public final class FornaxServer implements AutoCloseable {
      * one does: pins are absolute. {@code pinned} is as {@code GET /v1/models} lists it, the saved pins included.
      */
     private void manage(HttpExchange ex, String id, LocalProvider.Action asked) throws IOException {
+        int context = asked == LocalProvider.Action.LOAD || asked == LocalProvider.Action.PIN ? contextLength(ex) : 0;
         // a load of a model saved as pinned is a pin: pins are absolute, honoured as soon as the model can be
         LocalProvider.Action action = asked == LocalProvider.Action.LOAD && pins != null && pins.pinsOnLoad(engines, id)
                 ? LocalProvider.Action.PIN : asked;
         Engines.Listed m;
-        try { m = engines.manage(id, action); }
+        try { m = engines.manage(id, action, context); }
         catch (RuntimeException | Error e) {   // an Error (an engine's native close) too: the unpin it left is saved
             ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
+            if ("insufficient_memory".equals(told.code)) told = withWindow(told, id);
             // as handle() logs what isn't an ApiError (a failed model's detail, which its 503 doesn't say); a 500 it logs
             if (!(e instanceof ApiError) && told.status != 500)
                 log.accept("error in " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath() + ": " + e);
@@ -653,6 +672,69 @@ public final class FornaxServer implements AutoCloseable {
         }
         if (pins != null) pins.changed(engines, m.id(), action);
         json(ex, 200, listed(m));
+    }
+
+    /**
+     * A load's or pin's {@code context_length}, from its body: 0 for none (no body, as fornax-api's client sends a load
+     * without a size, or no such field); else a whole number of 1 or more, checked as the server's other numbers are
+     * ({@link ChatRequest#whole}). The body's other fields are left alone.
+     */
+    private int contextLength(HttpExchange ex) throws IOException {
+        String body = body(ex);
+        if (body.isBlank()) return 0;
+        Object n = Json.object(body).get("context_length");
+        if (n == null) return 0;
+        return (int) ChatRequest.whole(n, "context_length", 1, Integer.MAX_VALUE);
+    }
+
+    /** A refusal of a load for want of memory, with the model's trained window beside it where its file says it. */
+    private ApiError withWindow(ApiError refused, String id) {
+        String canonical = engines.canonical(id);
+        for (var m : engines.models())
+            if (m.id().equals(canonical) && m.facts().contextLength() != null)
+                return refused.with("max_context_length", m.facts().contextLength());
+        return refused;
+    }
+
+    /**
+     * What loading a language model with each size asked about would take ({@link Engines#estimate}): an array, in the
+     * order asked, of {@code {"context_length", "memory_bytes", "fits", "budget_bytes", "available_bytes"}}, with
+     * {@code "reason"} ({@code context_too_large}, {@code insufficient_memory}) where it doesn't fit. Each size is a
+     * {@code context_length} parameter, given at least once and at most {@link Requests#MAX_CONTEXT_ESTIMATES} times,
+     * each a whole number of 1 or more; other parameters are left alone. A model not on disk is a 404; one that takes
+     * no context size a 400 on {@code context_length}, as a load with a size is.
+     */
+    private void estimate(HttpExchange ex, String id) throws IOException {
+        List<Integer> sizes = ProviderEngines.checkedField("context_length",
+                () -> Requests.contextLengths(queryNumbers(ex.getRequestURI().getRawQuery(), "context_length")));
+        List<Object> out = new ArrayList<>();
+        for (var e : engines.estimate(id, sizes)) {
+            Map<String, Object> o = Json.obj("context_length", e.contextLength(), "memory_bytes", e.memoryBytes(),
+                    "fits", e.fits(), "budget_bytes", e.budgetBytes(), "available_bytes", e.availableBytes());
+            if (e.reason() != null) o.put("reason", e.reason().code());
+            out.add(o);
+        }
+        json(ex, 200, out);
+    }
+
+    /**
+     * Each value of the query's parameter {@code name}, in order, as a whole number; a value that isn't one is a 400 on
+     * it. A query with none gives none.
+     */
+    static List<Long> queryNumbers(String rawQuery, String name) {
+        List<Long> out = new ArrayList<>();
+        if (rawQuery == null) return out;
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            String key = java.net.URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq), StandardCharsets.UTF_8);
+            if (!key.equals(name)) continue;
+            String value = eq < 0 ? ""
+                    : java.net.URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8).strip();
+            if (!value.matches("[0-9]{1,18}"))
+                throw ApiError.badRequest(name + " must be a whole number (1 or more)", name);
+            out.add(Long.parseLong(value));
+        }
+        return out;
     }
 
     /**
@@ -726,7 +808,9 @@ public final class FornaxServer implements AutoCloseable {
         out.put("pinned", m.pinned());
         // Left out, not null, where the model's file doesn't say
         if (m.facts().dimensions() != null) out.put("dimensions", m.facts().dimensions());
-        if (m.facts().contextLength() != null) out.put("context_length", m.facts().contextLength());
+        // the context it has (loaded with, or a load without a size would give it), and the longest it was trained for
+        if (m.contextLength() > 0) out.put("context_length", m.contextLength());
+        if (m.facts().contextLength() != null) out.put("max_context_length", m.facts().contextLength());
         out.put("capabilities", m.capabilities());
         return out;
     }

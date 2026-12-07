@@ -44,8 +44,10 @@ import java.util.function.UnaryOperator;
  * A Fornax4j Server, through its OpenAI-compatible routes: the remote side of each capability interface, and of
  * {@link Fornax#load} and the other model routes. Its errors become the local side's exceptions, by their status and
  * code, never by their words: a 404 {@code model_not_found} is {@link UnknownModelException}, a 400 on {@code model}
- * {@link ModelRefusedException}, any other 400 or 404 {@link IllegalArgumentException}, a 409
- * {@code insufficient_memory} {@link NoRoomException} and a 409 {@code model_not_loaded} {@link NotLoadedException}, a
+ * {@link ModelRefusedException}, a 400 on {@code context_length} for a size the model can't have
+ * {@link ContextLengthException}, any other 400 or 404 {@link IllegalArgumentException}, a 409
+ * {@code insufficient_memory} {@link NoRoomException}, a 409 {@code model_not_loaded} {@link NotLoadedException} and a
+ * 409 {@code context_mismatch} {@link ContextMismatchException}, a
  * 401 or 403 {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
  * or an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is
  * the in-process one, anything else {@link IllegalStateException}, and a server that can't be reached
@@ -64,6 +66,14 @@ final class RemoteServer {
     /** The error codes of a 404 for a model that isn't there, and the 409s for want of memory and of a load. */
     private static final String MODEL_NOT_FOUND = "model_not_found", INSUFFICIENT_MEMORY = "insufficient_memory",
             MODEL_NOT_LOADED = "model_not_loaded", DOWNLOAD_ROUTE_OFF = "download_route_off";
+
+    /**
+     * The error codes of a context size a model can't have (a 400 on {@code context_length}: past its trained window, or
+     * for a model that takes none), and of one other than the size it is loaded with (a 409).
+     */
+    private static final String CONTEXT_TOO_LARGE = "context_too_large",
+            CONTEXT_UNSUPPORTED = "context_length_unsupported",
+            CONTEXT_MISMATCH = "context_mismatch";
 
     /** How often a download under way is asked after ({@code GET /v1/models/{id}}). */
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
@@ -113,19 +123,45 @@ final class RemoteServer {
     /**
      * {@code action} on the model, through the server's model routes ({@code POST /v1/models/{id}/load}, {@code /unload}
      * and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}), with this server's key: the model as the route's 200
-     * gives it, which is as {@code GET /v1/models} lists it.
+     * gives it, which is as {@code GET /v1/models} lists it. A load or pin with a context size sends it as the body's
+     * {@code context_length}; without one, no body, as a server from before sizes takes it.
      */
-    ModelInfo manage(String id, LocalProvider.Action action) {
+    ModelInfo manage(String id, LocalProvider.Action action, int contextLength) {
         String path = modelPath(id) + switch (action) {
             case LOAD -> "/load";
             case UNLOAD -> "/unload";
             case PIN, UNPIN -> "/pin";
         };
-        var req = request(path).method(action == LocalProvider.Action.UNPIN ? "DELETE" : "POST",
-                HttpRequest.BodyPublishers.noBody()).build();
+        var req = contextLength > 0 ? post(path, Json.obj("context_length", contextLength))
+                : request(path).method(action == LocalProvider.Action.UNPIN ? "DELETE" : "POST",
+                        HttpRequest.BodyPublishers.noBody()).build();
         ModelInfo m = info(Json.map(json(req)));
         if (m == null) throw new IllegalStateException(shown + " answered with something that isn't a model");
         return m;
+    }
+
+    /**
+     * What the server says loading the model with each size would take ({@code GET /v1/models/{id}/estimate}, each size
+     * a {@code context_length} parameter), in the order asked. An answer that isn't one estimate a size, in order, is the
+     * server's fault.
+     */
+    List<ContextEstimate> estimate(String id, List<Integer> contextLengths) {
+        StringBuilder query = new StringBuilder();
+        for (int n : contextLengths) query.append(query.isEmpty() ? "?" : "&").append("context_length=").append(n);
+        List<Object> answer = Json.list(json(get(modelPath(id) + "/estimate" + query)));
+        if (answer == null || answer.size() != contextLengths.size())
+            throw new IllegalStateException(shown + " answered with something that isn't an estimate for each size");
+        List<ContextEstimate> out = new ArrayList<>();
+        for (int i = 0; i < answer.size(); i++) {
+            Map<String, Object> e = Json.map(answer.get(i));
+            if (e == null || !(e.get("context_length") instanceof Number n) || n.intValue() != contextLengths.get(i)
+                    || !(e.get("fits") instanceof Boolean fits))
+                throw new IllegalStateException(shown + " answered with something that isn't an estimate for each size");
+            out.add(new ContextEstimate(n.intValue(), bytes(e.get("memory_bytes")), fits, bytes(e.get("budget_bytes")),
+                    bytes(e.get("available_bytes")),
+                    fits ? null : ContextEstimate.Reason.of(e.get("reason") instanceof String r ? r : "")));
+        }
+        return List.copyOf(out);
     }
 
     /**
@@ -241,7 +277,8 @@ final class RemoteServer {
     /**
      * A model as the server lists it, or null for something that isn't one (no id): its traits, its state
      * ({@code state.status}, else the older {@code loaded}), its {@code resident_bytes}, {@code size_bytes} and
-     * {@code disk_bytes}, whether it is {@code pinned}, and why its last download failed ({@code state.error}). What a server doesn't say is the not-loaded model's: an older
+     * {@code disk_bytes}, whether it is {@code pinned}, why its last download failed ({@code state.error}), and its
+     * {@code context_length} and {@code max_context_length}. What a server doesn't say is the not-loaded model's: an older
      * server, without the model routes, holds nothing it can say; a size it leaves out (a model not wholly on disk, or a
      * server from before sizes were listed) is -1, not known.
      */
@@ -255,7 +292,14 @@ final class RemoteServer {
             default -> Boolean.TRUE.equals(m.get("loaded")) ? ModelInfo.State.LOADED : ModelInfo.State.NOT_LOADED;
         };
         return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), size(m.get("size_bytes")),
-                size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), downloadError(m, id));
+                size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), downloadError(m, id),
+                tokens(m.get("context_length")), tokens(m.get("max_context_length")),
+                m.get("kind") instanceof String kind && !kind.isBlank() ? kind : null);
+    }
+
+    /** A count of tokens the server gave, or -1, not known, for none (or for something that isn't one). */
+    private static int tokens(Object n) {
+        return n instanceof Number t && t.longValue() > 0 && t.longValue() <= Integer.MAX_VALUE ? t.intValue() : -1;
     }
 
     /** A count of bytes the server gave, or 0 for none (or for something that isn't one). */
@@ -455,6 +499,12 @@ final class RemoteServer {
         if (status == 503 && MODEL_FAILED.equals(code)) throw new ModelFailedException(message);
         if (status == 404 && MODEL_NOT_FOUND.equals(code)) throw new UnknownModelException(message);
         if (status == 400 && error != null && "model".equals(error.get("param"))) throw new ModelRefusedException(message);
+        if (status == 400 && error != null && "context_length".equals(error.get("param"))
+                && (CONTEXT_TOO_LARGE.equals(code) || CONTEXT_UNSUPPORTED.equals(code)))
+            throw new ContextLengthException(message, tokens(reply.get("max_context_length")));
+        if (status == 409 && CONTEXT_MISMATCH.equals(code))
+            throw new ContextMismatchException(message, reply.get("id") instanceof String id ? id : null,
+                    tokens(reply.get("context_length")));
         if (status == 409 && INSUFFICIENT_MEMORY.equals(code)) throw noRoom(message, reply);
         if (status == 409 && MODEL_NOT_LOADED.equals(code))
             throw new NotLoadedException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("size_bytes")));

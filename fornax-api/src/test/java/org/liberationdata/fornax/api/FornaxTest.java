@@ -415,7 +415,7 @@ class FornaxTest {
                 List<Executable> calls = List.of(
                         () -> refusing.open("qwen3-4b"),
                         refusing::models,
-                        () -> refusing.manage("qwen3-4b", LocalProvider.Action.LOAD),
+                        () -> refusing.manage("qwen3-4b", LocalProvider.Action.LOAD, 0),
                         () -> refusing.download("qwen3-4b", p -> {}),
                         () -> m.chat(hi),
                         () -> m.chat(ChatRequest.of(hi), d -> {}),   // streamed

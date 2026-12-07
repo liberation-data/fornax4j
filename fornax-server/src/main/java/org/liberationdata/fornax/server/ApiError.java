@@ -2,6 +2,8 @@ package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.NoRoomException;
 import org.liberationdata.fornax.NotLoadedException;
+import org.liberationdata.fornax.api.ContextLengthException;
+import org.liberationdata.fornax.api.ContextMismatchException;
 import org.liberationdata.fornax.api.ModelFailedException;
 
 import java.util.ArrayList;
@@ -60,6 +62,19 @@ final class ApiError extends RuntimeException {
         return e;
     }
 
+    /**
+     * This error with {@code key} beside it in its body ({@link #extra}), after what it has: a model route's figures
+     * that only the route knows, such as a refused load's {@code max_context_length}.
+     */
+    ApiError with(String key, Object value) {
+        Map<String, Object> more = new java.util.LinkedHashMap<>();
+        if (extra != null) more.putAll(extra);
+        more.put(key, value);
+        ApiError e = new ApiError(status, type, getMessage(), param, code, model, pinned, sizeBytes, more);
+        e.setStackTrace(getStackTrace());
+        return e;
+    }
+
     private static String shorten(String m) {
         if (m == null || m.length() <= MAX_MESSAGE) return m;
         int end = Character.isHighSurrogate(m.charAt(MAX_MESSAGE - 1)) ? MAX_MESSAGE - 1 : MAX_MESSAGE;   // never half a pair
@@ -78,6 +93,29 @@ final class ApiError extends RuntimeException {
         return new ApiError(400, "invalid_request_error", message, param, "context_length_exceeded");
     }
 
+    /**
+     * A 400 on {@code context_length}: a load or pin asked for a context the model can't have
+     * ({@link ContextLengthException}). Past its trained window, {@code context_too_large}, with the window beside the
+     * error as {@code max_context_length}, for a client to offer instead; for a model that takes no context size at all,
+     * {@code context_length_unsupported}. fornax-api's client reads either back as the exception.
+     */
+    static ApiError contextLength(ContextLengthException e) {
+        boolean tooLarge = e.maxContextLength() > 0;
+        return new ApiError(400, "invalid_request_error", e.getMessage(), "context_length",
+                tooLarge ? "context_too_large" : "context_length_unsupported", null, null, null,
+                tooLarge ? Json.obj("max_context_length", e.maxContextLength()) : null);
+    }
+
+    /**
+     * A 409: a load or pin asked for a context size other than the one the model is loaded (or loading) with
+     * ({@link ContextMismatchException}), which it keeps: a conflict with the server's state that goes away once the
+     * model is unloaded. Its body says the {@code context_length} it has beside the error.
+     */
+    static ApiError contextMismatch(ContextMismatchException e) {
+        return new ApiError(409, "invalid_request_error", e.getMessage(), "context_length", "context_mismatch", null,
+                null, null, Json.obj("context_length", e.contextLength()));
+    }
+
     static ApiError noSuchModel(String message) {
         return new ApiError(404, "invalid_request_error", message, "model", "model_not_found");
     }
@@ -91,7 +129,8 @@ final class ApiError extends RuntimeException {
      * no business knowing the directories. Its body has the figures beside the error, for a client that shows them its
      * own way: {@code needed_bytes}, {@code available_bytes} and the {@code holders}, each with its {@code id},
      * {@code resident_bytes}, {@code pinned} and {@code in_use} (fornax-api's {@code NoRoomException} reads them),
-     * each {@code id} whole, as {@code GET /v1/models} lists it (a path too), so that a client can unload or unpin it.
+     * each {@code id} whole, as {@code GET /v1/models} lists it (a path too), so that a client can unload or unpin it;
+     * and the {@code budget_bytes} it was refused within.
      */
     static ApiError insufficientMemory(NoRoomException refused) {
         var e = refused.told();
@@ -106,7 +145,7 @@ final class ApiError extends RuntimeException {
             holders.add(Json.obj("id", h.id(), "resident_bytes", h.bytes(), "pinned", h.pinned(),
                     "in_use", h.inUse()));
         Map<String, Object> extra = Json.obj("needed_bytes", e.needed(), "available_bytes", e.available(),
-                "holders", holders);
+                "budget_bytes", e.budget(), "holders", holders);
         return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra);
     }
 
@@ -159,7 +198,7 @@ final class ApiError extends RuntimeException {
      * to its file name, since engine errors name model and cache files and a caller has no business knowing the
      * directories. Three aren't 500s: a failed model's 503, and the pool's refusals for want of memory and of a model
      * not loaded, 409s ({@link #insufficientMemory}, {@link #notLoaded}), which reach here from any route, streaming or
-     * not.
+     * not; nor are a load's refusals of a context size ({@link #contextLength}, {@link #contextMismatch}).
      */
     static ApiError server(Throwable e) {
         // a model that can't be used any more: the request may be sent again, and then the model is loaded anew, or it
@@ -169,6 +208,8 @@ final class ApiError extends RuntimeException {
             return new ApiError(503, "server_error", ModelFailedException.of(e).getMessage(), null, "model_failed");
         if (e instanceof NoRoomException n) return insufficientMemory(n);
         if (e instanceof NotLoadedException n) return notLoaded(n);
+        if (e instanceof ContextLengthException c) return contextLength(c);
+        if (e instanceof ContextMismatchException c) return contextMismatch(c);
         return server(e.getMessage() != null ? e.getMessage() : e.toString());
     }
 

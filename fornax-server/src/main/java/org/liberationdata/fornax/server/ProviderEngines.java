@@ -13,6 +13,9 @@ import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.ModelRefusedException;
 import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.ContextEstimate;
+import org.liberationdata.fornax.api.ContextLengthException;
+import org.liberationdata.fornax.api.ContextMismatchException;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Image;
@@ -28,7 +31,6 @@ import org.liberationdata.fornax.acestep.AceStepProvider;
 import org.liberationdata.fornax.demucs.DemucsProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.demucs.internal.Separations;
-import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -127,8 +129,6 @@ final class ProviderEngines implements Engines {
     private final JsonChat reranker;
     private final ModelPool pool;
     private final List<String> configured;
-    /** Each listed model's facts, by use, GGUF, size and modification time: a file is read again only once it changes. */
-    private final Map<String, ModelFacts> facts = new java.util.concurrent.ConcurrentHashMap<>();
     /** How the server's refusals read: its operator serves another model by restarting it with -m or --allow-downloads. */
     static final LocalModels.Wording WORDING = new LocalModels.Wording("this server",
             (name, download) -> "Start it with -m " + name + ", or with --allow-downloads to let requests name any model "
@@ -663,20 +663,21 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * The model as listed: its state, its resident bytes and its pin from the pool's entry for it, and its sizes as a
-     * load would claim them ({@link LocalRuntime#sizes}), as fornax-api's in-process providers list them
-     * ({@link LocalRuntime#info}), and how far a load under way has got.
+     * The model as listed: its state, its resident bytes and its pin from the pool's entry for it, its sizes as a load
+     * would claim them ({@link LocalRuntime#sizes}) and its contexts ({@link LocalRuntime#contexts}), as fornax-api's
+     * in-process providers list them ({@link LocalRuntime#info}), its facts ({@link LocalRuntime#facts}), and how far a
+     * load under way has got.
      */
     private Listed listed(String id, Capability use, Map<String, ModelPool.Entry> pooled) {
         ModelPool.Entry e = pooled.get(LocalModels.key(use, id));
-        var info = LocalRuntime.info(id, Set.of(), e, runtime.sizes(id, use));
+        var info = LocalRuntime.info(id, use, Set.of(), e, runtime.sizes(id, use), runtime.contexts(id, use));
         State state = switch (info.state()) {
             case LOADED -> State.LOADED;
             case LOADING -> State.loading(e.loadFraction());
             case NOT_LOADED, DOWNLOADING -> State.NOT_LOADED;   // the pool's: a download is told apart in models()
         };
-        return new Listed(id, kind(id, use), state, facts(id, use), capabilities(id, use), info.residentBytes(),
-                info.sizeBytes(), info.diskBytes(), info.pinned());
+        return new Listed(id, info.kind(), state, runtime.facts(id, use), capabilities(id, use), info.residentBytes(),
+                info.sizeBytes(), info.diskBytes(), info.pinned(), info.contextLength());
     }
 
     // ---- load, unload, pin ----
@@ -687,11 +688,27 @@ final class ProviderEngines implements Engines {
      * but strictly, nothing unloaded to make room, and only if it is on disk and a route here runs it
      * ({@link #runnable}). What the lookup or the load refuses is a 404 or a 400, as for a request ({@link #apiError}).
      */
-    @Override public Listed manage(String model, LocalProvider.Action action) {
+    @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
         Found f;
-        try { f = runtime.manage(model, action, this::runnable); }
-        catch (IllegalArgumentException e) { throw apiError(e); }
+        try { f = runtime.manage(model, action, contextLength, this::runnable); }
+        catch (IllegalArgumentException | ContextMismatchException e) { throw apiError(e); }
         return listed(f.id(), f.use(), pooled());
+    }
+
+    /**
+     * Through the runtime ({@link LocalRuntime#estimate}), as fornax-api's {@code Fornax.estimate} does in-process, for
+     * a model on disk that a route here runs ({@link #runnable}), its refusals as {@link #apiError} gives them.
+     */
+    @Override public List<ContextEstimate> estimate(String model, List<Integer> contextLengths) {
+        try { return runtime.estimate(model, contextLengths, this::runnable); }
+        catch (IllegalArgumentException e) { throw apiError(e); }
+    }
+
+    @Override public int chosenContext(String model) {
+        try {
+            Capability use = models.use(model);
+            return runtime.chosenContext(models.canonical(model, use), use);
+        } catch (RuntimeException e) { return 0; }   // a name that names nothing was loaded with nothing
     }
 
     @Override public boolean pinned(String model) {
@@ -736,16 +753,6 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * A language, embedding or reranking model's facts, from its GGUF if it is here (nothing is fetched). Each file is
-     * read once. A reranker's dimensions aren't given: it scores, and makes no vectors.
-     */
-    private ModelFacts facts(String id, Capability use) {
-        if (use != Capability.CHAT && use != Capability.EMBEDDING && use != Capability.RERANK) return ModelFacts.NONE;
-        return models.gguf(id, use).map(p -> facts.computeIfAbsent(use + ":" + p + ":" + LocalModels.stamp(p),
-                k -> ModelFacts.of(p, use == Capability.EMBEDDING))).orElse(ModelFacts.NONE);
-    }
-
-    /**
      * The first model the server was started with for that use, else Fornax's usual one (none for chat, images, image
      * edits, reranking, stem separation or songs: no reranker, stems or song model is downloaded by default). An image
      * set is the default for what it does: drawing unless it needs an image to edit, editing if it takes one.
@@ -764,13 +771,6 @@ final class ProviderEngines implements Engines {
         Capability found = models.use(name);
         if (found != Capability.IMAGE) return found == use;
         return LocalModels.traits(found, ModelCatalog.byName(name).orElse(null)).contains(use);
-    }
-
-    private static String kind(String name, Capability use) {
-        if (use == Capability.EMBEDDING) return "embedding";
-        if (use == Capability.RERANK) return "rerank";
-        var set = ModelCatalog.byName(name);
-        return set.map(s -> s.kind().name().toLowerCase(Locale.ROOT)).orElse(use.name().toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -812,6 +812,8 @@ final class ProviderEngines implements Engines {
     /** What {@link LocalModels} throws, as the server's error: the one place its exceptions become HTTP statuses. */
     static RuntimeException apiError(RuntimeException e) {
         if (e instanceof UnknownModelException) return ApiError.noSuchModel(e.getMessage());
+        if (e instanceof ContextLengthException c) return ApiError.contextLength(c);
+        if (e instanceof ContextMismatchException c) return ApiError.contextMismatch(c);
         if (e instanceof IllegalArgumentException) return ApiError.badRequest(e.getMessage(), "model");
         if (e instanceof UncheckedIOException || e instanceof IllegalStateException) return ApiError.server(e);
         return e;
