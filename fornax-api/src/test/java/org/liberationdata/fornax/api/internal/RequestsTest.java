@@ -64,6 +64,10 @@ class RequestsTest {
         // a supplementary character is 2 of the cap's characters: at most 4 UTF-8 bytes for 2, under 3 tokens each
         assertEquals("prompt can be at most 4000 characters",
                 refused(() -> Requests.image(ImageRequest.of("\ud83d\ude00".repeat(Requests.MAX_IMAGE_PROMPT / 2 + 1)))));
+        // a negative prompt may be empty, but is as long at most
+        assertEquals("", Requests.imagePromptLength("", "negative_prompt"));
+        assertEquals("negative_prompt can be at most 4000 characters",
+                refused(() -> Requests.imagePromptLength("a".repeat(Requests.MAX_IMAGE_PROMPT + 1), "negative_prompt")));
         for (int[] size : new int[][] {{48, 64}, {64, 4112}, {100, 64}, {64, 0}})
             assertEquals("size must be from 64 to 4096 a side, in multiples of 16",
                     refused(() -> Requests.image(ok.withSize(size[0], size[1]))));

@@ -310,10 +310,19 @@ public final class Requests {
      * @throws IllegalArgumentException for a blank prompt, one with a NUL in it, or one too long
      */
     public static String imagePrompt(String prompt) {
-        prompt(prompt);
-        if (prompt.length() > MAX_IMAGE_PROMPT)
-            throw new IllegalArgumentException("prompt can be at most " + MAX_IMAGE_PROMPT + " characters");
-        return prompt;
+        return imagePromptLength(prompt(prompt), "prompt");
+    }
+
+    /**
+     * Text an image or video engine encodes whole, as a prompt or a negative prompt: at most {@link #MAX_IMAGE_PROMPT}
+     * characters, whatever else it may be. {@code name} names it in the message.
+     *
+     * @throws IllegalArgumentException for text too long
+     */
+    public static String imagePromptLength(String text, String name) {
+        if (text.length() > MAX_IMAGE_PROMPT)
+            throw new IllegalArgumentException(name + " can be at most " + MAX_IMAGE_PROMPT + " characters");
+        return text;
     }
 
     /**

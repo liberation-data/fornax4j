@@ -478,14 +478,15 @@ public final class DiffusionModel implements AutoCloseable {
     public Video generateVideo(VideoRequest r) { return thread.run(c -> generateVideoOn(c, r)); }
 
     private Video generateVideoOn(Call call, VideoRequest r) {
+        Map<String, Object> o = videoOptions(r);   // once: extra is the caller's map, and the files allowed are these
         Sd.LOST.check();   // nothing starts on a device that was lost
         Sd.CALL.set(call);
         try (Arena tmp = Arena.ofConfined()) {
-            files.request(r.extra(), List.of());
+            files.request(o, List.of());
             MemorySegment opt = (MemorySegment) Sd.vid_gen_opt_create.invokeExact();
             List<MemorySegment> owned = new ArrayList<>();
             try {
-                applyAll(opt, videoOptions(r), tmp);
+                applyAll(opt, o, tmp);
                 if (r.initImage() != null) setTensor(opt, "init_image", owned, toTensor(r.initImage(), tmp), tmp);
                 if (r.endImage() != null) setTensor(opt, "end_image", owned, toTensor(r.endImage(), tmp), tmp);
                 if (r.refAudio() != null) {
@@ -602,8 +603,7 @@ public final class DiffusionModel implements AutoCloseable {
      * lets it.
      */
     static void checkPrompt(String key, Object value) {
-        if (value instanceof String s && s.length() > Requests.MAX_IMAGE_PROMPT)
-            throw new IllegalArgumentException(key + " can be at most " + Requests.MAX_IMAGE_PROMPT + " characters");
+        if (value instanceof String s) Requests.imagePromptLength(s, key);
     }
 
     /** {@link #checkPrompt} on each of {@link #PROMPT_KEYS} in the options the engine is given: extra may set them. */
