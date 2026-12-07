@@ -5,8 +5,8 @@
 # Never deletes a model: rm is for the user to run. Exit 67: it was asked to.
 # Exit 64: neither is available. Exit 65: JBang would have to download Fornax4j first.
 # Java 22+ and the engines' own needs: https://fornax4j.org/docs/guides/cli/
-VERSION=${FORNAX_SKILLS_VERSION:-0.3.6}
-MIN_MAJOR=0 MIN_MINOR=3 MIN_PATCH=5
+VERSION=${FORNAX_SKILLS_VERSION:-0.3.7}
+MIN_MAJOR=0 MIN_MINOR=3 MIN_PATCH=7
 
 # A fornax on PATH that runs this script would otherwise ask itself for ever.
 [ -z "$FORNAX_SKILLS_PROBE" ] || exit 64
@@ -25,7 +25,7 @@ else
   export https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 no_proxy='' NO_PROXY=''
 fi
 
-# "0.3.3" or "0.3.3-SNAPSHOT" is new enough; anything unreadable isn't.
+# MIN_MAJOR.MIN_MINOR.MIN_PATCH or newer, or a -SNAPSHOT of it, is new enough; anything unreadable isn't.
 new_enough() {
   v=${1%%-*}
   case "$v" in *[!0-9.]* | '') return 1 ;; esac

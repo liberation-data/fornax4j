@@ -292,26 +292,26 @@ requests are bounded before any work.
 
 ### Security
 
-These bound what a request can ask of an engine, before the engine runs. Their advisories are published after this
-release and will be named here then.
+These bound what a request can ask of an engine, before the engine runs. They close the findings in the advisories
+published with this release; each line names its advisory.
 
 - Image and video models (`DiffusionModel`) hold a prompt and a negative prompt to 4000 characters
   (`Requests.MAX_IMAGE_PROMPT`, the limit `fornax server` already had), in a request and in its options, and refuse a
   longer one with an `IllegalArgumentException` before the engine runs. `fornax image` refuses one before it loads the
   model, and Fornax Studio's server answers one 400 on `/api/image` and `/api/video`. (fornax-sd, fornax-api,
-  fornax-cli, fornax-studio-server)
+  fornax-cli, fornax-studio-server) (GHSA-25fw-m7q4-hfrm)
 - YuE2 (`Yue2Model.checked`) holds a request to what its engine takes (prompt, lyrics and length: #497, above), before
   the engine runs: a replayed stream to 24576 frames (`Yue2Model.MAX_FRAMES`), `max_tokens` to 1 through 24576, and a
   duration, `cfg_scale`, `source_start` and `source_end` to finite numbers, the duration at most 1000000 seconds. Every
   caller checks first: `fornax server` before the song waits its turn or its model downloads, Fornax Studio's server,
   `fornax song`, the examples and the bench. The engine checks a replayed stream's length against its context itself
-  too. (fornax-yue2, fornax-core, fornax-server, fornax-studio-server, fornax-cli)
+  too. (fornax-yue2, fornax-core, fornax-server, fornax-studio-server, fornax-cli) (GHSA-cvjm-qxv6-mcrr)
 - ACE-Step (`AceStepModel.checked`) holds a request to what its engine takes, before the engine runs: a caption to 2048
   characters (the server's since #494), lyrics to 8192, `audio_codes` to 3000 codes (600 seconds at 5 a second), a
   duration to 0.04 through 600 seconds (0 leaves it to the engine), and its other numbers to finite ones, in the
   engine's own order and words. Every caller checks first, as for YuE2. The engine sizes its text masks and its audio
   lengths for any request it takes, and refuses a code list or a length it can't hold. (fornax-acestep, fornax-core,
-  fornax-server, fornax-studio-server, fornax-cli)
+  fornax-server, fornax-studio-server, fornax-cli) (GHSA-r4xv-2h72-fm73)
 
 ## 0.3.6 (2026-12-07)
 

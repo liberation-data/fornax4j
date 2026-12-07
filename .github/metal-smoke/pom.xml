@@ -7,7 +7,7 @@
     <artifactId>metal-smoke</artifactId>
     <version>1</version>
     <properties>
-        <fornax.version>0.3.6</fornax.version>
+        <fornax.version>0.3.7</fornax.version>
     </properties>
     <dependencies>
         <dependency>
