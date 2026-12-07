@@ -194,7 +194,8 @@ chat model and names the image models.
 - **song** takes a song alias and a description of the style: genre, instruments, voice, mood. `--lyrics` reads the
   words from a file (`-` for stdin), with section tags such as `[Verse]` and `[Chorus]`. Without it, `ace-step`
   and `ace-step-xl` (which have the 4B lyric LM) and `yue2` write their own words, and `ace-step-turbo` and
-  `ace-step-xl-turbo` make an instrumental. 30 seconds unless `--seconds` says otherwise. YuE2's weights are
+  `ace-step-xl-turbo` make an instrumental. ACE-Step takes a description of at most 2048 characters and lyrics of
+  at most 8192. 30 seconds unless `--seconds` says otherwise. YuE2's weights are
   CC BY-NC 4.0: no commercial use of them or of what they make.
 - **speak** uses `kokoro` and its first voice, `af_heart`, unless `--model` and `--voice` say otherwise; without text
   it reads stdin. `zonos3-mini` has British and Irish English voices among its 27 (`--list-voices`); `voxcpm2` has

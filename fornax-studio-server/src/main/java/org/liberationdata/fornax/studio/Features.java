@@ -9,12 +9,12 @@ import java.util.Map;
  * a route refuses it for the same reason, so the two can't disagree.
  *
  * <p>In server placement (a server provided by the app, or set in Settings, usable or not), a feature with a remote
- * path ({@link Use#SERVER}: chat, tools, Inspect, and downloading models) goes to the server, and every other is
- * {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never runs on this computer instead. Each lifts
- * its refusal here as its remote path lands. Downloading is {@link Use#OFF} where the server says it doesn't download a
- * model on request ({@link Placement#downloads}: its host manages its models, or it is older than its download route),
- * refused at its route as not supported is, in its own words. With no server, every feature runs here
- * ({@link Use#LOCAL}).
+ * path ({@link Use#SERVER}: chat, tools, Inspect, loading models and downloading them) goes to the server, and every
+ * other is {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never runs on this computer instead.
+ * Each lifts its refusal here as its remote path lands. Downloading is {@link Use#OFF} where the server says it doesn't
+ * download a model on request ({@link Placement#downloads}: its host manages its models, or it is older than its
+ * download route), and loading where the server is older than its model routes ({@link Placement#loads}), each refused
+ * at its route as not supported is, in its own words. With no server, every feature runs here ({@link Use#LOCAL}).
  */
 final class Features {
 
@@ -24,7 +24,7 @@ final class Features {
     enum Feature {
         CHAT("chat"), TOOLS("tools"), INSPECT("inspect"), IMAGE("image"), SONG("song"), VIDEO("video"),
         TRANSCRIPTION("transcription"),
-        /** Loading, unloading and pinning models. */
+        /** Loading and unloading models, and with a server pinning them; on the server with one. */
         LOAD("load"),
         /** Downloading models: pulling one, cancelling a pull, and planning one; on the server's disk with a server. */
         PULL("pull"),
@@ -42,7 +42,10 @@ final class Features {
         SERVER("server"),
         LOCAL("local"),
         UNSUPPORTED("unsupported"),
-        /** The server could, and says it doesn't: its host manages it (downloading models, {@link Placement#downloads}). */
+        /**
+         * The server could, and says it doesn't: its host manages it (downloading models, {@link Placement#downloads}),
+         * or it is older than the route (loading them, {@link Placement#loads}).
+         */
         OFF("off");
 
         final String key;
@@ -59,21 +62,28 @@ final class Features {
     /** The code of a feature the server turns off ({@link Use#OFF}). */
     static final String OFF_CODE = "off_on_server";
 
-    /** Where {@code f} runs in {@code p}. */
+    /** Where {@code f} runs in {@code p}, the server's health asked if {@code f} needs it. */
     static Use use(Placement p, Feature f) {
+        return use(p, f, p.onServer() && (f == Feature.PULL || f == Feature.LOAD) ? p.health() : Placement.Health.UNKNOWN);
+    }
+
+    /** Where {@code f} runs in {@code p}, by what the server's health said ({@code health}). */
+    private static Use use(Placement p, Feature f, Placement.Health health) {
         if (!p.onServer()) return Use.LOCAL;
         return switch (f) {
             case CHAT, TOOLS, INSPECT -> Use.SERVER;
             // asked of the server each time: one that can't be asked is tried, and its failure names it
-            case PULL -> p.downloads() == Boolean.FALSE ? Use.OFF : Use.SERVER;
-            case IMAGE, SONG, VIDEO, TRANSCRIPTION, LOAD, HUB_TOKEN -> Use.UNSUPPORTED;
+            case PULL -> health.downloads() == Boolean.FALSE ? Use.OFF : Use.SERVER;
+            case LOAD -> health.loads() == Boolean.FALSE ? Use.OFF : Use.SERVER;
+            case IMAGE, SONG, VIDEO, TRANSCRIPTION, HUB_TOKEN -> Use.UNSUPPORTED;
         };
     }
 
-    /** The table as {@code /api/placement} gives it: each feature's key to its use's. */
+    /** The table as {@code /api/placement} gives it: each feature's key to its use's, the server's health asked once. */
     static Map<String, Object> of(Placement p) {
+        Placement.Health health = p.onServer() ? p.health() : Placement.Health.UNKNOWN;
         Map<String, Object> m = new LinkedHashMap<>();
-        for (Feature f : Feature.values()) m.put(f.key, use(p, f).key);
+        for (Feature f : Feature.values()) m.put(f.key, use(p, f, health).key);
         return m;
     }
 
@@ -81,8 +91,10 @@ final class Features {
     static void require(Placement p, Feature f) {
         Use use = use(p, f);
         if (use == Use.UNSUPPORTED) throw new NotSupported(f);
-        if (use == Use.OFF) throw new NotSupported(f, p.server() + " doesn't download models on request (its host manages its "
-                + "models, or it predates the download route)", OFF_CODE);
+        if (use == Use.OFF) throw new NotSupported(f, p.server() + switch (f) {
+            case LOAD -> " doesn't load models on request: it predates the model routes";
+            default -> " doesn't download models on request (its host manages its models, or it predates the download route)";
+        }, OFF_CODE);
     }
 
     /**

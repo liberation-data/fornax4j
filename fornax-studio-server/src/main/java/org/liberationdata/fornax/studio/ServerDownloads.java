@@ -9,7 +9,9 @@ import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.hub.ModelSet;
 
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -18,16 +20,18 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Pattern;
 
 /**
  * Getting models with a Fornax4j Server: they download to the server's disk, through its download route
  * ({@link Placement#download}), and nothing downloads to this computer. The other side of {@link ModelDownloads} from
  * {@link Pulls}, with the same events, so the page shows a download alike wherever it goes.
  *
- * <p>The catalogue is the server's: a set is downloaded when the server lists it, and downloading while its listing says
- * so, whoever started it. Only the kinds the studio runs on a server are offered (chat and vision): a song or video set
- * on the server's disk is one nothing here can use. Progress is the server's listing, polled by fornax-api's client: the
- * bytes it has of the bytes it needs, the rate worked out here. A refusal names the server, as every other failure of
+ * <p>The catalogue is the server's: a set is downloaded when the server lists it ready (not downloading, its last
+ * download not failed), and downloading while its listing says so, whoever started it. Only the kinds the studio runs
+ * on a server are offered (chat and vision): a song or video set on the server's disk is one nothing here can use.
+ * Progress is the server's listing, polled by fornax-api's client: the bytes it has of the bytes it needs, the rate
+ * worked out here. A refusal names the server, as every other failure of
  * the server does ({@link Placement#failure}), with a {@code reason} for the page: {@code DISK_SPACE} (no room on the
  * server's disk), {@code NOT_FOUND} (a name the server, or the Hub, hasn't), {@code REFUSED} (a model nothing on the
  * server runs), {@link #SERVER_ACCESS} (a gated or private repo the server's own Hugging Face access can't read),
@@ -44,11 +48,6 @@ final class ServerDownloads implements ModelDownloads {
     private final Placement placement;
     private final List<ModelSet> sets;
     private final Map<String, Follow> active = new ConcurrentHashMap<>();
-    /**
-     * The models whose download this studio followed to a failure, until one of theirs starts: the server lists such a
-     * model on (not loaded, with its {@code state.error}), and fornax-api's listing doesn't carry the error.
-     */
-    private final Set<String> failed = ConcurrentHashMap.newKeySet();
 
     /** One download on the server, and the streams watching it. */
     private static final class Follow {
@@ -84,8 +83,10 @@ final class ServerDownloads implements ModelDownloads {
 
     /**
      * The sets of {@link #KINDS}, each as the server lists it: downloaded, downloading, or not there ({@code MISSING}:
-     * the server doesn't say what of a set it has in part, and one whose download this studio saw fail isn't there to
-     * run, though the server lists it). Asked of the server each time.
+     * the server doesn't say what of a set it has in part, and one whose last download failed isn't there to run, though
+     * the server lists it). A failed one carries its {@code failure}, in an {@code error} event's shape, from the
+     * listing's {@link ModelInfo#downloadError}, whoever started the download; null otherwise. Asked of the server each
+     * time.
      *
      * @throws Placement.ServerFailure  when the server can't be reached, refuses the key, or doesn't list its models
      * @throws Placement.InvalidServer  when the server set in Settings can't be used
@@ -95,10 +96,15 @@ final class ServerDownloads implements ModelDownloads {
         List<Object> out = new ArrayList<>();
         for (ModelSet s : sets) {
             if (!KINDS.contains(s.kind())) continue;
-            ModelInfo m = listed == null ? null : listed.stream().filter(i -> s.isNamed(i.id())).findFirst().orElse(null);
+            // where the server lists the set by two names: the ready copy, as Placement.place runs that one, else the
+            // one downloading, which is the news, over one whose download failed
+            ModelInfo m = listed == null ? null : listed.stream().filter(i -> s.isNamed(i.id()))
+                    .min(Comparator.comparingInt(ServerDownloads::rank)).orElse(null);
             Follow f = active.get(s.id());
             boolean downloading = f != null || m != null && m.state() == ModelInfo.State.DOWNLOADING;
-            String state = m != null && m.state() != ModelInfo.State.DOWNLOADING && !failed.contains(s.id()) ? "PRESENT" : "MISSING";
+            String state = m != null && Placement.ready(m) ? "PRESENT" : "MISSING";
+            Map<String, Object> failure = !downloading && m != null && Placement.failed(m)
+                    ? listed(s.id(), m.downloadError()) : null;
             List<Object> parts = new ArrayList<>();
             for (var p : s.parts())
                 parts.add(Json.obj("role", p.role(), "repo", p.primary().repo(), "file", p.primary().file(),
@@ -106,9 +112,14 @@ final class ServerDownloads implements ModelDownloads {
             out.add(Json.obj("id", s.id(), "aliases", s.aliases(), "kind", s.kind().name().toLowerCase(Locale.ROOT),
                     "title", s.title(), "engine", s.engine(), "license", s.license(), "gated", s.gated(), "termsUrl", null,
                     "state", state, "bytesOnDisk", 0L, "parts", parts, "downloading", downloading,
-                    "progress", f == null ? null : f.last, "server", placement.server()));
+                    "progress", f == null ? null : f.last, "failure", failure, "server", placement.server()));
         }
         return out;
+    }
+
+    /** How a listed copy of a set ranks for its row: ready, then downloading, then failed. */
+    private static int rank(ModelInfo m) {
+        return Placement.ready(m) ? 0 : m.state() == ModelInfo.State.DOWNLOADING ? 1 : 2;
     }
 
     /**
@@ -138,12 +149,14 @@ final class ServerDownloads implements ModelDownloads {
             if (!attached) {
                 Follow f = follow = new Follow();
                 try { f.download = placement.download(id, p -> progress(id, f, p)); }
-                catch (RuntimeException e) {
+                catch (CancellationException e) {   // this request was stopped while asking: nothing failed
+                    sse.send("cancelled", Json.obj("id", id));
+                    return;
+                } catch (RuntimeException e) {
                     sse.send("error", failure(id, e));
                     return;
                 }
                 active.put(id, f);
-                failed.remove(id);
                 f.download.result().whenComplete((m, error) -> active.remove(id, f));
             }
         }
@@ -161,10 +174,7 @@ final class ServerDownloads implements ModelDownloads {
         } catch (CompletionException e) {
             Throwable t = e.getCause();
             if (t instanceof CancellationException) sse.send("cancelled", Json.obj("id", id));
-            else {
-                failed.add(id);
-                sse.send("error", failure(id, t));
-            }
+            else sse.send("error", failure(id, t));
         } finally {
             follow.watchers.remove(sse);
         }
@@ -173,6 +183,19 @@ final class ServerDownloads implements ModelDownloads {
     /** The references this studio follows downloading on the server (a catalogue set's download is in its listing). */
     @Override public List<String> following() {
         return active.keySet().stream().filter(id -> set(id) == null).sorted().toList();
+    }
+
+    /**
+     * How far the download of the server's model {@code served} has got, in the events' shape, while this studio follows
+     * it ({@link #pull}: a catalogue set by its id, a reference as written); null when it doesn't, or nothing has come.
+     */
+    Map<String, Object> progress(String served) {
+        // by the server's spelling, case aside: a reference added as one spelling may be listed in another
+        Follow f = active.entrySet().stream().filter(e -> e.getKey().equalsIgnoreCase(served)).map(Map.Entry::getValue)
+                .findFirst().orElse(null);
+        ModelSet s = f == null ? set(served) : null;
+        if (s != null) f = active.get(s.id());
+        return f == null ? null : f.last;
     }
 
     /** Tells the watchers how far the server has got, in the events' shape, with the rate since the first bytes seen. */
@@ -235,10 +258,21 @@ final class ServerDownloads implements ModelDownloads {
     static final String SERVER_ACCESS = "SERVER_ACCESS";
 
     /**
+     * The failure the server lists for {@code id}'s last download ({@link ModelInfo#downloadError}), as {@link #failure}
+     * says one: its reason from its code alone ({@link ModelInfo.DownloadError#failure}), its words under the server's name.
+     */
+    Map<String, Object> listed(String id, ModelInfo.DownloadError error) { return failure(id, error.failure(id)); }
+
+    /**
      * A failure, as the page shows it: its {@code reason} ({@code DISK_SPACE}, {@code NOT_FOUND}, {@code REFUSED},
      * {@link #SERVER_ACCESS}, {@code INVALID} or {@code SERVER}), and a {@code message} that names the server.
      */
     Map<String, Object> failure(String id, Throwable t) {
+        // a connection lost while following the download is the server out of reach, in Studio's words for that
+        if (t instanceof UncheckedIOException e) t = placement.failure(e);
+        // Studio's own refusals name the server already; every other failure's words are the server's (its state.error,
+        // or its refusal of the request), said under its name however they read, so they never pass for Studio's
+        boolean serversText = !(t instanceof Placement.ServerFailure || t instanceof Placement.InvalidServer);
         String reason = switch (t) {
             case NoDiskSpaceException e -> "DISK_SPACE";
             case HubAccessDeniedException e -> SERVER_ACCESS;
@@ -251,7 +285,10 @@ final class ServerDownloads implements ModelDownloads {
         };
         String said = t.getMessage() != null ? t.getMessage() : t.toString();
         String server = placement.server();
-        String message = server == null || said.contains(server) ? said : "The server (" + server + "): " + said;
+        // fornax-api names the server, or its API base, before some of its words ("<server>/v1: ..."): said once,
+        // under the prefix, which is added whatever the words are
+        if (serversText && server != null) said = said.replaceFirst("^" + Pattern.quote(server) + "(/[^\\s:]*)?: ", "");
+        String message = server == null || !serversText && said.contains(server) ? said : "The server (" + server + "): " + said;
         return Json.obj("id", id, "message", message, "reason", reason, "server", server);
     }
 }

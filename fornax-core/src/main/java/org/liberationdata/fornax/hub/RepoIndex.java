@@ -4,6 +4,7 @@ import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.hub.HubException.Reason;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -30,6 +31,14 @@ public final class RepoIndex {
     }
 
     static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\u2028\\u2029]");
+
+    /**
+     * The most of a file list {@link #info} reads: 4 MiB. A repo's list is tens of KB (a GGUF repo of every
+     * quantization, shards included, is under 40 KB), and this still holds one of several thousand files, while a Hub
+     * that sends a huge or endless body costs this much memory at most. The read stops one byte past it, and a list
+     * that long is refused ({@link Reason#PROTOCOL}), never parsed cut short.
+     */
+    static final int MAX_LISTING_BYTES = 4 << 20;
 
     private final Endpoint endpoint;
     private final String token;
@@ -130,7 +139,8 @@ public final class RepoIndex {
     }
 
     /**
-     * The repo's files at {@code revision} (a branch, tag or commit).
+     * The repo's files at {@code revision} (a branch, tag or commit). The Hub's list is read to 4 MiB at most: one
+     * longer is refused ({@link Reason#PROTOCOL}), not parsed cut short.
      *
      * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message
      */
@@ -139,20 +149,27 @@ public final class RepoIndex {
                 + "is set. Unset it to download from " + repo + "; a model already in the cache is used without the Hub.");
         URI endpoint = this.endpoint.get();
         URI uri = URI.create(endpoint + "/api/models/" + repo + "/revision/" + encode(revision) + "?blobs=true");
-        HttpResponse<String> r = null;
+        HttpResponse<InputStream> r = null;
         for (int hops = 0; hops < 10; hops++) {   // the Hub's own redirects (a renamed repo) keep the token; others don't get it
             HttpRequest.Builder req = HttpRequest.newBuilder(uri).header("User-Agent", "fornax");
             if (token != null && HubHttp.sendsToken(uri, endpoint)) HubHttp.authorize(req, token, tokenFrom);
-            try { r = http.send(req.build(), HttpResponse.BodyHandlers.ofString()); }
+            try { r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream()); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted", e); }
             if (r.statusCode() < 300 || r.statusCode() >= 400) break;
+            r.body().close();   // a redirect's body is never read
             String loc = r.headers().firstValue("Location").orElseThrow(() ->
                     new HubException(Reason.PROTOCOL, repo, repo + ": a redirect without a Location"));
             uri = uri.resolve(loc);
         }
         if (r.statusCode() >= 300 && r.statusCode() < 400) throw new HubException(Reason.PROTOCOL, repo, repo + ": too many redirects");
-        if (r.statusCode() != 200) throw failure(r.statusCode(), repo, revision);
-        Object json = Json.parse(r.body());
+        byte[] body;
+        try (InputStream in = r.body()) {
+            if (r.statusCode() != 200) throw failure(r.statusCode(), repo, revision);
+            body = in.readNBytes(MAX_LISTING_BYTES + 1);
+        }
+        if (body.length > MAX_LISTING_BYTES) throw new HubException(Reason.PROTOCOL, repo, repo + ": the Hub's file list is over "
+                + (MAX_LISTING_BYTES >> 20) + " MiB, more than Fornax reads");
+        Object json = Json.parse(new String(body, StandardCharsets.UTF_8));
         List<RepoFile> files = new ArrayList<>();
         if (Json.get(json, "siblings") instanceof List<?> siblings) {
             for (Object o : siblings) {

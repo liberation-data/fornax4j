@@ -7,6 +7,7 @@ import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.NoRoomException;
+import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ModelInfo;
@@ -16,6 +17,7 @@ import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
 import org.liberationdata.fornax.studio.Features.Feature;
+import org.liberationdata.fornax.yue2.Yue2Model;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -49,10 +51,12 @@ import java.util.regex.Pattern;
  *
  * <pre>
  * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", ...}; those two null when not known (yet)
- * GET  /api/models                 the catalogue, what is loaded, and the memory in use
- * POST /api/models/load   {id}     loads a model into the pool
+ * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}), what is loaded, and the memory in use
+ * POST /api/models/load   {id}     loads a model into the pool; with a server, on the server, strictly (nothing unloaded for it): {id, loaded, pinned, underway (still loading there after a wait), server} ({@link ModelListing#load})
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
- *                                  {"id": "*", "includePinned": true} those too, unpinning them)
+ *                                  {"id": "*", "includePinned": true} those too, unpinning them); with a server, there, unpinning it
+ * POST /api/models/pin    {id}     with a server, pins it there, loading it first; 400 with none
+ * POST /api/models/unpin  {id}     with a server, lets its pin go there; 400 with none
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error)
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
  * POST /api/image                  generates an image, from reference images too (status, progress, done | error)
@@ -63,7 +67,7 @@ import java.util.regex.Pattern;
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 502 for another answer from the Hub
- * POST /api/models/lookup  {name, token?}   a Hugging Face reference's files, size, licence (as its card states it, or null), gated and architecture ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 422 (reason NOT_GGUF or ARCHITECTURE) one Studio wouldn't run, 400 not a reference or a tag that matches several models
+ * POST /api/models/lookup  {name, token?}   a Hugging Face reference's files, size, licence (as its card states it, or null), gated, architecture and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 422 (reason NOT_GGUF or ARCHITECTURE) one Studio wouldn't run, 400 not a reference or a tag that matches several models
  * POST /api/models/pull  {id, token?}   downloads it (id: a set's, or a Hugging Face reference, org/name[@revision][:TAG]) (start, progress, done | cancelled | error), or watches its download
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
@@ -82,8 +86,12 @@ import java.util.regex.Pattern;
  * can't be used (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer)
  * leaves the backend running, the status saying why, and those requests a 409 naming the problem
  * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
- * server, usable or not, what has no remote path yet (images, songs, video, transcription, loading models, setting the
- * hub token) is refused at its route as {@linkplain Features not supported}, a 409, and never runs here instead.
+ * server, usable or not, what has no remote path yet (images, songs, video, transcription, setting the hub token) is
+ * refused at its route as {@linkplain Features not supported}, a 409, and never runs here instead. Loading, unloading
+ * and pinning a model go to the server's model routes ({@link ServerModels}); a refusal there is a 409 with the server's
+ * words under its name and a {@code code} ({@code insufficient_memory}, {@code model_not_found}, {@code model_refused},
+ * {@code server_refused}; {@link Placement#refusal}), a model it lists downloading or failed a 409
+ * {@code model_not_ready}, and a server older than those routes a 409 {@code off_on_server}.
  * Getting models goes to the server's disk through its download route ({@link ModelDownloads}, {@link ServerDownloads}),
  * a catalogue id or a Hugging Face reference, and nothing downloads here; a server whose health says it doesn't download
  * on request is a 409 with {@code "code": "off_on_server"} ({@link Features.Use#OFF}).
@@ -119,6 +127,8 @@ public final class StudioServer {
     private final Lookups lookups;
     /** Getting models with a server: to its disk ({@link #downloads}). */
     private final ServerDownloads serverDownloads;
+    /** The server's models, listed and run with a server ({@link #models}). */
+    private final ServerModels serverModels;
     /**
      * What health says the engines are built for. Read in the background, and null until then: the app waits for health
      * at its start, and reading a hundred megabytes of libraries can take more than a second.
@@ -164,6 +174,7 @@ public final class StudioServer {
         this.pulls = pulls;
         this.placement = placement;
         this.serverDownloads = new ServerDownloads(placement, pulls.sets());
+        this.serverModels = new ServerModels(placement, studio, serverDownloads);
         this.lookups = new Lookups(pulls.endpoint());
         this.secret = secret == null || secret.isBlank() ? null : secret.strip().getBytes(StandardCharsets.UTF_8);
         this.http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
@@ -174,9 +185,11 @@ public final class StudioServer {
             return t;
         }));
         route("/api/health", "GET", this::health);
-        route("/api/models", "GET", ex -> json(ex, 200, studio.status()));
+        route("/api/models", "GET", ex -> json(ex, 200, models().status()));
         route("/api/models/load", "POST", Feature.LOAD, this::load);
         route("/api/models/unload", "POST", Feature.LOAD, this::unload);
+        route("/api/models/pin", "POST", Feature.LOAD, ex -> json(ex, 200, models().pin(Json.str(body(ex), "id", ""), true)));
+        route("/api/models/unpin", "POST", Feature.LOAD, ex -> json(ex, 200, models().pin(Json.str(body(ex), "id", ""), false)));
         route("/api/chat", "POST", Feature.CHAT, this::chat);
         route("/api/chat/tools", "POST", Feature.TOOLS, this::chatTools);
         route("/api/image", "POST", Feature.IMAGE, this::image);
@@ -324,15 +337,11 @@ public final class StudioServer {
         return found.isEmpty() ? null : String.join(", ", found);
     }
 
+    /** Loads a model where models run ({@link #models}); here, while models here are on ({@link Placement#requireLocal}). */
     private void load(HttpExchange ex) throws IOException {
         String id = Json.str(body(ex), "id", "");
-        var m = studio.catalog().find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id));
-        studio.model(id, m.kind());
-        placement.requireLocal(m);
-        try (var lease = studio.lease(m, AutoCloseable.class)) {
-            lease.model();
-        }
-        json(ex, 200, Json.obj("id", id, "loaded", true, "loadSeconds", studio.loadSeconds(id)));
+        if (!placement.onServer()) studio.catalog().find(id).ifPresent(placement::requireLocal);
+        json(ex, 200, models().load(id));
     }
 
     /**
@@ -341,14 +350,7 @@ public final class StudioServer {
      */
     private void unload(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        String id = Json.str(req, "id", "");
-        if (id.equals("*")) {
-            boolean includePinned = Json.bool(req, "includePinned", false);
-            studio.unloadAll(includePinned);
-            json(ex, 200, Json.obj("id", id, "unloaded", true, "includePinned", includePinned));
-        } else {
-            json(ex, 200, Json.obj("id", id, "unloaded", studio.unload(id)));
-        }
+        json(ex, 200, models().unload(Json.str(req, "id", ""), Json.bool(req, "includePinned", false)));
     }
 
     /**
@@ -358,7 +360,7 @@ public final class StudioServer {
      */
     private void chat(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.known(Json.str(req, "model", ""), Catalog.Kind.chat);
+        var m = models().known(Json.str(req, "model", ""), Catalog.Kind.chat);
         List<LlamaModel.Message> messages = new ArrayList<>();
         for (Object o : Json.list(req, "messages")) {
             @SuppressWarnings("unchecked") var msg = (Map<String, Object>) o;
@@ -406,7 +408,7 @@ public final class StudioServer {
     @SuppressWarnings("unchecked")
     private void chatTools(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.known(Json.str(req, "model", ""), Catalog.Kind.chat);
+        var m = models().known(Json.str(req, "model", ""), Catalog.Kind.chat);
         List<Object> messages = new ArrayList<>(Json.list(req, "messages"));
         if (messages.isEmpty()) throw new IllegalArgumentException("no messages");
         var where = place(m, Capability.CHAT);
@@ -606,7 +608,9 @@ public final class StudioServer {
                     "output_format", "wav16");
         }
         if (Json.dbl(ace, "duration", 0) > 600) throw new IllegalArgumentException("at most 600 seconds");
-        String requestJson = Json.write(ace);
+        // The engine's one check of what it will read (YuE2's or ACE-Step's), on the request sent: a 400 here, not an
+        // error once the stream has begun. The duration check above only names the field.
+        String requestJson = yue2 ? Yue2Model.checked(Json.write(ace)) : AceStepModel.checked(Json.write(ace));
 
         try (var sse = new Sse(ex)) {
             try (var lease = leaseSaying(sse, m, Engines.Singer.class)) {
@@ -733,7 +737,7 @@ public final class StudioServer {
     @SuppressWarnings("unchecked")
     private void inspect(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.known(Json.str(req, "model", ""), Catalog.Kind.vision);
+        var m = models().known(Json.str(req, "model", ""), Catalog.Kind.vision);
         var d = m.defaults();
         BufferedImage picture = image(Json.str(req, "image", ""));
         if (picture == null) throw new IllegalArgumentException("no image");
@@ -1082,6 +1086,12 @@ public final class StudioServer {
     }
 
     /**
+     * The models listed and run: this computer's cache ({@link Studio}), or with a server, the server's
+     * ({@link ServerModels}), as {@link #downloads} picks where they are got to ({@link Placement#onServer}).
+     */
+    private ModelListing models() { return placement.onServer() ? serverModels : studio; }
+
+    /**
      * Where models are got to: this computer's cache ({@link Pulls}), or with a server, the server's disk
      * ({@link ServerDownloads}), nothing downloading here then, as nothing runs here ({@link Placement#onServer}).
      */
@@ -1265,6 +1275,8 @@ public final class StudioServer {
             tryJson(ex, 413, e);
         } catch (Placement.ServerFailure e) {   // the Fornax4j Server failed, not this one: its message names it
             tryJson(ex, 502, e);
+        } catch (Placement.ServerRefusal e) {   // the server refused a model route: its words, under its name
+            if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", e.getMessage(), "code", e.code, "server", placement.server()));
         } catch (Placement.InvalidServer e) {   // with a server, what can't go there: nothing run here instead
             if (ex.getResponseCode() == -1) error(ex, 409, Json.obj("error", message(e), "code", e.code));
         } catch (NoRoomException e) {   // the pool's memory is held: its message says by what

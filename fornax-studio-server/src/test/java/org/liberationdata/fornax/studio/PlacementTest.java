@@ -41,10 +41,13 @@ class PlacementTest {
 
     static final Catalog.Model QWEN = chat("Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf");
 
-    /** The features in server placement (fornax4j#417): what has a remote path goes there, and the rest isn't supported. */
+    /**
+     * The features in server placement (fornax4j#417): what has a remote path goes there (loading models too, through
+     * the server's model routes), and the rest isn't supported.
+     */
     static final Map<String, Object> SERVER_FEATURES = Json.obj("chat", "server", "tools", "server", "inspect", "server",
             "image", "unsupported", "song", "unsupported", "video", "unsupported", "transcription", "unsupported",
-            "load", "unsupported", "pull", "server", "hubToken", "unsupported");
+            "load", "server", "pull", "server", "hubToken", "unsupported");
 
     /** With no server, every feature runs here, and the table names each. */
     @Test void withNoServerEveryFeatureRunsHere() {
@@ -420,6 +423,52 @@ class PlacementTest {
         assertNull(Placement.serverName(other, List.of(new ModelInfo("someone/Other-GGUF", chat), new ModelInfo("thing", chat)), chat));
         assertNull(Placement.serverName(new Catalog.Model("image:x", Catalog.Kind.image, "x", "sd", List.of(), Map.of(), null),
                 List.of(new ModelInfo("someone/Thing-GGUF", chat)), Set.of()), "no GGUF, no reference to match");
+    }
+
+    /** A model the server has ready is placed before a copy of it downloading or failed there, which is said only alone. */
+    @Test void aReadyCopyIsPlacedBeforeOneDownloadingOrFailedAndThoseAreRefusedAlone() {
+        Set<Capability> chat = Set.of(Capability.CHAT);
+        var failed = new ModelInfo("qwen3-0.6b", chat, ModelInfo.State.NOT_LOADED, 0, -1, -1, false,
+                new ModelInfo.DownloadError("hub_access_denied", "the server's token can't read it"));
+        var downloading = new ModelInfo("qwen3-0.6b", chat, ModelInfo.State.DOWNLOADING, 0, -1, -1, false);
+        var ready = new ModelInfo("Qwen/Qwen3-0.6B-GGUF:Q8_0", chat);
+        try (var p = new Placement(server.url(), null, true, true)) {
+            assertEquals(new Placement.Where("Qwen/Qwen3-0.6B-GGUF:Q8_0", server.url()), p.place(QWEN, chat, List.of(failed, ready)));
+            assertEquals(new Placement.Where("Qwen/Qwen3-0.6B-GGUF:Q8_0", server.url()), p.place(QWEN, chat, List.of(downloading, ready)));
+            var e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, chat, List.of(failed)));
+            assertEquals("Qwen3-0.6B-Q8_0.gguf's download on " + server.url() + " failed: the server's token can't read it; nothing ran"
+                    + " on this computer instead", e.getMessage());
+            assertEquals(Placement.MODEL_NOT_SERVED, e.code);
+            e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, chat, List.of(downloading)));
+            assertEquals("Qwen3-0.6B-Q8_0.gguf is still downloading on " + server.url() + "; nothing ran on this computer instead",
+                    e.getMessage());
+        }
+    }
+
+    /** A failure is a model not loaded with its download's error, as the server lists one: an error beside a loaded model isn't. */
+    @Test void aDownloadFailedIsAnErrorOnAModelNotLoaded() {
+        Set<Capability> chat = Set.of(Capability.CHAT);
+        var error = new ModelInfo.DownloadError("download_failed", "x");
+        assertTrue(Placement.failed(new ModelInfo("m", chat, ModelInfo.State.NOT_LOADED, 0, -1, -1, false, error)));
+        assertFalse(Placement.failed(new ModelInfo("m", chat, ModelInfo.State.LOADED, 1, 1, 1, false, error)));
+        assertTrue(Placement.ready(new ModelInfo("m", chat, ModelInfo.State.LOADED, 1, 1, 1, false, error)));
+        assertFalse(Placement.failed(new ModelInfo("m", chat)));
+    }
+
+    /** What fills Inspect's schema on a server is the first of the candidates it has ready, not one downloading or failed. */
+    @Test void theFirstServedSkipsAModelDownloadingOrFailed() {
+        Set<Capability> chat = Set.of(Capability.CHAT);
+        var other = chat("someone/Thing-GGUF", "Thing-Q8_0.gguf");
+        var thing = new ModelInfo("someone/Thing-GGUF", chat);
+        try (var p = new Placement(server.url(), null, true, true)) {
+            for (var unready : List.of(new ModelInfo("qwen3-0.6b", chat, ModelInfo.State.DOWNLOADING, 0, -1, -1, false),
+                    new ModelInfo("qwen3-0.6b", chat, ModelInfo.State.NOT_LOADED, 0, -1, -1, false, new ModelInfo.DownloadError("download_failed", "x")))) {
+                var placed = p.firstServed(List.of(QWEN, other), chat, List.of(unready, thing));
+                assertEquals(other, placed.model(), unready.toString());
+                assertNull(p.firstServed(List.of(QWEN), chat, List.of(unready)), unready.toString());
+            }
+            assertEquals(QWEN, p.firstServed(List.of(QWEN, other), chat, List.of(new ModelInfo("qwen3-0.6b", chat), thing)).model());
+        }
     }
 
     // ---- the check ----

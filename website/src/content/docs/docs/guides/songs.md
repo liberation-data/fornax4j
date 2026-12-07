@@ -56,6 +56,14 @@ try (var songs = new AceStepModel(repo + ":acestep-5Hz-lm-1.7B-Q8_0.gguf", repo 
 `resolvedRequestJson` is the request as the engine ran it, after the language model filled in metadata, lyrics and
 seeds. Save it beside the song to make it again.
 
+The caption is at most 2048 characters (`AceStepModel.MAX_CAPTION`) and the lyrics at most 8192
+(`AceStepModel.MAX_LYRICS`): a song's description is a few hundred, and a longer one is refused with an
+`IllegalArgumentException` before anything runs. So is a request whose `audio_codes` hold more than 3000 codes
+(`AceStepModel.MAX_AUDIO_CODES`, the longest song's 600 seconds at 5 a second), a `duration` over 600 seconds or under
+0.04 (0 leaves it to the engine), a float setting such as `guidance_scale` too large for a float, or half a surrogate
+pair in a string. `AceStepModel.checked(requestJson)` is that check on its own, for a request to refuse before a download or a
+load; send the request it returns.
+
 ### Choices
 
 - **Without the language model.** Use `"ace-step-turbo"`, or pass `null` as the first file. The caption and lyrics
@@ -111,6 +119,14 @@ hf download Serveurperso/YuE2-GGUF YuE2-3B-Q8_0.gguf YuE2-Vae-F32.gguf
 The last two constructor arguments are `keepLoaded`, as for ACE-Step, and `maxSeq`, the model's context in tokens
 (0 is its full 24,576). The result has the audio, the resolved request and the ABC score. On the 8060S, YuE2 3B
 (Q8_0) made a 60 s song in about 60 s.
+
+The resolved request names the song's semantic tokens (`semantic_tokens`), so sending it again renders the same song
+without writing it anew. A request's `semantic_tokens` or `source_tokens` lists at most 24,576 frames
+(`Yue2Model.MAX_FRAMES`, the model's context: over 16 minutes), and the `max_tokens` of its `abc_sampling` or
+`semantic_sampling` is from 1 to the same; a request past them is refused with an `IllegalArgumentException` before
+anything runs. So is a `duration` over 1,000,000 seconds, or a `cfg_scale`, `source_start` or `source_end` too large
+for a float (1e39), with the engine's own messages. A model loaded with a smaller `maxSeq` refuses one past that the
+same way. Every stream YuE2 writes is within them.
 
 ## Over HTTP
 

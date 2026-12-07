@@ -74,11 +74,39 @@ public final class AceStepProvider extends InProcessProvider implements Songs {
      */
     @Override protected long extraBytes(Found f) { return working.bytes(f); }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The request is checked first, before the model is looked up or loaded: this provider doesn't rely on the
+     * server alone for the bounds its working memory is sized for. {@link Songs#check} names the field past its bound;
+     * then the JSON made of it goes through {@link AceStepModel#checked}, the one check of what acestep.cpp will read
+     * (which refuses a prompt or lyrics with half a surrogate pair), and the model is sent what that returns. A name
+     * that is no catalogue set has its request checked all the same (as for a set without the lyric LM), though the
+     * lookup then refuses it.
+     *
+     * @throws IllegalArgumentException also for a prompt, lyrics or length past {@link Songs}'s bounds, or a request
+     *                                  {@link AceStepModel#checked} refuses
+     */
     @Override public Audio song(String model, Songs.Request r) {
-        // a name that is no catalogue set is refused by call(), as songs take sets alone, before json is used
-        String json = ModelCatalog.byName(model).map(set -> request(set, r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()))
-                .orElse(null);
+        String json = checked(ModelCatalog.byName(model).flatMap(set -> set.part("lm")).isPresent(), r);
         return call(model, Capability.SONG, (AceStepModel m) -> m.generate(json).audio());
+    }
+
+    /**
+     * {@link #song}'s checks of the request, for a caller that looks the model up first (Fornax4j Server). With no set
+     * named, lyrics null are checked as a set without the lyric LM writes them ({@code [Instrumental]}, where one with
+     * it writes {@code ""}): the one way two sets' requests differ, and {@link AceStepModel#checked} takes both.
+     */
+    @Override public void checkRequest(Songs.Request r) { checked(false, r); }
+
+    /**
+     * The request {@link #song} sends, checked: {@link Songs#check}, then {@link AceStepModel#checked}.
+     *
+     * @param lm whether the set has the lyric LM, which writes the lyrics when there are none
+     */
+    private static String checked(boolean lm, Songs.Request r) {
+        Songs.check(r);
+        return AceStepModel.checked(request(lm, r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()));
     }
 
     /**
@@ -89,7 +117,12 @@ public final class AceStepProvider extends InProcessProvider implements Songs {
      * @param steps the diffusion steps, or null for {@link #STEPS}
      */
     public static String request(ModelSet set, String caption, String lyrics, int seconds, long seed, Integer steps) {
-        String words = lyrics != null ? lyrics : set.part("lm").isPresent() ? "" : "[Instrumental]";   // "": the LM writes them
+        return request(set.part("lm").isPresent(), caption, lyrics, seconds, seed, steps);
+    }
+
+    /** {@link #request(ModelSet, String, String, int, long, Integer)} for a set with the lyric LM or without. */
+    private static String request(boolean lm, String caption, String lyrics, int seconds, long seed, Integer steps) {
+        String words = lyrics != null ? lyrics : lm ? "" : "[Instrumental]";   // "": the LM writes them
         return "{\"caption\": " + Json.quote(caption) + ", \"lyrics\": " + Json.quote(words) + ", \"duration\": " + seconds
                 + ", \"seed\": " + seed + ", \"lm_seed\": " + seed + ", \"inference_steps\": " + (steps == null ? STEPS : steps)
                 + ", \"guidance_scale\": 1.0, \"shift\": 3.0}";

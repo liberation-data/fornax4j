@@ -1,0 +1,246 @@
+package org.liberationdata.fornax.studio;
+
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.FutureTask;
+
+/**
+ * The models Studio lists and runs with a Fornax4j Server: the server's own, as its {@code GET /v1/models} lists them
+ * (fornax-api's {@code Fornax.models}, through {@link Placement#served}), not this computer's cache, so a model
+ * downloaded to the server is listed, picked and run without being here (fornax-studio#90). The other side of
+ * {@link ModelListing} from {@link Studio}.
+ *
+ * <p>Only what Studio runs on a server is listed: each model the server serves for chat, as a chat model, and those that
+ * also see, as vision models too, each by an id of its kind and its name: a catalogue set's or vision preset's own id,
+ * whatever the server's spelling of it ({@code chat:qwen3-4b}, {@code vision:qwen3-vl-4b}, as this computer's are),
+ * else the server's name ({@code chat:org/name:Q4_K_M}). The list is asked with a short wait ({@link Placement#checkTimeout}):
+ * the page polls it. A model's state is the server's: loaded, loading, downloading
+ * (with its progress while this studio follows the download: {@link ServerDownloads#progress}), or failed, with the
+ * server's code and words; one downloading or failed isn't {@code available}, so no picker offers it. A server that
+ * can't be asked lists nothing, with its {@code problem} in words, rather than failing the status.
+ *
+ * <p>A listed model is loaded, unloaded, pinned and unpinned on the server, through its model routes (fornax-api's
+ * {@code Fornax.load}, {@code unload}, {@code pin} and {@code unpin}, through {@link Placement#manage}), by the server's
+ * own name for it, as a chat runs it ({@link Placement#serverName}). The server's semantics hold: a load is strict,
+ * nothing unloaded to make room for it, and refused when the model doesn't fit; an unload waits for the requests running
+ * on the model and unpins it. A load answers when the server does, or after {@link Placement#manageTimeout} with the
+ * load still under way there; how it ends, the listing (polled) says. A refusal is the server's, in its words under its
+ * name ({@link Placement#refusal}).
+ */
+final class ServerModels implements ModelListing {
+    private final Placement placement;
+    private final Studio studio;
+    private final ServerDownloads downloads;
+
+    ServerModels(Placement placement, Studio studio, ServerDownloads downloads) {
+        this.placement = placement;
+        this.studio = studio;
+        this.downloads = downloads;
+    }
+
+    @Override public Map<String, Object> status() {
+        var status = studio.memory();   // nothing runs here with a server: this computer's memory, as Memory shows it
+        status.put("cacheRoot", null);
+        status.put("server", placement.server());
+        List<ModelInfo> served;
+        try { served = placement.served(Placement.checkTimeout); }
+        catch (Placement.InvalidServer e) {
+            status.put("problem", placement.problem() + " (change the server in Settings)");
+            status.put("models", List.of());
+            return status;
+        } catch (Placement.ServerFailure e) {
+            status.put("problem", listing(e.getMessage()));
+            status.put("models", List.of());
+            return status;
+        }
+        // by id: one entry each, should the server list one model by two names, the ready one where there is one, as
+        // Placement.place runs the ready copy
+        Map<String, Map<String, Object>> models = new LinkedHashMap<>();
+        for (ModelInfo m : served == null ? List.<ModelInfo>of() : served) {
+            if (!m.capabilities().contains(Capability.CHAT)) continue;   // nothing else runs on a server from Studio
+            add(models, entry(m, Catalog.Kind.chat));
+            if (m.capabilities().contains(Capability.VISION)) add(models, entry(m, Catalog.Kind.vision));
+        }
+        status.put("models", List.copyOf(models.values()));
+        return status;
+    }
+
+    /** {@code entry} by its id, unless an entry of that id is there already that ranks before it ({@link #rank}). */
+    private static void add(Map<String, Map<String, Object>> models, Map<String, Object> entry) {
+        models.merge((String) entry.get("id"), entry, (was, now) -> rank(now) < rank(was) ? now : was);
+    }
+
+    /** How an entry ranks among copies listed by one id: ready, then downloading, then failed, as ServerDownloads'. */
+    @SuppressWarnings("unchecked")
+    private static int rank(Map<String, Object> entry) {
+        if (Boolean.TRUE.equals(entry.get("available"))) return 0;
+        var d = (Map<String, Object>) entry.get("download");
+        return d != null && "downloading".equals(d.get("state")) ? 1 : 2;
+    }
+
+    /** A request's refusal said of the list: nothing was asked to run, so it doesn't say nothing ran. */
+    private static String listing(String refusal) {
+        return refusal != null && refusal.endsWith(Placement.NOTHING_RAN_HERE)
+                ? refusal.substring(0, refusal.length() - Placement.NOTHING_RAN_HERE.length()) : refusal;
+    }
+
+    /**
+     * The model {@code id} names ({@code chat:} or {@code vision:} and the server's name), to run on the server; or one of
+     * this computer's catalogue, by its id, which the server runs by its own name for it ({@link Placement#serverName}), as
+     * before the server's models were listed. Whether the server serves it, and has it ready, is {@link Placement#place}'s
+     * to say, as for any model.
+     */
+    @Override public Catalog.Model known(String id, Catalog.Kind kind) {
+        if (kind != Catalog.Kind.chat && kind != Catalog.Kind.vision)
+            throw new IllegalArgumentException(id + " isn't run on a server: Studio runs only chat and vision models there");
+        var here = id == null ? null : studio.catalog().find(id).filter(m -> m.kind() == kind).orElse(null);
+        if (here != null) return here;
+        String prefix = kind.name() + ":";
+        if (id == null || !id.startsWith(prefix) || id.length() == prefix.length())
+            throw new IllegalArgumentException("no " + kind + " model " + id + " on " + placement.server());
+        return model(id.substring(prefix.length()), kind);
+    }
+
+    /** One of the server's models as a model of {@code kind}, in the status's shape, with its download's state. */
+    private Map<String, Object> entry(ModelInfo m, Catalog.Kind kind) {
+        Catalog.Model model = model(m.id(), kind);
+        ModelInfo.DownloadError d = m.downloadError();
+        boolean failed = Placement.failed(m);
+        boolean downloading = !failed && !Placement.ready(m);
+        // a failure also as a download's error event says it (reason and words, naming the server), from the listing's
+        // code mapped as fornax-api maps it (failure(model)): what Added by you shows for a reference
+        Object download = failed ? Json.obj("state", "failed", "code", d.code(), "message", d.message(),
+                        "failure", downloads.listed(m.id(), d))
+                : downloading ? Json.obj("state", "downloading", "progress", downloads.progress(m.id())) : null;
+        return Json.obj("id", model.id(), "kind", kind.name(), "name", model.name(), "engine", model.engine(),
+                "available", !failed && !downloading, "sizeBytes", downloading ? -1 : m.diskBytes(), "parts", List.of(),
+                "defaults", model.defaults(), "loaded", m.state() == ModelInfo.State.LOADED, "inUse", false,
+                "loading", m.state() == ModelInfo.State.LOADING, "lastUsed", null, "loadSeconds", null, "stub", false,
+                "license", model.license(), "pinned", m.pinned(), "download", download);
+    }
+
+    /**
+     * The server's model {@code served} as a model of {@code kind}: a vision preset's name, defaults and licence when it
+     * is one (Inspect's settings are made for them), else the catalogue set's title and licence, or its name alone, with
+     * the kind's defaults. It has no parts: its files are the server's.
+     */
+    private Catalog.Model model(String served, Catalog.Kind kind) {
+        if (kind == Catalog.Kind.vision) {
+            for (Catalog.Model p : studio.catalog().visionPresets())
+                if (Placement.names(p).stream().anyMatch(served::equalsIgnoreCase))
+                    return new Catalog.Model(p.id(), kind, p.name(), p.engine(), List.of(), p.defaults(), p.license());
+        }
+        ModelSet set = ModelCatalog.byName(served).orElse(null);
+        // a catalogue set by its id, whatever the server's spelling of it, as the page's presets and choices name it
+        String id = kind.name() + ":" + (set != null ? set.id() : served);
+        return new Catalog.Model(id, kind, set != null ? set.title() : served, "llama.cpp", List.of(),
+                kind == Catalog.Kind.vision ? Catalog.visionDefaults() : Catalog.chatDefaults(), set == null ? null : set.license());
+    }
+
+    /** Loads the model on the server ({@code POST /v1/models/{id}/load}): one downloading or failed is refused here. */
+    @Override public Map<String, Object> load(String id) { return managed(id, Placement.Manage.LOAD); }
+
+    /**
+     * Unloads the model on the server, unpinning it ({@code POST /v1/models/{id}/unload}). {@code "*"}: every model the
+     * server lists loaded or loading, of any kind and whoever loaded it, but the pinned ones unless {@code includePinned},
+     * each asked at once (the page doesn't ask it of a server, whose other clients may be using them); one that a
+     * request is using is unloaded once its requests are done, as the server does it.
+     */
+    @Override public Map<String, Object> unload(String id, boolean includePinned) {
+        return "*".equals(id) ? unloadAll(includePinned) : managed(id, Placement.Manage.UNLOAD);
+    }
+
+    /** Pins the model on the server, loading it first ({@code POST /v1/models/{id}/pin}), or unpins it ({@code DELETE}). */
+    @Override public Map<String, Object> pin(String id, boolean pinned) {
+        return managed(id, pinned ? Placement.Manage.PIN : Placement.Manage.UNPIN);
+    }
+
+    /** {@code action} on the server's model that {@code id} lists, as {@link ModelListing#load} answers. */
+    private Map<String, Object> managed(String id, Placement.Manage action) {
+        long deadline = System.nanoTime() + Placement.manageTimeout.toNanos();
+        String name = serverName(id, action, placement.served());
+        ModelInfo after = placement.answer(placement.manage(name, action), deadline);
+        return answer(id, action, after);
+    }
+
+    /** What a route answers for {@code action} on {@code id}: the model as the server gave it after, or still under way. */
+    private Map<String, Object> answer(String id, Placement.Manage action, ModelInfo after) {
+        var out = Json.obj("id", id, "loaded", after != null && after.state() == ModelInfo.State.LOADED,
+                "loadSeconds", null, "pinned", after != null && after.pinned(), "underway", after == null,
+                "server", placement.server());
+        if (action == Placement.Manage.UNLOAD) out.put("unloaded", after != null && after.state() != ModelInfo.State.LOADED);
+        return out;
+    }
+
+    /**
+     * The server's name for the model {@code id} lists ({@code chat:} or {@code vision:} and its name, or one of this
+     * computer's catalogue that the server runs by its own name), the ready copy first, as a chat would run it (a
+     * vision model's, one that sees). A load
+     * or pin of one the server doesn't list, or lists downloading or failed, is refused here in Studio's words, as
+     * nothing could load; an unload or unpin of one not listed goes to the server by the id's own name, as it may hold
+     * a pin of a model no longer on its disk.
+     *
+     * @throws IllegalArgumentException for an id that isn't a chat or vision model's ({@link #known})
+     * @throws Placement.InvalidServer  for a load or pin of a model the server doesn't have ready
+     */
+    private String serverName(String id, Placement.Manage action, List<ModelInfo> served) {
+        Catalog.Kind kind = id != null && id.startsWith("vision:") ? Catalog.Kind.vision : Catalog.Kind.chat;
+        Catalog.Model m = known(id, kind);
+        List<ModelInfo> all = served == null ? List.of() : served;
+        // a vision model by one the server serves seeing, as Inspect would run it
+        Set<Capability> needs = kind == Catalog.Kind.vision ? Set.of(Capability.VISION) : Set.of();
+        boolean loads = action == Placement.Manage.LOAD || action == Placement.Manage.PIN;
+        // an unload or unpin goes to the copy that is loaded (or pinned), should the server list the model by two names
+        String held = loads ? null : Placement.serverName(m, all.stream()
+                .filter(i -> i.pinned() || i.state() == ModelInfo.State.LOADED || i.state() == ModelInfo.State.LOADING).toList(), needs);
+        if (held != null) return held;
+        String ready = Placement.serverName(m, all.stream().filter(Placement::ready).toList(), needs);
+        if (ready != null) return ready;
+        String listed = Placement.serverName(m, all, needs);
+        if (!loads) return listed != null ? listed : m.id().substring(m.id().indexOf(':') + 1);
+        String server = placement.server();
+        if (listed == null)
+            throw new Placement.InvalidServer(m.name() + " is not served by " + server + ", so it can't be loaded there",
+                    Placement.MODEL_NOT_SERVED);
+        boolean failed = all.stream().anyMatch(i -> i.id().equals(listed) && Placement.failed(i));
+        throw new Placement.InvalidServer(m.name() + (failed
+                ? "'s download on " + server + " failed, so there is nothing to load: get it again"
+                : " is still downloading on " + server + ": load it once it is there"), MODEL_NOT_READY);
+    }
+
+    /** The code of a 409 for a load or pin of a model the server lists still downloading, or whose download failed. */
+    static final String MODEL_NOT_READY = "model_not_ready";
+
+    /**
+     * Unloads every model the server lists loaded or loading (pinned ones only with {@code includePinned}), all at once:
+     * {@code models} names them by the server's ids, not the listing's.
+     */
+    private Map<String, Object> unloadAll(boolean includePinned) {
+        long deadline = System.nanoTime() + Placement.manageTimeout.toNanos();
+        List<ModelInfo> served = placement.served();
+        List<ModelInfo> loaded = (served == null ? List.<ModelInfo>of() : served).stream()
+                .filter(m -> m.state() == ModelInfo.State.LOADED || m.state() == ModelInfo.State.LOADING)
+                .filter(m -> includePinned || !m.pinned()).toList();
+        List<FutureTask<ModelInfo>> asked = new ArrayList<>();
+        for (ModelInfo m : loaded) asked.add(placement.manage(m.id(), Placement.Manage.UNLOAD));
+        RuntimeException first = null;
+        boolean underway = false;
+        for (FutureTask<ModelInfo> task : asked) {
+            try { underway |= placement.answer(task, deadline) == null; }
+            catch (CancellationException e) { throw e; }   // interrupted: the rest isn't waited for
+            catch (RuntimeException e) { if (first == null) first = e; }   // the others are still asked, and waited for
+        }
+        if (first != null) throw first;
+        return Json.obj("id", "*", "unloaded", true, "includePinned", includePinned,
+                "models", loaded.stream().map(ModelInfo::id).toList(), "underway", underway, "server", placement.server());
+    }
+}

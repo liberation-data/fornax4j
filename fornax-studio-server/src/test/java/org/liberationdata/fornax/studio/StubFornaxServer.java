@@ -22,8 +22,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * A Fornax4j Server's routes as fornax-api's client calls them, answered from what a test sets: {@code /health},
  * {@code /v1/models} (and one model's), {@code /v1/chat/completions} streamed, with the server's load comments
  * ({@link ChatAssembly}'s, so the wire is the client's own), and the download route ({@code POST} and {@code DELETE
- * /v1/models/{id}/download}), whose downloads the test moves on ({@link #downloading}). It records the chats it was asked,
- * and counts every request.
+ * /v1/models/{id}/download}), whose downloads the test moves on ({@link #downloading}), and the model routes ({@code POST
+ * /v1/models/{id}/load}, {@code /unload}, {@code /pin}, {@code DELETE .../pin}), which move a model in {@link #loaded} and
+ * {@link #pinned}. It records the chats and model routes it was asked, and counts every request.
  */
 final class StubFornaxServer implements AutoCloseable {
     /** What it serves: each model's name and traits, as {@code /v1/models} lists them. */
@@ -73,6 +74,16 @@ final class StubFornaxServer implements AutoCloseable {
     volatile String downloadBody;
     /** The ids of each download route's request, as decoded, in order: "POST id" or "DELETE id". */
     final List<String> downloads = new CopyOnWriteArrayList<>();
+    /** The models loaded, and those pinned, as the listing gives them; the model routes change them. */
+    final java.util.Set<String> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    final java.util.Set<String> pinned = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** The model routes' refusal in place of the action: its status, and {@link #manageBody}; 0 for none. */
+    volatile int manageStatus;
+    volatile String manageBody;
+    /** Held until counted down before a model route answers, when set: a load that takes its time. */
+    volatile CountDownLatch manageGate;
+    /** Each model route's request, as decoded, in order: "load id", "unload id", "pin id" or "unpin id". */
+    final List<String> manages = new CopyOnWriteArrayList<>();
     private final HttpServer http;
 
     StubFornaxServer() throws IOException {
@@ -102,6 +113,12 @@ final class StubFornaxServer implements AutoCloseable {
             String raw = ex.getRequestURI().getRawPath();
             if (raw.startsWith("/v1/models/") && raw.endsWith("/download")) {
                 download(ex, java.net.URLDecoder.decode(raw.substring("/v1/models/".length(), raw.length() - "/download".length()),
+                        StandardCharsets.UTF_8));
+                return;
+            }
+            String action = action(ex.getRequestMethod(), raw);
+            if (action != null) {
+                manage(ex, action, java.net.URLDecoder.decode(raw.substring("/v1/models/".length(), raw.lastIndexOf('/')),
                         StandardCharsets.UTF_8));
                 return;
             }
@@ -156,8 +173,47 @@ final class StubFornaxServer implements AutoCloseable {
         Map<String, Object> state = d != null
                 ? Json.obj("status", "downloading", "progress", d[1] > 0 ? (double) d[0] / d[1] : 0.0, "downloaded_bytes", d[0], "total_bytes", d[1])
                 : downloadErrors.containsKey(id) ? Json.obj("status", "not_loaded", "error", downloadErrors.get(id))
-                : Json.obj("status", "not_loaded");
-        return Json.obj("id", id, "object", "model", "capabilities", served.getOrDefault(id, List.of("chat")), "state", state);
+                : Json.obj("status", loaded.contains(id) ? "loaded" : "not_loaded");
+        return Json.obj("id", id, "object", "model", "capabilities", served.getOrDefault(id, List.of("chat")), "state", state,
+                "pinned", pinned.contains(id));
+    }
+
+    /** The model route a request is, or null: "load", "unload", "pin" (POST) or "unpin" (DELETE .../pin). */
+    private static String action(String method, String raw) {
+        if (!raw.startsWith("/v1/models/")) return null;
+        String last = raw.substring(raw.lastIndexOf('/') + 1);
+        return switch (method + " " + last) {
+            case "POST load" -> "load";
+            case "POST unload" -> "unload";
+            case "POST pin" -> "pin";
+            case "DELETE pin" -> "unpin";
+            default -> null;
+        };
+    }
+
+    /** A model route: a refusal the test set, a 404 for a model not served, else the action, answered with the model. */
+    private void manage(HttpExchange ex, String action, String id) throws IOException {
+        manages.add(action + " " + id);
+        CountDownLatch gate = manageGate;
+        if (gate != null) {
+            try { gate.await(30, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        if (manageStatus != 0) {
+            send(ex, manageStatus, manageBody);
+            return;
+        }
+        if (!served.containsKey(id)) {
+            send(ex, 404, "{\"error\": {\"message\": \"no model " + id + "\", \"code\": \"model_not_found\"}}");
+            return;
+        }
+        switch (action) {
+            case "load" -> loaded.add(id);
+            case "unload" -> { loaded.remove(id); pinned.remove(id); }
+            case "pin" -> { loaded.add(id); pinned.add(id); }
+            default -> pinned.remove(id);
+        }
+        send(ex, 200, Json.write(listed(id)));
     }
 
     /** The download route: a refusal the test set, else a download started (or joined), or stopped. */

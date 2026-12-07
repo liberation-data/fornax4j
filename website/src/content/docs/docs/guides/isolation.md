@@ -47,8 +47,8 @@ try (var worker = new Worker("chat-models", Worker.Options.DEFAULT)) {
 }
 ```
 
-Isolation covers `LlamaModel` today. The worker itself is generic: other engines need a `WorkerService` each, as
-`fornax-llama`'s `LlamaService` is.
+Isolation covers `LlamaModel` and `fornax-onnx`'s `OnnxModel` today ([ONNX models](/docs/guides/onnx/#in-process-or-in-a-worker)).
+The worker itself is generic: other engines need a `WorkerService` each, as `fornax-llama`'s `LlamaService` is.
 Within `LlamaModel` it covers every mode: chat and vision (`Mode.CHAT`), embeddings (`Mode.EMBED`) and reranking
 (`Mode.RERANK`). Pass the mode as the constructor takes it: `LlamaModel.isolated(Weights.QWEN3_EMBEDDING_0_6B,
 Mode.EMBED)`, `isolated(gguf, gpuLayers, contextSize, Mode.RERANK)`, or `isolated(worker, gguf, gpuLayers, contextSize,

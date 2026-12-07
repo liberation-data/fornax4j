@@ -68,15 +68,26 @@ public final class Yue2Provider extends InProcessProvider implements Songs {
     /**
      * {@inheritDoc}
      *
-     * <p>The request is checked first ({@link Songs#check}), before the model is looked up or loaded: this provider
-     * doesn't rely on the server alone for the bounds its working memory is sized for.
+     * <p>The request is checked first, before the model is looked up or loaded: this provider doesn't rely on the
+     * server alone for the bounds its working memory is sized for. {@link Songs#check} names the field past its bound;
+     * then the JSON made of it goes through {@link Yue2Model#checked}, the one check of what yue2.cpp will read (which
+     * refuses a prompt or lyrics with half a surrogate pair), and the model is sent what that returns.
      *
-     * @throws IllegalArgumentException also for a prompt, lyrics or length past {@link Songs}'s bounds
+     * @throws IllegalArgumentException also for a prompt, lyrics or length past {@link Songs}'s bounds, or a request
+     *                                  {@link Yue2Model#checked} refuses
      */
     @Override public Audio song(String model, Songs.Request r) {
-        Songs.check(r);
-        String json = request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps());
+        String json = checked(r);
         return call(model, Capability.SONG, (Yue2Model m) -> m.generate(json).audio());
+    }
+
+    /** {@link #song}'s checks of the request, for a caller that looks the model up first (Fornax4j Server). */
+    @Override public void checkRequest(Songs.Request r) { checked(r); }
+
+    /** The request {@link #song} sends, checked: {@link Songs#check}, then {@link Yue2Model#checked}. */
+    private static String checked(Songs.Request r) {
+        Songs.check(r);
+        return Yue2Model.checked(request(r.prompt(), r.lyrics(), r.seconds(), r.seed(), r.steps()));
     }
 
     /**

@@ -441,14 +441,26 @@ final class ProviderEngines implements Engines {
      * code, as chat's prompt too long has ({@link #songError}).
      */
     @Override public Audio song(String model, Songs.Request request) {
+        checkSong(model, request);   // before the find below downloads the set
         Found f = find(model, Capability.SONG, true);
-        String engine = f.set().engine();
-        Songs provider = songs.stream().filter(g -> g.engines().isEmpty() || g.engines().contains(engine)).findFirst()
-                .orElseThrow(() -> new IllegalStateException(f.id() + " runs on " + engine + ", which no provider here has"));
-        try { return provider.song(f.id(), request); }
+        try { return songProvider(f).song(f.id(), request); }
         catch (RuntimeException e) {
             throw songError(provided(e, null));   // the engine's refusal of the request: no one field's
         }
+    }
+
+    /** The model's name checked as {@link #song} finds it, but with nothing downloaded; then its provider's check. */
+    @Override public void checkSong(String model, Songs.Request request) {
+        Songs provider = songProvider(find(model, Capability.SONG, false));
+        try { provider.checkRequest(request); }
+        catch (RuntimeException e) { throw songError(provided(e, null)); }
+    }
+
+    /** The song provider for the set's engine. */
+    private Songs songProvider(Found f) {
+        String engine = f.set().engine();
+        return songs.stream().filter(g -> g.engines().isEmpty() || g.engines().contains(engine)).findFirst()
+                .orElseThrow(() -> new IllegalStateException(f.id() + " runs on " + engine + ", which no provider here has"));
     }
 
     /**

@@ -356,19 +356,21 @@ public class CrossBackend {
     static ObjectNode song(Path wd) throws Exception {
         ObjectNode req = (ObjectNode) JSON.readTree(Bench.resource("/requests/acestep-rusty.json"));
         req.put("duration", SONG_SECONDS);
-        String fixed = Bench.resource("/requests/acestep-xbench-codes.json");
+        // both requests checked before the model loads, and sent as checked returns them
+        String fixed = AceStepModel.checked(Bench.resource("/requests/acestep-xbench-codes.json"));
+        String request = AceStepModel.checked(JSON.writeValueAsString(req));
         ObjectNode r = JSON.createObjectNode();
         r.putObject("settings").put("model", "ACE-Step 1.5 turbo + 4B LM, Q8_0").put("seconds", SONG_SECONDS)
                 .put("seed", req.path("seed").asLong()).put("steps", req.path("inference_steps").asInt());
         long t0 = System.nanoTime();
         try (var m = new AceStepModel(Bench.hf(ACE_REPO, "acestep-5Hz-lm-4B-Q8_0.gguf"), Bench.hf(ACE_REPO, "Qwen3-Embedding-0.6B-Q8_0.gguf"),
                 Bench.hf(ACE_REPO, "acestep-v15-turbo-Q8_0.gguf"), Bench.hf(ACE_REPO, "vae-BF16.gguf"), true)) {
-            var cold = m.generate(JSON.writeValueAsString(req));
+            var cold = m.generate(request);
             r.put("coldSeconds", (System.nanoTime() - t0) / 1e9);
             cold.audio().writeWav(wd.resolve("song.wav").toFile());
             Files.writeString(wd.resolve("song.json"), cold.resolvedRequestJson());
             long w0 = System.nanoTime();
-            var warm = m.generate(JSON.writeValueAsString(req));
+            var warm = m.generate(request);
             r.put("warmSeconds", (System.nanoTime() - w0) / 1e9);
             long f0 = System.nanoTime();
             var rendered = m.generate(fixed);

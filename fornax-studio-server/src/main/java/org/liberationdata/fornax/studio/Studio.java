@@ -16,8 +16,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * The models the studio has loaded: Fornax's {@link ModelPool} over the {@link Catalog}, each model loaded by its own
  * engine (or a stub, for the kinds named in {@code stubs}). One request uses a model at a time; others wait for it.
+ * With no server, its catalogue is what the studio lists and runs ({@link ModelListing}).
  */
-final class Studio implements AutoCloseable {
+final class Studio implements AutoCloseable, ModelListing {
     private final Catalog catalog;
     private final ModelPool pool;
     private final long budgetBytes;
@@ -49,7 +50,7 @@ final class Studio implements AutoCloseable {
     Catalog.Model model(String id, Catalog.Kind kind) { return withFiles(known(id, kind)); }
 
     /** The model, found in the catalogue as this kind, whether its files are here or not: a server may run it. */
-    Catalog.Model known(String id, Catalog.Kind kind) {
+    @Override public Catalog.Model known(String id, Catalog.Kind kind) {
         Catalog.Model m = catalog.find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id + " in the cache"));
         if (m.kind() != kind) throw new IllegalArgumentException(id + " is a " + m.kind() + " model, not a " + kind + " model");
         return m;
@@ -90,6 +91,29 @@ final class Studio implements AutoCloseable {
     /** Every model not in use; pinned ones only with {@code includePinned}, as {@link ModelPool#unloadAll(boolean)}. */
     void unloadAll(boolean includePinned) { pool.unloadAll(includePinned); }
 
+    /** Loads the catalogue's model {@code id} into the pool, unless it is loaded: its files must be here. */
+    @Override public Map<String, Object> load(String id) {
+        var m = catalog.find(id).orElseThrow(() -> new IllegalArgumentException("no model " + id));
+        try (var lease = lease(model(id, m.kind()), AutoCloseable.class)) {
+            lease.model();
+        }
+        return Json.obj("id", id, "loaded", true, "loadSeconds", loadSeconds(id));
+    }
+
+    /** {@code "*"}: every model not in use, as {@link #unloadAll}; else that one, whether it was loaded. */
+    @Override public Map<String, Object> unload(String id, boolean includePinned) {
+        if (id.equals("*")) {
+            unloadAll(includePinned);
+            return Json.obj("id", id, "unloaded", true, "includePinned", includePinned);
+        }
+        return Json.obj("id", id, "unloaded", unload(id));
+    }
+
+    /** Studio pins no model on this computer: a model here stays loaded while there is room for it, or until it is idle. */
+    @Override public Map<String, Object> pin(String id, boolean pinned) {
+        throw new IllegalArgumentException("Studio pins models on a Fornax4j Server only, not on this computer");
+    }
+
     private AutoCloseable load(Catalog.Model m) {
         loading.add(m.id());
         long t0 = System.nanoTime();
@@ -114,7 +138,7 @@ final class Studio implements AutoCloseable {
     }
 
     /** The Models panel's view: every model in the catalogue, what the pool holds of it, and the memory in use. */
-    Map<String, Object> status() {
+    @Override public Map<String, Object> status() {
         Map<String, ModelPool.Entry> entries = new java.util.HashMap<>();
         for (var e : pool.entries()) entries.put(e.key(), e);
         List<Object> models = new ArrayList<>();
@@ -133,8 +157,16 @@ final class Studio implements AutoCloseable {
                     "lastUsed", e == null ? null : e.lastUsed().toString(), "loadSeconds", loadSeconds.get(m.id()),
                     "stub", stubbed(m.kind()), "license", m.license()));
         }
-        return Json.obj("cacheRoot", catalog.root().toString(), "budgetBytes", budgetBytes, "loadedBytes", pool.loadedBytes(),
-                "gpu", gpu(MemoryReader.thisMachine()), "stubs", stubs.stream().map(Enum::name).sorted().toList(), "models", models);
+        var status = memory();
+        status.put("cacheRoot", catalog.root().toString());
+        status.put("models", models);
+        return status;
+    }
+
+    /** This computer's memory, as the status gives it: the pool's budget and what it holds, the GPU's, and the stubs. */
+    Map<String, Object> memory() {
+        return Json.obj("budgetBytes", budgetBytes, "loadedBytes", pool.loadedBytes(), "gpu", gpu(MemoryReader.thisMachine()),
+                "stubs", stubs.stream().map(Enum::name).sorted().toList());
     }
 
     /**
