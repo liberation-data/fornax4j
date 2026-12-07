@@ -608,6 +608,7 @@ public final class StudioServer {
         if (!yue2) {   // a 400 here, not an error once the stream has begun
             AceStepModel.checkCaption(ace.get("caption"));
             AceStepModel.checkLyrics(ace.get("lyrics"));
+            AceStepModel.checkAudioCodes(ace.get("audio_codes"));
         }
         // YuE2's one check of what its engine will read, on the request sent: a 400 here, not an error once the stream
         // has begun. The duration check above only names the field.

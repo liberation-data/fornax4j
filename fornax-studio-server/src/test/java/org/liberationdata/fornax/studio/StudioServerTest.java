@@ -600,6 +600,24 @@ class StudioServerTest {
         }
     }
 
+    /**
+     * More ACE-Step audio codes than AceStepModel.MAX_AUDIO_CODES, in a request sent as it is (the only way to send them),
+     * are a 400 that says so, before the stream begins, under the key the engine reads whichever way it is written.
+     */
+    @Test void audioCodesPastTheLongestSongAreA400() throws Exception {
+        var most = new StringBuilder("0");
+        for (int i = 1; i < AceStepModel.MAX_AUDIO_CODES; i++) most.append(',').append(i);
+        String body = "{\"model\": \"song:acestep-turbo\", \"request\": {\"caption\": \"folk\", \"%s\": \"%s\", \"duration\": 2}}";
+        for (String key : List.of("audio_codes", "audio\\u005fcodes")) {
+            var r = call("POST", "/api/song", body.formatted(key, most + ",7"));
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("audio_codes can hold at most " + AceStepModel.MAX_AUDIO_CODES + " codes"), r.body());
+        }
+        var ok = call("POST", "/api/song", body.formatted("audio_codes", most));
+        assertEquals(200, ok.statusCode(), ok.body());
+        assertEquals(most.toString(), ((Map<?, ?>) event(ok.body(), "done").get("request")).get("audio_codes"));
+    }
+
     /** The requests the examples send are ones Studio would take. */
     @Test void theExamplesSongRequestsSetNothingElse() throws Exception {
         Path root = Path.of(System.getProperty("user.dir"));
