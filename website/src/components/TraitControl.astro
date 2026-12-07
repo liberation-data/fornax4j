@@ -6,6 +6,11 @@
  * It does nothing without script, so it stays hidden until its script runs, and the page shows its first segment or
  * everything. Picking one sends a `trait-change` event (detail: the segment's id) from the control; a
  * `trait-set` event sent to it picks one without sending that.
+ *
+ * With `narrow="scroll"` (the landing page) narrow screens keep the segments instead of the select, as one row that
+ * scrolls sideways and never wraps; the picked one is scrolled into view. A `trait-counts` event sent to the control
+ * (detail: a count for each segment's id, or null) shows each segment's count beside its name ("Chat 6"), and said
+ * as "Chat, 6 matches"; null hides them.
  */
 interface Props {
     segments: { id: string; label: string }[];
@@ -13,13 +18,15 @@ interface Props {
     /** What the control filters, for screen readers: "Models by trait". */
     label: string;
     class?: string;
+    /** Narrow screens: the select (the default), or the segments in a row that scrolls sideways. */
+    narrow?: 'select' | 'scroll';
 }
-const { segments, selected, label, class: extra } = Astro.props;
+const { segments, selected, label, class: extra, narrow = 'select' } = Astro.props;
 ---
-<div class:list={['trait-control', extra]} data-trait-control hidden>
+<div class:list={['trait-control', extra, { 'tc-scroll': narrow === 'scroll' }]} data-trait-control hidden>
     <div class="tc-seg" role="radiogroup" aria-label={label}>
         {segments.map((s) => (
-            <button type="button" role="radio" data-trait={s.id} aria-checked={String(s.id === selected)} tabindex={s.id === selected ? 0 : -1}>{s.label}</button>
+            <button type="button" role="radio" data-trait={s.id} aria-checked={String(s.id === selected)} tabindex={s.id === selected ? 0 : -1}>{s.label}<span class="tc-count" data-tc-count hidden></span></button>
         ))}
     </div>
     <label class="tc-pick">
@@ -48,6 +55,19 @@ const { segments, selected, label, class: extra } = Astro.props;
     .tc-seg button:hover { background: color-mix(in srgb, var(--tc-on) 10%, transparent); }
     .tc-seg button[aria-checked='true'] { background: var(--tc-on); color: var(--tc-on-ink); }
     .tc-seg button:focus-visible, .tc-pick select:focus-visible { outline: 3px solid var(--tc-on); outline-offset: 2px; }
+    .tc-count { margin-left: 6px; font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
+    .tc-count[hidden] { display: none; }
+    .tc-count :global(.tc-sr) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    /* One row that scrolls rather than wraps. Its ring is 2px and 1px out, inside the row's padding, which clips it. */
+    .tc-scroll { min-width: 0; max-width: 100%; }
+    .tc-scroll .tc-seg {
+        display: flex; flex-wrap: nowrap; max-width: 100%; box-sizing: border-box; overflow-x: auto; overscroll-behavior-x: contain;
+        scrollbar-width: none;
+    }
+    .tc-scroll .tc-seg::-webkit-scrollbar { display: none; }
+    /* relative: a count's screen-reader text is placed in its segment, so the row's scroll clips it, not the page */
+    .tc-scroll .tc-seg button { position: relative; flex: none; white-space: nowrap; }
+    .tc-scroll .tc-seg button:focus-visible { outline-width: 2px; outline-offset: 1px; }
     @media (forced-colors: active) {
         .tc-seg button[aria-checked='true'] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
     }
@@ -58,8 +78,8 @@ const { segments, selected, label, class: extra } = Astro.props;
         color: var(--tc-ink); font: inherit; font-weight: 700;
     }
     @media (max-width: 760px) {
-        .tc-seg { display: none; }
-        .tc-pick { display: inline-flex; }
+        .trait-control:not(.tc-scroll) .tc-seg { display: none; }
+        .trait-control:not(.tc-scroll) .tc-pick { display: inline-flex; }
     }
 </style>
 
@@ -67,10 +87,18 @@ const { segments, selected, label, class: extra } = Astro.props;
     for (const control of document.querySelectorAll<HTMLElement>('[data-trait-control]')) {
         const buttons = [...control.querySelectorAll<HTMLButtonElement>('[data-trait]')];
         const select = control.querySelector<HTMLSelectElement>('[data-trait-select]')!;
+        const row = control.querySelector<HTMLElement>('.tc-seg')!;
+        /** In a row that scrolls, the picked segment scrolled into view: the row only, never the page. */
+        const reveal = (b: HTMLElement) => {
+            const r = row.getBoundingClientRect(), s = b.getBoundingClientRect();
+            if (s.left < r.left) row.scrollLeft -= r.left - s.left + 4;
+            else if (s.right > r.right) row.scrollLeft += s.right - r.right + 4;
+        };
         const show = (id: string) => {
             for (const b of buttons) {
                 b.setAttribute('aria-checked', String(b.dataset.trait === id));
                 b.tabIndex = b.dataset.trait === id ? 0 : -1;
+                if (b.dataset.trait === id) reveal(b);
             }
             select.value = id;
         };
@@ -92,6 +120,23 @@ const { segments, selected, label, class: extra } = Astro.props;
         });
         select.addEventListener('change', () => pick(select.value));
         control.addEventListener('trait-set', (e) => show((e as CustomEvent<string>).detail));
+        control.addEventListener('trait-counts', (e) => {
+            const counts = (e as CustomEvent<Record<string, number> | null>).detail;
+            for (const b of buttons) {
+                const box = b.querySelector<HTMLElement>('[data-tc-count]')!;
+                const n = counts?.[b.dataset.trait!];
+                box.hidden = n === undefined;
+                if (n === undefined) { box.replaceChildren(); continue; }
+                const said = document.createElement('span');
+                said.className = 'tc-sr';
+                said.textContent = `, ${n} ${n === 1 ? 'match' : 'matches'}`;
+                // the number for the eye, the sentence for a screen reader
+                const shown = document.createElement('span');
+                shown.setAttribute('aria-hidden', 'true');
+                shown.textContent = String(n);
+                box.replaceChildren(shown, said);
+            }
+        });
         control.hidden = false;
     }
 </script>
