@@ -3,7 +3,7 @@
 # with: llama.cpp's own llama-server, built from the pinned llama.cpp (native/engines.properties), on the same GGUF and
 # the same questions, through its chat template, at temperature 0 with the first 48 tokens asked for. One line per
 # question: the question, a tab, the reasoning (empty for a model that doesn't reason), a tab, the answer, each with
-# \n for a newline and \t for a tab.
+# \n for a newline, \r for a carriage return and \t for a tab.
 #
 #   scripts/chat-reference.sh path/to/llama-server <name> path/to/model.gguf
 #
@@ -40,7 +40,7 @@ done
 python3 -I - "$PORT" "$OUT.tmp" "${QUESTIONS[@]}" <<'PY'
 import json, sys, urllib.request
 port, out, questions = sys.argv[1], sys.argv[2], sys.argv[3:]
-esc = lambda s: s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
+esc = lambda s: s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
 with open(out, "w", encoding="utf-8") as f:
     for q in questions:
         body = json.dumps({"messages": [{"role": "user", "content": q}], "temperature": 0, "max_tokens": 48}).encode()

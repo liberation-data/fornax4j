@@ -61,7 +61,7 @@ final class ChatReference {
             char c = s.charAt(i);
             if (c != '\\' || i + 1 == s.length()) { out.append(c); continue; }
             char n = s.charAt(++i);
-            out.append(n == 'n' ? '\n' : n == 't' ? '\t' : n);
+            out.append(n == 'n' ? '\n' : n == 'r' ? '\r' : n == 't' ? '\t' : n);
         }
         return out.toString();
     }
