@@ -48,6 +48,15 @@ final class Lookups {
     /** How long the card's request may take. */
     private static final Duration CARD_TIMEOUT = Duration.ofSeconds(20);
 
+    /**
+     * The most of a card Studio reads: 512 KiB. A card as the Hub's API gives it is tens of KB (a GGUF repo of every
+     * quantization, shards included, is under 25 KB), so this is far more than any real one needs, while a Hub that
+     * sends a huge or endless body costs this much memory at most. The read stops one byte past it, and a card that
+     * long is unreadable, never parsed cut short: the lookup states no licence and says why ({@code cardUnreadable}),
+     * and a token refusal stands as the Hub gave it ({@link #tokenRefused}).
+     */
+    static final int MAX_CARD_BYTES = 512 << 10;
+
     private final URI endpoint;
     /** The Hub's file list for a token (or none). */
     private final BiFunction<URI, String, RepoIndex> indexes;
@@ -109,7 +118,8 @@ final class Lookups {
      * {@code revision}, {@code commit}, {@code files} ({@code path}, {@code size}), {@code bytesTotal} (-1 when the Hub
      * didn't give a size), {@code cardUrl}, {@code license} (the card's {@code license}, or for {@code other} its
      * {@code license_name}; null when the card doesn't state one), {@code licenseLink} ({@link #licenseLink}), {@code gated} and
-     * {@code architecture} (null when not stated).
+     * {@code architecture} (null when not stated), and {@code cardUnreadable}: why the card couldn't be read, in words
+     * (too large, over {@link #MAX_CARD_BYTES}, included), or null when it was.
      *
      * @throws IllegalArgumentException for a name that isn't a reference, or a tag that matches several models (naming
      *                                  them), or with an unusable Hub address
@@ -127,10 +137,11 @@ final class Lookups {
             // The Hub answers a name it has no public repo for as it does a gated one (401). A gated repo's card is
             // public, so one that can't be read either is no model anybody can get here: it is said as not found.
             if (e.reason() != HubException.Reason.ACCESS_DENIED) throw e;
-            Map<String, Object> card = card(ref);
+            Card card = card(ref);
             // token is the checked one (Pulls.checked): null for none or a blank one, so null is "no token sent"
-            if (token != null && ungated(card)) throw new TokenRefused(ref.repo(), endpoint, TokenFrom.STUDIO);
-            if (card != null) throw e;
+            if (token != null && ungated(card.json())) throw new TokenRefused(ref.repo(), endpoint, TokenFrom.STUDIO);
+            // a card too large to read is still one the Hub has: the refusal stands, as for a readable card
+            if (card.json() != null || card.tooLarge()) throw e;
             throw new HubException(HubException.Reason.NOT_FOUND, ref.repo(), ref.repo() + ": Hugging Face has no public model by"
                     + " that name (names are case-sensitive). A private one needs a token that can read it.");
         }
@@ -144,7 +155,8 @@ final class Lookups {
             total = total < 0 || size < 0 ? -1 : total + size;
             files.add(Json.obj("path", path, "size", size));
         }
-        Map<String, Object> card = card(ref);
+        Card read = card(ref);
+        Map<String, Object> card = read.json();
         Object license = Json.get(card, "cardData", "license");
         if (license instanceof List<?> l) license = l.isEmpty() ? null : String.join(", ", l.stream().map(String::valueOf).toList());
         if ("other".equals(license) && Json.get(card, "cardData", "license_name") instanceof String named) license = named;
@@ -159,7 +171,8 @@ final class Lookups {
                 "license", license instanceof String s && !s.isBlank() ? s : null,
                 "licenseLink", link instanceof String s ? licenseLink(s, ref.repo(), info.commit()) : null,
                 "gated", gated instanceof String || Boolean.TRUE.equals(gated),
-                "architecture", architecture instanceof String a ? a : null);
+                "architecture", architecture instanceof String a ? a : null,
+                "cardUnreadable", read.unreadable());
     }
 
     /**
@@ -189,28 +202,47 @@ final class Lookups {
      */
     TokenRefused tokenRefused(HubException e, TokenFrom from) {
         if (from == null || e.reason() != HubException.Reason.ACCESS_DENIED || e.repo() == null || endpoint == null) return null;
-        return ungated(card(e.repo(), "main")) ? new TokenRefused(e.repo(), endpoint, from) : null;
+        return ungated(card(e.repo(), "main").json()) ? new TokenRefused(e.repo(), endpoint, from) : null;
     }
 
     /** Whether a card says its repo isn't gated: {@code "gated": false}, as the Hub gives it for a public repo. */
     private static boolean ungated(Map<String, Object> card) { return card != null && Boolean.FALSE.equals(card.get("gated")); }
 
-    /** The repo's card as the Hub's API gives it, or null when it can't be read: the licence is then not stated. */
-    private Map<String, Object> card(ModelRef ref) { return card(ref.repo(), ref.revision() == null ? "main" : ref.revision()); }
+    /**
+     * A repo's card as read: its {@code json}, or null with why it couldn't be read ({@code unreadable}, in words);
+     * {@code tooLarge} when that is because the Hub sent more than {@link #MAX_CARD_BYTES}.
+     */
+    private record Card(Map<String, Object> json, String unreadable, boolean tooLarge) {
+        static Card of(Map<String, Object> json) { return new Card(json, null, false); }
 
-    /** The repo's card at {@code revision}, read without a token, or null when it can't be read. */
-    private Map<String, Object> card(String repo, String revision) {
+        static Card unreadable(String why) { return new Card(null, why, false); }
+    }
+
+    /** The repo's card as the Hub's API gives it, or why it can't be read: the licence is then not stated. */
+    private Card card(ModelRef ref) { return card(ref.repo(), ref.revision() == null ? "main" : ref.revision()); }
+
+    /** The repo's card at {@code revision}, read without a token and at most {@link #MAX_CARD_BYTES} of it. */
+    private Card card(String repo, String revision) {
         var req = HttpRequest.newBuilder(URI.create(endpoint + "/api/models/" + repo + "/revision/"
                         + URLEncoder.encode(revision, StandardCharsets.UTF_8)))
                 .header("User-Agent", "fornax").timeout(CARD_TIMEOUT).GET().build();
         try {
-            HttpResponse<String> r = http.send(req, HttpResponse.BodyHandlers.ofString());
-            return r.statusCode() == 200 ? Json.object(r.body()) : null;
-        } catch (IOException | IllegalArgumentException e) {
-            return null;
+            HttpResponse<InputStream> r = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            byte[] body;
+            try (InputStream in = r.body()) {   // closing it unread, or read to the cap, drops the rest
+                if (r.statusCode() != 200) return Card.unreadable(repo + "'s card couldn't be read: Hugging Face answered HTTP " + r.statusCode() + ".");
+                body = in.readNBytes(MAX_CARD_BYTES + 1);
+            }
+            if (body.length > MAX_CARD_BYTES)
+                return new Card(null, repo + "'s card on Hugging Face is over " + (MAX_CARD_BYTES >> 10) + " KiB, too large for Studio to read.", true);
+            return Card.of(Json.object(new String(body, StandardCharsets.UTF_8)));
+        } catch (IllegalArgumentException e) {
+            return Card.unreadable(repo + "'s card couldn't be read: it isn't a JSON object.");
+        } catch (IOException e) {
+            return Card.unreadable(repo + "'s card couldn't be read from Hugging Face.");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return null;
+            return Card.unreadable(repo + "'s card couldn't be read from Hugging Face.");
         }
     }
 }
