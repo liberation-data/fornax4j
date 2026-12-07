@@ -44,7 +44,7 @@ public interface Songs {
 
     /**
      * Refuses a request past the bounds a set's working memory is sized for: a {@link Request#prompt} that
-     * {@link #checkPrompt} refuses, {@link Request#lyrics} longer than {@link #MAX_LYRICS}, or {@link Request#seconds}
+     * {@link #checkPrompt} refuses, {@link Request#lyrics} that {@link #checkLyrics} refuses, or {@link Request#seconds}
      * outside 1 to {@link #MAX_SECONDS}. YuE2's provider calls it before it looks a model up, so that its songs don't
      * rely on the server alone for these bounds; the server checks the prompt and lyrics with the same
      * {@link #checkPrompt} and {@link #checkLyrics}, and the duration as it reads it.
@@ -72,13 +72,16 @@ public interface Songs {
     }
 
     /**
-     * Refuses lyrics longer than {@link #MAX_LYRICS}; null, the set's own, is taken.
+     * Refuses lyrics longer than {@link #MAX_LYRICS}, or with a NUL in them, as the prompt is refused; null, the set's
+     * own, is taken.
      *
-     * @throws IllegalArgumentException "lyrics can be at most 8192 characters"
+     * @throws IllegalArgumentException "lyrics can be at most 8192 characters", or "lyrics has a NUL character in it"
      */
     static void checkLyrics(String lyrics) {
-        if (lyrics != null && lyrics.length() > MAX_LYRICS)
+        if (lyrics == null) return;
+        if (lyrics.length() > MAX_LYRICS)
             throw new IllegalArgumentException("lyrics can be at most " + MAX_LYRICS + " characters");
+        if (lyrics.indexOf('\0') >= 0) throw new IllegalArgumentException("lyrics has a NUL character in it");
     }
 
     /**

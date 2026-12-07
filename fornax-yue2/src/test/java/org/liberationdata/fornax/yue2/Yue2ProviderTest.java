@@ -91,6 +91,7 @@ class Yue2ProviderTest {
                     "prompt can be at most 2048 characters", new Songs.Request(prompt + "p", null, 1, 7, null),
                     "prompt is required", new Songs.Request(" ", null, 1, 7, null),
                     "lyrics can be at most 8192 characters", new Songs.Request("rock", lyrics + "l", 1, 7, null),
+                    "lyrics has a NUL character in it", new Songs.Request("rock", "a\0b", 1, 7, null),
                     "duration must be a whole number (1 or more)", new Songs.Request("rock", null, 0, 7, null),
                     "duration can be at most 600", new Songs.Request("rock", null, Songs.MAX_SECONDS + 1, 7, null));
             past.forEach((message, r) -> {

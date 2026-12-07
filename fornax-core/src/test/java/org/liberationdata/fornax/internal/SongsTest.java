@@ -30,6 +30,7 @@ class SongsTest {
         assertEquals("prompt is required", refusal(request(" ", null, 1)), "blank, as the server refuses it");
         assertEquals("prompt has a NUL character in it", refusal(request("a\0b", null, 1)));
         assertEquals("lyrics can be at most 8192 characters", refusal(request("rock", "l".repeat(Songs.MAX_LYRICS + 1), 1)));
+        assertEquals("lyrics has a NUL character in it", refusal(request("rock", "a\0b", 1)));
         assertEquals("duration must be a whole number (1 or more)", refusal(request("rock", null, 0)));
         assertEquals("duration must be a whole number (1 or more)", refusal(request("rock", null, Integer.MIN_VALUE)));
         assertEquals("duration can be at most 600", refusal(request("rock", null, Songs.MAX_SECONDS + 1)));
