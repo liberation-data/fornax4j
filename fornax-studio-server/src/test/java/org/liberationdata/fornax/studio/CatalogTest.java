@@ -210,6 +210,21 @@ class CatalogTest {
         assertEquals("vision:qwen3-vl-4b", catalog.visionPresets().getFirst().id());   // still the default
     }
 
+    /**
+     * Each Inspect preset takes its files and license from the catalogue: every part it pins, so a model split across
+     * files is available only once all of them are here, and the terms Studio shows before a download.
+     */
+    @Test void inspectPresetsTakeTheirPartsAndLicenseFromTheCatalogue() throws Exception {
+        var catalog = new Catalog(root);
+        for (var m : catalog.visionPresets()) {
+            var set = ModelCatalog.require(m.id());
+            assertEquals(set.parts().stream().map(p -> List.of(p.role(), p.primary().repo(), p.primary().file())).toList(),
+                    m.parts().stream().map(p -> List.of(p.role(), p.repo(), p.file())).toList(), m.id());
+            assertEquals(set.license(), m.license(), m.id());
+        }
+        assertEquals(ModelCatalog.MEDGEMMA_LICENSE, catalog.find("vision:medgemma-4b").orElseThrow().license());
+    }
+
     @Test void qwen35ChatsAndIsInInspectButItsMmprojIsNotAChatModel() throws Exception {
         var w = LlamaModel.Weights.QWEN3_5_4B;
         file(w.repo, "a", w.modelFile, 4);

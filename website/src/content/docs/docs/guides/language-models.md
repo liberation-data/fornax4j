@@ -126,6 +126,11 @@ try (var llm = new LlamaModel(LlamaModel.Weights.GPT_OSS_120B)) {
 }
 ```
 
+### Models not in the catalogue
+
+Models not in the catalogue, such as Meta's Llama, run by reference: `fornax pull <org>/<repo>:<quant>`. Their licence
+is yours to accept.
+
 ### Translation
 
 Tencent's Hy-MT3 models translate between 102 languages: `hy-mt3-1.8b` (about 1.3 GB, for any laptop) and

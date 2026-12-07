@@ -119,6 +119,12 @@
   peak RSS and GPU memory, load time, and chat, image or audio throughput for 36 models on an AMD Strix Halo (Vulkan
   and HIP) and an Apple M2 Max (Metal), with each figure's caveats, on the site's new Catalogue measurements page and
   in `website/src/data/catalogue-benchmarks.json`. A test checks that every model in it is in the catalogue.
+- A model split across files is fetched and found whole: `LlamaModel.Weights.downloaded()` and `downloadCommand()`
+  cover every part of a split GGUF, then its mmproj, and Studio's Inspect window takes each preset's files and license
+  from the catalogue, so a split model is available only once every part is here. The Models page and the language
+  models guide say that a model not in the catalogue runs by reference (`fornax pull <org>/<repo>:<quant>`), its
+  licence the user's to accept. `scripts/chat-reference.sh` writes llama-server's greedy replies for a chat IT to
+  compare with (`ChatReference`).
 
 ## 0.3.6 (2026-12-07)
 
