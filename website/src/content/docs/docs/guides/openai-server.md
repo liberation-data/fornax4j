@@ -200,7 +200,8 @@ A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guid
 already downloaded (`fornax pull`). So are `qwen3-embedding-0.6b` and `bge-m3` once downloaded, which `fornax pull`
 does by their references, not those names: `fornax pull Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf`
 and `fornax pull ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf`. Any other is refused with a 404 (`model_not_found`, whose message says how to
-allow it), so that whoever can call the server can't make it download many gigabytes. `--allow-downloads`
+allow it), so that a request naming a model can't quietly make the server download many gigabytes (a client can
+still [download a model](#downloading-a-model) on purpose, unless `--no-download-route`). `--allow-downloads`
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
 or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is
 ([trusting a model file](/docs/guides/models/#trusting-a-model-file)): with `--allow-downloads` and callers you don't
@@ -347,7 +348,8 @@ token can't read, a rate limit, a hash that doesn't match, or a Hub that can't b
 after it started gives the same code in `state.error`. Messages never name the server's directories.
 
 `DELETE /v1/models/{id}/download` stops the download and deletes its partial files (those a failed download left
-too), and answers `200` with the model as listed after, whether or not one was under way.
+too), and answers `200` with the model as listed after, whether or not one was under way (a path, which nothing
+downloads to, is a `400`).
 
 A host that manages models another way starts the server with `--no-download-route` (`.downloadRoute(false)`): both
 routes are then a `404` (`download_route_off`), and `/health` says `"downloads": false` (else `true`), so a client
@@ -436,6 +438,8 @@ fornax server [-m MODEL]... [options]
   --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
                        models and catalogue models already downloaded); with --load explicit, any model
                        on disk, as nothing is downloaded then but the -m models
+  --no-download-route  refuse POST /v1/models/ID/download (404): for a host that manages its models
+                       another way
   --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
                        stdin, which closes when that program ends, however it ends. A terminal,
                        /dev/null or a file as stdin is refused (Linux and macOS)

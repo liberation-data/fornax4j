@@ -235,8 +235,11 @@ public abstract class InProcessProvider implements LocalProvider {
         d.result().whenComplete((files, e) -> {
             d.unlisten(told);
             if (e == null) {
-                try { result.complete(runtime.info(setId, use, traits(setId, use))); }
-                catch (RuntimeException x) { result.completeExceptionally(x); }
+                // its use again, now its file is on disk: a reference's name only guessed it, its header says
+                try {
+                    Capability now = models.use(setId);
+                    result.complete(runtime.info(setId, now, traits(setId, now)));
+                } catch (RuntimeException x) { result.completeExceptionally(x); }
                 return;
             }
             Throwable c = e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e;

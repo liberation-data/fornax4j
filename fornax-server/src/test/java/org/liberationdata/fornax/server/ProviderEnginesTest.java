@@ -1413,6 +1413,8 @@ class ProviderEnginesTest {
         Path file = Files.write(dir.resolve("m.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3"));
         try (var e = engines(false)) {
             assertEquals(400, assertThrows(ApiError.class, () -> e.download(file.toString())).status, "a path");
+            assertEquals(400, assertThrows(ApiError.class, () -> e.cancelDownload(file.toString())).status,
+                    "nor is a path's download stopped: its file isn't read for the answer");
             assertEquals(400, assertThrows(ApiError.class, () -> e.download("https://huggingface.co/" + REF)).status, "a URL");
             var none = assertThrows(ApiError.class, () -> e.download("nothing-by-this-name"));
             assertEquals(404, none.status, "as GET /v1/models/{id} and the load route answer");

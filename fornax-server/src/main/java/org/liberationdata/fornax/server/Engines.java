@@ -137,6 +137,8 @@ interface Engines extends AutoCloseable {
      * Stops the model's download, if one is under way, and deletes its partial files (those of a download that failed
      * too, forgetting why it failed); gives the model as {@link #models} lists it after, or, where it isn't listed (not on
      * disk), as not loaded. Nothing under way is nothing to stop: as idempotent as the route.
+     *
+     * @throws ApiError a 400 for a path, which no download fetches, so that no file outside the cache is read to answer
      */
     Listed cancelDownload(String model);
 

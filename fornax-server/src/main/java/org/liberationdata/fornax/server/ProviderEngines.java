@@ -453,7 +453,10 @@ final class ProviderEngines implements Engines {
                     + "which no route of this server runs: it isn't downloaded", "model");
     }
 
+    /** A path is a 400, as its download is: nothing downloads to one, and its file isn't read to answer. */
     @Override public Listed cancelDownload(String model) {
+        if (ModelReferences.isPath(model.strip()))
+            throw ApiError.badRequest(model + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded", "model");
         String id = runtime.downloadId(model);
         var stopped = runtime.downloads().cancel(id, true);
         if (stopped.isPresent()) {

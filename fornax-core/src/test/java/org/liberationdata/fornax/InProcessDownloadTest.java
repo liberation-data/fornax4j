@@ -114,6 +114,18 @@ class InProcessDownloadTest {
         }
     }
 
+    /** A reference whose name doesn't say what it is is what its file's header says, once that is on disk. */
+    @Test void aDownloadedReferenceIsWhatItsFileSays() throws Exception {
+        String repo = "test-org/Tiny-Bge-GGUF", ref = repo + ":Q8_0";
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L);
+        fake.add(repo, "tiny-bge-Q8_0.gguf", Arrays.copyOf(header, 1000), true);
+        try (var p = provider(hub().build())) {
+            ModelInfo m = p.download(ref, NONE).result().get(30, TimeUnit.SECONDS);
+            assertEquals(new ModelInfo(ref, java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING)), m);
+            assertEquals(m, listed(p, ref).orElseThrow(), "as listed");
+        }
+    }
+
     @Test void refusedBeforeAnythingStarts() throws Exception {
         fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(1000), true);
         Path file = Files.write(dir.resolve("m.gguf"), chatGguf(100));
