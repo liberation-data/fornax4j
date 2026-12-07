@@ -4,7 +4,7 @@ import java.util.Map;
 
 /**
  * The models Studio lists and runs, wherever they are: the one seam behind {@code GET /api/models} (the Models window
- * and every model picker) and the model a chat, tool or inspect request names. Its two sides are this computer's
+ * and every model picker), its load, unload and pin routes, and the model a chat, tool or inspect request names. Its two sides are this computer's
  * Hugging Face cache ({@link Studio}) and a Fornax4j Server's models ({@link ServerModels}, its {@code GET /v1/models}
  * through fornax-api). The server picks the side by where models run ({@link Placement#onServer}), as it does
  * {@link ModelDownloads}', so a route never decides it, and the page reads one shape from either.
@@ -30,4 +30,28 @@ interface ModelListing {
      * @throws IllegalArgumentException for an id this side doesn't list as that kind
      */
     Catalog.Model known(String id, Catalog.Kind kind);
+
+    /**
+     * Loads the model {@code id} (as {@link #status} lists it), unless it is loaded: {@code id}, {@code loaded},
+     * {@code loadSeconds} where it was timed, and on a server's side {@code pinned}, {@code underway} (true when the
+     * server hadn't answered in time, its load going on there) and {@code server}. Nothing is downloaded.
+     *
+     * @throws IllegalArgumentException for an id this side doesn't list
+     */
+    Map<String, Object> load(String id);
+
+    /**
+     * Unloads the model {@code id}, and unpins it on a server: {@code id}, {@code unloaded}, and on a server's side as
+     * {@link #load} answers. {@code "*"} unloads every model loaded but the pinned ones, and those too with
+     * {@code includePinned}, unpinning them.
+     */
+    Map<String, Object> unload(String id, boolean includePinned);
+
+    /**
+     * Pins the model {@code id} (loading it first, as {@link #load} does), or lets its pin go ({@code pinned} false), as
+     * {@link #load} answers. A server's side alone pins.
+     *
+     * @throws IllegalArgumentException on this computer's side, which doesn't pin
+     */
+    Map<String, Object> pin(String id, boolean pinned);
 }

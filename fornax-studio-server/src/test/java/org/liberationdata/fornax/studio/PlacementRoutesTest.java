@@ -93,8 +93,7 @@ class PlacementRoutesTest {
     @Test void withAServerWhatHasNoRemotePathIsRefusedBeforeItsBodyIsRead() throws Exception {
         String[][] refused = {
                 {"/api/image", "image"}, {"/api/song", "song"}, {"/api/video", "video"},
-                {"/api/transcribe", "transcription"}, {"/api/models/load", "load"}, {"/api/models/unload", "load"},
-                {"/api/hub/token", "hubToken"}};
+                {"/api/transcribe", "transcription"}, {"/api/hub/token", "hubToken"}};
         for (String[] r : refused) assertNotSupported("POST", r[0], "not json", r[1]);
         assertNotSupported("POST", "/api/hub/token", "{\"token\": \"hf_x\"}", "hubToken");
         assertEquals(Json.obj("tokenSet", false), Json.object(call("GET", "/api/hub", null).body()), "no token was set");
@@ -254,8 +253,10 @@ class PlacementRoutesTest {
         assertEquals(remote.url(), event(chat(QWEN), "done").get("ranOn"), "what it serves still runs");
         assertNotServed("/api/chat", "{\"model\": \"" + OTHER + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}",
                 "other-Q8_0");
-        // what has no remote path yet (a load, an image) isn't supported with a server
-        assertNotSupported("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}", "load");
+        // a load goes to the server, which doesn't serve it, so nothing loads; an image has no remote path yet
+        var load = call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}");
+        assertEquals(409, load.statusCode(), load.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(load.body()).get("code"));
         assertNotSupported("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}", "image");
         assertFalse(studio.isLoaded(OTHER));
     }
@@ -425,8 +426,9 @@ class PlacementRoutesTest {
 
     /**
      * A server set in Settings that can't be used: the backend runs, its status says why, and chat, tools and inspect
-     * are a 409 naming the problem, never a run here; an explicit load and an image, which have no remote path yet,
-     * aren't supported with a server, usable or not (fornax4j#417), and don't run here either.
+     * are a 409 naming the problem, never a run here, and so is an explicit load, which goes to the server; an image,
+     * which has no remote path yet, isn't supported with a server, usable or not (fornax4j#417), and doesn't run here
+     * either.
      */
     @Test void withAnInvalidSettingsServerTheStatusSaysWhyAndNothingRunsHere() throws Exception {
         serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/", Placement.MARKER, "settings",
@@ -437,7 +439,10 @@ class PlacementRoutesTest {
                 "problem", Placement.KEY_IN_CLEAR, "local", "on", "features", PlacementTest.SERVER_FEATURES), Json.object(status.body()));
         assertEachPlacedRequestIsRefusedWith(Placement.KEY_IN_CLEAR);
 
-        assertNotSupported("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}", "load");
+        var load = call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}");
+        assertEquals(409, load.statusCode(), load.body());
+        assertEquals(Placement.SERVER_UNUSABLE, Json.object(load.body()).get("code"), "a load goes to the server, which can't be used");
+        assertFalse(((String) Json.object(load.body()).get("error")).contains("fxk_"), "never the key");
         assertNotSupported("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}", "image");
         assertFalse(studio.isLoaded(OTHER));
         assertEquals(0, remote.requests.get());
