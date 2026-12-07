@@ -40,6 +40,7 @@ public class ServerUnreachableException extends UncheckedIOException {
 
     /** A connection that was never made: refused, unresolved, timed out connecting, or not past the TLS handshake. */
     private static boolean neverConnected(IOException e) {
-        return e instanceof ConnectException || e instanceof HttpConnectTimeoutException || e instanceof SSLHandshakeException;
+        return e instanceof ConnectException || e instanceof HttpConnectTimeoutException
+                || e instanceof SSLHandshakeException;
     }
 }
