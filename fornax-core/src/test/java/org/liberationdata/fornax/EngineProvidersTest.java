@@ -147,6 +147,24 @@ class EngineProvidersTest {
         }
     }
 
+    /**
+     * fornax-api's download ({@link InProcessProvider#download}) leaves another engine's set to the provider that runs
+     * it, as open and manage do: null, so that {@code Fornax.download} asks the next provider, never an answer from this one.
+     */
+    @Test
+    void downloadLeavesAnotherEnginesSetToItsProvider() throws Exception {
+        runtime();
+        try (var ace = new Singer(shared, Set.of("acestep.cpp")); var yue = new Singer(shared, Set.of("yue2.cpp"))) {
+            assertNull(ace.download("yue2", p -> {}), "YuE2's set, the other provider's");
+            assertNull(ace.download("song:yue2-3b", p -> {}), "by its alias too");
+            assertNull(yue.download("ace-step-turbo", p -> {}));
+            var d = yue.download("song:yue2-3b", p -> {});
+            assertEquals("yue2", d.id());
+            assertEquals(new ModelInfo("yue2", Set.of(Capability.SONG)), d.result().get(), "on disk already: done at once");
+            assertEquals(List.of(), yue.loaded);
+        }
+    }
+
     /** A song set is for songs, by its catalogue kind, and found as a set of several files, never one file. */
     @Test
     void aSongSetIsForSongs() throws Exception {
