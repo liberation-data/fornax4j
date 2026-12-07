@@ -53,6 +53,15 @@ class EngineProvidersTest {
         String sing(String model) { return call(model, Capability.SONG, m -> model); }
     }
 
+    /**
+     * A song set on disk as a provider lists it, not loaded: sized by its files, one byte a part here, as a load would
+     * claim them (this provider adds nothing besides).
+     */
+    static ModelInfo listed(String id) {
+        long n = ModelCatalog.require(id).parts().size();
+        return new ModelInfo(id, Set.of(Capability.SONG), ModelInfo.State.NOT_LOADED, 0, n, n, false);
+    }
+
     /** The runtime in the shared state, over model folders where the ACE-Step turbo set and YuE2 are on disk. */
     LocalRuntime runtime(String... models) throws Exception {
         for (String id : List.of("ace-step-turbo", "yue2"))
@@ -77,8 +86,8 @@ class EngineProvidersTest {
             assertNull(ace.open("yue2"), "YuE2's set: the other provider's");
             assertNull(yue.open("ace-step-turbo"));
             assertEquals(Set.of(Capability.SONG), yue.open("song:yue2-3b").capabilities(), "by its alias too");
-            assertEquals(List.of(new ModelInfo("ace-step-turbo", Set.of(Capability.SONG))), ace.models());
-            assertEquals(List.of(new ModelInfo("yue2", Set.of(Capability.SONG))), yue.models());
+            assertEquals(List.of(listed("ace-step-turbo")), ace.models());
+            assertEquals(List.of(listed("yue2")), yue.models());
 
             assertEquals("yue2", yue.sing("yue2"));
             assertEquals(List.of("SONG:yue2"), yue.loaded);
@@ -140,7 +149,7 @@ class EngineProvidersTest {
             assertTrue(pinned.pinned());
             assertEquals(List.of("SONG:yue2"), yue.loaded);
             assertEquals(List.of(pinned), yue.models());
-            assertEquals(List.of(new ModelInfo("ace-step-turbo", Set.of(Capability.SONG))), ace.models(), "not listing YuE2's");
+            assertEquals(List.of(listed("ace-step-turbo")), ace.models(), "not listing YuE2's");
             assertEquals(ModelInfo.State.LOADED,
                     ace.manage("ace-step-turbo", org.liberationdata.fornax.api.spi.LocalProvider.Action.LOAD).state());
             assertEquals(List.of("SONG:ace-step-turbo"), ace.loaded);
@@ -160,7 +169,7 @@ class EngineProvidersTest {
             assertNull(yue.download("ace-step-turbo", p -> {}));
             var d = yue.download("song:yue2-3b", p -> {});
             assertEquals("yue2", d.id());
-            assertEquals(new ModelInfo("yue2", Set.of(Capability.SONG)), d.result().get(), "on disk already: done at once");
+            assertEquals(listed("yue2"), d.result().get(), "on disk already: done at once");
             assertEquals(List.of(), yue.loaded);
         }
     }

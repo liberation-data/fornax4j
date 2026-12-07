@@ -530,18 +530,18 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * What the model by this name would claim of the budget if loaded for {@code use}, and its files' bytes, as its
      * use's provider sizes a load ({@link Leases#sizeBytes}), so that a client's "won't fit" agrees with a load's
-     * refusal; for a model loaded, what it was sized at unless its files have changed since. Only a model wholly on
+     * refusal (a catalogue set by the provider for its engine, as a load is); for a model loaded, what it was sized at unless its files have changed since. Only a model wholly on
      * disk is sized ({@link LocalModels#onDiskWithFiles}, found as a load finds it): nothing is downloaded or loaded,
      * and the Hub isn't asked. {@link Sizes#UNKNOWN} for one that isn't (a download under way, a catalogue model not
      * pulled), one no provider here runs, or one that can't be sized (a file gone since it was found, a header the
      * engine can't read, its library missing): a listing leaves out what it can't say rather than fail or guess.
      */
     public Sizes sizes(String id, Capability use) {
-        Leases sizing = leases.get(use);
-        if (sizing == null) return Sizes.UNKNOWN;
+        if (!leases.containsKey(use)) return Sizes.UNKNOWN;
         try {
             Found f = models.onDiskWithFiles(id, use).orElse(null);
-            return f == null ? Sizes.UNKNOWN : new Sizes(sizing.sizeBytes(f), LocalModels.diskBytes(f));
+            // by the provider a load goes to: for a catalogue set, the one that runs its engine ({@link #leases})
+            return f == null ? Sizes.UNKNOWN : new Sizes(leases(f.id(), use).sizeBytes(f), LocalModels.diskBytes(f));
         } catch (RuntimeException | LinkageError e) {   // LinkageError: the engine's library, for a header, isn't here
             return Sizes.UNKNOWN;
         }

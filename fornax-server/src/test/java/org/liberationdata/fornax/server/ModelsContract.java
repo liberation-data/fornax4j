@@ -261,7 +261,7 @@ abstract class ModelsContract {
     /** A song set loads and pins as its own use, listed with {@code SONG} alone. */
     @Test void aSongSetLoadsAndPinsAsItsOwnUse() {
         ModelInfo pinned = fornax.pin(SONG);
-        assertEquals(new ModelInfo(SONG, Set.of(Capability.SONG), ModelInfo.State.LOADED, pinned.residentBytes(), true), pinned);
+        assertEquals(new ModelInfo(SONG, Set.of(Capability.SONG), ModelInfo.State.LOADED, size(SONG), size(SONG), disk(SONG), true), pinned);
         assertEquals(pinned, listed().get(SONG));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(SONG).state());
         assertEquals(ModelInfo.State.LOADED, fornax.load(SONG).state());
