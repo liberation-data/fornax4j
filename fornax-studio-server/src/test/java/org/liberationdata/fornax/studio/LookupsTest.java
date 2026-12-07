@@ -298,10 +298,29 @@ class LookupsTest {
         }
     }
 
-    @Test void aTokenFromHfTokenOrTheLoginIsSaidAsThatOneToRemove() {
-        String message = new Lookups.TokenRefused("acme/tiny-GGUF", URI.create("https://huggingface.co"), Lookups.TokenFrom.ENVIRONMENT).getMessage();
-        assertTrue(message.contains("the token from HF_TOKEN or your hf login") && message.contains("unset HF_TOKEN")
-                && message.contains("hf auth logout") && !message.contains("forget"), message);
+    @Test void aTokenFromHfTokenOrTheLoginIsSaidAsThatOneToRemove() throws Exception {
+        // a hub that, given no token, sends its own, as one that finds HF_TOKEN or the hf login does
+        URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
+        Path cache = dir.resolve("hub-env");
+        var pulls = new Pulls(PullsTest.SETS, token -> FornaxHub.builder().cacheRoot(cache).modelFolders(ModelFolders.none())
+                .endpoint(endpoint).token(token != null ? token : REVOKED, token != null ? "Fornax Studio" : "HF_TOKEN")
+                .offline(false).retryDelay(Duration.ofMillis(10)).catalogue(PullsTest.SETS).build(), endpoint);
+        var withEnvironment = new StudioServer(studio, 0, null, pulls);
+        withEnvironment.start();
+        try {
+            var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + withEnvironment.port() + "/api/models/plan"))
+                    .timeout(Duration.ofSeconds(30)).POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.obj("id", "acme/tiny-GGUF:Q4_K_M")))).build();
+            var r = client.send(req, HttpResponse.BodyHandlers.ofString());
+            assertEquals(403, r.statusCode(), r.body());
+            var b = Json.object(r.body());
+            assertEquals(Lookups.TOKEN_REFUSED, b.get("reason"));
+            String message = b.get("message").toString();
+            assertTrue(message.contains("the token from HF_TOKEN or your hf login") && message.contains("unset HF_TOKEN")
+                    && message.contains("hf auth logout") && !message.contains("forget"), message);
+            assertFalse(r.body().contains(REVOKED), r.body());
+        } finally {
+            withEnvironment.stop();
+        }
     }
 
     @Test void aRepoWithoutAGgufIsRefused() throws Exception {

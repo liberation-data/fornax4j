@@ -293,6 +293,12 @@ class FornaxHubTest {
         assertEquals(List.of(), fake.cdnAuth, "the token stays with the Hub");
     }
 
+    @Test void aHubSaysWhetherItSendsAToken() {
+        assertTrue(hub("hf_given").build().sendsToken());
+        assertFalse(hub(null).build().sendsToken(), "a hub given no token sends none, HF_TOKEN or not");
+        assertFalse(hub(" ").build().sendsToken(), "nor one given a blank one");
+    }
+
     /**
      * A Hub address without a host, user and password and all, doesn't stop the hub being built: what is in the cache
      * is served, and each use of the Hub refuses the address without repeating it.

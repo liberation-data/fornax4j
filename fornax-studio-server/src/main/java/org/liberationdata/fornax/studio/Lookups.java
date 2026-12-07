@@ -85,7 +85,7 @@ final class Lookups {
         TokenRefused(String repo, URI endpoint, TokenFrom from) {
             super("Hugging Face refused " + (from == TokenFrom.STUDIO ? "the token Fornax4j Studio keeps" : "the token from"
                     + " HF_TOKEN or your hf login") + ", sent for " + repo + ". " + repo + " is public and not gated, so it"
-                    + " needs no token: the token itself was refused (mistyped, expired or revoked). Replace it with a read"
+                    + " needs no token: the token itself was refused (mistyped, expired, revoked, or without read access). Replace it with a read"
                     + " token from " + endpoint + "/settings/tokens, or " + (from == TokenFrom.STUDIO ? "forget it."
                     : "remove it (unset HF_TOKEN, or run `hf auth logout`)."));
         }
@@ -123,6 +123,7 @@ final class Lookups {
             // public, so one that can't be read either is no model anybody can get here: it is said as not found.
             if (e.reason() != HubException.Reason.ACCESS_DENIED) throw e;
             Map<String, Object> card = card(ref);
+            // token is the checked one (Pulls.checked): null for none or a blank one, so null is "no token sent"
             if (token != null && ungated(card)) throw new TokenRefused(ref.repo(), endpoint, TokenFrom.STUDIO);
             if (card != null) throw e;
             throw new HubException(HubException.Reason.NOT_FOUND, ref.repo(), ref.repo() + ": Hugging Face has no public model by"
