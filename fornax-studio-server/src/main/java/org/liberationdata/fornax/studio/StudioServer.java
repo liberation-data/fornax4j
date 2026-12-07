@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
+import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.NoRoomException;
 import org.liberationdata.fornax.api.Capability;
@@ -21,6 +22,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -95,6 +97,8 @@ import java.util.regex.Pattern;
  * {@code fornax.studio.stub} / {@code FORNAX_STUDIO_STUB} (kinds answered by stubs, as {@code image,song,video}),
  * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's),
  * {@code FORNAX_STUDIO_HOME} (~/.fornax-studio, where outputs are kept), {@code FORNAX_STUDIO_IDLE_MINUTES} (15),
+ * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
+ * or request under way before it exits anyway, naming the model; 10),
  * {@code FORNAX_STUDIO_PARENT_PID}: the app that started it, whose exit ends the server too, so a model never stays on
  * the GPU after the app has gone, and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
  * core dumps are off, unless {@code FORNAX_CORE_DUMPS=on} ({@link CoreDumps#offForThisServer}).
@@ -269,10 +273,9 @@ public final class StudioServer {
 
         var studio = new Studio(new Catalog(), budget, idle, stubs, home.resolve("outputs"));
         var server = new StudioServer(studio, port);
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            server.stop();
-            studio.close();  // frees every model's memory on the GPU
-        }, "fornax-studio-shutdown"));
+        Duration shutdown = Duration.ofSeconds(Long.parseLong(setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10")));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown(server, studio, shutdown, System.err),
+                "fornax-studio-shutdown"));
         String parent = System.getenv("FORNAX_STUDIO_PARENT_PID");
         if (parent != null && !parent.isBlank()) {
             ProcessHandle.of(Long.parseLong(parent.trim())).ifPresentOrElse(
@@ -286,6 +289,19 @@ public final class StudioServer {
                 + (server.placement.server() == null ? "" : ", server " + server.placement.server())
                 + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
                 + ")");
+    }
+
+    /**
+     * The shutdown hook's work: stops answering, then frees every model's memory on the GPU, waiting at most
+     * {@code timeout} for the loads and requests under way. A load stuck in native code would otherwise keep the process
+     * from exiting; each model left is named on {@code err}, and its memory freed by the process's end.
+     */
+    static void shutdown(StudioServer server, Studio studio, Duration timeout, PrintStream err) {
+        server.stop();
+        String after = timeout.toMillis() % 1000 == 0 ? timeout.toSeconds() + " s" : timeout.toMillis() + " ms";
+        for (ModelPool.Entry e : studio.close(timeout))
+            err.println("[fornax-studio] stopped waiting after " + after + " for " + e.key()
+                    + (e.loading() ? " to finish loading" : ", still in use") + ": leaving it to the process's end");
     }
 
     /** {@code ~/.fornax-studio}, or {@code ~/.kiln-studio} from before the rename when only that one exists, so earlier outputs stay. */

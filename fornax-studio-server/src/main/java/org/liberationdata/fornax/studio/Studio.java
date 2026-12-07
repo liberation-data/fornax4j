@@ -161,4 +161,12 @@ final class Studio implements AutoCloseable, ModelListing {
     }
 
     @Override public void close() { pool.close(); }
+
+    /**
+     * Unloads every model, waiting at most {@code timeout} for the loads and requests under way
+     * ({@link ModelPool#close(Duration)}): the server's shutdown, so a stuck load doesn't keep it from exiting.
+     *
+     * @return the models still loading or in use when the time ran out
+     */
+    List<ModelPool.Entry> close(Duration timeout) { return pool.close(timeout); }
 }

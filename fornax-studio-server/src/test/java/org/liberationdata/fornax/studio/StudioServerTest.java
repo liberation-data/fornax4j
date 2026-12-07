@@ -98,6 +98,19 @@ class StudioServerTest {
         return found;
     }
 
+    /**
+     * The shutdown hook doesn't wait past its time for a model still held (as a load stuck in native code holds its
+     * own): it returns, naming the model, and the model is unloaded once given back.
+     */
+    @Test void shutdownDoesntWaitPastItsTimeForAModelInUseAndNamesIt() throws Exception {
+        var lease = studio.lease(studio.model(QWEN, Catalog.Kind.chat), AutoCloseable.class);
+        var err = new java.io.ByteArrayOutputStream();
+        StudioServer.shutdown(server, studio, Duration.ofMillis(50), new java.io.PrintStream(err, true));
+        assertTrue(err.toString().contains("[fornax-studio] stopped waiting after 50 ms for " + QWEN + ", still in use"),
+                err.toString());
+        lease.close();
+    }
+
     @Test void healthSaysWhichGpuRuntimeTheLibrariesAreBuiltFor(@TempDir Path dir) throws Exception {
         assertTrue(Json.object(call("GET", "/api/health", null).body()).keySet().containsAll(List.of("fornaxVersion", "gpuBackend")));
         String before = System.getProperty("fornax.library.path");

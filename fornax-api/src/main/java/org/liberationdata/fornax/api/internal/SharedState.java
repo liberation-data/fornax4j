@@ -68,12 +68,21 @@ public final class SharedState implements LocalProvider.Shared, AutoCloseable {
      *
      * @return the first failure, with the rest suppressed in it, or null
      */
-    public RuntimeException closeAfter(List<? extends LocalProvider> providers) {
+    public RuntimeException closeAfter(List<? extends LocalProvider> providers) { return closeAfter(providers, () -> {}); }
+
+    /**
+     * {@link #closeAfter(List)}, running {@code between} once the providers are closed, before this is: a Fornax4j
+     * Server's bounded close of the runtime in this state, which this then finds closed already. Its failure is
+     * given back as theirs are.
+     */
+    public RuntimeException closeAfter(List<? extends LocalProvider> providers, Runnable between) {
         RuntimeException first = null;
         for (LocalProvider p : providers) {
             try { p.close(); }
             catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
         }
+        try { between.run(); }
+        catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
         try { close(); }
         catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
         return first;

@@ -330,6 +330,8 @@ class CommandsTest {
         assertTrue(err.toString().contains("--parallel must be from 1 to 256"), err.toString());
         assertEquals(2, run("server", "--parallel", "4", "--ctx", "0"));
         assertTrue(err.toString().contains("--parallel needs a context size"), err.toString());
+        assertEquals(2, run("server", "--shutdown-seconds", "-1"));
+        assertTrue(err.toString().contains("--shutdown-seconds must be 0 or more"), err.toString());
         assertEquals(2, run("server", "--allow-downloads", "--port", "70000"));   // a flag: --port is still read
         assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
         assertEquals(2, run("server", "--allow-downloads=yes"));
@@ -347,6 +349,7 @@ class CommandsTest {
         assertTrue(out.toString().contains("--allow-downloads"), out.toString());
         assertTrue(out.toString().contains("--exit-on-stdin-eof  stop when stdin ends"), out.toString());
         assertTrue(out.toString().contains("--load WHEN          on-request (default)"), out.toString());
+        assertTrue(out.toString().contains("--shutdown-seconds N how long stopping"), out.toString());
         assertEquals(2, run("server", "-m"));
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
         assertEquals(1, run("server", "-m", "ltx-2.5-distilled", "--port", "0"));   // refused before anything is downloaded

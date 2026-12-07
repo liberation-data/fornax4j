@@ -125,6 +125,17 @@ class SharedStateTest {
         assertNull(new SharedState().closeAfter(List.of(provider("q", null))), "nothing failed");
     }
 
+    /** What runs between the providers and the state does so, in that order, and its failure is given back as theirs are. */
+    @Test
+    void closeAfterRunsWhatItIsGivenBetweenTheProvidersAndTheState() {
+        var s = new SharedState();
+        s.get(A.class, A::new);
+        var between = new IllegalStateException("between failed");
+        RuntimeException e = s.closeAfter(List.of(provider("p", null)), () -> { closed.add("between"); throw between; });
+        assertSame(between, e);
+        assertEquals(List.of("p", "between", "A"), closed);
+    }
+
     /** Put after a provider made its own, it would be ignored: refused instead, whether made already or being made. */
     @Test
     void puttingWhatIsHereAlreadyIsRefused() {

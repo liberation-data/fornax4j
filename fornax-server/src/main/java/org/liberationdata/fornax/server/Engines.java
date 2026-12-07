@@ -2,6 +2,7 @@ package org.liberationdata.fornax.server;
 
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
@@ -14,6 +15,7 @@ import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.whisper.Transcript;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -191,4 +193,16 @@ interface Engines extends AutoCloseable {
     String defaultModel(Capability use);
 
     @Override void close();
+
+    /**
+     * {@link #close()}, but waiting at most {@code timeout} for the models' loads and calls under way
+     * ({@link ModelPool#close(Duration)}): for a server whose process is about to exit. A stand-in with no pool closes
+     * as {@code close()} does.
+     *
+     * @return the models still loading or in use when the time ran out; empty when every model was unloaded
+     */
+    default List<ModelPool.Entry> close(Duration timeout) {
+        close();
+        return List.of();
+    }
 }
