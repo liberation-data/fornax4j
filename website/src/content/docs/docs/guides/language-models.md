@@ -145,6 +145,11 @@ DeepSeek's own large models (V3, R1, V4) are far too big for a desktop. Their ar
 `deepseek2`) is tested on DeepSeek-V2-Lite-Chat, a 16B mixture of experts. That GGUF predates llama.cpp's
 compressed (MLA) KV cache, so only the uncompressed path is tested.
 
+### Models not in the catalogue
+
+Models not in the catalogue, such as Meta's Llama, run by reference: `fornax pull <org>/<repo>:<quant>`. Their licence
+is yours to accept.
+
 ### Translation
 
 Tencent's Hy-MT3 models translate between 102 languages: `hy-mt3-1.8b` (about 1.3 GB, for any laptop) and
