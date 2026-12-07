@@ -456,8 +456,10 @@ class PullsTest {
             Files.write(f, new byte[] {1});
         }
         ModelSet gated = org.liberationdata.fornax.hub.ModelCatalog.all().stream().filter(ModelSet::gated).findFirst().orElseThrow();
-        var pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"),
-                StandardWithHfEndpoint.class.getName(), dir.resolve("hub").toString(), folder.toString(), dir.resolve("out").toString(), gated.id())
+        // with native access, as the backend is started (applicationDefaultJvmArgs): on macOS, reading free memory calls
+        // sysctl through FFM, and without it the JDK's warning on stderr comes first in the output read here
+        var pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "--enable-native-access=ALL-UNNAMED",
+                "-cp", System.getProperty("java.class.path"), StandardWithHfEndpoint.class.getName(), dir.resolve("hub").toString(), folder.toString(), dir.resolve("out").toString(), gated.id())
                 .redirectErrorStream(true);
         for (String k : List.of("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_HUB_OFFLINE")) pb.environment().remove(k);
         pb.environment().put("HF_TOKEN_PATH", dir.resolve("no-login").toString());

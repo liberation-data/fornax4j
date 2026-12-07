@@ -325,6 +325,19 @@ class GenericToolsTest {
         assertNull(GenericTools.forModel("broken", gguf, broken, history), "no tools asked for: nothing refused");
     }
 
+    @Test void aRequestThatIsntJsonGoesOnToTheEngineUntouched() throws Exception {
+        // the engine refuses it, as it did before this format: the format doesn't refuse it first, with another failure
+        Path gguf = Files.write(dir.resolve("gemma-2.gguf"), new byte[] {1});
+        List<Path> read = new ArrayList<>();
+        for (String bad : List.of("{\"messages\": [", "", "not json", "{\"tools\":" + TOOLS)) {
+            assertFalse(GenericTools.callsTools(bad), bad);
+            assertFalse(GenericTools.hasToolTurns(bad), bad);
+            for (int bits : new int[] {ChatTemplates.NO_TOOL_FORMAT, ChatTemplates.UNREADABLE})
+                assertNull(GenericTools.forModel("gemma", gguf, templates(bits, read), bad), bad);
+        }
+        assertEquals(List.of(), read, "no template read for it");
+    }
+
     @TempDir Path dir;
 
     static ChatTemplates templates(int bits, List<Path> read) {
