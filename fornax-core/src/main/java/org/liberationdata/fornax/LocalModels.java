@@ -42,7 +42,9 @@ import java.util.function.Supplier;
  * <p>A name is a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, {@code kokoro}, {@code whisper-base.en}), an
  * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, a path to one, or, for embeddings, one of the
  * embedding models the caller knows by name. Each is found for a use, one of {@link #USES}: one GGUF may be loaded
- * for chat and for embeddings, so the use is part of the model's key in the pool.
+ * for chat and for embeddings, so the use is part of the model's key in the pool. A reranker and a stem-separation
+ * model are the exceptions ({@link #EXCLUSIVE}): each GGUF is for its own use alone, and is refused for any other, as
+ * any other model is for theirs.
  *
  * <p>What can't be served is an exception the caller turns into its own error: {@link UnknownModelException} for a
  * name that names nothing here, {@link IllegalArgumentException} for a request about a model that is there but
@@ -55,9 +57,11 @@ public final class LocalModels {
     private static final Map<Capability, String> WHAT = new EnumMap<>(Map.of(
             Capability.CHAT, "chat",
             Capability.EMBEDDING, "embeddings",
+            Capability.RERANK, "reranking",
             Capability.IMAGE, "image generation",
             Capability.SPEECH, "speech",
-            Capability.TRANSCRIPTION, "transcription"));
+            Capability.TRANSCRIPTION, "transcription",
+            Capability.STEMS, "stem separation"));
     /** The catalogue kind whose models each use takes (chat's with vision's); embeddings name theirs by file. */
     private static final Map<Capability, Kind> KIND = new EnumMap<>(Map.of(
             Capability.CHAT, Kind.CHAT,
@@ -67,6 +71,19 @@ public final class LocalModels {
             Capability.TRANSCRIPTION, Kind.TRANSCRIPTION));
     /** The uses a model is found for: {@link #find} refuses the other capabilities, which are traits, not uses. */
     public static final Set<Capability> USES = Collections.unmodifiableSet(WHAT.keySet());
+    /**
+     * The uses whose models are one GGUF named by reference or path (or, for embeddings, known by name), never a
+     * catalogue set: the catalogue has chat models, which neither pooled use (llama.cpp's embeddings output) can load,
+     * and no stem-separation models.
+     */
+    private static final Set<Capability> BY_FILE = Collections.unmodifiableSet(
+            EnumSet.of(Capability.EMBEDDING, Capability.RERANK, Capability.STEMS));
+    /**
+     * The uses whose models are for nothing else, and which take no other model: a reranker, which llama.cpp would load
+     * for chat and answer nonsense with, and a stems.cpp GGUF, which no other engine loads at all. Told apart by what
+     * {@link #use(String)} says a model is, so a model of one is refused for any other use before it is loaded.
+     */
+    static final Set<Capability> EXCLUSIVE = Collections.unmodifiableSet(EnumSet.of(Capability.RERANK, Capability.STEMS));
 
     /**
      * How a refusal names what serves the models and what to do about one that isn't served, which differs by caller:
@@ -191,9 +208,13 @@ public final class LocalModels {
     }
 
     /**
-     * What a model is for: its catalogue kind; else, for a GGUF, embeddings or chat as its header's pooling type says
-     * ({@link GgufHeader#embedding}); else, when there's no header to read or it doesn't say, embeddings for a name
-     * that says so, else chat.
+     * What a model is for: its catalogue kind; else, for a GGUF, stem separation when its header is stems.cpp's
+     * ({@link GgufHeader#stems}), or reranking, embeddings or chat as its header's pooling type says
+     * ({@link GgufHeader#reranker}, {@link GgufHeader#embedding}); else, when there's no header to read, stem separation
+     * for a name that says "demucs" or reranking for one that says "rerank"; else, with no header or one that doesn't
+     * say, embeddings for a name that says so, else chat. A reranker is its own use, not chat: its GGUF is a language
+     * model's with a classifier head, which llama.cpp would load for chat and answer nonsense with. So is a stems.cpp
+     * GGUF, whose header has no pooling type and would otherwise be taken for a chat model's.
      */
     public static Capability use(String name, Optional<Path> gguf) {
         var set = ModelCatalog.byName(name);
@@ -203,12 +224,34 @@ public final class LocalModels {
             case TRANSCRIPTION -> Capability.TRANSCRIPTION;
             default -> Capability.CHAT;
         };
-        var embedding = gguf.flatMap(GgufHeader::embedding);
+        var header = gguf.map(GgufHeader::read);   // read once, for both questions
+        if (header.isPresent() && GgufHeader.stems(header.get())) return Capability.STEMS;
+        if (header.isPresent() && GgufHeader.reranker(header.get())) return Capability.RERANK;
+        var embedding = header.flatMap(GgufHeader::embedding);
         if (embedding.isPresent()) return embedding.get() ? Capability.EMBEDDING : Capability.CHAT;
         String lower = name.toLowerCase(Locale.ROOT);
+        // only with no header to read: llama.cpp reranks only by a header's rank pooling, and stems.cpp separates only
+        // what its header says it can, so a GGUF here without either is neither, whatever its name; and only the
+        // model's own name, not a path's folders or a reference's org
+        if (header.map(Map::isEmpty).orElse(true)) {
+            String own = ownName(name);
+            if (own.contains("demucs")) return Capability.STEMS;
+            if (own.contains("rerank")) return Capability.RERANK;
+        }
         if (lower.contains("embed")) return Capability.EMBEDDING;
         if (lower.contains("whisper") && !lower.endsWith(".gguf")) return Capability.TRANSCRIPTION;
         return Capability.CHAT;
+    }
+
+    /**
+     * The part of a name that names the model, lower-cased, for {@link #use(String, Optional)} to read: a path's file
+     * name, not its folders (a chat GGUF kept in {@code ~/rerank-tests/}); a reference's repository name and tag, not
+     * its org (a chat model published by an org named for reranking); else the name.
+     */
+    private static String ownName(String name) {
+        if (ModelReferences.isPath(name)) return String.valueOf(Path.of(name).getFileName()).toLowerCase(Locale.ROOT);
+        return ModelRef.tryParse(name).map(r -> r.repo().substring(r.repo().indexOf('/') + 1) + ":" + Objects.toString(r.tag(), ""))
+                .orElse(name).toLowerCase(Locale.ROOT);
     }
 
     /** The GGUF a path or reference names, if it is on disk: the path's file, or the reference's in the cache. Never fetched. */
@@ -258,9 +301,55 @@ public final class LocalModels {
         String name = canonical(model, use);
         Found known = found.get(key(use, name));   // a name found once needs no hub (nor its progress line) again
         if (known != null) return known;
+        checkExclusive(name, use, knownUse(name));   // before anything is fetched
         Found f = locate(name, use, fetch);
         if (fetch) found.put(key(use, name), f);
         return f;
+    }
+
+    /**
+     * Refuses a model of an {@link #EXCLUSIVE} use (a reranker, a stem-separation model) for any other use, and any
+     * other model for one of those uses, by what {@code actual} says the model is (null: nothing says yet, so nothing
+     * is refused). llama.cpp would load a reranker for chat and answer nonsense, and refuses one for embeddings, or
+     * another model for reranking, only once it has loaded it; stems.cpp and llama.cpp refuse each other's GGUFs only as
+     * they load them.
+     *
+     * @throws IllegalArgumentException naming the model and what it is for instead
+     */
+    private void checkExclusive(String name, Capability use, Capability actual) {
+        if (actual == null || actual == use || !EXCLUSIVE.contains(actual) && !EXCLUSIVE.contains(use)) return;
+        if (EXCLUSIVE.contains(actual))
+            throw new IllegalArgumentException(name + " is " + noun(actual) + ", which " + what(use) + " can't use: it "
+                    + (actual == Capability.RERANK ? "scores documents against a query" : "splits a song into stems")
+                    + " (" + what(actual) + ")");
+        throw new IllegalArgumentException(name + " isn't " + noun(use) + " (it is for " + what(actual) + "); " + takes(use));
+    }
+
+    /** An exclusive use's model, as a refusal names it: "a reranker", "a stem-separation model". */
+    private static String noun(Capability use) { return use == Capability.RERANK ? "a reranker" : "a stem-separation model"; }
+
+    /**
+     * What a model is for, where more than its name says so: an embedding model known by name, or a GGUF on disk, by its
+     * header ({@link #use(String)}); else null. A catalogue alias is left to {@link #locate}, which refuses one of
+     * another kind with what the use takes; a reference not downloaded yet has only its name, which may be wrong.
+     */
+    private Capability knownUse(String name) {
+        if (embeddings.containsKey(canonical(name, Capability.EMBEDDING))) return Capability.EMBEDDING;
+        if (ModelCatalog.byName(name).isPresent() || onDisk(name).isEmpty()) return null;
+        return use(name);
+    }
+
+    /**
+     * What a use whose models are named by file takes ({@link #BY_FILE}), for a refusal: "reranking takes a reranker
+     * GGUF by org/name:TAG or path".
+     */
+    private String takes(Capability use) {
+        return switch (use) {
+            case RERANK -> "reranking takes a reranker GGUF by org/name:TAG or path";
+            case STEMS -> "stem separation takes a stems.cpp GGUF (such as HTDemucs) by org/name:TAG or path";
+            default -> "embeddings take " + (embeddings.isEmpty() ? "" : String.join(", ", embeddings.keySet()) + ", or ")
+                    + "an embedding GGUF by org/name:TAG or path";
+        };
     }
 
     private Found locate(String name, Capability use, boolean fetch) {
@@ -278,7 +367,7 @@ public final class LocalModels {
         boolean embeddingByName = use == Capability.EMBEDDING && embeddings.containsKey(name);
         if (embeddingByName) ref = embeddings.get(name);
         var alias = ModelCatalog.byName(name);
-        if (alias.isPresent() && use != Capability.EMBEDDING) {
+        if (alias.isPresent() && !BY_FILE.contains(use)) {
             ModelSet m = alias.get();
             if (!fits(m.kind(), use))
                 throw new IllegalArgumentException(m.id() + " is " + m.kind().aNoun() + "; " + what(use) + " takes "
@@ -290,9 +379,7 @@ public final class LocalModels {
             return new Found(key(use, m.id()), m.id(), use, fetch ? pull(m) : Map.of(), m);
         }
         if (alias.isPresent())
-            throw new IllegalArgumentException(alias.get().id() + " is " + alias.get().kind().aNoun() + "; embeddings take "
-                    + (embeddings.isEmpty() ? "" : String.join(", ", embeddings.keySet()) + ", or ")
-                    + "an embedding GGUF by org/name:TAG or path");
+            throw new IllegalArgumentException(alias.get().id() + " is " + alias.get().kind().aNoun() + "; " + takes(use));
         if (ModelRef.tryParse(ref).isEmpty())
             throw new UnknownModelException("no model " + name + ": name a catalogue alias, an org/name:TAG reference or a path "
                     + "(" + wording.whereListed() + ")");
@@ -318,6 +405,9 @@ public final class LocalModels {
         } catch (IOException e) { throw new UncheckedIOException(name + ": " + e, e); }
         String role = use == Capability.TRANSCRIPTION ? (files.containsKey("gguf") ? "gguf" : transcriptionRole) : "gguf";
         if (!files.containsKey(role)) throw new IllegalArgumentException(name + " isn't a GGUF model (it names " + files.keySet() + ")");
+        // fetched just now, so its header is here to read: a reranker or stems model named for chat, or a model that
+        // isn't one named for reranking or stem separation, is refused
+        if (use != Capability.TRANSCRIPTION) checkExclusive(name, use, reread(name, files.get(role)));
         return new Found(key(use, name), name, use,
                 Map.of(use == Capability.TRANSCRIPTION ? transcriptionRole : "gguf", files.get(role)), null);
     }
@@ -395,7 +485,7 @@ public final class LocalModels {
         if (ModelReferences.isPath(name)) return onDisk(name).isPresent();
         if (use == Capability.EMBEDDING && embeddings.containsKey(name)) return embeddingFile(name).isPresent();
         var set = ModelCatalog.byName(name);
-        if (set.isPresent() && use != Capability.EMBEDDING) return hub.status(set.get()).available();
+        if (set.isPresent() && !BY_FILE.contains(use)) return hub.status(set.get()).available();
         return onDisk(name).isPresent();
     }
 
@@ -546,7 +636,7 @@ public final class LocalModels {
      * as on a server.
      */
     public static Set<Capability> traits(Capability use, ModelSet set) {
-        if (set == null || use == Capability.EMBEDDING) return Collections.unmodifiableSet(EnumSet.of(use));
+        if (set == null || BY_FILE.contains(use)) return Collections.unmodifiableSet(EnumSet.of(use));
         if (use == Capability.IMAGE && ModelCatalog.needsRefImage(set)) return Set.of();
         if (use == Capability.CHAT && set.kind() == Kind.VISION)
             return Collections.unmodifiableSet(EnumSet.of(Capability.CHAT, Capability.VISION));
@@ -686,7 +776,7 @@ public final class LocalModels {
     // ---- uses and kinds ----
 
     private static boolean fits(Kind kind, Capability use) {
-        return use != Capability.EMBEDDING && (kind == KIND.get(use) || use == Capability.CHAT && kind == Kind.VISION);
+        return !BY_FILE.contains(use) && (kind == KIND.get(use) || use == Capability.CHAT && kind == Kind.VISION);
     }
 
     private static String what(Capability use) { return WHAT.get(use); }

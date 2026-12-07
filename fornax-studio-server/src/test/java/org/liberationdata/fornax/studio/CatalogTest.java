@@ -97,6 +97,17 @@ class CatalogTest {
                 new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
     }
 
+    /** A stem-separation model (HTDemucs) has no pooling type, but its stems.cpp header says it is no chat model. */
+    @Test void stemsModelsAreNotChatModels() throws Exception {
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        bytes("thepatch/htdemucs-GGUF", "a", "htdemucs-42M-v1.0-F32.gguf",
+                GgufHeaderTest.gguf("general.architecture", "htdemucs", "stems.model", "htdemucs", "stems.samplerate", 44100));
+        bytes("some/Separators-GGUF", "a", "kim-F16.gguf", GgufHeaderTest.gguf("general.architecture", "mel_band_roformer",
+                "stems.model", "mel_band_roformer_kim"));
+        assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"),
+                new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
+    }
+
     /** A listing reads a file's header once, and again only when its size or modified time says it changed. */
     @Test void aHeaderIsReadAgainOnlyWhenItsFileChanges() throws Exception {
         bytes("some/Neutral-GGUF", "a", "Neutral-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));

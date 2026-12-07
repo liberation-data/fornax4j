@@ -167,8 +167,10 @@ final class Catalog {
                 for (var e : files.entrySet()) {
                     String file = e.getKey();
                     String base = Path.of(file).getFileName().toString();
-                    // an embedder or reranker by its name, or by its header's pooling type, which no chat model has
-                    if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(header(e.getValue())).isPresent()) continue;
+                    // an embedder or reranker by its name, or by its header's pooling type, which no chat model has; a
+                    // stem-separation model (HTDemucs) by its stems.cpp header, which has no pooling type
+                    if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(header(e.getValue())).isPresent()
+                            || GgufHeader.stems(header(e.getValue()))) continue;
                     var shard = SHARD.matcher(base);
                     List<Part> parts = new ArrayList<>();
                     if (shard.matches()) {

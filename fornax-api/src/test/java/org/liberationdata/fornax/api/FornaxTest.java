@@ -912,6 +912,8 @@ class FornaxTest {
         assertThrows(IllegalArgumentException.class, () -> Capability.of(String.class));
         assertNull(Capability.fromWire("telepathy"));
         assertEquals(Capability.AUDIO_INPUT, Capability.fromWire("audio_input"));
+        assertEquals(Capability.OCR, Capability.fromWire("ocr"));
+        assertEquals(Capability.TRANSLATION, Capability.fromWire("translation"));
     }
 
     @Test

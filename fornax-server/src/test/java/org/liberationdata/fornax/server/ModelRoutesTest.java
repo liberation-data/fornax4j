@@ -482,6 +482,240 @@ class ModelRoutesTest {
         return engines.runtime().pool().entries().stream().filter(e -> e.key().equals(key)).findFirst().orElseThrow().sizeBytes();
     }
 
+    /** A reranker GGUF in the test's directory: a header whose pooling type is rank. */
+    private Path reranker() throws Exception {
+        return Files.write(dir.resolve("scorer.gguf"),
+                org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
+    }
+
+    private HttpResponse<String> rerank(Path model) throws Exception {
+        return post("/v1/rerank", "{\"model\": " + org.liberationdata.fornax.Json.quote(model.toString())
+                + ", \"query\": \"a kiln\", \"documents\": [\"a furnace\", \"a tax return\"]}");
+    }
+
+    /**
+     * /v1/rerank goes through the one seam every route's request does: found, admitted and leased from the pool as a
+     * reranker (its own pool key), loaded on request, listed as a reranker (and not chat) once loaded, and loaded,
+     * pinned and unloaded by the model routes; the key is checked first.
+     */
+    @Test void aRerankLoadsItsRerankerAsEveryRequestDoes() throws Exception {
+        Path reranker = reranker();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        var r = rerank(reranker);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of(1L, 0L), ((List<?>) get(json(r), "results")).stream().map(x -> get(x, "index")).toList());
+        // the provider's count, through the route: "a kiln" with "a furnace" and with "a tax return", 5 each besides
+        assertEquals(Map.of("prompt_tokens", 43L, "total_tokens", 43L), get(json(r), "usage"));
+        assertEquals(List.of("RERANK:" + reranker), fake.loaded);
+        assertTrue(logged.contains("loading " + reranker + " for reranking"), logged.toString());
+        Object listed = ((List<?>) get(json(send("GET", "/v1/models")), "data")).stream()
+                .filter(m -> reranker.toString().equals(get(m, "id"))).findFirst().orElseThrow();
+        assertEquals(List.of("rerank"), get(listed, "capabilities"));
+        assertEquals("rerank", get(listed, "kind"));
+        assertEquals(true, get(listed, "loaded"));
+
+        assertEquals(200, post("/v1/models/" + reranker + "/pin").statusCode());
+        assertEquals(true, engines.pinned(reranker.toString()));
+        assertEquals(200, post("/v1/models/" + reranker + "/unload").statusCode());
+        assertEquals(Set.of(), loaded());
+
+        var noKey = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/rerank"))
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, noKey.statusCode(), noKey.body());
+    }
+
+    /** The chat and embeddings routes refuse a reranker, and /v1/rerank a chat or embedding model: a 400 on model. */
+    @Test void aRerankerIsRefusedByTheOtherRoutesAndTheirModelsByRerank() throws Exception {
+        Path reranker = reranker();
+        Path embedding = Files.write(dir.resolve("embed.gguf"),
+                org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        String r = org.liberationdata.fornax.Json.quote(reranker.toString());
+        for (var q : List.of(
+                List.of("/v1/chat/completions", "{\"model\": " + r + ", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
+                List.of("/v1/chat/completions", "{\"model\": " + r + ", \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
+                List.of("/v1/embeddings", "{\"model\": " + r + ", \"input\": \"Hi\"}"),
+                List.of("/v1/rerank", "{\"model\": \"" + CHAT + "\", \"query\": \"Hi\", \"documents\": [\"Hello\"]}"),
+                List.of("/v1/rerank", "{\"model\": " + org.liberationdata.fornax.Json.quote(embedding.toString())
+                        + ", \"query\": \"Hi\", \"documents\": [\"Hello\"]}"))) {
+            var res = post(q.get(0), q.get(1));
+            assertEquals(400, res.statusCode(), q + ": " + res.body());
+            assertEquals("model", get(json(res), "error", "param"), q.get(1));
+        }
+        var unknown = rerank(dir.resolve("no-such.gguf"));
+        assertEquals(404, unknown.statusCode(), unknown.body());
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+    }
+
+    /**
+     * A rerank whose reranker is past the budget, and won't fit beside the machine's floor either (3 GB of the 6 GiB
+     * free would leave under 4 GiB), is the 409 every request's load gives.
+     */
+    @Test void aRerankerThatDoesntFitIsA409() throws Exception {
+        Path reranker = reranker();
+        made = f -> f.extra = found -> found.use() == org.liberationdata.fornax.api.Capability.RERANK ? 3L << 30 : 300 * MB;
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        var r = rerank(reranker);
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A reranker's pin is saved, and a new server pins it again at start, before anything else has read its header:
+     * loaded for reranking (its own pool key), not chat, and the request that follows uses it.
+     */
+    @Test void aRerankersPinSurvivesARestart() throws Exception {
+        Path reranker = reranker();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        assertEquals(200, post("/v1/models/" + reranker + "/pin").statusCode());
+        assertEquals(List.of(reranker.toString()), saved());
+
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        assertEquals(List.of("RERANK:" + reranker), fake.loaded, "pinned again at start, for reranking");
+        assertEquals(true, get(listed(reranker.toString()), "pinned"));
+        assertEquals("rerank", get(listed(reranker.toString()), "kind"));
+        assertEquals(200, rerank(reranker).statusCode());
+        assertEquals(List.of("RERANK:" + reranker), fake.loaded, "the request used the pinned one");
+    }
+
+    /** A stems.cpp GGUF in the test's directory: a header as HTDemucs' has it. */
+    private Path htdemucs() throws Exception {
+        return Files.write(dir.resolve("htdemucs.gguf"), org.liberationdata.fornax.hub.GgufHeaderTest.gguf(
+                "general.architecture", "htdemucs", "stems.model", "htdemucs", "stems.samplerate", 44100));
+    }
+
+    /** A song to split, a tenth of a second of stereo at 44.1 kHz, sent to /v1/audio/stems with the key. */
+    private HttpResponse<String> stems(String model) throws Exception {
+        var r = FornaxServerTest.multipartRequest("http://127.0.0.1:" + server.port() + "/v1/audio/stems", Map.of("model", model),
+                FornaxServerTest.song(44100, 4410));
+        return http.send(HttpRequest.newBuilder(r, (name, value) -> true).header("Authorization", "Bearer " + KEY).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * /v1/audio/stems goes through the one seam every route's request does: found, admitted and leased from the pool as
+     * a stems model (its own pool key), loaded on request, listed as one once loaded, and loaded, pinned and unloaded by
+     * the model routes; the key is checked first.
+     */
+    @Test void aStemsRequestLoadsItsModelAsEveryRequestDoes() throws Exception {
+        Path demucs = htdemucs();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        var r = stems(demucs.toString());
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of("a", "b"), List.copyOf(((Map<?, ?>) get(json(r), "stems")).keySet()), "the provider's stems");
+        assertEquals(List.of("STEMS:" + demucs), fake.loaded);
+        assertTrue(logged.contains("loading " + demucs + " for stem separation"), logged.toString());
+        Object listed = listed(demucs.toString());
+        assertEquals(List.of("stems"), get(listed, "capabilities"));
+        assertEquals("stems", get(listed, "kind"));
+        assertEquals(true, get(listed, "loaded"));
+
+        assertEquals(200, post("/v1/models/" + demucs + "/pin").statusCode());
+        assertEquals(true, engines.pinned(demucs.toString()));
+        assertEquals(200, post("/v1/models/" + demucs + "/unload").statusCode());
+        assertEquals(Set.of(), loaded());
+
+        var noKey = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/stems"))
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, noKey.statusCode(), noKey.body());
+        var badKey = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/stems"))
+                .header("Authorization", "Bearer not-the-key").POST(HttpRequest.BodyPublishers.ofString("{}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, badKey.statusCode(), badKey.body());
+    }
+
+    /**
+     * Every other route refuses a stems model, and /v1/audio/stems a chat model, a reranker or a transcription model: a
+     * 400 on model, before anything loads; a path with no file a 404.
+     */
+    @Test void aStemsModelIsRefusedByTheOtherRoutesAndTheirModelsByStems() throws Exception {
+        Path demucs = htdemucs();
+        Path reranker = reranker();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        String d = org.liberationdata.fornax.Json.quote(demucs.toString());
+        for (var q : List.of(
+                List.of("/v1/chat/completions", "{\"model\": " + d + ", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
+                List.of("/v1/chat/completions", "{\"model\": " + d + ", \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
+                List.of("/v1/embeddings", "{\"model\": " + d + ", \"input\": \"Hi\"}"),
+                List.of("/v1/rerank", "{\"model\": " + d + ", \"query\": \"Hi\", \"documents\": [\"Hello\"]}"),
+                List.of("/v1/images/generations", "{\"model\": " + d + ", \"prompt\": \"a kiln\", \"size\": \"64x64\"}"),
+                List.of("/v1/audio/speech", "{\"model\": " + d + ", \"input\": \"Hi\"}"))) {
+            var res = post(q.get(0), q.get(1));
+            assertEquals(400, res.statusCode(), q + ": " + res.body());
+            assertEquals("model", get(json(res), "error", "param"), q.get(1));
+        }
+        var transcription = http.send(HttpRequest.newBuilder(FornaxServerTest.multipartRequest("http://127.0.0.1:" + server.port()
+                + "/v1/audio/transcriptions", Map.of("model", demucs.toString()), FornaxServerTest.song(16000, 1600)), (n, v) -> true)
+                .header("Authorization", "Bearer " + KEY).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, transcription.statusCode(), transcription.body());
+        assertEquals("model", get(json(transcription), "error", "param"));
+        for (String other : List.of(CHAT, reranker.toString(), TRANSCRIPTION, IMAGE)) {
+            var res = stems(other);
+            assertEquals(400, res.statusCode(), other + ": " + res.body());
+            assertEquals("model", get(json(res), "error", "param"), other);
+        }
+        var unknown = stems(dir.resolve("no-such.gguf").toString());
+        assertEquals(404, unknown.statusCode(), unknown.body());
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+    }
+
+    /**
+     * With models loaded only when told to, a stems request for a model not loaded is the 409 every request gets, saying
+     * its size, and loads nothing; once /load has loaded it, the request is served.
+     */
+    @Test void explicitRefusesAStemsRequestForAModelNotLoaded() throws Exception {
+        Path demucs = htdemucs();
+        start(LocalRuntime.Loading.EXPLICIT, List.of(demucs.toString()), false);   // started with it, so served
+        assertEquals(200, post("/v1/models/" + demucs + "/unload").statusCode(), "loaded at start: unloaded here");
+        fake.loaded.clear();
+        var r = stems(demucs.toString());
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("model_not_loaded", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        assertTrue(((Number) get(json(r), "size_bytes")).longValue() > 0, r.body());
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+        assertEquals(200, post("/v1/models/" + demucs + "/load").statusCode());
+        assertEquals(200, stems(demucs.toString()).statusCode());
+        assertEquals(List.of("STEMS:" + demucs), fake.loaded, "loaded once, by the route");
+    }
+
+    /**
+     * A stems request whose model is past the budget, and won't fit beside the machine's floor either (3 GB of the 6 GiB
+     * free would leave under 4 GiB), is the 409 every request's load gives.
+     */
+    @Test void aStemsModelThatDoesntFitIsA409() throws Exception {
+        Path demucs = htdemucs();
+        made = f -> f.extra = found -> found.use() == org.liberationdata.fornax.api.Capability.STEMS ? 3L << 30 : 300 * MB;
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        var r = stems(demucs.toString());
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A stems model's pin is saved, and a new server pins it again at start, before anything else has read its header:
+     * loaded for stem separation (its own pool key), not chat, and the request that follows uses it.
+     */
+    @Test void aStemsModelsPinSurvivesARestart() throws Exception {
+        Path demucs = htdemucs();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        assertEquals(200, post("/v1/models/" + demucs + "/pin").statusCode());
+        assertEquals(List.of(demucs.toString()), saved());
+
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        assertEquals(List.of("STEMS:" + demucs), fake.loaded, "pinned again at start, for stem separation");
+        assertEquals(true, get(listed(demucs.toString()), "pinned"));
+        assertEquals("stems", get(listed(demucs.toString()), "kind"));
+        assertEquals(200, stems(demucs.toString()).statusCode());
+        assertEquals(List.of("STEMS:" + demucs), fake.loaded, "the request used the pinned one");
+    }
+
     /** By default a request loads the model it names, and /health says models load on request. */
     @Test void onRequestARequestLoadsItsModel() throws Exception {
         assertEquals("on-request", get(json(send("GET", "/health")), "load"));
@@ -531,12 +765,16 @@ class ModelRoutesTest {
     @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
         Path embedding = Files.write(dir.resolve("embed.gguf"),
                 org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
-        start(LocalRuntime.Loading.EXPLICIT, List.of(embedding.toString()), false);   // started with it, so served
-        assertEquals(200, post("/v1/models/" + embedding + "/unload").statusCode(), "loaded at start: unloaded here");
+        Path reranker = reranker();
+        start(LocalRuntime.Loading.EXPLICIT, List.of(embedding.toString(), reranker.toString()), false);   // started with them, so served
+        for (Path p : List.of(embedding, reranker))
+            assertEquals(200, post("/v1/models/" + p + "/unload").statusCode(), "loaded at start: unloaded here");
         fake.loaded.clear();
         var requests = List.of(
                 List.of("/v1/chat/completions", "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
                 List.of("/v1/embeddings", "{\"model\": " + org.liberationdata.fornax.Json.quote(embedding.toString()) + ", \"input\": \"Hi\"}"),
+                List.of("/v1/rerank", "{\"model\": " + org.liberationdata.fornax.Json.quote(reranker.toString())
+                        + ", \"query\": \"Hi\", \"documents\": [\"Hello\"]}"),
                 List.of("/v1/images/generations", "{\"model\": \"" + IMAGE + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}"),
                 List.of("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}"));
         for (var q : requests) {

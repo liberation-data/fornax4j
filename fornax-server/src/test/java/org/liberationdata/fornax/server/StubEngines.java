@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
@@ -120,6 +121,31 @@ class StubEngines implements Engines {
         return new Embeddings(out, tokens);
     }
 
+    /** What rerank was asked: "query|document|document". */
+    final List<String> reranked = new CopyOnWriteArrayList<>();
+    /** Thrown by rerank, or null for none: a pool that won't load the reranker. */
+    volatile RuntimeException rerankFailure;
+
+    /**
+     * Each document scores its length over 100, given in the documents' order (unsorted, as an engine may give them),
+     * and the pairs take the query's and each document's length in tokens. "missing" names nothing; "qwen3-4b" is a
+     * chat model, a 400 on model as the lookup refuses one.
+     */
+    @Override public JsonChat.Ranking rerank(String model, String query, List<String> documents) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        if (model.equals("qwen3-4b")) throw ApiError.badRequest("qwen3-4b isn't a reranker (it is for chat)", "model");
+        if (rerankFailure != null) throw rerankFailure;
+        models.add(model);
+        reranked.add(query + "|" + String.join("|", documents));
+        List<org.liberationdata.fornax.Scored> scores = new ArrayList<>();
+        int tokens = 0;
+        for (int i = 0; i < documents.size(); i++) {
+            scores.add(new org.liberationdata.fornax.Scored(i, documents.get(i).length() / 100f));
+            tokens += query.length() + documents.get(i).length();
+        }
+        return new JsonChat.Ranking(scores, tokens);
+    }
+
     /** Black PNGs of the size asked for, encoded as fornax-sd's provider encodes them. */
     @Override public List<Image> images(String model, ImageJob job) {
         models.add(model);
@@ -151,6 +177,41 @@ class StubEngines implements Engines {
         var hello = new Transcript.Word(0.0, 0.4, " Hello", 0.9f);
         var there = new Transcript.Word(0.4, 0.8, " there.", 0.9f);
         return new Transcript(" Hello there.", "en", List.of(new Transcript.Segment(0.0, 0.8, " Hello there.", List.of(hello, there))));
+    }
+
+    /** What separate was asked: "model|rate|frames". */
+    final List<String> separated = new CopyOnWriteArrayList<>();
+    /** Thrown by separate, or null for none: a pool that won't load the model, or won't load it now. */
+    volatile RuntimeException separateFailure;
+    /** Separations running now, the most at once, and how long each takes. */
+    final java.util.concurrent.atomic.AtomicInteger separating = new java.util.concurrent.atomic.AtomicInteger(), mostSeparating = new java.util.concurrent.atomic.AtomicInteger();
+    volatile long separateMillis;
+    /** The stems separate makes, in this order: HTDemucs' unless a test sets htdemucs_6s'. */
+    volatile List<String> stemNames = List.of("drums", "bass", "other", "vocals");
+
+    /**
+     * Each stem is the input scaled by its index and a quarter (drums a quarter of it, vocals all of it), at the input's
+     * rate and length, so a test can tell them apart by their samples. "missing" names nothing; "qwen3-4b" is a chat
+     * model, a 400 on model as the lookup refuses one.
+     */
+    @Override public Stems separate(String model, Audio audio) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        if (model.equals("qwen3-4b")) throw ApiError.badRequest("qwen3-4b isn't a stem-separation model (it is for chat)", "model");
+        if (separateFailure != null) throw separateFailure;
+        mostSeparating.accumulateAndGet(separating.incrementAndGet(), Math::max);
+        try { Thread.sleep(separateMillis); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        finally { separating.decrementAndGet(); }
+        models.add(model);
+        separated.add(model + "|" + audio.sampleRate() + "|" + audio.left().length);
+        List<Audio> stems = new ArrayList<>();
+        for (int s = 0; s < stemNames.size(); s++) {
+            float k = (s + 1) / 4f;
+            float[] l = audio.left().clone(), r = audio.right().clone();
+            for (int i = 0; i < l.length; i++) { l[i] *= k; r[i] *= k; }
+            stems.add(new Audio(l, r, audio.sampleRate()));
+        }
+        return Stems.of(stemNames, stems);
     }
 
     /**

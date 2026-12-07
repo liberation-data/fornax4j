@@ -854,10 +854,115 @@ class FornaxServerTest {
         assertEquals(400, post("/v1/embeddings", "{\"input\": \"a\", \"encoding_format\": \"int8\"}").statusCode());
     }
 
+    /**
+     * The shape llama-server, Jina and Cohere use, field for field: results best first, each its document's index and
+     * relevance_score, and the usage; nothing else at the top, so a client built against these names reads it as theirs.
+     */
+    @Test void rerank() throws Exception {
+        var r = post("/v1/rerank", "{\"model\": \"scorer\", \"query\": \"kiln\", \"documents\": [\"a\", \"abc\", \"ab\"]}");
+        assertEquals(200, r.statusCode(), r.body());
+        Object j = json(r);
+        assertEquals(List.of("model", "results", "usage"), List.copyOf(((Map<?, ?>) j).keySet()));
+        assertEquals("scorer", get(j, "model"));
+        assertEquals(List.of(Map.of("index", 1L, "relevance_score", 0.03), Map.of("index", 2L, "relevance_score", 0.02),
+                Map.of("index", 0L, "relevance_score", 0.01)), get(j, "results"), "best first, whatever order the engine gave");
+        assertEquals(List.of("index", "relevance_score"), List.copyOf(((Map<?, ?>) get(j, "results", 0)).keySet()));
+        assertEquals(Map.of("prompt_tokens", 18L, "total_tokens", 18L), get(j, "usage"), "the engine's count");
+        assertEquals("kiln|a|abc|ab", engines.reranked.getLast(), "every document scored, in order");
+    }
+
+    /** top_n keeps the best n; past the documents, all; missing or null, all. Documents may be Cohere's {"text": ...}. */
+    @Test void rerankTopNAndTextObjects() throws Exception {
+        String docs = "[\"a\", {\"text\": \"abc\", \"title\": \"t\"}, \"ab\"]";
+        Object two = json(post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + docs + ", \"top_n\": 2}"));
+        assertEquals(List.of(1L, 2L), ((List<?>) get(two, "results")).stream().map(x -> get(x, "index")).toList());
+        assertEquals("q|a|abc|ab", engines.reranked.getLast(), "the object's text");
+        for (String n : List.of(", \"top_n\": 99", ", \"top_n\": null", "")) {
+            Object all = json(post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + docs + n + "}"));
+            assertEquals(3, ((List<?>) get(all, "results")).size(), n);
+        }
+        Object empty = json(post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": [\"\", \"a\"]}"));
+        assertEquals(2, ((List<?>) get(empty, "results")).size(), "an empty document is scored: its pair has tokens");
+    }
+
+    /** Each malformed field is a 400 naming it, before any engine runs; a model that names nothing a 404. */
+    @Test void rerankRefusesEachBadFieldByName() throws Exception {
+        String ok = "\"model\": \"s\", \"query\": \"q\", \"documents\": [\"a\"]";
+        for (String[] c : new String[][] {
+                {"{\"query\": \"q\", \"documents\": [\"a\"]}", "model"},   // no default reranker
+                {"{\"model\": 3, \"query\": \"q\", \"documents\": [\"a\"]}", "model"},
+                {"{\"model\": \"s\", \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": \"\", \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": \"  \", \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": [\"q\"], \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": \"a\\u0000b\", \"documents\": [\"a\"]}", "query"},
+                {"{\"model\": \"s\", \"query\": \"q\"}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": []}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": \"a\"}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": [1]}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": [null]}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": [{\"title\": \"a\"}]}", "documents"},
+                {"{\"model\": \"s\", \"query\": \"q\", \"documents\": [\"a\\u0000\"]}", "documents"},
+                {"{" + ok + ", \"top_n\": 0}", "top_n"},
+                {"{" + ok + ", \"top_n\": -1}", "top_n"},
+                {"{" + ok + ", \"top_n\": 1.5}", "top_n"},
+                {"{" + ok + ", \"top_n\": \"2\"}", "top_n"}}) {
+            var r = post("/v1/rerank", c[0]);
+            assertEquals(400, r.statusCode(), c[0]);
+            assertEquals(c[1], get(json(r), "error", "param"), c[0] + ": " + r.body());
+            assertEquals("invalid_request_error", get(json(r), "error", "type"), c[0]);
+        }
+        assertEquals(List.of(), engines.reranked, "no engine was asked");
+        var chat = post("/v1/rerank", "{\"model\": \"qwen3-4b\", \"query\": \"q\", \"documents\": [\"a\"]}");
+        assertEquals(400, chat.statusCode(), "a chat model");
+        assertEquals("model", get(json(chat), "error", "param"));
+        assertEquals(404, post("/v1/rerank", "{\"model\": \"missing\", \"query\": \"q\", \"documents\": [\"a\"]}").statusCode());
+    }
+
+    /**
+     * At most MAX_RERANK_DOCUMENTS documents, a 400 on documents past it; a method other than POST is a 405 saying POST,
+     * and a preflight from an origin it doesn't allow gets no CORS headers, as for the other POST routes.
+     */
+    @Test void rerankHasALimitAndTakesOnlyPost() throws Exception {
+        String many = "[" + String.join(",", java.util.Collections.nCopies(FornaxServer.MAX_RERANK_DOCUMENTS + 1, "\"a\"")) + "]";
+        var tooMany = post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + many + "}");
+        assertEquals(400, tooMany.statusCode(), tooMany.body());
+        assertEquals("documents", get(json(tooMany), "error", "param"));
+        String most = "[" + String.join(",", java.util.Collections.nCopies(FornaxServer.MAX_RERANK_DOCUMENTS, "\"a\"")) + "]";
+        assertEquals(200, post("/v1/rerank", "{\"model\": \"s\", \"query\": \"q\", \"documents\": " + most + "}").statusCode());
+        var get = getPath("/v1/rerank");
+        assertEquals(405, get.statusCode());
+        assertEquals("POST", get.headers().firstValue("Allow").orElseThrow());
+        assertEquals("method_not_allowed", get(json(get), "error", "code"));
+    }
+
+    /** The pool refusing the reranker's load for want of memory is the 409 every route gives. */
+    @Test void aRerankerThatDoesntFitIsA409() throws Exception {
+        org.liberationdata.fornax.NoRoomException refused;
+        try (var pool = new org.liberationdata.fornax.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
+            refused = assertThrows(org.liberationdata.fornax.NoRoomException.class, () -> pool.acquire(
+                    "RERANK:/models/scorer.gguf", 50, 1, org.liberationdata.fornax.ModelPool.Admission.STRICT, () -> () -> {}));
+        }
+        engines.rerankFailure = refused;
+        var r = post("/v1/rerank", "{\"model\": \"/models/scorer.gguf\", \"query\": \"q\", \"documents\": [\"a\"]}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        assertFalse(r.body().contains("RERANK:"), r.body());
+    }
+
     @Test void images() throws Exception {
         var r = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"a kiln\", \"size\": \"512x256\", \"n\": 2, \"seed\": 5, \"steps\": 4}");
         assertEquals(200, r.statusCode(), r.body());
         Object j = json(r);
+        assertEquals("application/json", r.headers().firstValue("Content-Type").orElseThrow());
+        // the shape it had before its PNGs were streamed: these fields in this order, each image b64_json alone
+        assertEquals(List.of("created", "data", "output_format", "size"), List.copyOf(((Map<?, ?>) j).keySet()));
+        assertEquals(System.currentTimeMillis() / 1000, ((Number) get(j, "created")).longValue(), 60);
+        assertEquals("png", get(j, "output_format"));
+        assertEquals("512x256", get(j, "size"));
+        assertEquals(List.of("b64_json"), List.copyOf(((Map<?, ?>) get(j, "data", 1)).keySet()));
         assertEquals(2, ((List<?>) get(j, "data")).size());
         var img = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) get(j, "data", 0, "b64_json"))));
         assertEquals(512, img.getWidth());
@@ -972,6 +1077,26 @@ class FornaxServerTest {
         }
     }
 
+    /**
+     * Transcription's own fields as the shared form gives them: language stripped, prompt as sent, either blank as none,
+     * response_format stripped, a blank model the default; a rate no recording has is a 400 on file before whisper runs.
+     */
+    @Test void transcriptionsTakeTheirOwnFieldsAsBefore() throws Exception {
+        byte[] audio = Audio.ofMono(new float[1600], 16000).wav();
+        var r = multipart(Map.of("model", " ", "language", " en ", "prompt", " Kiln, kilns. ", "response_format", " text "), audio);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("Hello there.\n", r.body());
+        assertEquals(200, multipart(Map.of("model", "whisper-base.en", "language", " ", "prompt", "  "), audio).statusCode());
+        assertEquals(List.of("16000|en| Kiln, kilns. ", "16000|null|null"), engines.requests);
+        assertEquals(List.of("whisper-base.en", "whisper-base.en"), engines.models);
+        var slow = multipart(Map.of("model", "whisper-base.en"), Audio.ofMono(new float[400], 4000).wav());
+        assertEquals(400, slow.statusCode(), slow.body());
+        assertEquals("file", get(json(slow), "error", "param"));
+        var format = multipart(Map.of("model", "whisper-base.en", "response_format", "wav"), audio);
+        assertEquals("response_format", get(json(format), "error", "param"));
+        assertEquals(2, engines.requests.size(), "whisper ran for neither");
+    }
+
     /** A language whisper doesn't know is the request's fault (a 400), as fornax-api's in-process transcriber has it. */
     @Test void aLanguageWhisperDoesntKnowIsABadRequest() throws Exception {
         var r = transcribeFailing(new IllegalArgumentException("unknown language: xx"));
@@ -1063,6 +1188,198 @@ class FornaxServerTest {
     }
 
     HttpResponse<String> multipart(Map<String, String> fields, byte[] file) throws Exception {
+        return multipart("/v1/audio/transcriptions", fields, file);
+    }
+
+    /** A multipart audio request to a route, as OpenAI's clients send one: the fields, then the file. */
+    HttpResponse<String> multipart(String path, Map<String, String> fields, byte[] file) throws Exception {
+        return http.send(multipartRequest("http://127.0.0.1:" + server.port() + path, fields, file), HttpResponse.BodyHandlers.ofString());
+    }
+
+    // ---- /v1/audio/stems ----
+
+    /** A WAV of a stereo ramp, each side its own, at this rate: stems the stub scales are told apart by their samples. */
+    static byte[] song(int rate, int frames) {
+        float[] l = new float[frames], r = new float[frames];
+        for (int i = 0; i < frames; i++) { l[i] = 0.5f * i / frames; r[i] = -0.25f * i / frames; }
+        return new Audio(l, r, rate).wav();
+    }
+
+    HttpResponse<String> stems(Map<String, String> fields, byte[] file) throws Exception {
+        return multipart("/v1/audio/stems", fields, file);
+    }
+
+    /**
+     * The shape a client is built against, field for field and in order: the model as asked, the file's rate, 2
+     * channels, and each stem by the model's name for it, in the model's order, as a base64 WAV of the file's rate and
+     * length; nothing else at the top. response_format wav is the default and may be named.
+     */
+    @Test void stems() throws Exception {
+        byte[] song = song(44100, 4410);
+        Audio in = Audio.readWav(song);
+        for (var fields : List.of(Map.of("model", "htdemucs"), Map.of("model", "htdemucs", "response_format", "wav"))) {
+            var r = stems(fields, song);
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals("application/json", r.headers().firstValue("Content-Type").orElseThrow());
+            Object j = json(r);
+            assertEquals(List.of("model", "sample_rate", "channels", "stems"), List.copyOf(((Map<?, ?>) j).keySet()));
+            assertEquals("htdemucs", get(j, "model"));
+            assertEquals(44100L, get(j, "sample_rate"));
+            assertEquals(2L, get(j, "channels"));
+            Map<?, ?> stems = (Map<?, ?>) get(j, "stems");
+            assertEquals(List.of("drums", "bass", "other", "vocals"), List.copyOf(stems.keySet()), "the model's own order");
+            for (int s = 0; s < 4; s++) {
+                Audio stem = Audio.readWav(java.util.Base64.getDecoder().decode((String) stems.get(List.of("drums", "bass", "other", "vocals").get(s))));
+                assertEquals(44100, stem.sampleRate());
+                assertEquals(in.left().length, stem.left().length, "the file's length");
+                float k = (s + 1) / 4f;
+                for (int i = 0; i < in.left().length; i += 97) {
+                    assertEquals(in.left()[i] * k, stem.left()[i], 1e-4, "left " + i);
+                    assertEquals(in.right()[i] * k, stem.right()[i], 1e-4, "right " + i);
+                }
+            }
+        }
+        assertEquals(List.of("htdemucs|44100|4410", "htdemucs|44100|4410"), engines.separated);
+    }
+
+    /** A six-stem model's stems in its order; a file at another rate comes back at that rate, as the stems are. */
+    @Test void stemsKeepTheModelsOrderAndTheFilesRate() throws Exception {
+        engines.stemNames = List.of("drums", "bass", "other", "vocals", "guitar", "piano");
+        var r = stems(Map.of("model", "htdemucs_6s"), song(22050, 2205));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of("drums", "bass", "other", "vocals", "guitar", "piano"), List.copyOf(((Map<?, ?>) get(json(r), "stems")).keySet()));
+        assertEquals(22050L, get(json(r), "sample_rate"));
+        assertEquals(22050, Audio.readWav(java.util.Base64.getDecoder().decode((String) get(json(r), "stems", "piano"))).sampleRate());
+    }
+
+    /** Each malformed field is a 400 naming it, before any engine runs; a model of another kind a 400, one naming nothing a 404. */
+    @Test void stemsRefuseEachBadFieldByName() throws Exception {
+        byte[] song = song(44100, 441);
+        for (String format : List.of("flac", "mp3", "WAV", "json", "")) {
+            var r = stems(Map.of("model", "htdemucs", "response_format", format), song);
+            assertEquals(400, r.statusCode(), format);
+            assertEquals("response_format", get(json(r), "error", "param"), format);
+            assertTrue(get(json(r), "error", "message").toString().contains("must be wav"), r.body());
+        }
+        assertEquals("model", get(json(stems(Map.of(), song)), "error", "param"), "no model, and no default");
+        assertEquals("model", get(json(stems(Map.of("model", "  "), song)), "error", "param"));
+        for (byte[] bad : List.of("not a wav".getBytes(StandardCharsets.UTF_8), song(4000, 441), song(44100, 0))) {
+            var r = stems(Map.of("model", "htdemucs"), bad);
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("file", get(json(r), "error", "param"), r.body());
+        }
+        var notMultipart = post("/v1/audio/stems", "{\"model\": \"htdemucs\"}");
+        assertEquals(400, notMultipart.statusCode());
+        assertTrue(get(json(notMultipart), "error", "message").toString().contains("multipart/form-data"), notMultipart.body());
+        var noFile = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/stems"))
+                .header("Content-Type", "multipart/form-data; boundary=b0")
+                .POST(HttpRequest.BodyPublishers.ofString("--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm\r\n--b0--\r\n")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, noFile.statusCode(), noFile.body());
+        assertEquals("file", get(json(noFile), "error", "param"));
+        var noBoundary = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/stems"))
+                .header("Content-Type", "multipart/form-data").POST(HttpRequest.BodyPublishers.ofString("x")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, noBoundary.statusCode(), noBoundary.body());
+        assertEquals(List.of(), engines.separated, "no engine was asked");
+
+        var chat = stems(Map.of("model", "qwen3-4b"), song);
+        assertEquals(400, chat.statusCode(), "a chat model");
+        assertEquals("model", get(json(chat), "error", "param"));
+        var missing = stems(Map.of("model", "missing"), song);
+        assertEquals(404, missing.statusCode());
+        assertEquals("model_not_found", get(json(missing), "error", "code"));
+    }
+
+    /**
+     * A song longer than MAX_STEMS_SECONDS is a 400 on file that names the limit, before any engine runs, however few
+     * bytes it is (here 8 kHz mono, within this server's body limit).
+     */
+    @Test void stemsHaveADurationBound() throws Exception {
+        int rate = 8000, frames = (FornaxServer.MAX_STEMS_SECONDS + 1) * rate;
+        byte[] wav = Audio.ofMono(new float[frames], rate).wav();
+        try (var roomy = FornaxServer.builder().port(0).engines(engines).log(s -> {}).maxBodyBytes(64L << 20).build().start()) {
+            var r = http.send(multipartRequest("http://127.0.0.1:" + roomy.port() + "/v1/audio/stems", Map.of("model", "htdemucs"), wav),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("file", get(json(r), "error", "param"));
+            assertTrue(get(json(r), "error", "message").toString().contains("at most 15 minutes"), r.body());
+        }
+        assertEquals(15 * 60, FornaxServer.MAX_STEMS_SECONDS);
+        assertEquals(List.of(), engines.separated, "no engine was asked");
+    }
+
+    /**
+     * Above 48 kHz a song is bounded by its frames, as its stems are made at its rate: an 8-bit mono WAV at 384 kHz
+     * fills 64 MB with 64M frames in under 3 minutes, more stems than 15 minutes at 48 kHz make. That many frames is
+     * allowed, one more is a 400 on file naming the limit; 15 minutes at 48 kHz or below passes both bounds.
+     */
+    @Test void stemsHaveAFrameBoundAbove48kHz() {
+        assertEquals(15 * 60 * 48_000L, FornaxServer.MAX_STEMS_FRAMES);
+        FornaxServer.checkSong(FornaxServer.MAX_STEMS_FRAMES, 48_000);
+        FornaxServer.checkSong(15 * 60 * 44_100L, 44_100);
+        FornaxServer.checkSong(15 * 60 * 8_000L, 8_000);
+        FornaxServer.checkSong(FornaxServer.MAX_STEMS_FRAMES, 384_000);
+        for (long frames : List.of(FornaxServer.MAX_STEMS_FRAMES + 1, 64L << 20)) {
+            var e = assertThrows(ApiError.class, () -> FornaxServer.checkSong(frames, 384_000));
+            assertEquals(400, e.status);
+            assertEquals("file", e.param);
+            assertTrue(e.getMessage().contains("at most " + FornaxServer.MAX_STEMS_FRAMES + " (15 minutes at 48 kHz)"), e.getMessage());
+        }
+        assertEquals("file", assertThrows(ApiError.class, () -> FornaxServer.checkSong(15 * 60 * 8_000L + 1, 8_000)).param, "the duration bound");
+        assertEquals("file", assertThrows(ApiError.class, () -> FornaxServer.checkSong(0, 44_100)).param, "no samples");
+    }
+
+    /** A song larger than the body limit is a 413 (this server's is 1 MB); a method other than POST a 405 saying POST. */
+    @Test void stemsTakeAtMostTheBodyLimitAndOnlyPost() throws Exception {
+        byte[] big = song(44100, 300_000);   // 1.2 MB
+        int status = 0;
+        HttpResponse<String> r = null;
+        for (int i = 0; i < 10 && status != 413; i++) {   // past the drain, the 413 can be lost to the reset, as above
+            try { r = stems(Map.of("model", "htdemucs"), big); status = r.statusCode(); }
+            catch (java.io.IOException reset) { /* again */ }
+        }
+        assertEquals(413, status);
+        assertEquals("request_too_large", get(json(r), "error", "code"));
+        assertEquals(List.of(), engines.separated);
+        var get = getPath("/v1/audio/stems");
+        assertEquals(405, get.statusCode());
+        assertEquals("POST", get.headers().firstValue("Allow").orElseThrow());
+        assertEquals("method_not_allowed", get(json(get), "error", "code"));
+    }
+
+    /** The pool refusing the model's load for want of memory is the 409 every route gives, without the pool's key. */
+    @Test void aStemsModelThatDoesntFitIsA409() throws Exception {
+        org.liberationdata.fornax.NoRoomException refused;
+        try (var pool = new org.liberationdata.fornax.ModelPool(100, null, 0, 50)) {
+            pool.acquire("CHAT:qwen3-4b", 60, () -> () -> {}).close();
+            refused = assertThrows(org.liberationdata.fornax.NoRoomException.class, () -> pool.acquire(
+                    "STEMS:/models/htdemucs.gguf", 50, 1, org.liberationdata.fornax.ModelPool.Admission.STRICT, () -> () -> {}));
+        }
+        engines.separateFailure = refused;
+        var r = stems(Map.of("model", "/models/htdemucs.gguf"), song(44100, 441));
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("insufficient_memory", get(json(r), "error", "code"));
+        assertEquals("model", get(json(r), "error", "param"));
+        assertEquals("false", r.headers().firstValue("x-should-retry").orElseThrow());
+        assertFalse(r.body().contains("STEMS:"), r.body());
+    }
+
+    /** Stems are separated one song at a time: a song's stems are large, so the others wait with their bytes. */
+    @Test void songsAreSeparatedOneAtATime() throws Exception {
+        engines.separateMillis = 150;
+        byte[] song = song(44100, 441);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(3);
+        try {
+            List<java.util.concurrent.Future<HttpResponse<String>>> all = new ArrayList<>();
+            for (int i = 0; i < 3; i++) all.add(pool.submit(() -> stems(Map.of("model", "htdemucs"), song)));
+            for (var f : all) assertEquals(200, f.get(10, TimeUnit.SECONDS).statusCode());
+        } finally { pool.shutdownNow(); }
+        assertEquals(1, engines.mostSeparating.get());
+    }
+
+    /** A multipart request with these fields and the file, to a URL. */
+    static HttpRequest multipartRequest(String url, Map<String, String> fields, byte[] file) throws Exception {
         String boundary = "----fornax" + System.nanoTime();
         var out = new java.io.ByteArrayOutputStream();
         for (var f : fields.entrySet())
@@ -1072,9 +1389,8 @@ class FornaxServerTest {
                 .getBytes(StandardCharsets.UTF_8));
         out.write(file);
         out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/transcriptions"))
-                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray())).build(), HttpResponse.BodyHandlers.ofString());
+        return HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray())).build();
     }
 
     @Test void closingStopsAGenerationInFlight() throws Exception {
