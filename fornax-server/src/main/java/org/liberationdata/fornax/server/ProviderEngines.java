@@ -222,7 +222,7 @@ final class ProviderEngines implements Engines {
             Capability use = models.use(name);
             if (use == Capability.CHAT) checkChat(name, false, false);
             else if (use == Capability.EMBEDDING) checkEmbedding(find(name, use, false));
-            else if (use == Capability.RERANK) checkReranker(find(name, use, false));
+            else if (use == Capability.RERANK) checkReranker(find(name, use, false).id());
         }
         try { runtime.warm(listener); }
         catch (IllegalArgumentException | UncheckedIOException e) { throw apiError(e); }
@@ -314,11 +314,10 @@ final class ProviderEngines implements Engines {
     // ---- reranking ----
 
     /** A reranker where no provider reranks (the language engine is jitllm): a 400 on {@code model}. */
-    private Found checkReranker(Found f) {
+    private void checkReranker(String id) {
         if (reranker == null)
-            throw ApiError.badRequest(f.id() + " is a reranker, and this server's language engine doesn't rerank; "
+            throw ApiError.badRequest(id + " is a reranker, and this server's language engine doesn't rerank; "
                     + "reranking runs on llama.cpp", "model");
-        return f;
     }
 
     /**
@@ -328,7 +327,7 @@ final class ProviderEngines implements Engines {
      * {@code documents}, with the engine's message without its code; the code goes to the server's log.
      */
     @Override public JsonChat.Ranking rerank(String model, String query, List<String> documents) {
-        if (reranker == null) checkReranker(find(model, Capability.RERANK, false));   // before anything is downloaded
+        if (reranker == null) checkReranker(find(model, Capability.RERANK, false).id());   // before anything is downloaded
         Found f = find(model, Capability.RERANK, true);
         return pooled("rerank", "documents", () -> reranker.rerank(f.id(), query, documents));
     }
@@ -465,12 +464,14 @@ final class ProviderEngines implements Engines {
 
     /**
      * Through the runtime ({@link LocalRuntime#download}), by {@code fornax pull}'s rules, but only a model a route
-     * here serves: a catalogue set of a kind no endpoint takes, or an image set that edits a picture, is a 400 before
-     * anything is downloaded. What the lookup refuses is a 404 or a 400 ({@link #apiError}); the Hub's and the disk's
+     * here serves: a catalogue set of a kind no endpoint takes, an image set that edits a picture, or a reference to a
+     * reranker (by its name, as {@link #rerank} refuses one) where nothing reranks, is a 400 before anything is downloaded. What the lookup refuses is a 404 or a 400 ({@link #apiError}); the Hub's and the disk's
      * refusals as {@link ApiError#download} says.
      */
     @Override public Download download(String model) {
         ModelCatalog.byName(model.strip()).ifPresent(this::served);
+        if (reranker == null && ModelRef.tryParse(model.strip()).isPresent() && models.use(model.strip()) == Capability.RERANK)
+            checkReranker(model.strip());
         Downloads.Download d;
         try { d = runtime.download(model); }
         catch (IllegalArgumentException e) { throw apiError(e); }
@@ -571,7 +572,7 @@ final class ProviderEngines implements Engines {
             try { chats.check(f, false); }
             catch (RuntimeException e) { throw provided(e, "model"); }
         } else if (f.use() == Capability.EMBEDDING) checkEmbedding(f);
-        else if (f.use() == Capability.RERANK) checkReranker(f);
+        else if (f.use() == Capability.RERANK) checkReranker(f.id());
         else if (f.use() == Capability.IMAGE) checkImage(f);
     }
 

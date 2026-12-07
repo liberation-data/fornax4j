@@ -1515,6 +1515,37 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A reference named for reranking where nothing reranks (jitllm) is a 400 on model before the Hub is asked, as
+     * {@code /v1/rerank} refuses it; where llama.cpp reranks it is downloaded, listed as a reranker while it downloads
+     * by its name, and after by its header: one whose name doesn't say so too.
+     */
+    @Test void aRerankerIsDownloadedOnlyWhereSomethingReranks() throws Exception {
+        String ref = "someone/Some-Reranker-GGUF:Q8_0";
+        try (var e = jitllm(false)) {
+            var refused = assertThrows(ApiError.class, () -> e.download(ref));
+            assertEquals(400, refused.status, refused.getMessage());
+            assertEquals("model", refused.param);
+            assertTrue(refused.getMessage().contains("reranker"), refused.getMessage());
+        }
+        try (var fake = new org.liberationdata.fornax.hub.FakeHub()) {
+            byte[] rank = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L);
+            fake.add("test-org/Some-Reranker-GGUF", "some-reranker-Q8_0.gguf", rank, true);
+            fake.add("test-org/Scorer-GGUF", "scorer-Q8_0.gguf", rank, true);
+            fake.pauseMillis = 20;
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                for (String id : List.of("test-org/Some-Reranker-GGUF:Q8_0", "test-org/Scorer-GGUF:Q8_0")) {
+                    var started = e.download(id);
+                    if (id.contains("Reranker")) assertEquals("rerank", started.model().kind(), "by its name while it downloads");
+                    var done = listedOnce(e, id, m -> m.state().status() == Engines.Status.NOT_LOADED);
+                    assertEquals(Engines.Status.NOT_LOADED, done.state().status(), id);
+                    assertEquals("rerank", done.kind(), id + ": by its header once on disk");
+                    assertEquals(List.of("rerank"), done.capabilities(), id);
+                }
+            }
+        }
+    }
+
     /** Each download failure's HTTP status, by its code: the disk's a 409, the Hub's a 502 or 503, the server's a 500. */
     @Test void aDownloadsFailuresAreTheirStatuses() {
         record Case(org.liberationdata.fornax.hub.HubException.Reason reason, int status, String code) {}

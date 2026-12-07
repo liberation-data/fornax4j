@@ -353,7 +353,7 @@ reference pins too). Like the other model routes, it takes no body and needs the
 the model as `GET /v1/models` lists it, downloading; a model on disk already is a `200`, and nothing is downloaded.
 `--allow-downloads` isn't needed: the route is an explicit, keyed action, not a request quietly fetching the model it
 names, and a model downloaded so is served after, as an `-m` model is (until the server stops). A catalogue model no
-route here serves (an image set that edits a picture), a path or a URL is a `400`, and a name that names no model a
+route here serves (an image set that edits a picture), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
 `404` (`model_not_found`), before anything is downloaded.
 
 While it runs, the listing says how far it has got, so one poll of `GET /v1/models` shows every download:
