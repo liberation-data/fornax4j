@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelFolders;
 
 import java.io.IOException;
@@ -55,6 +56,10 @@ class LookupsTest {
     private volatile boolean cardFails;
     /** The Hub answers a name it has no public repo for with 401, as huggingface.co does; else 404. */
     private volatile boolean missingIs401;
+    /** A token the Hub doesn't take (mistyped, expired, revoked): it answers any request carrying it with 401, as huggingface.co does. */
+    static final String REVOKED = "hf_revoked_test_token";
+    /** The Hub answers every file list with 401, token or none: what a public repo never gets without a token. */
+    private volatile boolean listsAre401;
 
     @BeforeEach void start() throws Exception {
         repos.put("acme/tiny-GGUF", Map.of("tiny-Q4_K_M.gguf", PullsTest.bytes(40_000, 1), "tiny-Q8_0.gguf", PullsTest.bytes(70_000, 2),
@@ -65,12 +70,18 @@ class LookupsTest {
             String path = ex.getRequestURI().getPath();
             String auth = ex.getRequestHeaders().getFirst("Authorization");
             var api = Pattern.compile("/api/models/(.+?/.+?)/revision/(.+)").matcher(path);
+            if (("Bearer " + REVOKED).equals(auth)) {   // before anything else, whatever the repo: the token is what is refused
+                if (path.startsWith("/api/")) apiAuth.add(path + " " + auth);
+                send(ex, 401, "{\"error\":\"Invalid credentials in Authorization header\"}");
+                return;
+            }
             if (api.matches()) {
                 apiAuth.add(path + " " + (auth == null ? "none" : auth));
                 if (cardFails && ex.getRequestURI().getQuery() == null) { send(ex, 500, "{}"); return; }
                 String repo = api.group(1);
                 var files = repos.get(repo);
                 if (files == null) { send(ex, missingIs401 ? 401 : 404, "{}"); return; }
+                if (listsAre401 && ex.getRequestURI().getQuery() != null) { send(ex, 401, "{}"); return; }
                 boolean gated = Boolean.TRUE.equals(cards.get(repo).get("gated")) || cards.get(repo).get("gated") instanceof String;
                 // a gated repo's file list needs a token, as the Hub's does when its terms aren't accepted; its card doesn't
                 if (gated && ex.getRequestURI().getQuery() != null && !("Bearer " + TOKEN).equals(auth)) { send(ex, 403, "{}"); return; }
@@ -228,6 +239,104 @@ class LookupsTest {
         var r = post("/api/models/lookup", Json.obj("name", "acme/locked-GGUF:Q4_K_M", "token", TOKEN));
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(true, Json.object(r.body()).get("gated"));
+    }
+
+    @Test void aTokenTheHubRefusesForAPublicRepoIsSaidAsTheTokensNotAsGated() throws Exception {
+        var r = post("/api/models/lookup", Json.obj("name", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(403, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertEquals(Lookups.TOKEN_REFUSED, b.get("reason"));
+        assertEquals("acme/tiny-GGUF:Q4_K_M", b.get("id"));
+        assertNull(b.get("termsUrl"), "a public repo has no terms to accept: " + r.body());
+        String message = b.get("message").toString();
+        assertTrue(message.contains("refused the token Fornax4j Studio keeps") && message.contains("not gated")
+                && message.contains("forget it"), message);
+        assertEquals(message, b.get("error"));
+        assertFalse(r.body().contains(REVOKED), "the token is never echoed: " + r.body());
+        // planning it says the same, whether the request brings the token or the app gave it
+        var plan = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(403, plan.statusCode(), plan.body());
+        assertEquals(Lookups.TOKEN_REFUSED, Json.object(plan.body()).get("reason"));
+        assertEquals(200, post("/api/hub/token", Json.obj("token", REVOKED)).statusCode());
+        var kept = Json.object(post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M")).body());
+        assertEquals(Lookups.TOKEN_REFUSED, kept.get("reason"));
+        assertNull(kept.get("termsUrl"));
+        assertEquals(Lookups.TOKEN_REFUSED, Json.object(lookup("acme/tiny-GGUF:Q4_K_M").body()).get("reason"));
+    }
+
+    @Test void aTokenTheHubRefusesForAGatedRepoIsStillAGatedRepos() throws Exception {
+        repos.put("acme/locked-GGUF", Map.of("locked-Q4_K_M.gguf", PullsTest.bytes(1000, 3)));
+        cards.put("acme/locked-GGUF", Map.of("cardData", Map.of("license", "other"), "gated", "manual"));
+        for (var r : List.of(post("/api/models/lookup", Json.obj("name", "acme/locked-GGUF:Q4_K_M", "token", REVOKED)),
+                post("/api/models/plan", Json.obj("id", "acme/locked-GGUF:Q4_K_M", "token", REVOKED)))) {
+            assertEquals(403, r.statusCode(), r.body());
+            var b = Json.object(r.body());
+            assertEquals("ACCESS_DENIED", b.get("reason"), r.body());
+            assertTrue(String.valueOf(b.get("termsUrl")).endsWith("/acme/locked-GGUF"), r.body());
+        }
+    }
+
+    @Test void aTokenRefusedWhereTheCardCantBeReadOrDoesntSayStandsAsTheHubGaveIt() throws Exception {
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "mit"), "gguf", Map.of("architecture", "llama")));   // no "gated"
+        var r = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals("ACCESS_DENIED", Json.object(r.body()).get("reason"), r.body());
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "mit"), "gated", false));
+        cardFails = true;
+        var refused = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(403, refused.statusCode(), refused.body());
+        assertEquals("ACCESS_DENIED", Json.object(refused.body()).get("reason"), refused.body());
+        // a lookup says a repo without a readable card as not found, as before (aRepoTheHubAnswers401For...), token or none
+        var lookedUp = post("/api/models/lookup", Json.obj("name", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(404, lookedUp.statusCode(), lookedUp.body());
+        assertEquals("NOT_FOUND", Json.object(lookedUp.body()).get("reason"), lookedUp.body());
+    }
+
+    @Test void aRefusalWithNoTokenSentIsNeverTheTokens() throws Exception {
+        listsAre401 = true;   // the card says it isn't gated, but no token went: there is no token to blame
+        for (var r : List.of(post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M")), lookup("acme/tiny-GGUF:Q4_K_M"))) {
+            assertEquals(403, r.statusCode(), r.body());
+            assertEquals("ACCESS_DENIED", Json.object(r.body()).get("reason"), r.body());
+        }
+    }
+
+    @Test void aTokenFromHfTokenOrTheLoginIsSaidAsThatOneToRemove() throws Exception {
+        // a hub that, given no token, sends its own, as one that finds HF_TOKEN or the hf login does
+        URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
+        Path cache = dir.resolve("hub-env");
+        var pulls = new Pulls(PullsTest.SETS, token -> FornaxHub.builder().cacheRoot(cache).modelFolders(ModelFolders.none())
+                .endpoint(endpoint).token(token != null ? token : REVOKED, token != null ? "Fornax Studio" : "HF_TOKEN")
+                .offline(false).retryDelay(Duration.ofMillis(10)).catalogue(PullsTest.SETS).build(), endpoint);
+        var withEnvironment = new StudioServer(studio, 0, null, pulls);
+        withEnvironment.start();
+        try {
+            var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + withEnvironment.port() + "/api/models/plan"))
+                    .timeout(Duration.ofSeconds(30)).POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.obj("id", "acme/tiny-GGUF:Q4_K_M")))).build();
+            var r = client.send(req, HttpResponse.BodyHandlers.ofString());
+            assertEquals(403, r.statusCode(), r.body());
+            var b = Json.object(r.body());
+            assertEquals(Lookups.TOKEN_REFUSED, b.get("reason"));
+            String message = b.get("message").toString();
+            assertTrue(message.contains("the token from HF_TOKEN (or HUGGING_FACE_HUB_TOKEN) or your hf login")
+                    && message.contains("unset HF_TOKEN or HUGGING_FACE_HUB_TOKEN") && message.contains("hf auth logout")
+                    && !message.contains("forget"), message);
+            assertFalse(r.body().contains(REVOKED), r.body());
+        } finally {
+            withEnvironment.stop();
+        }
+    }
+
+    @Test void onlyAnAccessDeniedForANamedRepoWithATokenSentAndAUsableHubIsAskedOfTheCard() {
+        URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
+        var denied = new HubException(HubException.Reason.ACCESS_DENIED, "acme/tiny-GGUF", "acme/tiny-GGUF: access denied");
+        assertNotNull(new Lookups(endpoint).tokenRefused(denied, Lookups.TokenFrom.STUDIO), "the card says it isn't gated");
+        apiAuth.clear();
+        assertNull(new Lookups(endpoint).tokenRefused(denied, null), "no token sent");
+        assertNull(new Lookups(null).tokenRefused(denied, Lookups.TokenFrom.STUDIO), "no usable Hub address");
+        assertNull(new Lookups(endpoint).tokenRefused(new HubException(HubException.Reason.ACCESS_DENIED, null,
+                "the token can't be sent"), Lookups.TokenFrom.STUDIO), "no repo named");
+        assertNull(new Lookups(endpoint).tokenRefused(new HubException(HubException.Reason.NOT_FOUND, "acme/tiny-GGUF",
+                "acme/tiny-GGUF: not found"), Lookups.TokenFrom.STUDIO), "not a refusal");
+        assertEquals(List.of(), apiAuth, "none of them reads the card");
     }
 
     @Test void aRepoWithoutAGgufIsRefused() throws Exception {

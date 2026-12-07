@@ -209,7 +209,8 @@ enough). Give the token to Fornax4j in one of these ways:
 Without a token, or with a token that has not accepted the terms, the pull fails with `HubException` (reason
 `ACCESS_DENIED`). The message names the repo and the page where you accept its terms, and where the token came
 from, if one was sent and Fornax4j knows. `ModelSet.gated()` tells an app
-in advance which models need a token.
+in advance which models need a token, and `FornaxHub.sendsToken()` whether the hub sends one at all. The Hub refuses a
+mistyped, expired or revoked token with the same reason even for a public repo.
 
 The token is sent to the Hub's own host only. It is not sent to the CDN that the Hub redirects downloads to.
 

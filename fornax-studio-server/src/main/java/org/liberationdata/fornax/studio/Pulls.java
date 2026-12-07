@@ -157,6 +157,17 @@ final class Pulls implements ModelDownloads {
     /** The Hub's address ({@code HF_ENDPOINT}, or huggingface.co), or null when it isn't usable. */
     URI endpoint() { return endpoint; }
 
+    /**
+     * The token a plan or pull for a request sends the Hub, by where it is from: {@link Lookups.TokenFrom#STUDIO} (the
+     * request's, or the app's from its keychain), {@link Lookups.TokenFrom#ENVIRONMENT} (the hub's own: {@code HF_TOKEN},
+     * or the token file {@code hf auth login} writes), or null when it sends none; asked of the hub the request uses.
+     */
+    Lookups.TokenFrom tokenSent(String requested) {
+        String t = tokenFor(requested);
+        if (t != null) return Lookups.TokenFrom.STUDIO;
+        return hubs.apply(null).sendsToken() ? Lookups.TokenFrom.ENVIRONMENT : null;
+    }
+
     /** A request's token, else the app's: what {@link Lookups} reads a reference's files with. */
     String tokenOr(String requested) { return tokenFor(requested); }
 
