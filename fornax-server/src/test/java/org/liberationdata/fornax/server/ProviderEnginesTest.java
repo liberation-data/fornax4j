@@ -1540,7 +1540,8 @@ class ProviderEnginesTest {
 
     /**
      * A server's bounded close (its process's shutdown) doesn't wait past its time for a load stuck under way: it
-     * returns, naming the model in the log, with the runtime closed. A close with nothing under way names nothing.
+     * returns, naming the model in the log, with the runtime closed. A close with nothing under way names nothing, and
+     * one whose time is already up doesn't wait.
      */
     @Test void aBoundedCloseDoesntWaitForAStuckLoadAndNamesItsModel() throws Exception {
         var e = faked(List.of(), s -> {});
@@ -1566,6 +1567,13 @@ class ProviderEnginesTest {
         assertTrue(other.close(Duration.ofSeconds(10)));
         assertTrue(idle.runtime().closed());
         assertFalse(idle.runtime().pool().entries().stream().anyMatch(ModelPool.Entry::loaded));
+
+        // a time already up waits for nothing (the HTTP server's stop refuses a negative delay); none isn't a time
+        var none = faked(List.of(), s -> {});
+        var third = FornaxServer.builder().port(0).engines(none).log(logged::add).build();
+        assertThrows(NullPointerException.class, () -> third.close(null));
+        assertTrue(third.close(Duration.ofSeconds(-1)));
+        assertTrue(none.runtime().closed());
     }
 
     /** A model that failed is the engine's own exception, with its detail for the log, and still a 503 model_failed. */

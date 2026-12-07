@@ -549,22 +549,30 @@ public final class ModelPool implements AutoCloseable {
     /**
      * Unloads every model, in use or not, and takes no more leases. It waits for each load and call under way to end
      * first, however long that takes: a native load can't be cancelled safely, so a load that never ends means a close
-     * that never returns. {@link #close(Duration)} waits only so long. Once a pool is closed, closing it again does
-     * nothing.
+     * that never returns. {@link #close(Duration)} waits only so long. A model whose close fails doesn't keep the rest
+     * loaded: they are unloaded, and the first failure thrown after, with the others suppressed in it. Once a pool is
+     * closed, closing it again does nothing, even after a {@link #close(Duration)} that gave up on a model: it doesn't
+     * wait for that model again.
      */
     @Override public void close() {
         if (!markClosed()) return;
+        RuntimeException first = null;
         for (Slot s : snapshot()) {
             s.acquireAll();
-            try { closeModel(s); } finally { s.releaseAll(); }
+            try { closeModel(s); }
+            catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
+            finally { s.releaseAll(); }
         }
+        if (first != null) throw first;
     }
 
     /**
      * {@link #close()}, but waiting at most {@code timeout} in all for the loads and calls under way: for a process
      * about to exit, whose end frees what a load stuck in native code holds. The models it couldn't unload in time are
-     * unloaded on a daemon thread once their load or call ends, if it ever does. Once a pool is closed, closing it again
-     * does nothing, and gives back an empty list.
+     * unloaded on daemon threads, each once its load or call ends, if it ever does; a failure there is logged. An
+     * interrupt of the caller ends the wait as the time running out would, and is kept. A model whose close fails
+     * doesn't keep the rest loaded: the first failure is thrown once the others are unloaded or left. Once a pool is
+     * closed, closing it again does nothing, and gives back an empty list.
      *
      * @return the models still loading or in use when the time ran out, as {@link #entries} gave them then (a load
      *         under way is {@code loading}); empty when every model was unloaded in time
@@ -574,6 +582,7 @@ public final class ModelPool implements AutoCloseable {
         if (!markClosed()) return List.of();
         List<Slot> left = new ArrayList<>();
         boolean interrupted = false;
+        RuntimeException first = null;
         for (Slot s : snapshot()) {
             boolean got = false;
             if (!interrupted) {
@@ -581,21 +590,24 @@ public final class ModelPool implements AutoCloseable {
                 catch (InterruptedException e) { interrupted = true; }   // as if the time ran out: it is the caller's
             }
             if (!got && !s.tryAcquireAll()) { left.add(s); continue; }
-            try { closeModel(s); } finally { s.releaseAll(); }
+            try { closeModel(s); }
+            catch (RuntimeException e) { if (first == null) first = e; else first.addSuppressed(e); }
+            finally { s.releaseAll(); }
         }
         if (interrupted) Thread.currentThread().interrupt();
-        if (left.isEmpty()) return List.of();
         List<Entry> stuck = left.stream().map(ModelPool::entry).toList();
-        Thread.ofPlatform().daemon().name("fornax-model-pool-close").start(() -> {
-            for (Slot s : left) {
+        // one thread each: a load that never ends mustn't keep another model, whose call has ended, from being unloaded
+        for (Slot s : left) {
+            Thread.ofPlatform().daemon().name("fornax-model-pool-close-" + s.key).start(() -> {
                 s.acquireAll();
                 try { closeModel(s); }
                 catch (RuntimeException e) {
                     System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, e.getMessage(), e);
                 }
                 finally { s.releaseAll(); }
-            }
-        });
+            });
+        }
+        if (first != null) throw first;
         return stuck;
     }
 

@@ -12,6 +12,7 @@ import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
@@ -298,10 +299,8 @@ public final class StudioServer {
      */
     static void shutdown(StudioServer server, Studio studio, Duration timeout, PrintStream err) {
         server.stop();
-        String after = timeout.toMillis() % 1000 == 0 ? timeout.toSeconds() + " s" : timeout.toMillis() + " ms";
         for (ModelPool.Entry e : studio.close(timeout))
-            err.println("[fornax-studio] stopped waiting after " + after + " for " + e.key()
-                    + (e.loading() ? " to finish loading" : ", still in use") + ": leaving it to the process's end");
+            err.println("[fornax-studio] " + StoppedWaiting.words(e.key(), e.loading(), timeout));
     }
 
     /** {@code ~/.fornax-studio}, or {@code ~/.kiln-studio} from before the rename when only that one exists, so earlier outputs stay. */
