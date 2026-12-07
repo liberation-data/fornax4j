@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -60,6 +61,14 @@ class LookupsTest {
     static final String REVOKED = "hf_revoked_test_token";
     /** The Hub answers every file list with 401, token or none: what a public repo never gets without a token. */
     private volatile boolean listsAre401;
+    /** The size the Hub pads each card to (0: as it is), with a {@code pad} field after the card's own. */
+    private volatile long cardBytes;
+    /** The bytes of padded cards the Hub has sent: what the client read, and at most the sockets' buffers more. */
+    private final AtomicLong cardServed = new AtomicLong();
+    /** What the Hub sends for each card instead of the card (null: the card), with a 200. */
+    private volatile String cardRaw;
+    /** Whether the Hub drops the connection partway through each card's body. */
+    private volatile boolean cardCut;
 
     @BeforeEach void start() throws Exception {
         repos.put("acme/tiny-GGUF", Map.of("tiny-Q4_K_M.gguf", PullsTest.bytes(40_000, 1), "tiny-Q8_0.gguf", PullsTest.bytes(70_000, 2),
@@ -78,6 +87,16 @@ class LookupsTest {
             if (api.matches()) {
                 apiAuth.add(path + " " + (auth == null ? "none" : auth));
                 if (cardFails && ex.getRequestURI().getQuery() == null) { send(ex, 500, "{}"); return; }
+                if (cardRaw != null && ex.getRequestURI().getQuery() == null) { send(ex, 200, cardRaw); return; }
+                if (cardCut && ex.getRequestURI().getQuery() == null) {
+                    // chunked, then the connection dropped: a handler's IOException closes it on every JDK, where a
+                    // fixed-length body left short can hold it open (Java 22), and the client waits for the rest
+                    ex.sendResponseHeaders(200, 0);
+                    OutputStream out = ex.getResponseBody();
+                    out.write("{\"gated\":".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    throw new IOException("the Hub drops the connection partway through the card");
+                }
                 String repo = api.group(1);
                 var files = repos.get(repo);
                 if (files == null) { send(ex, missingIs401 ? 401 : 404, "{}"); return; }
@@ -91,6 +110,7 @@ class LookupsTest {
                 body.put("id", repo);
                 body.put("sha", COMMIT);
                 body.put("siblings", siblings);
+                if (cardBytes > 0 && ex.getRequestURI().getQuery() == null) { sendPadded(ex, Json.write(body), cardBytes); return; }
                 send(ex, 200, Json.write(body));
                 return;
             }
@@ -139,6 +159,32 @@ class LookupsTest {
         try (OutputStream out = ex.getResponseBody()) { out.write(b); }
     }
 
+    /**
+     * {@code json} padded to {@code total} bytes ({@code ..., "pad": "xxx"}), sent 64 KiB at a time and counted in
+     * {@link #cardServed} as each write returns; the client closing the connection ends it.
+     */
+    private void sendPadded(com.sun.net.httpserver.HttpExchange ex, String json, long total) throws IOException {
+        byte[] head = (json.substring(0, json.length() - 1) + ",\"pad\":\"").getBytes(StandardCharsets.UTF_8);
+        byte[] tail = "\"}".getBytes(StandardCharsets.UTF_8);
+        byte[] pad = "x".repeat(64 << 10).getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json");
+        ex.sendResponseHeaders(200, total);
+        try (OutputStream out = ex.getResponseBody()) {
+            out.write(head);
+            cardServed.addAndGet(head.length);
+            for (long left = total - head.length - tail.length; left > 0; ) {
+                int n = (int) Math.min(pad.length, left);
+                out.write(pad, 0, n);
+                cardServed.addAndGet(n);
+                left -= n;
+            }
+            out.write(tail);
+            cardServed.addAndGet(tail.length);
+        } catch (IOException gone) {
+            // the client stopped reading and closed the connection
+        }
+    }
+
     private HttpResponse<String> post(String path, Map<String, Object> body) throws Exception {
         var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(30))
                 .POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build();
@@ -179,6 +225,70 @@ class LookupsTest {
         assertNull(b.get("license"), "not guessed: " + r.body());
         assertNull(b.get("architecture"));
         assertEquals(70_000L, ((Number) b.get("bytesTotal")).longValue());
+        assertEquals("acme/tiny-GGUF's card couldn't be read: Hugging Face answered HTTP 500.", b.get("cardUnreadable"), r.body());
+    }
+
+    @Test void aCardThatIsntJsonOrIsCutShortSaysSo() throws Exception {
+        cardRaw = "[\"not\", \"an object\"]";
+        var b = Json.object(lookup("acme/tiny-GGUF:Q8_0").body());
+        assertNull(b.get("license"), b.toString());
+        assertEquals("acme/tiny-GGUF's card couldn't be read: it isn't a JSON object.", b.get("cardUnreadable"), b.toString());
+        cardRaw = null;
+        cardCut = true;
+        var r = lookup("acme/tiny-GGUF:Q8_0");
+        assertEquals(200, r.statusCode(), r.body());
+        b = Json.object(r.body());
+        assertNull(b.get("license"), b.toString());
+        assertEquals("acme/tiny-GGUF's card couldn't be read from Hugging Face.", b.get("cardUnreadable"), b.toString());
+    }
+
+    /** At most a card's worth of the Hub's padding is sent before Studio stops reading: the cap, plus the sockets' buffers. */
+    private void assertStoppedNearTheCap() {
+        long served = cardServed.get();
+        assertTrue(served > Lookups.MAX_CARD_BYTES && served < Lookups.MAX_CARD_BYTES + (16L << 20),
+                "Studio read past its cap: the Hub sent " + served + " bytes");
+    }
+
+    @Test void aCardOverTheCapIsUnreadableAndSaysItWasTooLargeWithoutReadingItAll() throws Exception {
+        cardBytes = 256L << 20;   // far more than the cap and the sockets' buffers together
+        var r = lookup("acme/tiny-GGUF:Q8_0");
+        assertEquals(200, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertNull(b.get("license"), "a card cut short isn't parsed: " + r.body());
+        assertNull(b.get("architecture"), r.body());
+        assertEquals("acme/tiny-GGUF's card on Hugging Face is over 512 KiB, too large for Studio to read.", b.get("cardUnreadable"));
+        assertEquals(70_000L, ((Number) b.get("bytesTotal")).longValue(), "the file list is read as before");
+        assertStoppedNearTheCap();
+    }
+
+    @Test void aCardOfTheCapExactlyIsReadAndOneByteMoreIsNot() throws Exception {
+        cardBytes = Lookups.MAX_CARD_BYTES;
+        var b = Json.object(lookup("acme/tiny-GGUF:Q8_0").body());
+        assertEquals("apache-2.0", b.get("license"), b.toString());
+        assertEquals("llama", b.get("architecture"));
+        assertNull(b.get("cardUnreadable"));
+        cardBytes = Lookups.MAX_CARD_BYTES + 1;
+        b = Json.object(lookup("acme/tiny-GGUF:Q8_0").body());
+        assertNull(b.get("license"), b.toString());
+        assertTrue(String.valueOf(b.get("cardUnreadable")).contains("too large"), b.toString());
+    }
+
+    @Test void aCardOverTheCapLeavesATokenRefusalAsTheHubGaveIt() throws Exception {
+        cardBytes = 256L << 20;   // the card says "gated": false, but past the cap, where it isn't read
+        var plan = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(403, plan.statusCode(), plan.body());
+        assertEquals("ACCESS_DENIED", Json.object(plan.body()).get("reason"), plan.body());
+        assertStoppedNearTheCap();
+        // a lookup says it as refused, not as no such model: the Hub has a card for it, too large to read
+        cardServed.set(0);
+        var lookedUp = post("/api/models/lookup", Json.obj("name", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(403, lookedUp.statusCode(), lookedUp.body());
+        assertEquals("ACCESS_DENIED", Json.object(lookedUp.body()).get("reason"), lookedUp.body());
+        assertStoppedNearTheCap();
+        // under the cap, the same card makes it the token's refusal
+        cardBytes = Lookups.MAX_CARD_BYTES;
+        var under = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(Lookups.TOKEN_REFUSED, Json.object(under.body()).get("reason"), under.body());
     }
 
     @Test void anOtherLicenceIsTheOneItNames() throws Exception {
