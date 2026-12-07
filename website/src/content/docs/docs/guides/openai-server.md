@@ -199,7 +199,9 @@ than there are documents, every document is in the results. It must be 1 or more
   `--allow-downloads`. A request that names none gets the first reranker the server was started with; with none, the
   request must name one, as no reranker is downloaded by default. A chat, vision or embedding model is a `400` on
   `model`, as a reranker is on the chat and embeddings routes. The llama.cpp engine reranks; `--engine jitllm` doesn't.
-- `query` is a non-empty string.
+- `query` is a non-empty string of up to 32768 characters (about 8k tokens of English; a `400` on `query` past it). A
+  query too long for the context (`--ctx`) with the reranker's prompt template around it, whatever the document, is a
+  `400` on `query` too, refused before any document is read.
 - `documents` is a list of up to 1000 (Cohere's limit), each a string or an object with a `text` string (Cohere's and
   Jina's form; its other fields are ignored). A document may be empty: its pair with the query is still scored. A
   query and document longer than the context (`--ctx`) together is a `400` on `documents`.
@@ -661,7 +663,7 @@ for the body):
 - chat: images of up to 67 megapixels in all; 4 `stop` sequences of up to 256 characters each; the reply is at most
   the context (`--ctx`), less the prompt
 - embeddings: 2048 inputs, each within the context
-- rerank: 1000 documents, each within the context together with the query
+- rerank: a query of 32768 characters; 1000 documents, each within the context together with the query
 - images: 4 megapixels each, 8 a request, 100 steps
 - speech: 4096 characters
 - transcription: a WAV at 8 to 384 kHz (the body limit is about 35 minutes of 16 kHz 16-bit mono). Decoded, a WAV

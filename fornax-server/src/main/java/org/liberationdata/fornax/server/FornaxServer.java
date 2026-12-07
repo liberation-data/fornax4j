@@ -749,18 +749,32 @@ public final class FornaxServer implements AutoCloseable {
     static final int MAX_RERANK_DOCUMENTS = 1000;
 
     /**
+     * The longest {@code query} {@code /v1/rerank} takes, in characters (UTF-16 units, as Java counts them). The query
+     * is read with every document, so it is a question or a passage, not a document of its own; this refuses a
+     * body-sized one before the engine tokenizes it. A byte-level BPE vocab (Qwen3-Reranker's) makes at most 3 tokens
+     * of a UTF-16 unit (one a UTF-8 byte, and a unit is at most 3 bytes), so whatever its text the engine tokenizes at
+     * most about 98k tokens of query. English is about 4 characters a token, so this is about 8k tokens of it, the
+     * server's default context ({@code --ctx} 8192): with a context raised past that, a longer query that would fit
+     * is refused here, and is to be shortened.
+     */
+    static final int MAX_RERANK_QUERY = 32768;
+
+    /**
      * Scores each document against the query, in the shape llama-server, Jina and Cohere use, so their clients work
      * unchanged: {@code results} best first, each its document's {@code index} and {@code relevance_score}, at most
      * {@code top_n} of them (all by default, and all for a {@code top_n} past the documents). A document is a string, or
      * an object with a {@code text} string, as Cohere's and Jina's are. No model by default: the first reranker the
      * server was started with, if any, else a request names one (none is downloaded by default). An empty document is
-     * scored (its pair with the query has tokens to read); an empty query is refused.
+     * scored (its pair with the query has tokens to read); an empty query is refused, as is one longer than
+     * {@link #MAX_RERANK_QUERY}.
      */
     private void rerank(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.RERANK));
         if (!(body.get("query") instanceof String query) || query.isBlank())
             throw ApiError.badRequest("query must be a non-empty string", "query");
+        if (query.length() > MAX_RERANK_QUERY)
+            throw ApiError.badRequest("query can be at most " + MAX_RERANK_QUERY + " characters", "query");
         Texts.noNul(query, "query");
         List<String> documents = Texts.of(body.get("documents"), "documents", MAX_RERANK_DOCUMENTS,
                 "documents must be a non-empty array of strings, or of objects with a text string", FornaxServer::documentText);

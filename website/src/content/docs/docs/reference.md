@@ -293,7 +293,7 @@ on the GPU a `ModelFailedException` with the same message on either, and `close(
 Package `org.liberationdata.fornax.server`, JDK only: an OpenAI-compatible HTTP server over the engines. Its routes:
 `POST /v1/chat/completions`, `GET /v1/models` (and `/v1/models/{id}`), `POST /v1/models/{id}/load`, `/unload` and
 `/pin`, `DELETE /v1/models/{id}/pin`, `POST` and `DELETE /v1/models/{id}/download`, `POST /v1/embeddings`, `POST /v1/rerank` (llama-server's, Jina's and Cohere's
-shape: `model`, `query`, `documents` (strings, or objects with `text`; at most 1000), `top_n`; `results` of `index` and
+shape: `model`, `query` (at most 32768 characters), `documents` (strings, or objects with `text`; at most 1000), `top_n`; `results` of `index` and
 `relevance_score`, best first, and `usage`), `POST /v1/images/generations`, `POST /v1/audio/speech`,
 `POST /v1/audio/transcriptions`, `POST /v1/audio/stems` (multipart `file`, a WAV of at most 15 minutes, `model`, a
 stems.cpp GGUF, and `response_format`, `wav` only for now; `model`, `sample_rate`, `channels` and `stems`, each stem a
