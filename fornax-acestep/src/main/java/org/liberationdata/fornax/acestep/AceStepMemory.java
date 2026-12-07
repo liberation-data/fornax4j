@@ -49,7 +49,7 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
  * every engine has and no provider counts.
  *
  * <p>Checked against the measured peaks of {@code website/src/data/catalogue-benchmarks.json} by
- * {@code AceStepMemoryTest}, each run sized at the song and the lyrics it made: 1.03–1.09 times the largest rise in GPU
+ * {@code AceStepMemoryTest}, each run sized at the song and the lyrics it made: 1.02–1.09 times the largest rise in GPU
  * memory (HIP's) on the Strix Halo for 30 seconds of song.
  */
 final class AceStepMemory {
@@ -106,15 +106,10 @@ final class AceStepMemory {
      * @param ditHidden   the DiT's {@code acestep-dit.embedding_length}
      * @param ditFfn      its {@code acestep-dit.feed_forward_length}
      * @param ditLayers   its {@code acestep-dit.block_count}
-     * @param ditQ        its queries' width: {@code acestep-dit.attention.head_count} heads of
-     *                    {@code acestep-dit.attention.key_length}, as {@code dit.h} reads them
-     * @param ditKv       its keys' (and values') width: {@code acestep-dit.attention.head_count_kv} heads of
-     *                    {@code acestep-dit.attention.key_length}
      * @param patch       its {@code acestep.patch_size}: latent frames a DiT token covers
      * @param vaeChunk    {@link #VAE_CHUNK}
      */
-    record Shape(Lm lm, long lmHeadBytes, int ditHidden, int ditFfn, int ditLayers, int ditQ, int ditKv, int patch,
-                 int vaeChunk) {}
+    record Shape(Lm lm, long lmHeadBytes, int ditHidden, int ditFfn, int ditLayers, int patch, int vaeChunk) {}
 
     /**
      * The shape of the set with these files (by role: {@code lm}, if it has one, and {@code dit}), read from their
@@ -131,16 +126,13 @@ final class AceStepMemory {
         int hidden = SongMemory.positive(d, name, "acestep-dit.embedding_length");
         int ffn = SongMemory.positive(d, name, "acestep-dit.feed_forward_length");
         int layers = SongMemory.positive(d, name, "acestep-dit.block_count");
-        long head = SongMemory.positive(d, name, "acestep-dit.attention.key_length");
-        int q = Math.toIntExact(SongMemory.positive(d, name, "acestep-dit.attention.head_count") * head);
-        int kv = Math.toIntExact(SongMemory.positive(d, name, "acestep-dit.attention.head_count_kv") * head);
         int patch = SongMemory.positive(d, name, "acestep.patch_size");
         Path lmFile = files.get("lm");
-        if (lmFile == null) return new Shape(null, 0, hidden, ffn, layers, q, kv, patch, VAE_CHUNK);
+        if (lmFile == null) return new Shape(null, 0, hidden, ffn, layers, patch, VAE_CHUNK);
         try {
             GgufHeader.Contents h = GgufHeader.contents(lmFile);
             return new Shape(Lm.of(h.metadata(), "acestep.config_json"), tensorBytes(lmFile, h, "model.embed_tokens.weight"),
-                    hidden, ffn, layers, q, kv, patch, VAE_CHUNK);
+                    hidden, ffn, layers, patch, VAE_CHUNK);
         } catch (IOException e) {
             throw new UncheckedIOException(lmFile.getFileName() + ": " + e.getMessage(), e);
         } catch (IllegalStateException e) {
@@ -188,15 +180,16 @@ final class AceStepMemory {
     /**
      * What the DiT's graph keeps to its end, F32: the tensors it marks as outputs, which ggml's allocator never frees
      * ({@code ggml_gallocr_free_node}). The {@code enc} encoder states projected to the DiT's width
-     * ({@code enc_after_cond_emb}); and, over its tokens, the first layer's queries and keys after RoPE, its attention's output,
-     * the input and the output of its self-attention, the stream after it and after the cross-attention, the stream
-     * after the input projection ({@code hidden_after_proj_in}), and after layers 0, 6, 12, 18 and the last
-     * ({@code hidden_after_layer}, those the DiT has).
+     * ({@code enc_after_cond_emb}); and, over its tokens, the first layer's self-attention's input and output, the
+     * stream after it and after the cross-attention, the stream after the input projection
+     * ({@code hidden_after_proj_in}), and after layers 0, 6, 12, 18 and the last ({@code hidden_after_layer}, those the
+     * DiT has). Not the first layer's queries and keys after RoPE or its attention's output: those are marked on
+     * reshapes, views, and the allocator frees what a view is of once it's used, whatever the view's flags.
      */
     static long ditKept(Shape s, long tokens, long enc) {
         long layers = IntStream.of(0, 6, 12, 18, s.ditLayers() - 1).filter(i -> i < s.ditLayers())
                 .distinct().count();
-        return 4 * (enc * s.ditHidden() + tokens * (2L * s.ditQ() + s.ditKv() + (5 + layers) * s.ditHidden()));
+        return 4 * (enc * s.ditHidden() + tokens * (5 + layers) * s.ditHidden());
     }
 
     /** The lyric encoder's part: its activations and its sliding-window mask over {@code tokens}. */

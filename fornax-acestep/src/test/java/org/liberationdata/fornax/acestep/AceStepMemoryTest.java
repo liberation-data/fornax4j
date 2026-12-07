@@ -42,7 +42,7 @@ class AceStepMemoryTest {
 
     /**
      * How far above its measured peak a set's size may be, each run sized at the song and the lyrics it made: 1.5, as
-     * {@code Yue2MemoryTest}'s. The sets come to 1.03–1.09 times their largest peak (HIP's), the LM sets the most, for a
+     * {@code Yue2MemoryTest}'s. The sets come to 1.02–1.09 times their largest peak (HIP's), the LM sets the most, for a
      * prompt as long as the lyric LM's context takes (1.1 GiB), where the runs' prompts were a caption and the lyrics;
      * 1.5 leaves room for a backend that holds less and fails a figure that has lost touch with what generating takes.
      * The lyrics the server takes are longer than any run's (up to 3.5 GiB more), so the provider's figure, which counts
@@ -69,9 +69,9 @@ class AceStepMemoryTest {
 
     static final Lm LM_4B = new Lm(36, 8, 128, 2560, 9728, 217204);   // acestep-5Hz-lm-4B-Q8_0.gguf's acestep.config_json
     static final long LM_4B_EMBEDDINGS = 590_794_880;                  // its model.embed_tokens.weight, Q8_0
-    // the DiTs' width, feed-forward width, layers, queries' width (heads of 128) and keys' (8 heads), and patch
-    static final AceStepMemory.Shape TURBO = new AceStepMemory.Shape(null, 0, 2048, 6144, 24, 16 * 128, 8 * 128, 2, 512);   // acestep-v15-turbo
-    static final AceStepMemory.Shape XL = new AceStepMemory.Shape(null, 0, 2560, 9728, 32, 32 * 128, 8 * 128, 2, 512);   // acestep-v15-xl-turbo
+    // the DiTs' width, feed-forward width, layers and patch
+    static final AceStepMemory.Shape TURBO = new AceStepMemory.Shape(null, 0, 2048, 6144, 24, 2, 512);   // acestep-v15-turbo
+    static final AceStepMemory.Shape XL = new AceStepMemory.Shape(null, 0, 2560, 9728, 32, 2, 512);      // acestep-v15-xl-turbo
 
     /** Each catalogue ACE-Step set's shape, by its parts: the DiT's, and the LM's where it has one. */
     static final Map<String, AceStepMemory.Shape> SHAPES = Map.of(
@@ -81,8 +81,8 @@ class AceStepMemoryTest {
             "ace-step-xl", withLm(XL));
 
     static AceStepMemory.Shape withLm(AceStepMemory.Shape dit) {
-        return new AceStepMemory.Shape(LM_4B, LM_4B_EMBEDDINGS, dit.ditHidden(), dit.ditFfn(), dit.ditLayers(), dit.ditQ(), dit.ditKv(),
-                dit.patch(), dit.vaeChunk());
+        return new AceStepMemory.Shape(LM_4B, LM_4B_EMBEDDINGS, dit.ditHidden(), dit.ditFfn(), dit.ditLayers(), dit.patch(),
+                dit.vaeChunk());
     }
 
     /**
@@ -126,12 +126,11 @@ class AceStepMemoryTest {
     static long crossAttentionMask(long tokens, long enc) { return enc * tokens * 2; }
 
     /**
-     * What the turbo DiT's graph keeps, F32: the encoder's states at its width, 2048, and over its tokens, the first
-     * layer's queries (2048) and keys (1024) after RoPE and its attention's output (2048), and ten streams 2048 wide:
-     * its self-attention's input and output, after it, after its cross-attention, after the input projection, and
-     * after layers 0, 6, 12, 18 and 23.
+     * What the turbo DiT's graph keeps, F32: the encoder's states at its width, 2048, and over its tokens ten streams
+     * 2048 wide: the first layer's self-attention's input and output, after it, after its cross-attention, after the
+     * input projection, and after layers 0, 6, 12, 18 and 23.
      */
-    static long kept(long tokens, long enc) { return enc * 2048 * 4 + tokens * (2048 + 1024 + 2048 + 10 * 2048) * 4; }
+    static long kept(long tokens, long enc) { return enc * 2048 * 4 + tokens * 10 * 2048 * 4; }
 
     /**
      * At the caps, the cross-attention mask is the longest lyrics' by the longest song's DiT tokens (600 seconds: 15000
@@ -145,8 +144,8 @@ class AceStepMemoryTest {
         assertEquals(355, crossAttentionMask(7500, 24_833) >> 20);
         assertEquals(120, crossAttentionMask(7500, 8449) >> 20);
         assertEquals(kept(7500, 24_833), AceStepMemory.ditKept(TURBO, 7500, 24_833));
-        var shallow = new AceStepMemory.Shape(null, 0, 2048, 6144, 7, 2048, 1024, 2, 512);   // layers 0, 6: last is 6
-        assertEquals(4L * (10 * 2048 + 5 * (2048 + 1024 + 2048 + 7 * 2048)), AceStepMemory.ditKept(shallow, 5, 10));
+        var shallow = new AceStepMemory.Shape(null, 0, 2048, 6144, 7, 2, 512);   // layers 0, 6: last is 6
+        assertEquals(4L * (10 * 2048 + 5 * 7 * 2048), AceStepMemory.ditKept(shallow, 5, 10));
     }
 
     /**
@@ -185,9 +184,7 @@ class AceStepMemoryTest {
                             Map.of("model.embed_tokens.weight", 0L, "model.layers.0.input_layernorm.weight", LM_4B_EMBEDDINGS), 1L << 30);
                 }
                 case "dit" -> Files.write(f, GgufHeaderTest.gguf("acestep-dit.embedding_length", 2048L,
-                        "acestep-dit.feed_forward_length", 6144L, "acestep-dit.block_count", 24L,
-                        "acestep-dit.attention.head_count", 16L, "acestep-dit.attention.head_count_kv", 8L,
-                        "acestep-dit.attention.key_length", 128L, "acestep.patch_size", 2L));
+                        "acestep-dit.feed_forward_length", 6144L, "acestep-dit.block_count", 24L, "acestep.patch_size", 2L));
                 default -> Files.write(f, new byte[] {1});
             }
         }
@@ -210,9 +207,7 @@ class AceStepMemoryTest {
             assertEquals("no acestep-dit.feed_forward_length in acestep-v15-turbo-Q8_0.gguf", why.getMessage());
 
             Files.write(models.resolve("acestep-v15-turbo-Q8_0.gguf"), GgufHeaderTest.gguf("acestep-dit.embedding_length", 2048L,
-                    "acestep-dit.feed_forward_length", 6144L, "acestep-dit.block_count", 24L,
-                    "acestep-dit.attention.head_count", 16L, "acestep-dit.attention.head_count_kv", 8L,
-                    "acestep-dit.attention.key_length", 128L, "acestep.patch_size", 2L));
+                    "acestep-dit.feed_forward_length", 6144L, "acestep-dit.block_count", 24L, "acestep.patch_size", 2L));
             Files.writeString(models.resolve("acestep-5Hz-lm-4B-Q8_0.gguf"), "not a GGUF");
             assertEquals(LocalRuntime.Sizes.UNKNOWN, runtime.sizes("ace-step", Capability.SONG), "an LM whose header can't be read");
             var unread = assertThrows(java.io.UncheckedIOException.class, () -> AceStepMemory.shape(f.files()));

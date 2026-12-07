@@ -34,7 +34,7 @@ class AceStepMemoryIT {
             for (var p : set.parts()) files.put(p.role(), FornaxHub.standard().find(p).orElseThrow());
             var expected = e.getValue();
             assertEquals(new AceStepMemory.Shape(expected.lm(), expected.lmHeadBytes(), expected.ditHidden(), expected.ditFfn(),
-                    expected.ditLayers(), expected.ditQ(), expected.ditKv(), expected.patch(), AceStepMemory.VAE_CHUNK), AceStepMemory.shape(files), set.id());
+                    expected.ditLayers(), expected.patch(), AceStepMemory.VAE_CHUNK), AceStepMemory.shape(files), set.id());
             checked++;
         }
         assumeTrue(checked > 0, "no ACE-Step set downloaded: fornax pull ace-step-turbo");
