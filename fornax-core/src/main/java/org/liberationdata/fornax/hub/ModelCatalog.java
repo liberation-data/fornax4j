@@ -459,6 +459,10 @@ public final class ModelCatalog {
         // uses. Under 1 MB; WhisperModel.Options.withVad (fornax transcribe --vad) transcribes only the speech it finds
         l.add(ModelSet.of("silero-vad", Kind.VAD, "Silero VAD v6.2.0", "whisper.cpp",
                 WHISPER_VAD.part("model", "ggml-silero-v6.2.0.bin", "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987")));
+        Set<String> ids = l.stream().map(ModelSet::id).collect(Collectors.toSet());
+        if (!ids.containsAll(CAPABILITIES.keySet()))   // an entry left behind by a set renamed or removed
+            throw new IllegalStateException("ModelCatalog.CAPABILITIES names sets the catalogue hasn't: "
+                    + CAPABILITIES.keySet().stream().filter(id -> !ids.contains(id)).sorted().toList());
         return l.stream().map(m -> {
             Set<Capability> c = CAPABILITIES.get(m.id());
             if (c == null) throw new IllegalStateException(m.id() + " declares no capabilities in ModelCatalog.CAPABILITIES");
