@@ -55,6 +55,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -320,7 +321,7 @@ final class ProviderEngines implements Engines {
      * its own exception) is a 400 on the field {@code param} names for the refusal, its code logged as
      * "{what} refused: ..."; any other failure as {@link #provided} tells it.
      */
-    private <T> T pooled(String what, java.util.function.Function<RuntimeException, String> param, Supplier<T> call) {
+    private <T> T pooled(String what, Function<RuntimeException, String> param, Supplier<T> call) {
         try { return call.get(); }
         catch (RuntimeException e) {
             if (e instanceof IllegalArgumentException && e.getCause() instanceof IllegalStateException engine)
