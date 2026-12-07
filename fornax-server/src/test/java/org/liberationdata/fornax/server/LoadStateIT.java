@@ -78,11 +78,13 @@ class LoadStateIT {
         assumeDownloaded();
         try (var server = FornaxServer.builder().port(0).build().start()) {
             String base = "http://127.0.0.1:" + server.port() + "/v1";
-            assertEquals("not_loaded", state(base).get("status"));
+            Map<?, ?> before = state(base);
+            assertEquals("not_loaded", before.get("status"));
             var answered = HTTP.sendAsync(HttpRequest.newBuilder(URI.create(base + "/chat/completions")).POST(HttpRequest.BodyPublishers
                     .ofString("{\"model\": \"" + MODEL + "\", \"max_tokens\": 1, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"))
                     .build(), HttpResponse.BodyHandlers.ofString());
-            List<Map<?, ?>> states = new ArrayList<>();
+            // the state before the request, as the load may start before the first poll below (#492)
+            List<Map<?, ?>> states = new ArrayList<>(List.of(before));
             while (!answered.isDone()) {
                 Map<?, ?> s = state(base);
                 if (states.isEmpty() || !states.getLast().equals(s)) states.add(s);
