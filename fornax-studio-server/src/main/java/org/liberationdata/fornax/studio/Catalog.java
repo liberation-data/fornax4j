@@ -38,7 +38,11 @@ import java.util.stream.Stream;
  */
 final class Catalog {
 
-    enum Kind { chat, image, song, video, vision, transcription }
+    /**
+     * What a model does. An {@code embedding} model is only ever a Fornax4j Server's ({@link ServerModels}): Studio lists
+     * the server's embedders for the person to load, unload and pin there, for the apps that use the server, and runs none.
+     */
+    enum Kind { chat, image, song, video, vision, transcription, embedding }
 
     /** One file a model needs: which part it is, where on the Hub it comes from, and where it is now (or null). */
     record Part(String role, String repo, String file, Path path) {

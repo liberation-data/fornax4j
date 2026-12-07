@@ -694,7 +694,7 @@ final class Placement implements AutoCloseable {
      */
     static String serverName(Catalog.Model m, List<ModelInfo> served, Set<Capability> needs) {
         List<ModelInfo> usable = served.stream().filter(s -> s.capabilities().containsAll(needs)).toList();
-        // the server's own name, as its listing gave it (ServerModels: chat:<name>, vision:<name>), case aside
+        // the server's own name, as its listing gave it (ServerModels: chat:, vision: or embedding:<name>), case aside
         String own = m.id().substring(m.id().indexOf(':') + 1);
         for (ModelInfo s : usable) if (s.id().equalsIgnoreCase(own)) return s.id();
         for (String name : names(m))
