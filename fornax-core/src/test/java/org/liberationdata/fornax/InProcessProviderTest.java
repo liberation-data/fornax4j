@@ -251,6 +251,26 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * An engine that reads no chat templates (jitllm) calls no tools and doesn't think: a catalogue model is listed and
+     * opened with its kind's traits alone, not the catalogue's, a path's GGUF too, and no file's template is read.
+     */
+    @Test
+    void anEngineThatReadsNoTemplatesListsOnlyWhatAModelsKindGives() throws Exception {
+        downloaded("qwen3-0.6b");
+        downloaded("hy-mt3-1.8b");
+        try (var p = new Echo(shared, hub())) {
+            p.readsTemplates = false;
+            p.template = gguf -> Set.of(Capability.TOOLS);   // every file's template calls tools
+            assertEquals(List.of(new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT)),
+                    new ModelInfo("hy-mt3-1.8b", Set.of(Capability.CHAT))), p.models());
+            assertEquals(Set.of(Capability.CHAT), p.open("qwen3-0.6b").capabilities(), "opened as listed");
+            assertEquals(Set.of(Capability.CHAT, Capability.VISION), p.open("qwen3-vl-4b").capabilities(), "not downloaded");
+            assertEquals(Set.of(Capability.CHAT), p.open(chatGguf("plain.gguf").toString()).capabilities(), "a path's file");
+            assertEquals(List.of(), p.templatesRead, "no template read");
+        }
+    }
+
     /** A model loaded by its path is listed with its template's traits too, as a downloaded catalogue model is. */
     @Test
     void aLoadedModelListsWhatItsTemplateCanDo() throws Exception {
@@ -906,8 +926,11 @@ class InProcessProviderTest {
             return template.apply(gguf);
         }
 
+        /** Whether it reads templates, as llama.cpp's provider does, unless a test says it doesn't (as jitllm's). */
+        volatile boolean readsTemplates = true;
+
         /** As llama.cpp's provider: a catalogue chat model has what the catalogue declares. */
-        @Override public boolean readsTemplates() { return true; }
+        @Override public boolean readsTemplates() { return readsTemplates; }
 
         @Override protected long extraBytes(Found found) { return extraBytes; }
 

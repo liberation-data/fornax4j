@@ -145,7 +145,8 @@ public abstract class InProcessProvider implements LocalProvider {
      * What the chat template in a chat model's GGUF can do beyond chat ({@code TOOLS}, {@code GENERIC_TOOLS},
      * {@code THINKING}), read without loading the model, for the traits {@link #open} and {@link #models} give: the
      * language engine's to say, as {@code JsonChat.templateTraits}, which this overrides alike, so a model lists the
-     * same traits in-process as on a server. None by default.
+     * same traits in-process as on a server. Asked only where {@link #readsTemplates} is true, and never for a
+     * catalogue chat model, whose traits the catalogue declares. None by default.
      */
     public Set<Capability> templateTraits(Path gguf) { return Set.of(); }
 
@@ -178,8 +179,8 @@ public abstract class InProcessProvider implements LocalProvider {
     /**
      * The model by this name if it is one of the uses this provider runs, else null: a name that names nothing here
      * (a path with no file there too), or something another engine runs. Nothing is loaded or downloaded: only a
-     * catalogue alias, a reference's form and a path's file (its header, for what it is) are looked at, and a chat
-     * model's chat template, once its GGUF is on disk ({@link #templateTraits}).
+     * catalogue alias, a reference's form and a path's file (its header, for what it is) are looked at, and the chat
+     * template of a chat model that isn't the catalogue's, once its GGUF is on disk ({@link #templateTraits}).
      *
      * @throws IllegalArgumentException for a model of its kind that it can't run (Qwen3-ASR for transcription)
      * @throws UnknownModelException    for a model of its kind its runtime doesn't serve (one not downloaded, when the
