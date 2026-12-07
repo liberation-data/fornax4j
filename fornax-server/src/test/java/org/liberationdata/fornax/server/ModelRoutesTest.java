@@ -813,7 +813,7 @@ class ModelRoutesTest {
     }
 
     /**
-     * Every request that would load a model is refused alike: chat, embeddings, images and speech over HTTP, and
+     * Every request that would load a model is refused alike: chat, embeddings, rerank, images, speech and songs over HTTP, and
      * transcription through the engines the route runs.
      */
     @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
@@ -830,7 +830,8 @@ class ModelRoutesTest {
                 List.of("/v1/rerank", "{\"model\": " + org.liberationdata.fornax.Json.quote(reranker.toString())
                         + ", \"query\": \"Hi\", \"documents\": [\"Hello\"]}"),
                 List.of("/v1/images/generations", "{\"model\": \"" + IMAGE + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}"),
-                List.of("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}"));
+                List.of("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}"),
+                List.of("/v1/audio/songs", "{\"model\": \"" + SONG + "\", \"prompt\": \"folk\", \"duration\": 1, \"seed\": 7}"));
         for (var q : requests) {
             var r = post(q.get(0), q.get(1));
             assertEquals(409, r.statusCode(), q.get(0) + ": " + r.body());

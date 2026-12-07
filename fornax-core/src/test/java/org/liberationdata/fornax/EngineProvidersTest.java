@@ -36,6 +36,8 @@ class EngineProvidersTest {
     /** A song provider for these engines' sets: it says which sets it loaded, and calls give back the set's name. */
     static final class Singer extends InProcessProvider {
         final List<String> loaded = new CopyOnWriteArrayList<>();
+        /** What loading a set takes besides its files ({@link #extraBytes}). */
+        volatile long extra;
 
         Singer(Shared shared, Set<String> engines) { super(shared, EnumSet.of(Capability.SONG), engines); }
 
@@ -49,6 +51,8 @@ class EngineProvidersTest {
         }
 
         @Override protected void stop(AutoCloseable model) {}
+
+        @Override protected long extraBytes(Found f) { return extra; }
 
         String sing(String model) { return call(model, Capability.SONG, m -> model); }
     }
@@ -127,6 +131,34 @@ class EngineProvidersTest {
             runtime.pin(runtime.models().findDownloaded("ace-step-turbo", Capability.SONG));
             assertEquals(List.of("SONG:yue2", "SONG:yue2"), yue.loaded);
             assertEquals(List.of("SONG:ace-step-turbo", "SONG:ace-step-turbo"), ace.loaded);
+        }
+    }
+
+    /**
+     * A set is sized by the provider for its engine, whichever was made first, as its load is: the size listed is what
+     * the load claims of the pool. With no provider here for its engine, its size is unknown, never a failed listing.
+     */
+    @Test
+    void aSetIsSizedByTheProviderForItsEngineAsItsLoadIs() throws Exception {
+        LocalRuntime runtime = runtime();
+        try (var yue = new Singer(shared, Set.of("yue2.cpp"))) {
+            yue.extra = 20;
+            assertEquals(LocalRuntime.Sizes.UNKNOWN, runtime.sizes("ace-step-turbo", Capability.SONG), "no provider for its engine");
+            try (var ace = new Singer(shared, Set.of("acestep.cpp"))) {
+                ace.extra = 10;
+                for (var p : List.of(ace, yue)) {
+                    String id = p == ace ? "ace-step-turbo" : "yue2";
+                    long n = ModelCatalog.require(id).parts().size();
+                    var listed = p.models().getFirst();
+                    assertEquals(new LocalRuntime.Sizes(n + p.extra, n), runtime.sizes(id, Capability.SONG), id);
+                    assertEquals(n + p.extra, listed.sizeBytes(), id);
+                    assertEquals(n, listed.diskBytes(), id);
+                    p.sing(id);
+                    long claimed = runtime.pool().entries().stream().filter(e -> e.key().equals("SONG:" + id))
+                            .findFirst().orElseThrow().sizeBytes();
+                    assertEquals(listed.sizeBytes(), claimed, id + ": what its load claimed");
+                }
+            }
         }
     }
 
