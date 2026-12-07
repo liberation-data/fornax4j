@@ -222,12 +222,17 @@ class ParserFuzzTest {
         var http = java.net.http.HttpClient.newHttpClient();
         try (var server = FornaxServer.builder().port(0).engines(new StubEngines()).log(s -> {}).maxBodyBytes(1 << 20).build().start()) {
             assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
-                String[] paths = {"/v1/chat/completions", "/v1/embeddings", "/v1/images/generations", "/v1/audio/speech"};
+                String[] paths = {"/v1/chat/completions", "/v1/embeddings", "/v1/rerank", "/v1/images/generations", "/v1/audio/speech"};
                 for (int i = 0; i < 400; i++) {
                     Map<String, Object> m = request(r);
                     if (r.nextBoolean()) m.put("stream", true);
                     if (r.nextInt(3) == 0) m.put("input", r.nextBoolean() ? "Hi" : value(r, 2));
                     if (r.nextInt(3) == 0) m.put("prompt", "a cat");
+                    if (r.nextInt(3) == 0) {
+                        m.put("query", r.nextBoolean() ? "a kiln" : value(r, 2));
+                        m.put("documents", r.nextBoolean() ? List.of("a furnace", Map.of("text", "a tax return")) : value(r, 2));
+                        if (r.nextBoolean()) m.put("top_n", value(r, 1));
+                    }
                     String body = r.nextInt(3) == 0 ? mutate(r, Json.write(m)) : Json.write(m);
                     String path = paths[r.nextInt(paths.length)];
                     var res = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + server.port() + path))
@@ -271,6 +276,8 @@ class ParserFuzzTest {
                 byte[] fuzzed = r.nextInt(4) == 0 ? body : mutate(r, body);
                 String type = types[r.nextInt(types.length)];
                 survives("Multipart.parse", fuzzed, () -> Multipart.parse(type, fuzzed));
+                // the audio routes' form, its WAV decoded too: a 400 or the form, never anything else
+                survives("AudioForm", fuzzed, () -> AudioForm.parse(type, fuzzed, null).audio());
             }
         });
         assertArrayEquals(new byte[]{1, 2}, Multipart.parse(types[0], multipart("XyZ", "\r\n", new byte[]{1, 2})).get("file").bytes());

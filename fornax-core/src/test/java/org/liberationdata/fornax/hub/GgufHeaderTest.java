@@ -88,6 +88,29 @@ public class GgufHeaderTest {
         assertEquals(Optional.empty(), GgufHeader.embedding(dir.resolve("missing.gguf")));
     }
 
+    /** A reranker by its rank pooling type (4), and nothing else: not an embedding model, a chat model or a non-GGUF. */
+    @Test void aRerankerIsToldByItsPoolingType() throws Exception {
+        assertTrue(GgufHeader.reranker(write("reranker.gguf",
+                gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L, "qwen3.classifier.output_labels", new String[] {"yes", "no"}))));
+        assertTrue(GgufHeader.reranker(write("bge-reranker.gguf", gguf("general.architecture", "bert", "bert.pooling_type", 4))));
+        assertFalse(GgufHeader.reranker(write("embedding.gguf", gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L))));
+        assertFalse(GgufHeader.reranker(write("qwen3.gguf", gguf("general.architecture", "qwen3"))));
+        assertFalse(GgufHeader.reranker(write("odd.gguf", gguf("general.architecture", "qwen3", "bert.pooling_type", 4L))));
+        assertFalse(GgufHeader.reranker(write("text.gguf", "not a gguf".getBytes(StandardCharsets.US_ASCII))));
+        assertFalse(GgufHeader.reranker(dir.resolve("missing.gguf")));
+    }
+
+    /** A stems.cpp GGUF by its stems.model key, whatever its architecture; nothing else is one. */
+    @Test void aStemsModelIsToldByItsStemsModelKey() throws Exception {
+        assertTrue(GgufHeader.stems(write("htdemucs.gguf", gguf("general.architecture", "htdemucs", "stems.model", "htdemucs",
+                "stems.sources", new String[] {"drums", "bass", "other", "vocals"}, "stems.samplerate", 44100))));
+        assertTrue(GgufHeader.stems(write("roformer.gguf", gguf("general.architecture", "mel_band_roformer", "stems.model", "kim"))));
+        assertFalse(GgufHeader.stems(write("qwen3.gguf", gguf("general.architecture", "qwen3"))));
+        assertFalse(GgufHeader.stems(write("arch-only.gguf", gguf("general.architecture", "htdemucs"))), "stems.cpp writes the key");
+        assertFalse(GgufHeader.stems(write("text.gguf", "not a gguf".getBytes(StandardCharsets.US_ASCII))));
+        assertFalse(GgufHeader.stems(dir.resolve("missing.gguf")));
+    }
+
     @Test void readsScalarsAndStringsPastArrays() throws Exception {
         Path p = write("m.gguf", gguf("tokenizer.ggml.tokens", new String[] {"a", "bc"}, "scores", new float[] {1f, 2f},
                 "general.architecture", "qwen3", "qwen3.block_count", 28, "clip.has_vision_encoder", true));

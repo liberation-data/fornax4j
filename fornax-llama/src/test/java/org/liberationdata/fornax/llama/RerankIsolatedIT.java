@@ -32,6 +32,7 @@ class RerankIsolatedIT extends RerankIT {
                 assertSame(worker, reranker.worker());
                 assertEquals(1024, embedder.embed("a glaze that crawls").length);
                 assertEquals(2, reranker.rerank(QUERY, DOCS).get(0).index());
+                assertTrue(reranker.reranking(QUERY, DOCS).tokens() > 0, "the worker's count reaches the parent");
             }
             assertFalse(worker.isClosed(), "closing the models leaves a shared worker running");
         }
