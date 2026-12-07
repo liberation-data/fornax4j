@@ -222,7 +222,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * The models it would run without a download: those loaded now or loading, the catalogue's downloaded models for
      * its uses, and its embedding models known by name that are downloaded, as Fornax4j Server lists its own, with the
      * same traits, a chat model's template's among them ({@link #templateTraits}), and the same sizes
-     * ({@link LocalRuntime#sizes}): none for a model being downloaded, as its files aren't all here yet.
+     * ({@link LocalRuntime#sizes}): none for a model being downloaded, as its files aren't all here yet. Also, as a
+     * server does, a model being downloaded, and one whose last download failed while it isn't on disk: not loaded,
+     * with why ({@link ModelInfo#downloadError}).
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
