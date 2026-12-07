@@ -22,20 +22,29 @@ import java.util.Objects;
 public final class EngineRequest {
     private EngineRequest() {}
 
+    /** What a refusal by {@link #parse} starts with: the shims' words ({@code fail("malformed request JSON")}), then why. */
+    public static final String MALFORMED = "malformed request JSON: ";
+
     /**
      * The request, parsed.
      *
-     * @throws IllegalArgumentException for a request that isn't a JSON object, has a number too large for a double
-     *                                  (1e999), which yyjson refuses and {@link #write} would make null, or has a key
-     *                                  or string with half a surrogate pair ({@code "\ud800"}), which yyjson refuses
-     *                                  and the engine's UTF-8 would make a {@code ?}
+     * @throws IllegalArgumentException for a request that isn't JSON or isn't a JSON object, has a number too large for
+     *                                  a double (1e999), which yyjson refuses and {@link #write} would make null, or has
+     *                                  a key or string with half a surrogate pair ({@code "\ud800"}), which yyjson
+     *                                  refuses and the engine's UTF-8 would make a {@code ?}: each as {@value #MALFORMED}
+     *                                  followed by why, as each engine's shim words a request yyjson refuses
      */
     @SuppressWarnings("unchecked")   // a parsed object's keys are Strings
     public static Map<String, Object> parse(String requestJson) {
-        if (!(Json.parse(Objects.requireNonNull(requestJson, "requestJson")) instanceof Map<?, ?> request))
-            throw new IllegalArgumentException("the request must be a JSON object");
-        readable(request);
-        return (Map<String, Object>) request;
+        Objects.requireNonNull(requestJson, "requestJson");
+        try {
+            if (!(Json.parse(requestJson) instanceof Map<?, ?> request))
+                throw new IllegalArgumentException("the request must be a JSON object");
+            readable(request);
+            return (Map<String, Object>) request;
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(MALFORMED + e.getMessage(), e);
+        }
     }
 
     /** The request as JSON again, for the engine: each key once, with the value {@link #parse} gave it. */

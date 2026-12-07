@@ -1427,7 +1427,7 @@ class ProviderEnginesTest {
                     for (var call : List.<org.junit.jupiter.api.function.Executable>of(() -> e.song(set, bad), () -> e.checkSong(set, bad))) {
                         ApiError refused = assertThrows(ApiError.class, call);
                         assertEquals(400, refused.status, refused.getMessage());
-                        assertEquals("a string in the request has half a surrogate pair", refused.getMessage());
+                        assertEquals("malformed request JSON: a string in the request has half a surrogate pair", refused.getMessage());
                     }
             e.checkSong("ace-step-turbo", SONG);
             var taken = assertThrows(RuntimeException.class, () -> e.song("ace-step-turbo", SONG));

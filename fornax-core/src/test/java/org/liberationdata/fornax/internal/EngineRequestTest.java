@@ -34,7 +34,8 @@ class EngineRequestTest {
     /** A number past a double's range is refused, as yyjson refuses it, rather than written as null. */
     @Test void aNumberPastADoubleIsRefused() {
         for (String n : List.of("1e999", "-1e999", "[1, 1e400]", "{\"x\": 2E+310}"))
-            assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("{\"n\": " + n + "}"), n);
+            assertEquals("malformed request JSON: a number in the request is too large: " + (n.startsWith("-") ? "-" : "") + "Infinity",
+                    assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("{\"n\": " + n + "}"), n).getMessage(), n);
         assertDoesNotThrow(() -> EngineRequest.parse("{\"n\": 1.7976931348623157e308}"));
     }
 
@@ -42,15 +43,20 @@ class EngineRequestTest {
     @Test void halfASurrogatePairIsRefused() {
         for (String r : List.of("{\"s\": \"\\ud800\"}", "{\"s\": \"a\\udd1e\"}", "{\"s\": \"\\ud834\\ud834\\udd1e\"}",
                 "{\"\\ud800\": 1}", "{\"n\": [{\"k\": \"x\\udbff\"}]}"))
-            assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse(r), r);
+            assertEquals("malformed request JSON: a string in the request has half a surrogate pair",
+                    assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse(r), r).getMessage(), r);
         assertEquals("{\"\ud834\udd1e\":\"\ud834\udd1e\ud834\udd1e\"}",
                 EngineRequest.write(EngineRequest.parse("{\"\\ud834\\udd1e\": \"\\ud834\\udd1e\ud834\udd1e\"}")));
     }
 
+    /** Each refusal is the shims' "malformed request JSON", then why: a request that isn't an object, or isn't JSON. */
     @Test void aRequestThatIsNoJsonObjectIsRefused() {
-        assertEquals("the request must be a JSON object", assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("[]")).getMessage());
-        assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("\"x\""));
-        assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("{\"a\": "));
+        assertEquals("malformed request JSON: the request must be a JSON object",
+                assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("[]")).getMessage());
+        assertEquals("malformed request JSON: the request must be a JSON object",
+                assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("\"x\"")).getMessage());
+        var e = assertThrows(IllegalArgumentException.class, () -> EngineRequest.parse("{\"a\": "));
+        assertTrue(e.getMessage().startsWith(EngineRequest.MALFORMED + "bad JSON at "), e.getMessage());
         assertThrows(NullPointerException.class, () -> EngineRequest.parse(null));
     }
 }

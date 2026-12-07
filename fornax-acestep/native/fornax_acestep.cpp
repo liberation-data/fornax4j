@@ -130,6 +130,9 @@ int fornax_acestep_run(void * handle, const char * request_json, const fornax_en
     try {
     AceRequest req;
     request_init(&req);
+    // Each refusal from here to the run (bad_request's among them) is mirrored, with its message, in AceStepModel.checked,
+    // which every caller runs first; AceStepModelTest.everyRefusalTheShimMakesIsMirrored pins the two together, so a new
+    // one here needs its Java twin
     if (!request_parse_json(&req, request_json)) return fail("malformed request JSON", 1);
     if (std::string e = bad_request(req); !e.empty()) return fail(e, FORNAX_ENGINE_INVALID);
     request_resolve_lm_seed(&req);

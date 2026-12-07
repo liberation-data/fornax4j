@@ -94,7 +94,7 @@ class AceStepModelTest {
         assertEquals(most, ((Map<?, ?>) Json.parse(sent)).get("audio_codes"));
         var e = assertThrows(IllegalArgumentException.class,
                 () -> AceStepModel.checked("{\"caption\": \"folk\", \"audio_codes\": " + Json.quote(most + ",7") + "}"));
-        assertEquals("audio_codes can hold at most 3000 codes (600 seconds at 5 a second), not 3001", e.getMessage());
+        assertEquals("audio_codes can hold at most 3000 codes (600 seconds at 5 a second)", e.getMessage());
         assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"audio_codes\": " + Json.quote(codes(224000, ", ")) + "}"));
         assertThrows(IllegalArgumentException.class,
                 () -> AceStepModel.checked("{\"audio_codes\": " + Json.quote(codes(AceStepModel.MAX_AUDIO_CODES + 1, " ")) + "}"));
@@ -151,29 +151,73 @@ class AceStepModelTest {
         for (String r : List.of("{\"caption\": \"folk\\ud800\"}", "{\"lyrics\": \"\\udd1e la\"}", "{\"lyrics\": \"\\udd1e\\ud834\"}",
                 "{\"x\\ud800\": 1}", "{\"nested\": [\"\\udfff\"]}", "{\"caption\": \"folk\ud800\"}")) {
             var e = assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked(r), r);
-            assertEquals("a string in the request has half a surrogate pair", e.getMessage(), r);
+            assertEquals("malformed request JSON: a string in the request has half a surrogate pair", e.getMessage(), r);
         }
         assertEquals("folk \ud834\udd1e", Json.get(Json.parse(AceStepModel.checked("{\"caption\": \"folk \\ud834\\udd1e\"}")), "caption"));
     }
 
     /**
-     * The numbers fornax_acestep.cpp refuses once the model is loaded (bad_request) are refused here first, each read as
-     * the float acestep.cpp reads it: a duration past 600 seconds or under a frame, and a float setting a float can't hold.
+     * Every refusal fornax_acestep.cpp makes once the model is loaded, before it runs, is AceStepModel.checked's too, with
+     * the shim's message: each case is a request the shim refuses and the shim's message for it, then one just inside
+     * the bound that both take. A refusal added to the shim gets a case here and its twin in checked. Where a request
+     * breaks two rules, the message is the one the shim's order gives. A request yyjson can't read is "malformed request
+     * JSON" in both, checked's followed by why.
      */
-    @Test void theNumbersTheEngineRefusesAreRefused() {
-        for (String d : List.of("600.5", "601", "1e39", "-1e39", "0.01", "0.039"))
-            assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"duration\": " + d + "}"), d);
-        assertEquals("duration must be at most 600 seconds (0 leaves it to the engine)",
-                assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"duration\": 601}")).getMessage());
-        for (String d : List.of("600", "600.00001", "0", "-5", "0.04", "1", "\"9999\"", "null"))
-            assertDoesNotThrow(() -> AceStepModel.checked("{\"duration\": " + d + "}"), d);
-        for (String key : List.of("lm_temperature", "lm_top_p", "lm_cfg_scale", "guidance_scale", "shift", "latent_shift", "latent_rescale")) {
-            var e = assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"" + key + "\": 1e39}"), key);
-            assertEquals(key + " must be a number a float holds, not 1.0E39", e.getMessage());
-            assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"" + key + "\": -1e39}"), key);
-            assertDoesNotThrow(() -> AceStepModel.checked("{\"" + key + "\": 3.4e38}"), key);
-        }
-        assertDoesNotThrow(() -> AceStepModel.checked("{\"bpm\": 1e39, \"seed\": 1e300}"), "numbers the engine reads as ints or 64-bit");
+    @Test void everyRefusalTheShimMakesIsMirrored() {
+        String longest = "duration must be at most 600 seconds (0 leaves it to the engine)",
+                codes = "audio_codes can hold at most 3000 codes (600 seconds at 5 a second)",
+                shortest = "duration must be at least 0.04 seconds (0 leaves it to the engine)",
+                lm = "lm_temperature, lm_top_p and lm_cfg_scale must be numbers",
+                dit = "guidance_scale, shift, latent_shift and latent_rescale must be numbers";
+        String over = Json.quote(codes(AceStepModel.MAX_AUDIO_CODES + 1, ","));
+        List<String[]> refused = new java.util.ArrayList<>(List.of(new String[][]{
+                {"{\"duration\": 600.1}", longest},
+                {"{\"duration\": 601}", longest},
+                {"{\"duration\": 1e39}", longest},   // past a float: infinite as acestep.cpp reads it
+                {"{\"duration\": -1e39}", longest},
+                {"{\"duration\": 1e300}", longest},
+                {"{\"duration\": 18446744073709551615}", longest},
+                {"{\"audio_codes\": " + over + "}", codes},
+                {"{\"audio_codes\": " + Json.quote(codes(AceStepModel.MAX_AUDIO_CODES + 1, " ")) + "}", codes},
+                {"{\"duration\": 0.039}", shortest},
+                {"{\"duration\": 0.01}", shortest},
+                {"{\"duration\": 1e-40}", shortest},   // a float under its normal range, but over 0
+                // in the shim's order: the longest duration, the codes, the shortest, the LM's floats, the DiT's
+                {"{\"duration\": 601, \"audio_codes\": " + over + "}", longest},
+                {"{\"duration\": 0.01, \"audio_codes\": " + over + "}", codes},
+                {"{\"duration\": 0.01, \"lm_top_p\": 1e39}", shortest},
+                {"{\"guidance_scale\": 1e39, \"lm_top_p\": 1e39}", lm},
+        }));
+        for (String key : List.of("lm_temperature", "lm_top_p", "lm_cfg_scale"))
+            for (String n : List.of("1e39", "-1e39", "3.5e38"))
+                refused.add(new String[]{"{\"" + key + "\": " + n + "}", lm});
+        for (String key : List.of("guidance_scale", "shift", "latent_shift", "latent_rescale"))
+            for (String n : List.of("1e39", "-1e39", "-3.5e38"))
+                refused.add(new String[]{"{\"" + key + "\": " + n + "}", dit});
+        for (String[] c : refused)
+            assertEquals(c[1], assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked(c[0]), c[0]).getMessage(), c[0]);
+        List<String> taken = new java.util.ArrayList<>(List.of(
+                "{\"duration\": 600}", "{\"duration\": 600.00001}",   // 600 as a float
+                "{\"duration\": 0}", "{\"duration\": -0.0}", "{\"duration\": -5}", "{\"duration\": -1e30}",
+                "{\"duration\": 0.04}", "{\"duration\": 0.0400001}", "{\"duration\": 1e-50}",   // 0 as a float: left to the engine
+                "{\"audio_codes\": " + Json.quote(codes(AceStepModel.MAX_AUDIO_CODES, ",")) + "}",
+                "{\"audio_codes\": " + Json.quote(codes(AceStepModel.MAX_AUDIO_CODES, ",") + ",x," + codes(10, ",")) + "}",
+                // a value of a type acestep.cpp ignores, the check ignores too
+                "{\"duration\": \"1e39\", \"lm_temperature\": [1e39], \"guidance_scale\": {\"x\": 1e39}, \"shift\": \"inf\"}",
+                "{\"duration\": null, \"lm_top_p\": true, \"latent_rescale\": null, \"audio_codes\": [" + codes(5000, ",") + "]}",
+                // and numbers the shim doesn't check: other floats, and those read as ints or 64-bit
+                "{\"dcw_scaler\": 1e39, \"audio_cover_strength\": 1e39, \"repainting_start\": -1e39, \"adapter_scale\": 1e39}",
+                "{\"bpm\": 1e39, \"seed\": 1e300, \"inference_steps\": 1e39}"));
+        for (String key : List.of("lm_temperature", "lm_top_p", "lm_cfg_scale", "guidance_scale", "shift", "latent_shift", "latent_rescale"))
+            for (String n : List.of("3.4e38", "-3.4e38", "0"))
+                taken.add("{\"" + key + "\": " + n + "}");
+        for (String t : taken) assertDoesNotThrow(() -> AceStepModel.checked(t), t);
+        // a request yyjson can't read: not JSON, not an object, a number past a double, half a surrogate pair
+        for (String bad : List.of("{\"caption\": ", "[]", "{\"duration\": 1e999}", "{\"lyrics\": \"la\\ud800\"}"))
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked(bad), bad).getMessage()
+                    .startsWith("malformed request JSON: "), bad);
+        assertEquals("malformed request JSON: the request must be a JSON object",
+                assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("[]")).getMessage());
     }
 
     @Test void aRequestThatIsNoJsonObjectIsRefused() {

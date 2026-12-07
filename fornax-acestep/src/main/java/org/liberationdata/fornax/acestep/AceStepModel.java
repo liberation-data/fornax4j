@@ -124,12 +124,20 @@ public final class AceStepModel implements FailableModel {
     public Result generate(String requestJson) { return result(engine.run(checked(requestJson))); }
 
     /**
-     * Refuses a request whose {@code caption} is longer than {@link #MAX_CAPTION}, whose {@code lyrics} are longer than
-     * {@link #MAX_LYRICS}, or whose {@code audio_codes} hold more than {@link #MAX_AUDIO_CODES} codes as acestep.cpp
-     * reads them ({@link #audioCodes}); and the numbers fornax_acestep.cpp refuses once the model is loaded (its
-     * {@code bad_request}), each read as the float acestep.cpp reads it: a {@code duration} past {@link Songs#MAX_SECONDS}
-     * or under 0.04 seconds (0 leaves it to the engine), or one of {@link #FLOATS} too large for a float. A value of a type
-     * acestep.cpp ignores (a caption that isn't a string, a duration that isn't a number) this ignores too.
+     * Refuses a request whose {@code caption} is longer than {@link #MAX_CAPTION} or whose {@code lyrics} are longer
+     * than {@link #MAX_LYRICS}; and what fornax_acestep.cpp refuses once the model is loaded, before it runs (its
+     * {@code bad_request}), in its order, with its messages, each value read as acestep.cpp reads it
+     * (AceStepModelTest.everyRefusalTheShimMakesIsMirrored pins the two together):
+     * <ul>
+     *   <li>a {@code duration} that, as a float, isn't finite or is over {@link Songs#MAX_SECONDS} seconds;</li>
+     *   <li>an {@code audio_codes} of more than {@link #MAX_AUDIO_CODES} codes, counted as acestep.cpp counts them
+     *   ({@link #audioCodes});</li>
+     *   <li>a {@code duration} over 0 and, as a float, under 0.04 seconds (0 leaves it to the engine);</li>
+     *   <li>an {@code lm_temperature}, {@code lm_top_p} or {@code lm_cfg_scale}, or a {@code guidance_scale},
+     *   {@code shift}, {@code latent_shift} or {@code latent_rescale}, that, as a float, isn't finite (1e39).</li>
+     * </ul>
+     * A value of a type acestep.cpp ignores (a caption that isn't a string, a number field that isn't a number) this
+     * ignores too.
      *
      * @param request the request, parsed (each key once: acestep.cpp reads a key's first value)
      * @throws IllegalArgumentException naming the field
@@ -139,24 +147,36 @@ public final class AceStepModel implements FailableModel {
             throw new IllegalArgumentException("caption can be at most " + MAX_CAPTION + " characters, not " + s.length());
         if (request.get("lyrics") instanceof String s && s.length() > MAX_LYRICS)
             throw new IllegalArgumentException("lyrics can be at most " + MAX_LYRICS + " characters, not " + s.length());
+        Float duration = asFloat(request.get("duration"));
+        if (duration != null && (!Float.isFinite(duration) || duration > Songs.MAX_SECONDS))
+            throw new IllegalArgumentException("duration must be at most " + Songs.MAX_SECONDS + " seconds (0 leaves it to the engine)");
         if (request.get("audio_codes") instanceof String s && audioCodes(s) > MAX_AUDIO_CODES)
             throw new IllegalArgumentException("audio_codes can hold at most " + MAX_AUDIO_CODES + " codes ("
-                    + Songs.MAX_SECONDS + " seconds at " + CODES_PER_SECOND + " a second), not " + audioCodes(s));
-        if (request.get("duration") instanceof Number n) {
-            float duration = n.floatValue();   // acestep.cpp's (float) yyjson_get_num: past a float's range, infinite
-            if (!Float.isFinite(duration) || duration > Songs.MAX_SECONDS)
-                throw new IllegalArgumentException("duration must be at most " + Songs.MAX_SECONDS + " seconds (0 leaves it to the engine)");
-            if (duration > 0 && duration < 0.04f)
-                throw new IllegalArgumentException("duration must be at least 0.04 seconds (0 leaves it to the engine)");
-        }
-        for (String key : FLOATS)
-            if (request.get(key) instanceof Number n && !Float.isFinite(n.floatValue()))
-                throw new IllegalArgumentException(key + " must be a number a float holds, not " + n);
+                    + Songs.MAX_SECONDS + " seconds at " + CODES_PER_SECOND + " a second)");
+        if (duration != null && duration > 0 && duration < 0.04f)
+            throw new IllegalArgumentException("duration must be at least 0.04 seconds (0 leaves it to the engine)");
+        if (!finite(request, LM_FLOATS)) throw new IllegalArgumentException("lm_temperature, lm_top_p and lm_cfg_scale must be numbers");
+        if (!finite(request, DIT_FLOATS))
+            throw new IllegalArgumentException("guidance_scale, shift, latent_shift and latent_rescale must be numbers");
     }
 
-    /** The request's other numbers acestep.cpp reads as floats and fornax_acestep.cpp refuses unless finite. */
-    private static final List<String> FLOATS = List.of("lm_temperature", "lm_top_p", "lm_cfg_scale", "guidance_scale",
-            "shift", "latent_shift", "latent_rescale");
+    /** The LM's numbers acestep.cpp reads as floats, which fornax_acestep.cpp refuses together unless finite. */
+    private static final List<String> LM_FLOATS = List.of("lm_temperature", "lm_top_p", "lm_cfg_scale");
+
+    /** The DiT's numbers acestep.cpp reads as floats, which fornax_acestep.cpp refuses together unless finite. */
+    private static final List<String> DIT_FLOATS = List.of("guidance_scale", "shift", "latent_shift", "latent_rescale");
+
+    /** Whether each of keys that is a number is finite as acestep.cpp reads it. */
+    private static boolean finite(Map<?, ?> request, List<String> keys) {
+        for (String key : keys) {
+            Float f = asFloat(request.get(key));
+            if (f != null && !Float.isFinite(f)) return false;
+        }
+        return true;
+    }
+
+    /** A number as acestep.cpp reads it, {@code (float) yyjson_get_num}: a double, then a float (past its range, infinite). */
+    private static Float asFloat(Object v) { return v instanceof Number n ? (float) n.doubleValue() : null; }
 
     /**
      * The audio codes acestep.cpp reads from {@code audio_codes} (its {@code parse_csv}): values separated by commas and
@@ -189,7 +209,8 @@ public final class AceStepModel implements FailableModel {
      * The request as the engine is to read it, or an {@link IllegalArgumentException} saying why the engine mustn't
      * read it: the one check of what acestep.cpp will read. The request is parsed ({@link EngineRequest}: one that
      * isn't a JSON object, has a number too large for a double or half a surrogate pair is refused, as acestep.cpp's
-     * yyjson refuses each), its bounds checked (a {@code caption} past {@link #MAX_CAPTION}, {@code lyrics} past
+     * yyjson refuses each, as {@code malformed request JSON} and why, the words fornax_acestep.cpp has for it), its
+     * bounds checked (a {@code caption} past {@link #MAX_CAPTION}, {@code lyrics} past
      * {@link #MAX_LYRICS}, {@code audio_codes} past {@link #MAX_AUDIO_CODES}, a number the engine refuses: see
      * {@link #checkBounds}), and written again, so that the engine
      * reads what was checked here: each key once, as acestep.cpp reads the first and the parser here the last.
@@ -205,7 +226,7 @@ public final class AceStepModel implements FailableModel {
      * @throws IllegalArgumentException naming what is wrong, or the field past its bound
      */
     public static String checked(String requestJson) {
-        Map<String, Object> request = EngineRequest.parse(requestJson);
+        Map<String, Object> request = EngineRequest.parse(requestJson);   // "malformed request JSON: " and why, fornax_acestep.cpp's words
         checkBounds(request);
         return EngineRequest.write(request);
     }
