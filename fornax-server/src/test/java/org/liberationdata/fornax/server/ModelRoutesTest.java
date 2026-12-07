@@ -675,7 +675,9 @@ class ModelRoutesTest {
         assertEquals(409, r.statusCode(), r.body());
         assertEquals("model_not_loaded", get(json(r), "error", "code"));
         assertEquals("model", get(json(r), "error", "param"));
-        assertTrue(((Number) get(json(r), "size_bytes")).longValue() > 0, r.body());
+        long size = ((Number) get(json(r), "size_bytes")).longValue();
+        assertTrue(size > 0, r.body());
+        assertEquals(size, ((Number) get(listed(demucs.toString()), "size_bytes")).longValue(), "the listing said the same");
         assertEquals(List.of(), fake.loaded, "nothing loaded");
         assertEquals(200, post("/v1/models/" + demucs + "/load").statusCode());
         assertEquals(200, stems(demucs.toString()).statusCode());
@@ -781,7 +783,10 @@ class ModelRoutesTest {
             var r = post(q.get(0), q.get(1));
             assertEquals(409, r.statusCode(), q.get(0) + ": " + r.body());
             assertEquals("model_not_loaded", get(json(r), "error", "code"), q.get(0));
-            assertTrue(((Number) get(json(r), "size_bytes")).longValue() > 0, r.body());
+            long size = ((Number) get(json(r), "size_bytes")).longValue();
+            assertTrue(size > 0, r.body());
+            assertEquals(size, ((Number) get(listed((String) get(json(r), "id")), "size_bytes")).longValue(),
+                    q.get(0) + ": the listing said the same");
         }
         var e = assertThrows(org.liberationdata.fornax.NotLoadedException.class, () -> use(TRANSCRIPTION));
         assertEquals("TRANSCRIPTION:" + TRANSCRIPTION, e.key());
