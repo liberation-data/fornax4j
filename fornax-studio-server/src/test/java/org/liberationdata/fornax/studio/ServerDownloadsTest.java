@@ -322,6 +322,19 @@ class ServerDownloadsTest {
         assertNull(set.get("failure"));
     }
 
+    /** A set listed failed by one name and downloading by another is downloading, its old failure not said. */
+    @Test void aSetListedFailedAndDownloadingIsDownloading() throws Exception {
+        remote.listBody = Json.write(Json.obj("object", "list", "data", List.of(
+                Json.obj("id", "qwen3-4b", "object", "model", "capabilities", List.of("chat"),
+                        "state", Json.obj("status", "not_loaded", "error", Json.obj("code", "hub_error", "message", "x"))),
+                Json.obj("id", "Qwen3-4B", "object", "model", "capabilities", List.of("chat"),
+                        "state", Json.obj("status", "downloading", "progress", 0.5, "downloaded_bytes", 5, "total_bytes", 10)))));
+        var set = catalogued("qwen3-4b");
+        assertEquals(true, set.get("downloading"));
+        assertEquals("MISSING", set.get("state"));
+        assertNull(set.get("failure"));
+    }
+
     /**
      * A download that failed on the server, whoever started it and before this studio ran, is in the catalogue with why,
      * from the server's listing: its code as the same reason a followed one gives.
