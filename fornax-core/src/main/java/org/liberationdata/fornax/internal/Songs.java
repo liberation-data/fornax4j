@@ -19,6 +19,12 @@ import java.util.Set;
 public interface Songs {
 
     /**
+     * The longest song a request asks for, in seconds: 10 minutes, acestep.cpp's own limit. Fornax4j Server refuses a
+     * longer {@code duration}, and the song providers size a set's working memory for a song this long.
+     */
+    int MAX_SECONDS = 600;
+
+    /**
      * What a song is asked for, checked by the server.
      *
      * @param prompt  the song's style: its genre, mood, instruments, voice (ACE-Step's caption, YuE2's style)

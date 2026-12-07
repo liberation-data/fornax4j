@@ -950,8 +950,8 @@ public final class FornaxServer implements AutoCloseable {
 
     // ---- /v1/audio/songs ----
 
-    /** The longest song {@code /v1/audio/songs} makes, in seconds: 10 minutes, acestep.cpp's own limit. */
-    static final int MAX_SONG_SECONDS = 600;
+    /** The longest song {@code /v1/audio/songs} makes, in seconds: {@link Songs#MAX_SECONDS}, which a set is sized for. */
+    static final int MAX_SONG_SECONDS = Songs.MAX_SECONDS;
     /** The song a request that names no {@code duration} gets, in seconds: as {@code fornax song}'s. */
     static final int SONG_SECONDS = 30;
     /** The most characters of lyrics a song takes: a long song's words several times over. */
