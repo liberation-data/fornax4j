@@ -182,8 +182,8 @@ manages memory itself (a desktop app sharing the machine) does that explicitly: 
 first call, `pin(id)` keeps it loaded until `unpin(id)` or `unload(id)`, and `unload(id)` frees it once its running
 calls are done. Each answers with the model as `models()` lists it after: its `state()` (`LOADED`, `LOADING`,
 `DOWNLOADING` or `NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`), what loading it takes of
-that budget (`sizeBytes()`: its files, and a language model's KV cache for its slots) and its files' bytes on disk
-(`diskBytes()`), and whether it is `pinned()`. The sizes are there for a model not loaded too, worked out without
+that budget (`sizeBytes()`: its files, and a language model's KV cache for its slots or a song model's working
+memory) and its files' bytes on disk (`diskBytes()`), and whether it is `pinned()`. The sizes are there for a model not loaded too, worked out without
 loading it, so an app can order models by size or warn that one won't fit before it tries: `sizeBytes()` is the figure
 a load is held to, the one a `NoRoomException` (`needed()`) or `NotLoadedException` (`sizeBytes()`) names. Both are
 -1 for a model not wholly on disk (being downloaded), or one whose header can't be read. In-process they

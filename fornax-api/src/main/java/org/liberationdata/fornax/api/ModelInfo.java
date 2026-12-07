@@ -17,11 +17,12 @@ import java.util.Set;
  * disk (being downloaded, say), or whose size can't be worked out without loading it; a server leaves them out then.
  *
  * @param residentBytes what it holds of the memory budget while loading or loaded (its files, and a language model's
- *                      KV cache), else 0
+ *                      KV cache or a song model's working memory), else 0
  * @param sizeBytes     what loading it takes of the memory budget, whether it is loaded or not: its files, and a
- *                      language model's KV cache for the context and slots it would be loaded with; -1 where not known
+ *                      language model's KV cache for the context and slots it would be loaded with, or what a song
+ *                      model takes making the longest song a server makes; -1 where not known
  * @param diskBytes     the bytes of its files on disk; -1 where not known. Less than {@code sizeBytes} for a language
- *                      model with a KV cache
+ *                      model with a KV cache, and for a song model
  * @param pinned        whether it is kept loaded until it is unpinned or unloaded: never unloaded to make room or for
  *                      being idle. A Fornax4j Server with a data directory saves its pins, and counts a saved pin it
  *                      couldn't honour yet (its model wasn't on disk when it started) as pinned, so from a server a

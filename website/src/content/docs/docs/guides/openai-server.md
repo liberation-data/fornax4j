@@ -69,14 +69,16 @@ context it was trained for, and, for an embedding model, `dimensions`, the width
 ```
 
 `resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,
-plus the KV cache of a model with slots), and 0 otherwise, so a host can show what is using the memory. `size_bytes` is
-what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its files' size: they differ for a
-language model with slots (`--parallel`), whose KV cache for `--ctx` and its slots counts too. They are worked out
-without loading anything (the KV cache from the GGUF's header, read once a file), so a client can order models by size,
-or warn that one won't fit in the memory free, before it loads one: `size_bytes` is the figure a load is held to, and
-the one the `insufficient_memory` (`needed_bytes`) and `model_not_loaded` (`size_bytes`) 409s give. Both are left out
-for a model not wholly on disk (being downloaded, or one started with `-m` that isn't downloaded yet), and for one
-whose header can't be read. `pinned` says whether it is [pinned](#load-unload-and-pin).
+plus the KV cache of a model with slots, or a song model's working memory), and 0 otherwise, so a host can show what is
+using the memory. `size_bytes` is what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its
+files' size: they differ for a language model with slots (`--parallel`), whose KV cache for `--ctx` and its slots
+counts too, and for a song model, whose working memory making a song of the longest `duration` (600 seconds) counts
+too: its lyric LM's KV cache, the engine's activations and the VAE's buffers, about 4–9 GiB besides its files, so
+that `ace-step`'s 8.1 GB of files is sized at about 15 GiB. They are worked out without loading anything (from the
+GGUFs' headers, read once a file), so a client can order models by size, or warn that one won't fit in the memory
+free, before it loads one: `size_bytes` is the figure a load is held to, and the one the `insufficient_memory`
+(`needed_bytes`) and `model_not_loaded` (`size_bytes`) 409s give. Both are left out for a model not wholly on disk
+(being downloaded, or one started with `-m` that isn't downloaded yet), and for one whose header can't be read. `pinned` says whether it is [pinned](#load-unload-and-pin).
 
 `state.status` is `loaded`, `loading`, `downloading` ([below](#downloading-a-model)) or `not_loaded`. A model is `loading` from when any request, or the server's
 start, begins to load it, so an app can show a load that another client started. While a language or embedding model
