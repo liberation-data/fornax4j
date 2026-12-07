@@ -74,8 +74,8 @@ using the memory. `size_bytes` is what loading the model takes of `--budget-gb`,
 files' size: they differ for a language model with slots (`--parallel`), whose KV cache for `--ctx` and its slots
 counts too, and for a song model, whose working memory making a song of the longest `duration` (600 seconds) and
 `lyrics` (8192 characters) counts too: its lyric LM's KV cache, the engine's activations and the VAE's buffers, about
-7–11 GiB besides its files, so that `ace-step`'s 8.1 GB of files is sized at about 18 GiB. They are worked out without loading anything (from the
-GGUFs' headers, read once a file), so a client can order models by size, or warn that one won't fit in the memory
+7–9 GiB besides its files, so that `ace-step`'s 8.1 GB of files is sized at about 15.7 GiB. They are worked out
+without loading anything (from the GGUFs' headers, read once a file), so a client can order models by size, or warn that one won't fit in the memory
 free, before it loads one: `size_bytes` is the figure a load is held to, and the one the `insufficient_memory`
 (`needed_bytes`) and `model_not_loaded` (`size_bytes`) 409s give. Both are left out for a model not wholly on disk
 (being downloaded, or one started with `-m` that isn't downloaded yet), and for one whose header can't be read. `pinned` says whether it is [pinned](#load-unload-and-pin).

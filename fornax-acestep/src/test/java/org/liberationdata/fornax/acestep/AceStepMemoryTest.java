@@ -3,6 +3,7 @@ package org.liberationdata.fornax.acestep;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
@@ -40,15 +41,31 @@ class AceStepMemoryTest {
     void closeShared() { shared.close(); }
 
     /**
-     * How far above its measured peak a set's size may be. The figure counts what the benchmark's runs didn't use:
-     * lyrics as long as the server takes, at the most tokens a character can be (3 GiB of every set's figure; the runs'
-     * lyrics were a few hundred tokens), a prompt as long as the lyric LM's context takes (1.1 GiB of an LM set's; the
-     * runs' prompts were a caption and the lyrics the LM wrote), and HIP's pooled half-precision temporaries, which
-     * Vulkan's runs don't have (Vulkan measured up to 1.1 GiB less). Over 30 seconds of song, the sets come to
-     * 1.27–1.53 times their largest peak, the smallest set the most, as the lyrics' 3 GiB is half its peak; 1.6 leaves
-     * room for that and fails a figure that has lost touch with what generating takes.
+     * How far above its measured peak a set's size may be, each run sized at the song and the lyrics it made: 1.5, as
+     * {@code Yue2MemoryTest}'s. The sets come to 1.02–1.09 times their largest peak (HIP's), the LM sets the most, for a
+     * prompt as long as the lyric LM's context takes (1.1 GiB), where the runs' prompts were a caption and the lyrics;
+     * 1.5 leaves room for a backend that holds less and fails a figure that has lost touch with what generating takes.
+     * The lyrics the server takes are longer than any run's (up to 3 GiB more), so the provider's figure, which counts
+     * them, isn't held to the margin, only checked to be at least the runs'.
      */
-    static final double MARGIN = 1.6;
+    static final double MARGIN = 1.5;
+
+    /**
+     * The lyric encoder's tokens in the benchmark's runs: fornax-bench's song request's lyrics
+     * ({@code requests/acestep-rusty.json}, the catalogue runs' own not being recorded), at most one token a byte of
+     * their UTF-8, and {@link AceStepMemory#LYRIC_PROMPT}.
+     */
+    static final long BENCH_LYRIC_TOKENS = benchLyricTokens();
+
+    static long benchLyricTokens() {
+        try {
+            String request = Files.readString(Path.of("../fornax-bench/src/main/resources/requests/acestep-rusty.json"));
+            String lyrics = (String) Json.get(Json.parse(request), "lyrics");
+            return lyrics.getBytes(StandardCharsets.UTF_8).length + AceStepMemory.LYRIC_PROMPT;
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
 
     static final Lm LM_4B = new Lm(36, 8, 128, 2560, 9728, 217204);   // acestep-5Hz-lm-4B-Q8_0.gguf's acestep.config_json
     static final long LM_4B_EMBEDDINGS = 590_794_880;                  // its model.embed_tokens.weight, Q8_0
@@ -67,22 +84,24 @@ class AceStepMemoryTest {
     }
 
     /**
-     * Every measured ACE-Step set's size (its files and its working memory for the song measured, 30 seconds) is at
-     * least every peak measured for it, and at most {@link #MARGIN} times the largest ({@link MeasuredSongs#check}). The
-     * provider sizes a set for the server's longest song ({@link Songs#MAX_SECONDS}), which no run measured: that adds
-     * the DiT's activations and the samples of 10 minutes, and is at least the measured song's figure.
+     * Every measured ACE-Step set's size (its files and its working memory for the song measured, 30 seconds, and the
+     * benchmark's lyrics, {@link #BENCH_LYRIC_TOKENS}) is at least every peak measured for it, and at most
+     * {@link #MARGIN} times the largest ({@link MeasuredSongs#check}). The provider sizes a set for the server's longest
+     * song ({@link Songs#MAX_SECONDS}) and lyrics ({@link AceStepMemory#lyricTokens}), which no run measured: that adds
+     * the DiT's and the lyric encoder's activations and the samples of 10 minutes, and is at least the measured figure.
      */
     @Test void aSetsSizeIsWithinTheMarginOfItsMeasuredPeak() throws Exception {
+        assertTrue(BENCH_LYRIC_TOKENS > AceStepMemory.LYRIC_PROMPT, "the benchmark's lyrics");
         MeasuredSongs.check(AceStepProvider.ENGINE, MARGIN, (id, seconds) -> {
             AceStepMemory.Shape shape = SHAPES.get(id);
             assertNotNull(shape, id + ": its headers' figures");
-            return AceStepMemory.bytes(shape, seconds);
-        });
+            return AceStepMemory.bytes(shape, seconds, BENCH_LYRIC_TOKENS);
+        }, id -> AceStepMemory.largest(SHAPES.get(id)));
     }
 
     /**
      * Each term, by hand, for the set with the LM and a 30-second song: 750 latent frames, 375 DiT tokens; the lyric
-     * encoder's for the longest lyrics, whatever the song.
+     * encoder's for the lyrics asked for.
      */
     @Test void addsTheLmTheDitTheVaeAndTheSamples() {
         long lm = 2L * 36 * 2 * 128 * 8192 * 8 * 2 + LM_4B_EMBEDDINGS * (217204 - 151645) / 217204
@@ -90,11 +109,22 @@ class AceStepMemoryTest {
         long dit = 375L * 4 * (2048 + 3 * 6144) + 375L * 375 * 2;
         long vae = 11L * 512 * 1920 * 128 * 4 / 2;
         long samples = 3L * 30 * 48_000 * 2 * 4;
-        long lyrics = 24_640L * 4 * (2048 + 3 * 6144) + 24_640L * 24_640 * 2;   // 3 bytes a character of 8192, and 64
-        assertEquals(lm + lyrics + dit + vae + samples, AceStepMemory.bytes(withLm(TURBO), 30));
-        assertEquals(lyrics + dit + vae + samples, AceStepMemory.bytes(TURBO, 30), "no LM: none of its part");
+        long lyrics = 400L * 4 * (2048 + 3 * 6144) + 400L * 400 * 2;
+        assertEquals(lm + lyrics + dit + vae + samples, AceStepMemory.bytes(withLm(TURBO), 30, 400));
+        assertEquals(lyrics + dit + vae + samples, AceStepMemory.bytes(TURBO, 30, 400), "no LM: none of its part");
         long short4 = lyrics + 50L * 4 * (2048 + 3 * 6144) + 50L * 50 * 2 + 11L * 100 * 1920 * 128 * 4 / 2 + 3L * 4 * 48_000 * 2 * 4;
-        assertEquals(short4, AceStepMemory.bytes(TURBO, 4), "a song shorter than a tile: a tile of its own 100 frames");
+        assertEquals(short4, AceStepMemory.bytes(TURBO, 4, 400), "a song shorter than a tile: a tile of its own 100 frames");
+    }
+
+    /**
+     * The provider's figure is for the longest song and the longest lyrics a set takes: without the LM, 8192 characters
+     * at 3 bytes each, and 64; with it, what fits in its 8192-token context, and 64.
+     */
+    @Test void theLargestIsTheLongestSongFromTheLongestLyrics() {
+        assertEquals(3 * 8192 + 64, AceStepMemory.lyricTokens(TURBO));
+        assertEquals(8192 + 64, AceStepMemory.lyricTokens(withLm(TURBO)), "the LM's context bounds them");
+        assertEquals(AceStepMemory.bytes(TURBO, 600, 24_640), AceStepMemory.largest(TURBO));
+        assertEquals(AceStepMemory.bytes(withLm(XL), 600, 8256), AceStepMemory.largest(withLm(XL)));
     }
 
     @Test void theTileIsFornaxsUnlessTheEnvironmentSetsOne() {
@@ -133,11 +163,11 @@ class AceStepMemoryTest {
             var sizes = runtime.sizes("ace-step", Capability.SONG);
             LocalModels.Found f = runtime.models().findDownloaded("ace-step", Capability.SONG);
             assertEquals(LocalModels.diskBytes(f), sizes.diskBytes());
-            assertEquals(sizes.diskBytes() + AceStepMemory.bytes(withLm(TURBO), Songs.MAX_SECONDS), sizes.sizeBytes());
+            assertEquals(sizes.diskBytes() + AceStepMemory.largest(withLm(TURBO)), sizes.sizeBytes());
             assertEquals(sizes.sizeBytes(), p.models().stream().filter(m -> m.id().equals("ace-step")).findFirst().orElseThrow().sizeBytes(),
                     "as it lists it");
             var turbo = runtime.sizes("ace-step-turbo", Capability.SONG);   // the same files but the LM: none of its part
-            assertEquals(turbo.diskBytes() + AceStepMemory.bytes(TURBO, Songs.MAX_SECONDS), turbo.sizeBytes());
+            assertEquals(turbo.diskBytes() + AceStepMemory.largest(TURBO), turbo.sizeBytes());
 
             Files.write(models.resolve("acestep-v15-turbo-Q8_0.gguf"), GgufHeaderTest.gguf("acestep-dit.embedding_length", 2048L));
             assertEquals(LocalRuntime.Sizes.UNKNOWN, runtime.sizes("ace-step", Capability.SONG), "a header without its figures");

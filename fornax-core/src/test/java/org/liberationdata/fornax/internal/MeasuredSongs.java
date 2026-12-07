@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.ToLongBiFunction;
+import java.util.function.ToLongFunction;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -73,12 +74,15 @@ public final class MeasuredSongs {
     /**
      * Checks this engine's sets against what was measured: every catalogue set of it was; each one's size (its files and
      * {@code working} for the song a run measured) is at least every peak measured for it, and at most {@code margin}
-     * times the largest; and its size as its provider sizes it, for the longest song ({@link Songs#MAX_SECONDS}), is at
-     * least that. Prints each figure, so a change's effect on them can be read off the test's output.
+     * times the largest; and its size as its provider sizes it ({@code largest}, for the longest song,
+     * {@link Songs#MAX_SECONDS}, and lyrics), is at least that. Prints each figure, so a change's effect on them can be
+     * read off the test's output.
      *
-     * @param working a set's working memory by its id and the song's seconds
+     * @param working a set's working memory by its id and the song's seconds, for what the runs asked for
+     * @param largest a set's working memory by its id, as its provider sizes it
      */
-    public static void check(String engine, double margin, ToLongBiFunction<String, Integer> working) throws IOException {
+    public static void check(String engine, double margin, ToLongBiFunction<String, Integer> working,
+                             ToLongFunction<String> largest) throws IOException {
         List<Measured> sets = of(engine);
         assertEquals(ModelCatalog.all().stream().filter(s -> s.kind() == ModelSet.Kind.SONG && s.engine().equals(engine))
                 .map(ModelSet::id).collect(Collectors.toSet()), sets.stream().map(Measured::id).collect(Collectors.toSet()),
@@ -95,8 +99,8 @@ public final class MeasuredSongs {
             }
             long size = m.fileBytes() + working.applyAsLong(m.id(), longest);
             assertTrue(size <= margin * m.peakBytes(), m.id() + ": " + size / GIB + " GiB, over " + margin + " times its peak");
-            long served = m.fileBytes() + working.applyAsLong(m.id(), Songs.MAX_SECONDS);
-            System.out.printf(Locale.ROOT, "%s: %.2f GiB for %d s, as the provider sizes it%n", m.id(), served / GIB, Songs.MAX_SECONDS);
+            long served = m.fileBytes() + largest.applyAsLong(m.id());
+            System.out.printf(Locale.ROOT, "%s: %.2f GiB as the provider sizes it%n", m.id(), served / GIB);
             assertTrue(served >= size, m.id());
         }
     }

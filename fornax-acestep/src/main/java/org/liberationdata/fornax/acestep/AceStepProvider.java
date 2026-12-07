@@ -61,13 +61,13 @@ public final class AceStepProvider extends InProcessProvider implements Songs {
     @Override protected void stop(AutoCloseable model) { ((AceStepModel) model).cancel(); }
 
     private final SongMemory.Sized working =
-            new SongMemory.Sized(files -> AceStepMemory.bytes(AceStepMemory.shape(files), Songs.MAX_SECONDS));
+            new SongMemory.Sized(files -> AceStepMemory.largest(AceStepMemory.shape(files)));
 
     /**
      * What making a song takes besides the files ({@link AceStepMemory}): the lyric LM's KV cache and buffers, the lyric
-     * encoder's activations for the longest lyrics ({@link Songs#MAX_LYRICS}), the DiT's activations and the VAE's
-     * tile, for the longest song the server makes ({@link Songs#MAX_SECONDS}), from the files' headers, read once a
-     * file.
+     * encoder's activations for the longest lyrics ({@link Songs#MAX_LYRICS}, or the LM's context), the DiT's
+     * activations and the VAE's tile, for the longest song the server makes ({@link Songs#MAX_SECONDS}), from the files'
+     * headers, read once a file.
      *
      * @throws IllegalStateException if a header lacks what it needs
      */

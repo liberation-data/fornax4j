@@ -57,7 +57,7 @@ class Yue2MemoryTest {
             Lm shape = SHAPES.get(id);
             assertNotNull(shape, id + ": its header's figures");
             return Yue2Memory.bytes(shape, seconds);
-        });
+        }, id -> Yue2Memory.bytes(SHAPES.get(id), Songs.MAX_SECONDS));
     }
 
     /** Each term, by hand, for a 30-second song (750 frames) and a 10-minute one, whose chunk is half the context. */

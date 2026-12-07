@@ -407,6 +407,10 @@ configure([project(':fornax-acestep'), project(':fornax-yue2')]) {
                 .withPathSensitivity(PathSensitivity.RELATIVE)
     }
 }
+// and ACE-Step's, the lyrics the benchmark's song was made from
+project(':fornax-acestep').tasks.withType(Test).configureEach {
+    inputs.files(rootProject.file('fornax-bench/src/main/resources/requests/acestep-rusty.json')).withPathSensitivity(PathSensitivity.RELATIVE)
+}
 
 project(':fornax-demucs') {
     dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the provider's tests

@@ -16,8 +16,8 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
 
 /**
  * What acestep.cpp holds while it makes a song, besides the weights: {@link AceStepProvider}'s {@code extraBytes}, so
- * the pool admits an ACE-Step set at what generating takes, not at its files. Worked out from the set's headers and
- * the song's length ({@link #bytes}); the terms are {@link SongMemory}'s, sized as acestep.cpp sizes its buffers:
+ * the pool admits an ACE-Step set at what generating takes, not at its files. Worked out from the set's headers, the
+ * song's length and its lyrics ({@link #bytes}); the terms are {@link SongMemory}'s, sized as acestep.cpp sizes its buffers:
  * <ul>
  *   <li><b>the lyric LM</b>, where the set has one: its KV cache, {@code max_seq} 8192 tokens for two sequences, the
  *       prompt and the classifier-free guidance's unconditioned one ({@code pipeline-lm.cpp}'s defaults, with
@@ -25,8 +25,9 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
  *       embeddings' rows from {@code <|im_end|>} (151645, {@code prompt.h}) on, the audio codes' head it samples from
  *       ({@code qw3lm_build_partial_head}); and a prefill of as long a prompt as its cache takes, 8192 tokens: the
  *       caption and lyrics may be that long;</li>
- *   <li><b>the lyric encoder</b> (in the DiT's file): its activations and its attention mask over the lyrics' tokens,
- *       {@link #LYRIC_TOKENS}, as many as the longest lyrics the server takes ({@link Songs#MAX_LYRICS}) can be;</li>
+ *   <li><b>the lyric encoder</b> (in the DiT's file): its activations and its attention mask over the lyrics' tokens
+ *       ({@link #lyricTokens}): as many as the longest lyrics the server takes ({@link Songs#MAX_LYRICS}) can be, or,
+ *       in a set with the LM, as many as fit in its context;</li>
  *   <li><b>the DiT</b>: its activations over the song's latent frames, 25 a second, in patches of
  *       {@code acestep.patch_size}, and its sliding-window self-attention mask over them, for one sequence: the
  *       provider asks for no guidance ({@code guidance_scale} 1.0), so there is no unconditioned batch;</li>
@@ -39,8 +40,8 @@ import static org.liberationdata.fornax.internal.SongMemory.mask;
  * counts.
  *
  * <p>Checked against the measured peaks of {@code website/src/data/catalogue-benchmarks.json} by
- * {@code AceStepMemoryTest}: 1.27–1.53 times the largest rise in GPU memory (HIP's) on the Strix Halo for 30 seconds
- * of song, most of the gap the lyrics' 3 GiB, which the runs' few hundred tokens of lyrics didn't use.
+ * {@code AceStepMemoryTest}, each run sized at the song and the lyrics it made: 1.02–1.09 times the largest rise in GPU
+ * memory (HIP's) on the Strix Halo for 30 seconds of song.
  */
 final class AceStepMemory {
     private AceStepMemory() {}
@@ -64,12 +65,16 @@ final class AceStepMemory {
      */
     static final int LYRIC_HIDDEN = 2048, LYRIC_FFN = 6144;
     /**
-     * The most tokens the lyric encoder sees: the lyrics' own, at most one a byte of their UTF-8 (the tokenizer is
-     * byte-level BPE), and a {@link Songs#MAX_LYRICS}-character string is at most 3 bytes a character; and the prompt
-     * around them ({@code # Languages}, the language, {@code # Lyric}, {@code <|endoftext|>} and the tokenizer's end of
-     * text: {@code build_prompt_strings}), under 64. Lyrics a set's LM writes are fewer: its context is 8192 tokens.
+     * The lyric encoder's prompt around the lyrics ({@code # Languages}, the language, {@code # Lyric},
+     * {@code <|endoftext|>} and the tokenizer's end of text: {@code build_prompt_strings}), in tokens: under 64.
      */
-    static final int LYRIC_TOKENS = 3 * Songs.MAX_LYRICS + 64;
+    static final int LYRIC_PROMPT = 64;
+    /**
+     * The most tokens the lyric encoder sees in a set without the LM: the lyrics' own, at most one a byte of their
+     * UTF-8 (the tokenizer is byte-level BPE), and a {@link Songs#MAX_LYRICS}-character string is at most 3 bytes a
+     * character; and {@link #LYRIC_PROMPT}.
+     */
+    static final int LYRIC_TOKENS = 3 * Songs.MAX_LYRICS + LYRIC_PROMPT;
 
     /**
      * What sizes an ACE-Step set's working memory, from its files' headers.
@@ -111,17 +116,34 @@ final class AceStepMemory {
     }
 
     /**
-     * The working memory of a set of this shape making a song of {@code seconds}: the sum of the terms above.
+     * The working memory of a set of this shape making a song of {@code seconds} from lyrics of {@code lyricTokens}
+     * (the lyric encoder's whole prompt: {@link #lyricTokens} for the longest the set takes): the sum of the terms above.
      */
-    static long bytes(Shape s, int seconds) {
+    static long bytes(Shape s, int seconds, long lyricTokens) {
         long frames = SongMemory.frames(seconds), tokens = Math.ceilDiv(frames, s.patch());
         long dit = activations(tokens, s.ditHidden(), s.ditFfn()) + mask(tokens, tokens);
         long vae = SongMemory.vaeTile(Math.min(frames, s.vaeChunk()), VAE_CHANNELS);
-        return lmBytes(s) + lyricBytes() + dit + vae + SongMemory.samples(seconds);
+        return lmBytes(s) + lyricBytes(lyricTokens) + dit + vae + SongMemory.samples(seconds);
     }
 
-    /** The lyric encoder's part: its activations and its sliding-window mask over {@link #LYRIC_TOKENS}. */
-    static long lyricBytes() { return activations(LYRIC_TOKENS, LYRIC_HIDDEN, LYRIC_FFN) + mask(LYRIC_TOKENS, LYRIC_TOKENS); }
+    /**
+     * The working memory of a set of this shape making the longest song ({@link Songs#MAX_SECONDS}) from the longest
+     * lyrics it takes ({@link #lyricTokens}): what its provider sizes it at.
+     */
+    static long largest(Shape s) { return bytes(s, Songs.MAX_SECONDS, lyricTokens(s)); }
+
+    /**
+     * The most tokens the lyric encoder of a set of this shape sees: {@link #LYRIC_TOKENS}; or, with the LM, as many as
+     * its context and {@link #LYRIC_PROMPT}, if fewer. With the LM, every song's lyrics, the caller's or its own, are
+     * in the prompt it writes the audio codes from ({@code pipeline-lm.cpp}'s {@code run_phase2_batch},
+     * {@code prompt.h}'s {@code build_lm_prompt_with_cot}), which fails the song if it is longer than its context
+     * (Fornax4j's patch 0006: {@code lm_context_full}, before the lyric encoder runs); and the LM's tokenizer is the
+     * text encoder's ({@code AceStepMemoryIT}), which tokenizes the lyrics for the lyric encoder.
+     */
+    static long lyricTokens(Shape s) { return s.lm() == null ? LYRIC_TOKENS : Math.min(LYRIC_TOKENS, LM_CONTEXT + LYRIC_PROMPT); }
+
+    /** The lyric encoder's part: its activations and its sliding-window mask over {@code tokens}. */
+    static long lyricBytes(long tokens) { return activations(tokens, LYRIC_HIDDEN, LYRIC_FFN) + mask(tokens, tokens); }
 
     /** The lyric LM's part: its KV cache, its partial head and a prefill of its whole context; 0 without one. */
     static long lmBytes(Shape s) {
