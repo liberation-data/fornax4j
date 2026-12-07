@@ -73,6 +73,20 @@ class ChatSlotsTest {
     }
 
     /**
+     * A size that isn't a multiple of 256 is counted as llama.cpp loads it, each slot's context rounded up to one: a
+     * client asking for 1000 tokens gets 1024, and the KV cache for those 1024 is what the load is held to.
+     */
+    @Test
+    void eachSlotsContextIsCountedRoundedUpTo256(@TempDir Path dir) throws Exception {
+        Path gguf = Files.write(dir.resolve("chat.gguf"), new byte[16]);
+        var f = found(gguf.toString(), Capability.CHAT, Map.of("gguf", gguf));
+        assertEquals(10L * 1024, slots.kvBytes(f, 1, new LocalRuntime.Context(1000, true)));
+        assertEquals(10L * 256 * 3, slots.kvBytes(f, 3, new LocalRuntime.Context(1, true)));
+        assertEquals(10L * 1024 * 3, slots.kvBytes(f, 3, new LocalRuntime.Context(1000, false)), "the default too");
+        assertEquals(List.of(gguf + "@1024", gguf + "@768", gguf + "@3072"), asked);
+    }
+
+    /**
      * A file replaced (pulled again: another size or time) is read again, as its header may say another cache; one that
      * can't be stat'ed (gone) is read each time, as there is nothing to keep it by.
      */

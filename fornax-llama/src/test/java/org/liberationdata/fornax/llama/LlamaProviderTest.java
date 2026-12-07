@@ -381,6 +381,29 @@ class LlamaProviderTest {
         }
     }
 
+    /**
+     * A context past the model's trained window, the runtime's or a saved pin's, is capped at the window: the load is
+     * given the window, and its slots' KV cache is counted for the window, not the larger size. A saved pin's size
+     * within the window is its own, chosen.
+     */
+    @Test
+    void aContextPastTheWindowIsCappedAtIt() throws Exception {
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        try (var p = provider(65536, 4, asked)) {
+            var runtime = LocalRuntime.in(shared);
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "qwen3.context_length", 32768);
+            var f = runtime.models().find(chat, Capability.CHAT, false);
+            assertEquals(new LocalRuntime.Context(32768, false), runtime.context(f, 0), "the runtime's, capped");
+            assertEquals(1000L * 32768 * 4, p.extraBytes(f), "counted for the window");
+            runtime.savedPins(id -> true, id -> 100_000);
+            assertEquals(new LocalRuntime.Context(32768, true), runtime.context(f, 0), "a saved pin's, capped");
+            runtime.savedPins(id -> true, id -> 4096);
+            assertEquals(new LocalRuntime.Context(4096, true), runtime.context(f, 0), "a saved pin's within it");
+            assertEquals(1000L * 4096 * 4, p.extraBytes(f));
+            assertEquals(new LocalRuntime.Contexts(4096, 32768), runtime.contexts(chat, Capability.CHAT), "as listed");
+        }
+    }
+
     /** Fornax.open()'s runtime has one slot: nothing extra, and the engine isn't asked. */
     @Test
     void byDefaultAChatModelHasOneSlotAndNothingExtra() throws Exception {

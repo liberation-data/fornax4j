@@ -55,7 +55,9 @@ final class ChatSlots {
      * counts such a model by its files alone, as the server always has, so that a listing of models on one slot reads no
      * header through the engine's library. A context chosen for the load (a size asked for, or a pin's) is counted
      * whatever the slots, as the caller who chose it is told what it costs, and a larger one may not fit. 0 too for a
-     * context of no known size (the model's own, its header not saying). A file that can't be stat'ed isn't kept: its
+     * context of no known size (the model's own, its header not saying). Each slot's context is counted rounded up to a
+     * multiple of 256 tokens, as llama.cpp rounds it when it loads the model: a size that isn't one would otherwise be
+     * held to less than it takes. A file that can't be stat'ed isn't kept: its
      * next asking reads it again. A header that can't be sized is kept too, and said again
      * ({@link GgufHeaders.Unreadable}); a failure of the reader isn't.
      *
@@ -63,7 +65,7 @@ final class ChatSlots {
      */
     long kvBytes(Found f, int slots, LocalRuntime.Context context) {
         if (slots <= 1 && !context.chosen() || context.size() <= 0) return 0;
-        long tokens = (long) context.size() * slots;
+        long tokens = (context.size() + 255L) / 256 * 256 * slots;   // llama.cpp's GGML_PAD(n_ctx_seq, 256)
         if (tokens > Integer.MAX_VALUE)
             throw new IllegalArgumentException(f.id() + ": " + slots + " slots of " + context.size() + " tokens is more "
                     + "context than an engine takes");
