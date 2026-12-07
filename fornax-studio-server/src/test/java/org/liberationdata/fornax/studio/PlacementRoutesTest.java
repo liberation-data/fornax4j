@@ -94,7 +94,6 @@ class PlacementRoutesTest {
         String[][] refused = {
                 {"/api/image", "image"}, {"/api/song", "song"}, {"/api/video", "video"},
                 {"/api/transcribe", "transcription"}, {"/api/models/load", "load"}, {"/api/models/unload", "load"},
-                {"/api/models/pull", "pull"}, {"/api/models/pull/cancel", "pull"}, {"/api/models/plan", "pull"},
                 {"/api/hub/token", "hubToken"}};
         for (String[] r : refused) assertNotSupported("POST", r[0], "not json", r[1]);
         assertNotSupported("POST", "/api/hub/token", "{\"token\": \"hf_x\"}", "hubToken");
@@ -105,7 +104,7 @@ class PlacementRoutesTest {
         var page = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/image"))
                 .header("Origin", "https://evil.example").POST(HttpRequest.BodyPublishers.ofString("{}")).build();
         assertEquals(403, client.send(page, HttpResponse.BodyHandlers.ofString()).statusCode(), "a caller refused is still that");
-        assertEquals(0, remote.requests.get(), "nor was the server asked");
+        assertEquals(List.of("/health"), remote.paths, "nor was the server asked, but whether it downloads (for the placement)");
     }
 
     private String chat(String model) throws Exception {

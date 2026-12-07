@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fornax Studio's backend gets models to a Fornax4j Server's disk (fornax-studio#83): with a server, Get models'
+  routes go through its download route rather than refusing, behind one seam (`ModelDownloads`: `Pulls` here,
+  `ServerDownloads` there). The catalogue lists the chat and vision sets as the server has them, a pull takes a set's
+  id or a Hugging Face reference and streams the server's progress, cancel stops it there, and a refusal comes with a
+  `reason` and words that name the server. A server whose `/health` doesn't say `"downloads": true` turns it off
+  (`features.pull` is `off`, its routes a `409` with `"code": "off_on_server"`).
+
 - Fornax4j Server downloads a model on request ([#462](https://github.com/liberation-data/fornax4j/issues/462)):
   `POST /v1/models/{id}/download` fetches a catalogue alias, an `org/name:TAG` reference or `org/name@<commit>:TAG` to
   the server's cache in the background, by `fornax pull`'s names and file checks, and doesn't load it: a `202` with the

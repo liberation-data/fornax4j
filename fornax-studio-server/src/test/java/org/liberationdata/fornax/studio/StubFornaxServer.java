@@ -19,9 +19,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * A Fornax4j Server's routes as fornax-api's client calls them, answered from what a test sets: {@code /v1/models} (and
- * one model's), and {@code /v1/chat/completions} streamed, with the server's load comments ({@link ChatAssembly}'s, so
- * the wire is the client's own). It records the chats it was asked, and counts every request.
+ * A Fornax4j Server's routes as fornax-api's client calls them, answered from what a test sets: {@code /health},
+ * {@code /v1/models} (and one model's), {@code /v1/chat/completions} streamed, with the server's load comments
+ * ({@link ChatAssembly}'s, so the wire is the client's own), and the download route ({@code POST} and {@code DELETE
+ * /v1/models/{id}/download}), whose downloads the test moves on ({@link #downloading}). It records the chats it was asked,
+ * and counts every request.
  */
 final class StubFornaxServer implements AutoCloseable {
     /** What it serves: each model's name and traits, as {@code /v1/models} lists them. */
@@ -60,6 +62,17 @@ final class StubFornaxServer implements AutoCloseable {
     final AtomicInteger requests = new AtomicInteger();
     /** Every request's path, as sent (not decoded), in order. */
     final List<String> paths = new CopyOnWriteArrayList<>();
+    /** {@code /health}'s body, or null for a server without one (a 404). */
+    volatile String health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true}";
+    /** Downloads under way, by model: the bytes it has and needs. A test moves them on, or ends them ({@link #finish}). */
+    final Map<String, long[]> downloading = new java.util.concurrent.ConcurrentHashMap<>();
+    /** A model's last download failure, as its listing gives it: {@code {"code", "message"}}. */
+    final Map<String, Map<String, Object>> downloadErrors = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The download route's refusal in place of a download: its status, and {@link #downloadBody}; 0 for none. */
+    volatile int downloadStatus;
+    volatile String downloadBody;
+    /** The ids of each download route's request, as decoded, in order: "POST id" or "DELETE id". */
+    final List<String> downloads = new CopyOnWriteArrayList<>();
     private final HttpServer http;
 
     StubFornaxServer() throws IOException {
@@ -79,6 +92,17 @@ final class StubFornaxServer implements AutoCloseable {
             boolean chat = path.equals("/v1/chat/completions");
             if (key != null && !("Bearer " + key).equals(auth) || chat && refuseChats) {
                 send(ex, 401, "{\"error\": {\"message\": \"" + REFUSAL + "\", \"type\": \"invalid_request_error\"}}");
+                return;
+            }
+            if (path.equals("/health")) {
+                if (health == null) send(ex, 404, "{\"error\": {\"message\": \"no route\"}}");
+                else send(ex, 200, health);
+                return;
+            }
+            String raw = ex.getRequestURI().getRawPath();
+            if (raw.startsWith("/v1/models/") && raw.endsWith("/download")) {
+                download(ex, java.net.URLDecoder.decode(raw.substring("/v1/models/".length(), raw.length() - "/download".length()),
+                        StandardCharsets.UTF_8));
                 return;
             }
             if (chat && chatStatus != 0) {
@@ -108,19 +132,62 @@ final class StubFornaxServer implements AutoCloseable {
                 send(ex, listStatus, listBody == null ? "" : listBody);
             } else if (path.equals("/v1/models")) {
                 List<Object> data = new ArrayList<>();
-                served.forEach((id, caps) -> data.add(Json.obj("id", id, "object", "model", "capabilities", caps)));
+                served.forEach((id, caps) -> { if (!downloading.containsKey(id)) data.add(listed(id)); });
+                downloading.keySet().forEach(id -> data.add(listed(id)));
+                // a failed download stays listed, with its error, until its next one, as the server lists it
+                downloadErrors.keySet().forEach(id -> { if (!served.containsKey(id) && !downloading.containsKey(id)) data.add(listed(id)); });
                 send(ex, 200, Json.write(Json.obj("object", "list", "data", data)));
             } else if (path.startsWith("/v1/models/")) {
-                String id = java.net.URLDecoder.decode(path.substring("/v1/models/".length()), StandardCharsets.UTF_8);
-                var caps = served.get(id);
-                if (caps == null) send(ex, 404, "{\"error\": {\"message\": \"no model " + id + "\"}}");
-                else send(ex, 200, Json.write(Json.obj("id", id, "object", "model", "capabilities", caps)));
+                String id = java.net.URLDecoder.decode(raw.substring("/v1/models/".length()), StandardCharsets.UTF_8);
+                if (served.get(id) == null && !downloading.containsKey(id) && !downloadErrors.containsKey(id))
+                    send(ex, 404, "{\"error\": {\"message\": \"no model " + id + "\", \"code\": \"model_not_found\"}}");
+                else send(ex, 200, Json.write(listed(id)));
             } else if (chat) {
                 chat(ex, Json.object(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
             } else {
                 send(ex, 404, "{\"error\": {\"message\": \"no route\"}}");
             }
         }
+    }
+
+    /** A model as the listing gives it: downloading with its bytes, or with its last download's error, or served. */
+    private Map<String, Object> listed(String id) {
+        long[] d = downloading.get(id);
+        Map<String, Object> state = d != null
+                ? Json.obj("status", "downloading", "progress", d[1] > 0 ? (double) d[0] / d[1] : 0.0, "downloaded_bytes", d[0], "total_bytes", d[1])
+                : downloadErrors.containsKey(id) ? Json.obj("status", "not_loaded", "error", downloadErrors.get(id))
+                : Json.obj("status", "not_loaded");
+        return Json.obj("id", id, "object", "model", "capabilities", served.getOrDefault(id, List.of("chat")), "state", state);
+    }
+
+    /** The download route: a refusal the test set, else a download started (or joined), or stopped. */
+    private void download(HttpExchange ex, String id) throws IOException {
+        String method = ex.getRequestMethod();
+        downloads.add(method + " " + id);
+        if (method.equals("DELETE")) {
+            downloading.remove(id);
+            send(ex, 200, Json.write(listed(id)));
+        } else if (downloadStatus != 0) {
+            send(ex, downloadStatus, downloadBody);
+        } else if (served.containsKey(id) && !downloading.containsKey(id)) {
+            send(ex, 200, Json.write(listed(id)));   // on disk already
+        } else {
+            downloadErrors.remove(id);
+            downloading.putIfAbsent(id, new long[] {0, 1000});
+            send(ex, 202, Json.write(listed(id)));
+        }
+    }
+
+    /** Ends {@code id}'s download: done (served after), or failed with {@code code} and {@code message}. */
+    void finish(String id, String code, String message) {
+        if (code == null) {
+            var s = new java.util.LinkedHashMap<>(served);
+            s.put(id, List.of("chat"));
+            served = s;
+        } else {
+            downloadErrors.put(id, Json.obj("code", code, "message", message));
+        }
+        downloading.remove(id);
     }
 
     private void chat(HttpExchange ex, Map<String, Object> req) throws IOException {

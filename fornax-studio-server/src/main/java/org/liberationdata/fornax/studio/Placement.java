@@ -2,6 +2,8 @@ package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.Download;
+import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ModelFailedException;
@@ -57,8 +59,8 @@ import java.util.function.UnaryOperator;
  * Without {@code FORNAX_SERVER} every model runs here; the marker still says who chose that ({@code provided}: the app
  * chose this computer, so Studio doesn't offer to change it; {@code settings} or none: Studio's to change). Any other
  * marker stops the backend at start. The key is read from the environment only, as the studio's secret is, so that
- * {@code ps} doesn't show it; it is held by fornax-api's client alone, never reported, logged or given to a process
- * the backend starts ({@link Mp4}). With no server, {@code FORNAX_LOCAL=off} makes every model refuse; with one it
+ * {@code ps} doesn't show it; it is held by fornax-api's client and, for the server's {@code /health} alone
+ * ({@link #downloads}), by this, never reported, logged or given to a process the backend starts ({@link Mp4}). With no server, {@code FORNAX_LOCAL=off} makes every model refuse; with one it
  * changes nothing, as then no model runs on this computer at all (fornax4j#417).
  *
  * <p>Each chat, tool-calling and vision request is placed on its own ({@link #place}): a model the server serves,
@@ -108,6 +110,10 @@ final class Placement implements AutoCloseable {
     private final boolean local;
     private final Fornax fornax;   // null without a server, or with one that can't be used
     private final String problem;  // why the server set in Settings can't be used, in fixed words; null when it can
+    private final String key;      // for /health alone (downloads()); fornax-api's client holds its own
+    /** What asks the server's {@code /health}: redirects not followed, so the key goes nowhere else. */
+    private final HttpClient health = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(Duration.ofSeconds(5)).build();
 
     /**
      * @param server   the server's URL, null or {@code local} for none
@@ -136,6 +142,7 @@ final class Placement implements AutoCloseable {
         this.local = local;
         this.fornax = this.server == null ? null : Fornax.open(config);
         this.problem = null;
+        this.key = this.server == null ? null : blankToNull(key);
     }
 
     /** A server set in Settings that can't be used, for {@code problem}: shown as far as it is a URL, never asked. */
@@ -146,6 +153,7 @@ final class Placement implements AutoCloseable {
         this.local = local;
         this.fornax = null;
         this.problem = problem;
+        this.key = null;
     }
 
     /** Every model here. */
@@ -373,6 +381,55 @@ final class Placement implements AutoCloseable {
     }
 
     /**
+     * Downloads {@code name} to the server's disk (fornax-api's {@link Fornax#download}, {@code POST
+     * /v1/models/{id}/download}), {@code progress} told how far it has got from another thread: a catalogue alias or a
+     * Hugging Face reference ({@code org/name[@revision][:TAG]}), as {@code fornax pull} takes them. A download of the
+     * model under way on the server, started by anyone, is joined. Nothing downloads to this computer.
+     *
+     * @throws InvalidServer   when the server set in Settings can't be used ({@link #SERVER_UNUSABLE})
+     * @throws ServerFailure   when the server can't be reached, refuses the key, or fails ({@link #failure})
+     * @throws RuntimeException fornax-api's refusals as they are, the server named in their words where it isn't:
+     *                         {@link org.liberationdata.fornax.api.NoDiskSpaceException} (no room on its disk),
+     *                         {@link org.liberationdata.fornax.api.UnknownModelException} (a name it, or the Hub,
+     *                         hasn't), {@link org.liberationdata.fornax.api.ModelRefusedException} (one nothing there
+     *                         runs) and {@link IllegalArgumentException} (a path or a URL)
+     * @throws IllegalStateException with no server
+     */
+    Download download(String name, Consumer<DownloadProgress> progress) {
+        if (problem != null)
+            throw new InvalidServer(problem + "; nothing was downloaded (change the server in Settings)", SERVER_UNUSABLE);
+        if (fornax == null) throw new IllegalStateException("no server to download to");
+        try { return asked(() -> fornax.download(name, progress)); }
+        catch (org.liberationdata.fornax.api.NoDiskSpaceException e) { throw e; }   // its words name the model and the room
+        catch (RuntimeException e) { throw failure(e); }
+    }
+
+    /**
+     * Whether the server downloads a model on request, as its {@code GET /health} says ({@code "downloads"}): false
+     * where its host turned the route off ({@code --no-download-route}), or for a server older than the route, whose
+     * health doesn't say; null with no usable server, or one that doesn't answer now, so that the download is tried
+     * and its failure names the server. Asked each time, for at most {@link #askTimeout}, with the server's key (its
+     * health needs one when the server has keys), sent to that server alone, as no redirect is followed.
+     */
+    Boolean downloads() {
+        if (fornax == null) return null;
+        var req = HttpRequest.newBuilder(URI.create(base(server) + "/health")).timeout(askTimeout).GET();
+        if (key != null) req.header("Authorization", "Bearer " + key);
+        try {
+            HttpResponse<String> r = health.send(req.build(), HttpResponse.BodyHandlers.ofString());
+            if (r.statusCode() == 404) return false;   // a server without a health route has no download route either
+            if (r.statusCode() != 200) return null;
+            Object said = Json.object(r.body()).get("downloads");
+            return said instanceof Boolean b ? b : Boolean.FALSE;
+        } catch (IOException | IllegalArgumentException e) {   // can't be reached, or answered with something else
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    /**
      * How long the server has to answer what {@link #place} and {@link #remote} ask it (its models, and one model's
      * traits) before the request is its error. Not fornax-api's own wait, which is an hour, made for a generation: a
      * server that has hung would hold every request that long before its stream even began, saying nothing, while the
@@ -560,10 +617,8 @@ final class Placement implements AutoCloseable {
                 ? "plain http to another computer: anyone on the network can read the prompts and replies; use https" : null;
         if (key != null && warning != null)
             return result("insecure", false, null, "a key isn't sent over plain http to another computer: use https", warning);
-        // The URL as written, as fornax-api's client takes it: shown() decodes the path, so it can name another path.
-        String base = u.toString().replaceAll("/+$", "").replaceAll("/v1$", "");
         Duration timeout = checkTimeout;
-        var req = HttpRequest.newBuilder(URI.create(base + "/v1/models")).timeout(timeout).GET();
+        var req = HttpRequest.newBuilder(URI.create(base(u) + "/v1/models")).timeout(timeout).GET();
         if (key != null) req.header("Authorization", "Bearer " + key);
         var exchange = new FutureTask<>(() -> {
             HttpResponse<InputStream> res = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
@@ -605,6 +660,12 @@ final class Placement implements AutoCloseable {
         return result("ok", true, (long) list.size(), "the server answered", warning);
     }
 
+    /**
+     * The server's URL as written, less a trailing slash or {@code /v1}, as fornax-api's client takes it, for the routes
+     * asked of it here: {@link #shown} decodes the path, so it can name another path.
+     */
+    private static String base(URI u) { return u.toString().replaceAll("/+$", "").replaceAll("/v1$", ""); }
+
     /** The check's answer: its status code, and its body for a 2xx (at most {@link #MAX_CHECK_BYTES}), else null. */
     private record Answer(int status, byte[] body) {}
 
@@ -621,5 +682,6 @@ final class Placement implements AutoCloseable {
 
     @Override public void close() {
         if (fornax != null) fornax.close();
+        health.shutdownNow();   // a health check under way too
     }
 }
