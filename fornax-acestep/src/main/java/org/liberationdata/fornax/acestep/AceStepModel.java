@@ -41,6 +41,16 @@ public final class AceStepModel implements FailableModel {
      */
     public static final int MAX_LYRICS = Songs.MAX_LYRICS;
 
+    /** The audio codes a second of song holds: acestep.cpp's 5 Hz codes, each standing for 5 of its 25 Hz latent frames. */
+    static final int CODES_PER_SECOND = 5;
+
+    /**
+     * The most audio codes a request's {@code audio_codes} may hold: the longest song's ({@link Songs#MAX_SECONDS}, the
+     * most acestep.cpp's latents hold) at 5 a second. The engine sizes the song by the codes rather than the
+     * {@code duration} when they are given, and reads each into memory.
+     */
+    public static final int MAX_AUDIO_CODES = Songs.MAX_SECONDS * CODES_PER_SECOND;
+
     private final SingleModelEngine engine;
 
     /**
@@ -108,9 +118,9 @@ public final class AceStepModel implements FailableModel {
      *
      * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
      * @throws IllegalArgumentException for a request that isn't a JSON object, has a number too large for a double, or
-     *                                  whose caption is longer than {@link #MAX_CAPTION} or lyrics longer than
-     *                                  {@link #MAX_LYRICS}, before anything reaches the engine; or for another
-     *                                  request the engine refuses
+     *                                  whose caption is longer than {@link #MAX_CAPTION}, lyrics longer than
+     *                                  {@link #MAX_LYRICS} or audio codes more than {@link #MAX_AUDIO_CODES}, before
+     *                                  anything reaches the engine; or for another request the engine refuses
      */
     public Result generate(String requestJson) { return result(engine.run(checked(requestJson))); }
 
@@ -138,7 +148,47 @@ public final class AceStepModel implements FailableModel {
     }
 
     /**
-     * The request as the engine is to read it: parsed, its caption and lyrics checked, and written again, so that the
+     * Refuses more audio codes than {@link #MAX_AUDIO_CODES}, as {@link #checkCaption} refuses a caption.
+     *
+     * @param audioCodes the request's {@code audio_codes}; ones that aren't a String the engine ignores, and so does this
+     * @throws IllegalArgumentException naming {@code audio_codes}
+     */
+    public static void checkAudioCodes(Object audioCodes) {
+        int n = audioCodes instanceof String s ? audioCodes(s) : 0;
+        if (n > MAX_AUDIO_CODES)
+            throw new IllegalArgumentException("audio_codes can hold at most " + MAX_AUDIO_CODES + " codes (" + Songs.MAX_SECONDS
+                    + " seconds at " + CODES_PER_SECOND + " a second), not " + n);
+    }
+
+    /**
+     * The audio codes acestep.cpp reads from {@code audio_codes} (its {@code parse_csv}): values separated by commas and
+     * spaces, each an optional {@code -} and ASCII digits that fit an int ({@code std::from_chars}), up to the first
+     * that isn't one, which ends the list. No other character separates them: a tab, a newline or a {@code +} ends it.
+     */
+    static int audioCodes(String csv) {
+        int n = 0, i = 0, len = csv.length();
+        while (i < len) {
+            while (i < len && (csv.charAt(i) == ',' || csv.charAt(i) == ' ')) i++;
+            if (i == len) break;
+            int digits = csv.charAt(i) == '-' ? i + 1 : i, end = digits;
+            while (end < len && csv.charAt(end) >= '0' && csv.charAt(end) <= '9') end++;
+            if (end == digits || !fitsAnInt(csv, digits > i, digits, end)) break;
+            n++;
+            i = end;
+        }
+        return n;
+    }
+
+    /** Whether the digits [digits, end), negated when negative, are a value an int holds. */
+    private static boolean fitsAnInt(String csv, boolean negative, int digits, int end) {
+        while (digits < end - 1 && csv.charAt(digits) == '0') digits++;   // leading zeros, which from_chars reads too
+        if (end - digits > 10) return false;
+        long v = Long.parseLong(csv, digits, end, 10);
+        return negative ? -v >= Integer.MIN_VALUE : v <= Integer.MAX_VALUE;
+    }
+
+    /**
+     * The request as the engine is to read it: parsed, its caption, lyrics and audio codes checked, and written again, so that the
      * engine reads the ones checked here (acestep.cpp takes a key's first value, the parser here its last).
      */
     static String checked(String requestJson) {
@@ -146,6 +196,7 @@ public final class AceStepModel implements FailableModel {
             throw new IllegalArgumentException("the request must be a JSON object");
         checkCaption(request.get("caption"));
         checkLyrics(request.get("lyrics"));
+        checkAudioCodes(request.get("audio_codes"));
         finite(request);
         return org.liberationdata.fornax.api.internal.Json.write(request);
     }

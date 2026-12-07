@@ -81,6 +81,65 @@ class AceStepModelTest {
         assertEquals("-0.0", String.valueOf(Json.get(sent, "nz")));
     }
 
+    private static String codes(int n, String sep) {
+        var b = new StringBuilder();
+        for (int i = 0; i < n; i++) b.append(i == 0 ? "" : sep).append(i % 64000);
+        return b.toString();
+    }
+
+    @Test void maxAudioCodesIsTheLongestSongsCodes() {
+        assertEquals(3000, AceStepModel.MAX_AUDIO_CODES);
+        assertEquals(org.liberationdata.fornax.internal.Songs.MAX_SECONDS * 5, AceStepModel.MAX_AUDIO_CODES);
+    }
+
+    @Test void maxAudioCodesAreTakenAndOneMoreIsRefused() {
+        String most = codes(AceStepModel.MAX_AUDIO_CODES, ",");
+        String sent = AceStepModel.checked("{\"caption\": \"folk\", \"audio_codes\": " + Json.quote(most) + "}");
+        assertEquals(most, ((Map<?, ?>) Json.parse(sent)).get("audio_codes"));
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> AceStepModel.checked("{\"caption\": \"folk\", \"audio_codes\": " + Json.quote(most + ",7") + "}"));
+        assertEquals("audio_codes can hold at most 3000 codes (600 seconds at 5 a second), not 3001", e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"audio_codes\": " + Json.quote(codes(224000, ", ")) + "}"));
+        assertThrows(IllegalArgumentException.class, () -> AceStepModel.checkAudioCodes(codes(AceStepModel.MAX_AUDIO_CODES + 1, " ")));
+        assertDoesNotThrow(() -> AceStepModel.checkAudioCodes(most));
+        assertDoesNotThrow(() -> AceStepModel.checkAudioCodes(null));
+        // what the engine doesn't read isn't counted: past the first value that isn't one, and audio_codes not a string
+        assertDoesNotThrow(() -> AceStepModel.checked("{\"audio_codes\": " + Json.quote(most + ",x," + most) + "}"));
+        assertDoesNotThrow(() -> AceStepModel.checked("{\"audio_codes\": " + Json.quote(most + "\t" + most) + "}"));
+        assertDoesNotThrow(() -> AceStepModel.checked("{\"audio_codes\": [" + codes(5000, ",") + "]}"));
+    }
+
+    /**
+     * Codes counted as acestep.cpp's parse_csv reads them: only ',' and ' ' separate; a value is an optional '-' and
+     * ASCII digits that fit an int; the first that isn't one ends the list. native/test/acestep_codes_test.cpp counts the
+     * same cases with the engine's own reader.
+     */
+    @Test void audioCodesAreCountedAsTheEngineReadsThem() {
+        Object[][] cases = {
+            {"", 0}, {"1,2,3", 3}, {" 1 , 2 ,3 ", 3}, {"1,,2", 2}, {",,, ,", 0}, {"1 2 3", 3}, {"1-2", 2}, {"-1,-2", 2},
+            {"+1", 0}, {"1,+2", 1}, {"1\t2", 1}, {"1\n2", 1}, {"1,x,2", 1}, {"12abc,3", 1}, {"1.5,2", 1}, {"-", 0}, {"--1", 0},
+            {"2147483647,1", 2}, {"2147483648,1", 0}, {"-2147483648", 1}, {"-2147483649", 0}, {"00000000000000000001", 1},
+            {"-0-0", 2}, {"1\u00002,3", 1}, {"\uff11", 0}, {"7\u00a08", 1},
+            {"0000000000000000000002147483648", 0}, {"-0000000000002147483648,1", 2}, {"99999999999999999999,1", 0},
+        };
+        for (Object[] c : cases) assertEquals(c[1], AceStepModel.audioCodes((String) c[0]), (String) c[0]);
+        // and as the engine reads them once the request is written again
+        for (Object[] c : cases) {
+            String sent = AceStepModel.checked("{\"audio_codes\": " + Json.quote((String) c[0]) + "}");
+            assertEquals(c[1], AceStepModel.audioCodes((String) Json.get(Json.parse(sent), "audio_codes")), (String) c[0]);
+        }
+    }
+
+    /** Audio codes given twice, or under an escaped key, are checked as the engine will read them. */
+    @Test void audioCodesGivenTwiceOrEscapedAreCheckedAsTheEngineReadsThem() {
+        String over = Json.quote(codes(AceStepModel.MAX_AUDIO_CODES + 1, ","));
+        assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"audio_codes\": \"1\", \"audio_codes\": " + over + "}"));
+        assertEquals("{\"audio_codes\":\"1\"}", AceStepModel.checked("{\"audio_codes\": " + over + ", \"audio_codes\": \"1\"}"));
+        assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"\\u0061udio_codes\": " + over + "}"));
+        assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"audio\\u005fcodes\": " + over + "}"));
+        assertEquals("{\"Audio_codes\":" + over + "}", AceStepModel.checked("{\"Audio_codes\": " + over + "}"));
+    }
+
     /** A number past a double's range is refused, as the engine's parser refuses it, rather than sent as null. */
     @Test void aNumberPastADoubleIsRefused() {
         for (String n : List.of("1e999", "-1e999", "[1, 1e400]", "{\"x\": 2E+310}"))
