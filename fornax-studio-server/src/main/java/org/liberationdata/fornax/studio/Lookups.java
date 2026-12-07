@@ -85,9 +85,9 @@ final class Lookups {
         TokenRefused(String repo, URI endpoint, TokenFrom from) {
             super("Hugging Face refused " + (from == TokenFrom.STUDIO ? "the token Fornax4j Studio keeps" : "the token from"
                     + " HF_TOKEN or your hf login") + ", sent for " + repo + ". " + repo + " is public and not gated, so it"
-                    + " needs no token: the token itself was refused (mistyped, expired, revoked, or without read access). Replace it with a read"
-                    + " token from " + endpoint + "/settings/tokens, or " + (from == TokenFrom.STUDIO ? "forget it."
-                    : "remove it (unset HF_TOKEN, or run `hf auth logout`)."));
+                    + " needs no token: the token itself was refused (mistyped, expired, revoked, or without read access)."
+                    + " Replace it with a read token from " + endpoint + "/settings/tokens, or "
+                    + (from == TokenFrom.STUDIO ? "forget it." : "remove it (unset HF_TOKEN, or run `hf auth logout`)."));
         }
     }
 
