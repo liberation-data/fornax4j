@@ -112,6 +112,12 @@ The last two constructor arguments are `keepLoaded`, as for ACE-Step, and `maxSe
 (0 is its full 24,576). The result has the audio, the resolved request and the ABC score. On the 8060S, YuE2 3B
 (Q8_0) made a 60 s song in about 60 s.
 
+The resolved request names the song's semantic tokens (`semantic_tokens`), so sending it again renders the same song
+without writing it anew. A request's `semantic_tokens` or `source_tokens` lists at most 24,576 frames
+(`Yue2Model.MAX_FRAMES`, the model's context: over 16 minutes), and the `max_tokens` of its `abc_sampling` or
+`semantic_sampling` is from 1 to the same; a request past them is refused with an `IllegalArgumentException` before
+anything runs. Every stream YuE2 writes is within them.
+
 ## Over HTTP
 
 [Fornax4j Server](/docs/guides/openai-server/#songs) makes songs too: `POST /v1/audio/songs` with a catalogue song set
