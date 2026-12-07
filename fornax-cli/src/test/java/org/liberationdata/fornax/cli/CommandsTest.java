@@ -217,6 +217,15 @@ class CommandsTest {
                 assertFalse(errs.toString(StandardCharsets.UTF_8).contains("downloading") || errs.toString(StandardCharsets.UTF_8).contains("loading"), errs.toString());
             }
         }
+        // a length the engine refuses once loaded (its bad_request) is checked's refusal too, so it comes first
+        for (String set : List.of("ace-step-turbo", "ace-step")) {
+            var errs = new ByteArrayOutputStream();
+            var e = assertThrows(IllegalArgumentException.class, () -> Song.run(args(Song.OPTIONS, set, "folk", "--seconds", "601", "--out",
+                    tmp.toString()), hub, new BufferedReader(new StringReader("")), new PrintStream(new ByteArrayOutputStream(), true,
+                    StandardCharsets.UTF_8), new PrintStream(errs, true, StandardCharsets.UTF_8)));
+            assertEquals("duration must be at most 600 seconds (0 leaves it to the engine)", e.getMessage(), set);
+            assertFalse(errs.toString(StandardCharsets.UTF_8).contains("downloading"), errs.toString());
+        }
         var errs = new ByteArrayOutputStream();
         var offline = assertThrows(HubException.class, () -> Song.run(args(Song.OPTIONS, "ace-step-turbo", "folk", "--out", tmp.toString()), hub,
                 new BufferedReader(new StringReader("")), new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),

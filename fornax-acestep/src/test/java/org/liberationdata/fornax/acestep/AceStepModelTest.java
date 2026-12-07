@@ -140,7 +140,7 @@ class AceStepModelTest {
     @Test void aNumberPastADoubleIsRefused() {
         for (String n : List.of("1e999", "-1e999", "[1, 1e400]", "{\"x\": 2E+310}"))
             assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"caption\": \"folk\", \"duration\": " + n + "}"), n);
-        assertDoesNotThrow(() -> AceStepModel.checked("{\"duration\": 1.7976931348623157e308}"));
+        assertDoesNotThrow(() -> AceStepModel.checked("{\"seed\": 1.7976931348623157e308}"));
     }
 
     /**
@@ -154,6 +154,26 @@ class AceStepModelTest {
             assertEquals("a string in the request has half a surrogate pair", e.getMessage(), r);
         }
         assertEquals("folk \ud834\udd1e", Json.get(Json.parse(AceStepModel.checked("{\"caption\": \"folk \\ud834\\udd1e\"}")), "caption"));
+    }
+
+    /**
+     * The numbers fornax_acestep.cpp refuses once the model is loaded (bad_request) are refused here first, each read as
+     * the float acestep.cpp reads it: a duration past 600 seconds or under a frame, and a float setting a float can't hold.
+     */
+    @Test void theNumbersTheEngineRefusesAreRefused() {
+        for (String d : List.of("600.5", "601", "1e39", "-1e39", "0.01", "0.039"))
+            assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"duration\": " + d + "}"), d);
+        assertEquals("duration must be at most 600 seconds (0 leaves it to the engine)",
+                assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"duration\": 601}")).getMessage());
+        for (String d : List.of("600", "600.00001", "0", "-5", "0.04", "1", "\"9999\"", "null"))
+            assertDoesNotThrow(() -> AceStepModel.checked("{\"duration\": " + d + "}"), d);
+        for (String key : List.of("lm_temperature", "lm_top_p", "lm_cfg_scale", "guidance_scale", "shift", "latent_shift", "latent_rescale")) {
+            var e = assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"" + key + "\": 1e39}"), key);
+            assertEquals(key + " must be a number a float holds, not 1.0E39", e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"" + key + "\": -1e39}"), key);
+            assertDoesNotThrow(() -> AceStepModel.checked("{\"" + key + "\": 3.4e38}"), key);
+        }
+        assertDoesNotThrow(() -> AceStepModel.checked("{\"bpm\": 1e39, \"seed\": 1e300}"), "numbers the engine reads as ints or 64-bit");
     }
 
     @Test void aRequestThatIsNoJsonObjectIsRefused() {

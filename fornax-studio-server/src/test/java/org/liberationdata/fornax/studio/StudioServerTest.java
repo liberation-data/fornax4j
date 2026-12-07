@@ -622,7 +622,8 @@ class StudioServerTest {
      * An ACE-Step request that AceStepModel.checked refuses is a 400 with checked's own message before any byte of the
      * stream, whichever refusal it is and whether given whole or built from fields: Studio runs that one check on the
      * request it sends rather than knowing its rules. A caption or lyrics too long, too many audio codes, half a
-     * surrogate pair, a key written with an escape or given twice (the one Studio sends is the last).
+     * surrogate pair, a key written with an escape or given twice (the one Studio sends is the last), a duration or a
+     * float setting the engine refuses once loaded.
      */
     @Test void anAceStepRequestAceStepModelRefusesIsA400BeforeTheStream() throws Exception {
         String caption = "\"" + "a".repeat(AceStepModel.MAX_CAPTION + 1) + "\"", lyrics = "\"" + "a".repeat(AceStepModel.MAX_LYRICS + 1) + "\"";
@@ -631,7 +632,8 @@ class StudioServerTest {
         String over = "\"" + codes + "\"";
         List<String> given = List.of("\"caption\": " + caption, "\"lyrics\": " + lyrics, "\"audio_codes\": " + over,
                 "\"c\\u0061ption\": " + caption, "\"audio\\u005fcodes\": " + over, "\"lyrics\": \"la\", \"lyrics\": " + lyrics,
-                "\"audio_codes\": \"1\", \"audio_codes\": " + over, "\"lyrics\": \"la\\ud800\"", "\"lyrics\": \"\\udd1e\\ud834\"");
+                "\"audio_codes\": \"1\", \"audio_codes\": " + over, "\"lyrics\": \"la\\ud800\"", "\"lyrics\": \"\\udd1e\\ud834\"",
+                "\"duration\": 0.01", "\"guidance_scale\": 1e39", "\"lm_temperature\": -1e39");
         Map<String, String> bodies = new java.util.LinkedHashMap<>();   // the body sent, and the request checked refuses
         for (String fields : given) {
             String request = "{\"duration\": 2, " + (fields.startsWith("\"caption\"") || fields.startsWith("\"c\\") ? "" : "\"caption\": \"folk\", ")
@@ -642,6 +644,7 @@ class StudioServerTest {
         bodies.put("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"lyrics\": " + lyrics + ", \"duration\": 2}", "{\"lyrics\": " + lyrics + "}");
         bodies.put("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\\ud800\", \"duration\": 2}", "{\"caption\": \"folk\\ud800\"}");
         bodies.put("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"lyrics\": \"la\\udd1e\", \"duration\": 2}", "{\"lyrics\": \"la\\udd1e\"}");
+        bodies.put("{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"cfg\": 1e39, \"duration\": 2}", "{\"guidance_scale\": 1e39}");
         bodies.forEach((body, request) -> {
             String message = assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked(request), request).getMessage();
             var r = assertDoesNotThrow(() -> call("POST", "/api/song", body));

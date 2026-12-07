@@ -11,6 +11,7 @@ import org.liberationdata.fornax.internal.EngineRequest;
 import org.liberationdata.fornax.internal.Songs;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -125,7 +126,10 @@ public final class AceStepModel implements FailableModel {
     /**
      * Refuses a request whose {@code caption} is longer than {@link #MAX_CAPTION}, whose {@code lyrics} are longer than
      * {@link #MAX_LYRICS}, or whose {@code audio_codes} hold more than {@link #MAX_AUDIO_CODES} codes as acestep.cpp
-     * reads them ({@link #audioCodes}). A value of a type acestep.cpp ignores (one that isn't a string) this ignores too.
+     * reads them ({@link #audioCodes}); and the numbers fornax_acestep.cpp refuses once the model is loaded (its
+     * {@code bad_request}), each read as the float acestep.cpp reads it: a {@code duration} past {@link Songs#MAX_SECONDS}
+     * or under 0.04 seconds (0 leaves it to the engine), or one of {@link #FLOATS} too large for a float. A value of a type
+     * acestep.cpp ignores (a caption that isn't a string, a duration that isn't a number) this ignores too.
      *
      * @param request the request, parsed (each key once: acestep.cpp reads a key's first value)
      * @throws IllegalArgumentException naming the field
@@ -138,7 +142,21 @@ public final class AceStepModel implements FailableModel {
         if (request.get("audio_codes") instanceof String s && audioCodes(s) > MAX_AUDIO_CODES)
             throw new IllegalArgumentException("audio_codes can hold at most " + MAX_AUDIO_CODES + " codes ("
                     + Songs.MAX_SECONDS + " seconds at " + CODES_PER_SECOND + " a second), not " + audioCodes(s));
+        if (request.get("duration") instanceof Number n) {
+            float duration = n.floatValue();   // acestep.cpp's (float) yyjson_get_num: past a float's range, infinite
+            if (!Float.isFinite(duration) || duration > Songs.MAX_SECONDS)
+                throw new IllegalArgumentException("duration must be at most " + Songs.MAX_SECONDS + " seconds (0 leaves it to the engine)");
+            if (duration > 0 && duration < 0.04f)
+                throw new IllegalArgumentException("duration must be at least 0.04 seconds (0 leaves it to the engine)");
+        }
+        for (String key : FLOATS)
+            if (request.get(key) instanceof Number n && !Float.isFinite(n.floatValue()))
+                throw new IllegalArgumentException(key + " must be a number a float holds, not " + n);
     }
+
+    /** The request's other numbers acestep.cpp reads as floats and fornax_acestep.cpp refuses unless finite. */
+    private static final List<String> FLOATS = List.of("lm_temperature", "lm_top_p", "lm_cfg_scale", "guidance_scale",
+            "shift", "latent_shift", "latent_rescale");
 
     /**
      * The audio codes acestep.cpp reads from {@code audio_codes} (its {@code parse_csv}): values separated by commas and
@@ -172,7 +190,8 @@ public final class AceStepModel implements FailableModel {
      * read it: the one check of what acestep.cpp will read. The request is parsed ({@link EngineRequest}: one that
      * isn't a JSON object, has a number too large for a double or half a surrogate pair is refused, as acestep.cpp's
      * yyjson refuses each), its bounds checked (a {@code caption} past {@link #MAX_CAPTION}, {@code lyrics} past
-     * {@link #MAX_LYRICS}, {@code audio_codes} past {@link #MAX_AUDIO_CODES}), and written again, so that the engine
+     * {@link #MAX_LYRICS}, {@code audio_codes} past {@link #MAX_AUDIO_CODES}, a number the engine refuses: see
+     * {@link #checkBounds}), and written again, so that the engine
      * reads what was checked here: each key once, as acestep.cpp reads the first and the parser here the last.
      *
      * <p>{@link #generate} and {@link #generateAsync} call it on every request. A caller that would do something costly
