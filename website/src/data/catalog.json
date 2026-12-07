@@ -63,9 +63,9 @@
     } ],
     "downloadBytes" : 639446688,
     "memory" : {
-      "bytes" : 767336026,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 3189013217,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "qwen3-4b",
@@ -99,9 +99,9 @@
     } ],
     "downloadBytes" : 2497281120,
     "memory" : {
-      "bytes" : 2996737344,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 5465345884,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "gpt-oss-20b",
@@ -135,9 +135,9 @@
     } ],
     "downloadBytes" : 12109566624,
     "memory" : {
-      "bytes" : 14531479949,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 13915694039,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "qwen3-coder-30b",
@@ -171,9 +171,9 @@
     } ],
     "downloadBytes" : 17988419552,
     "memory" : {
-      "bytes" : 21586103462,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 20100446945,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "hy-mt3-1.8b",
@@ -207,9 +207,9 @@
     } ],
     "downloadBytes" : 1348432160,
     "memory" : {
-      "bytes" : 1618118592,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 3264175145,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "hy-mt3-7b",
@@ -243,9 +243,9 @@
     } ],
     "downloadBytes" : 5145531232,
     "memory" : {
-      "bytes" : 6174637478,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 8267812045,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "gpt-oss-120b",
@@ -321,9 +321,9 @@
     } ],
     "downloadBytes" : 2951255968,
     "memory" : {
-      "bytes" : 3541507162,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 5572720067,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "paddleocr-vl",
@@ -363,9 +363,9 @@
     } ],
     "downloadBytes" : 1817539616,
     "memory" : {
-      "bytes" : 2181047539,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 2050846884,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "glm-ocr",
@@ -405,9 +405,9 @@
     } ],
     "downloadBytes" : 1434837056,
     "memory" : {
-      "bytes" : 1721804467,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 2179695903,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "lightonocr-2-1b",
@@ -447,9 +447,9 @@
     } ],
     "downloadBytes" : 1088895872,
     "memory" : {
-      "bytes" : 1306675046,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 2974264852,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "medgemma-4b",
@@ -489,9 +489,9 @@
     } ],
     "downloadBytes" : 3341147200,
     "memory" : {
-      "bytes" : 4009376640,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 5884105196,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "ocria-1",
@@ -531,9 +531,9 @@
     } ],
     "downloadBytes" : 5830253568,
     "memory" : {
-      "bytes" : 6996304282,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 6818260582,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "qwen3.5-4b",
@@ -573,9 +573,9 @@
     } ],
     "downloadBytes" : 3413361504,
     "memory" : {
-      "bytes" : 4096033805,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 5068061409,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "qwen3.5-9b",
@@ -615,9 +615,9 @@
     } ],
     "downloadBytes" : 6598688544,
     "memory" : {
-      "bytes" : 7918426253,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 7580617277,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "gemma4-e4b",
@@ -657,9 +657,9 @@
     } ],
     "downloadBytes" : 8591112192,
     "memory" : {
-      "bytes" : 10309334630,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 11016591114,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "gemma4-26b",
@@ -699,9 +699,9 @@
     } ],
     "downloadBytes" : 18140600512,
     "memory" : {
-      "bytes" : 21768720614,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 21549998408,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "qwen3.8-27b",
@@ -741,9 +741,9 @@
     } ],
     "downloadBytes" : 20032925984,
     "memory" : {
-      "bytes" : 24039511181,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 21582210662,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "inkling-2-mini",
@@ -783,9 +783,9 @@
     } ],
     "downloadBytes" : 28166010208,
     "memory" : {
-      "bytes" : 33799212250,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 32953136579,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "kokoro",
@@ -825,9 +825,9 @@
     } ],
     "downloadBytes" : 270230752,
     "memory" : {
-      "bytes" : 324276902,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 1717986918,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "zonos3-mini",
@@ -867,9 +867,9 @@
     } ],
     "downloadBytes" : 1997229088,
     "memory" : {
-      "bytes" : 2396674906,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 4273492460,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "voxcpm2",
@@ -909,9 +909,9 @@
     } ],
     "downloadBytes" : 3573505568,
     "memory" : {
-      "bytes" : 4288206682,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 6539087708,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "whisper-large-v3-turbo",
@@ -945,9 +945,9 @@
     } ],
     "downloadBytes" : 574041195,
     "memory" : {
-      "bytes" : 688849434,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 1868310774,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "whisper-base.en",
@@ -981,9 +981,9 @@
     } ],
     "downloadBytes" : 147964211,
     "memory" : {
-      "bytes" : 177557053,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 1138166333,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "qwen3-asr-0.6b",
@@ -1023,9 +1023,9 @@
     } ],
     "downloadBytes" : 1019142080,
     "memory" : {
-      "bytes" : 1222970496,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 3296387400,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "qwen3-asr-1.7b",
@@ -1065,9 +1065,9 @@
     } ],
     "downloadBytes" : 2520744608,
     "memory" : {
-      "bytes" : 3024893530,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 4821100790,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "flux2-klein",
@@ -1113,9 +1113,9 @@
     } ],
     "downloadBytes" : 12470694092,
     "memory" : {
-      "bytes" : 14964832910,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 17963700716,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "qwen-image",
@@ -1161,9 +1161,9 @@
     } ],
     "downloadBytes" : 30069156070,
     "memory" : {
-      "bytes" : 36082987284,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 36077725286,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "qwen-image-edit",
@@ -1209,9 +1209,9 @@
     } ],
     "downloadBytes" : 50499508486,
     "memory" : {
-      "bytes" : 60599410183,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 58583353917,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, Vulkan"
     }
   }, {
     "id" : "z-image-turbo",
@@ -1257,9 +1257,9 @@
     } ],
     "downloadBytes" : 20690152836,
     "memory" : {
-      "bytes" : 24828183403,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 26983132037,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "ernie-image-turbo",
@@ -1305,9 +1305,9 @@
     } ],
     "downloadBytes" : 12682800660,
     "memory" : {
-      "bytes" : 15219360792,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 18597208392,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "ace-step-turbo",
@@ -1353,9 +1353,9 @@
     } ],
     "downloadBytes" : 3671093888,
     "memory" : {
-      "bytes" : 4405312666,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 8428873318,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "ace-step",
@@ -1407,9 +1407,9 @@
     } ],
     "downloadBytes" : 8128417536,
     "memory" : {
-      "bytes" : 9754101043,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 18296560681,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "ace-step-xl-turbo",
@@ -1455,9 +1455,9 @@
     } ],
     "downloadBytes" : 6427394624,
     "memory" : {
-      "bytes" : 7712873549,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 13958643712,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "ace-step-xl",
@@ -1509,9 +1509,9 @@
     } ],
     "downloadBytes" : 10884718272,
     "memory" : {
-      "bytes" : 13061661926,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 21292300370,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "yue2",
@@ -1551,9 +1551,9 @@
     } ],
     "downloadBytes" : 4340729408,
     "memory" : {
-      "bytes" : 5208875290,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 11295763988,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
     "id" : "ltx-2.5-distilled",
@@ -1857,9 +1857,9 @@
     } ],
     "downloadBytes" : 885098,
     "memory" : {
-      "bytes" : 1062118,
-      "basis" : "estimate",
-      "note" : "estimate: 1.2 × the download"
+      "bytes" : 1148903752,
+      "basis" : "measured",
+      "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   } ],
   "hub" : {

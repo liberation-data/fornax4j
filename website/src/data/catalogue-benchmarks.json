@@ -1,0 +1,2043 @@
+{
+  "schemaVersion": 1,
+  "about": "Measured memory and speed of catalogue models through the fornax command, one model at a time. Keyed by catalogue id, then hardware profile, then backend. Method and caveats: https://fornax4j.org/docs/catalogue-benchmarks/",
+  "units": {
+    "peakRssGiB": "peak resident set size of the fornax process, GiB",
+    "peakGpuGiB": "rise in GPU memory in use (amdgpu VRAM + GTT, sampled every 0.5 s) during the run, GiB; null where not measured",
+    "loadSeconds": "time to load the model, as the fornax command reports it",
+    "chat": "decode tok/s after a short prompt (ctx 4096) and after an ~8k-token prompt (ctx 10240), 256 tokens asked for; prefill8kTokPerSec = prompt tokens / seconds to the first token",
+    "image": "seconds per sampling step and per image, at the catalogue's default size and steps",
+    "audio": "rtf = processing seconds / seconds of audio made or read; below 1 is faster than real time",
+    "cpuLoad": "the machine's 1-minute load average when each step started"
+  },
+  "profiles": {
+    "strix-halo-128gb": {
+      "name": "AMD Strix Halo, 128 GB",
+      "cpu": "AMD Ryzen AI Max+ 395 (16 cores, 32 threads)",
+      "gpu": "Radeon 8060S (gfx1151)",
+      "memoryGb": 128,
+      "unifiedMemory": true,
+      "os": "Fedora Linux 45",
+      "backends": [
+        "vulkan",
+        "hip"
+      ]
+    },
+    "apple-m2-max-32gb": {
+      "name": "Apple M2 Max, 32 GB",
+      "cpu": "Apple M2 Max",
+      "gpu": "Apple M2 Max",
+      "memoryGb": 32,
+      "unifiedMemory": true,
+      "os": "macOS 27.2",
+      "backends": [
+        "metal"
+      ]
+    }
+  },
+  "caveats": {
+    "ocr-tok-s": "An OCR model given a text-only prompt answers in 1 to 18 tokens, so its tok/s figures say nothing about its speed.",
+    "vision-text-only": "Measured on the language model alone, with a text prompt and no image; reading an image adds its own time and memory.",
+    "lazy-load": "The song and image engines load their weights on first use, so loading falls inside the generation time: loadSeconds is near zero, and a song's rtf or an image's seconds per step and per image include the load.",
+    "macos-peak-rss": "On macOS, peakRssGiB is the memory figure: it counts the memory-mapped weights, which the peak memory footprint undercounts, so peakGpuGiB is not given.",
+    "vad-with-whisper": "Silero VAD was measured as transcription with voice-activity detection, using whisper-base.en, so the row is that whole pipeline.",
+    "swapping": "The Mac had about 5 GB free and was swapping during this run; it shows a 32 GB Mac under memory pressure, not Metal's best.",
+    "high-cpu-load": "Another job was using the CPU: the 1-minute load average was 12 or more (up to 22, on 32 hardware threads) when a step started, so these figures may be low."
+  },
+  "notMeasured": {
+    "gpt-oss-120b": "Its estimated peak memory, about 85 GB, is over the 64 GB this run allowed one job, so it wasn't run.",
+    "grounding-dino-tiny": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",
+    "ltx-2.5-dev": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",
+    "ltx-2.5-distilled": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",
+    "sam2.1-small": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",
+    "sam2.1-tiny": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured."
+  },
+  "models": {
+    "kokoro": {
+      "kind": "SPEECH",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.6,
+            "peakGpuGiB": 1.0,
+            "loadSeconds": 0.6,
+            "audio": {
+              "rtf": 0.093,
+              "audioSeconds": 33.4,
+              "processingSeconds": 3.1
+            },
+            "cpuLoad": {
+              "speak": 19.97
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.39,
+            "peakGpuGiB": 0.81,
+            "loadSeconds": 0.6,
+            "audio": {
+              "rtf": 0.063,
+              "audioSeconds": 33.4,
+              "processingSeconds": 2.1
+            },
+            "cpuLoad": {
+              "speak": 21.71
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.61,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.9,
+            "audio": {
+              "rtf": 0.189,
+              "audioSeconds": 33.4,
+              "processingSeconds": 6.3
+            },
+            "cpuLoad": {
+              "speak": 8.8
+            },
+            "caveats": [
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "silero-vad": {
+      "kind": "VAD",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.44,
+            "peakGpuGiB": 0.63,
+            "loadSeconds": 0.2,
+            "audio": {
+              "rtf": 0.027,
+              "audioSeconds": 33.4,
+              "processingSeconds": 0.9
+            },
+            "cpuLoad": {
+              "transcribe": 18.69
+            },
+            "caveats": [
+              "vad-with-whisper",
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.25,
+            "peakGpuGiB": 0.43,
+            "loadSeconds": 0.2,
+            "audio": {
+              "rtf": 0.03,
+              "audioSeconds": 33.4,
+              "processingSeconds": 1.0
+            },
+            "cpuLoad": {
+              "transcribe": 18.69
+            },
+            "caveats": [
+              "vad-with-whisper",
+              "high-cpu-load"
+            ]
+          }
+        }
+      }
+    },
+    "whisper-base.en": {
+      "kind": "TRANSCRIPTION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.43,
+            "peakGpuGiB": 0.63,
+            "loadSeconds": 0.2,
+            "audio": {
+              "rtf": 0.024,
+              "audioSeconds": 33.4,
+              "processingSeconds": 0.8
+            },
+            "cpuLoad": {
+              "transcribe": 17.51
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.25,
+            "peakGpuGiB": 0.43,
+            "loadSeconds": 0.2,
+            "audio": {
+              "rtf": 0.027,
+              "audioSeconds": 33.4,
+              "processingSeconds": 0.9
+            },
+            "cpuLoad": {
+              "transcribe": 18.69
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.51,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.2,
+            "audio": {
+              "rtf": 0.024,
+              "audioSeconds": 33.4,
+              "processingSeconds": 0.8
+            },
+            "cpuLoad": {
+              "transcribe": 8.45
+            },
+            "caveats": [
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "whisper-large-v3-turbo": {
+      "kind": "TRANSCRIPTION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.44,
+            "peakGpuGiB": 1.3,
+            "loadSeconds": 0.2,
+            "audio": {
+              "rtf": 0.075,
+              "audioSeconds": 33.4,
+              "processingSeconds": 2.5
+            },
+            "cpuLoad": {
+              "transcribe": 16.67
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.27,
+            "peakGpuGiB": 1.09,
+            "loadSeconds": 0.3,
+            "audio": {
+              "rtf": 0.057,
+              "audioSeconds": 33.4,
+              "processingSeconds": 1.9
+            },
+            "cpuLoad": {
+              "transcribe": 17.51
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          }
+        }
+      }
+    },
+    "qwen3-asr-0.6b": {
+      "kind": "TRANSCRIPTION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.69,
+            "peakGpuGiB": 2.38,
+            "loadSeconds": 0.3,
+            "audio": {
+              "rtf": 0.033,
+              "audioSeconds": 33.4,
+              "processingSeconds": 1.1
+            },
+            "cpuLoad": {
+              "transcribe": 15.58
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.3,
+            "peakGpuGiB": 2.32,
+            "loadSeconds": 0.6,
+            "audio": {
+              "rtf": 0.027,
+              "audioSeconds": 33.4,
+              "processingSeconds": 0.9
+            },
+            "cpuLoad": {
+              "transcribe": 15.58
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 2.13,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.8,
+            "audio": {
+              "rtf": 0.03,
+              "audioSeconds": 33.4,
+              "processingSeconds": 1.0
+            },
+            "cpuLoad": {
+              "transcribe": 8.45
+            },
+            "caveats": [
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "qwen3-asr-1.7b": {
+      "kind": "TRANSCRIPTION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.85,
+            "peakGpuGiB": 3.64,
+            "loadSeconds": 0.5,
+            "audio": {
+              "rtf": 0.06,
+              "audioSeconds": 33.4,
+              "processingSeconds": 2.0
+            },
+            "cpuLoad": {
+              "transcribe": 14.49
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.3,
+            "peakGpuGiB": 3.73,
+            "loadSeconds": 1.1,
+            "audio": {
+              "rtf": 0.057,
+              "audioSeconds": 33.4,
+              "processingSeconds": 1.9
+            },
+            "cpuLoad": {
+              "transcribe": 14.49
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          }
+        }
+      }
+    },
+    "zonos3-mini": {
+      "kind": "SPEECH",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.61,
+            "peakGpuGiB": 3.37,
+            "loadSeconds": 0.4,
+            "audio": {
+              "rtf": 0.107,
+              "audioSeconds": 33.5,
+              "processingSeconds": 3.6
+            },
+            "cpuLoad": {
+              "speak": 12.76
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.36,
+            "peakGpuGiB": 2.25,
+            "loadSeconds": 1.0,
+            "audio": {
+              "rtf": 0.137,
+              "audioSeconds": 33.5,
+              "processingSeconds": 4.6
+            },
+            "cpuLoad": {
+              "speak": 13.41
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          }
+        }
+      }
+    },
+    "voxcpm2": {
+      "kind": "SPEECH",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.84,
+            "peakGpuGiB": 5.25,
+            "loadSeconds": 0.7,
+            "audio": {
+              "rtf": 0.792,
+              "audioSeconds": 31.8,
+              "processingSeconds": 25.2
+            },
+            "cpuLoad": {
+              "speak": 7.93
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.33,
+            "peakGpuGiB": 5.16,
+            "loadSeconds": 1.1,
+            "audio": {
+              "rtf": 1.211,
+              "audioSeconds": 29.9,
+              "processingSeconds": 36.2
+            },
+            "cpuLoad": {
+              "speak": 11.82
+            },
+            "caveats": []
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.65,
+            "peakGpuGiB": null,
+            "loadSeconds": 2.2,
+            "audio": {
+              "rtf": 0.53,
+              "audioSeconds": 30.2,
+              "processingSeconds": 16.0
+            },
+            "cpuLoad": {
+              "speak": 9.21
+            },
+            "caveats": [
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "qwen3-0.6b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.58,
+            "peakGpuGiB": 2.39,
+            "loadSeconds": 0.3,
+            "chat": {
+              "shortTokPerSec": 173.0,
+              "shortGenTokens": 256,
+              "longTokPerSec": 91.5,
+              "longGenTokens": 256,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 1.6,
+              "prefill8kTokPerSec": 5000
+            },
+            "cpuLoad": {
+              "short": 9.66,
+              "long": 12.57
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.25,
+            "peakGpuGiB": 2.2,
+            "loadSeconds": 0.3,
+            "chat": {
+              "shortTokPerSec": 248.2,
+              "shortGenTokens": 256,
+              "longTokPerSec": 89.6,
+              "longGenTokens": 256,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 1.4,
+              "prefill8kTokPerSec": 5714
+            },
+            "cpuLoad": {
+              "short": 10.24,
+              "long": 10.24
+            },
+            "caveats": []
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.95,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.3,
+            "chat": {
+              "shortTokPerSec": 97.6,
+              "shortGenTokens": 256,
+              "longTokPerSec": 111.0,
+              "longGenTokens": 256,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 3.0,
+              "prefill8kTokPerSec": 2667
+            },
+            "cpuLoad": {
+              "short": 8.45,
+              "long": 8.25
+            },
+            "caveats": [
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "lightonocr-2-1b": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.58,
+            "peakGpuGiB": 2.19,
+            "loadSeconds": 0.3,
+            "chat": {
+              "shortTokPerSec": 167.2,
+              "shortGenTokens": 18,
+              "longTokPerSec": 106.7,
+              "longGenTokens": 256,
+              "longPromptTokens": 8004,
+              "longFirstTokenSeconds": 1.7,
+              "prefill8kTokPerSec": 4708
+            },
+            "cpuLoad": {
+              "short": 7.4,
+              "long": 7.4
+            },
+            "caveats": [
+              "ocr-tok-s",
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.24,
+            "peakGpuGiB": 2.2,
+            "loadSeconds": 0.3,
+            "chat": {
+              "shortTokPerSec": 234.1,
+              "shortGenTokens": 18,
+              "longTokPerSec": 116.8,
+              "longGenTokens": 256,
+              "longPromptTokens": 8004,
+              "longFirstTokenSeconds": 1.3,
+              "prefill8kTokPerSec": 6157
+            },
+            "cpuLoad": {
+              "short": 8.37,
+              "long": 7.78
+            },
+            "caveats": [
+              "ocr-tok-s",
+              "vision-text-only"
+            ]
+          }
+        }
+      }
+    },
+    "hy-mt3-1.8b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.64,
+            "peakGpuGiB": 2.4,
+            "loadSeconds": 0.3,
+            "chat": {
+              "shortTokPerSec": 72.1,
+              "shortGenTokens": 256,
+              "longTokPerSec": 84.1,
+              "longGenTokens": 108,
+              "longPromptTokens": 8004,
+              "longFirstTokenSeconds": 3.0,
+              "prefill8kTokPerSec": 2668
+            },
+            "cpuLoad": {
+              "short": 10.25,
+              "long": 16.31
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.24,
+            "peakGpuGiB": 2.36,
+            "loadSeconds": 0.5,
+            "chat": {
+              "shortTokPerSec": 125.0,
+              "shortGenTokens": 256,
+              "longTokPerSec": 91.6,
+              "longGenTokens": 113,
+              "longPromptTokens": 8004,
+              "longFirstTokenSeconds": 4.3,
+              "prefill8kTokPerSec": 1861
+            },
+            "cpuLoad": {
+              "short": 7.12,
+              "long": 6.87
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
+    "glm-ocr": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.5,
+            "peakGpuGiB": 1.53,
+            "loadSeconds": 0.2,
+            "chat": {
+              "shortTokPerSec": 221.2,
+              "shortGenTokens": 165,
+              "longTokPerSec": 95.7,
+              "longGenTokens": 8,
+              "longPromptTokens": 8625,
+              "longFirstTokenSeconds": 1.4,
+              "prefill8kTokPerSec": 6161
+            },
+            "cpuLoad": {
+              "short": 14.82,
+              "long": 14.11
+            },
+            "caveats": [
+              "ocr-tok-s",
+              "vision-text-only",
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.22,
+            "peakGpuGiB": 1.49,
+            "loadSeconds": 0.2,
+            "chat": {
+              "shortTokPerSec": 261.8,
+              "shortGenTokens": 192,
+              "longTokPerSec": 117.9,
+              "longGenTokens": 8,
+              "longPromptTokens": 8625,
+              "longFirstTokenSeconds": 1.2,
+              "prefill8kTokPerSec": 7188
+            },
+            "cpuLoad": {
+              "short": 15.33,
+              "long": 14.82
+            },
+            "caveats": [
+              "ocr-tok-s",
+              "vision-text-only",
+              "high-cpu-load"
+            ]
+          }
+        }
+      }
+    },
+    "paddleocr-vl": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.61,
+            "peakGpuGiB": 1.3,
+            "loadSeconds": 0.2,
+            "chat": {
+              "shortTokPerSec": 176.5,
+              "shortGenTokens": 256,
+              "longTokPerSec": 0.9,
+              "longGenTokens": 1,
+              "longPromptTokens": 8813,
+              "longFirstTokenSeconds": 1.1,
+              "prefill8kTokPerSec": 8012
+            },
+            "cpuLoad": {
+              "short": 13.22,
+              "long": 12.32
+            },
+            "caveats": [
+              "ocr-tok-s",
+              "vision-text-only",
+              "high-cpu-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.21,
+            "peakGpuGiB": 1.29,
+            "loadSeconds": 0.2,
+            "chat": {
+              "shortTokPerSec": 219.8,
+              "shortGenTokens": 256,
+              "longTokPerSec": 0.6,
+              "longGenTokens": 1,
+              "longPromptTokens": 8813,
+              "longFirstTokenSeconds": 1.7,
+              "prefill8kTokPerSec": 5184
+            },
+            "cpuLoad": {
+              "short": 14.11,
+              "long": 13.22
+            },
+            "caveats": [
+              "ocr-tok-s",
+              "vision-text-only",
+              "high-cpu-load"
+            ]
+          }
+        }
+      }
+    },
+    "qwen3-4b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.76,
+            "peakGpuGiB": 4.33,
+            "loadSeconds": 0.5,
+            "chat": {
+              "shortTokPerSec": 64.2,
+              "shortGenTokens": 256,
+              "longTokPerSec": 50.8,
+              "longGenTokens": 256,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 5.4,
+              "prefill8kTokPerSec": 1482
+            },
+            "cpuLoad": {
+              "short": 10.51,
+              "long": 10.79
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.25,
+            "peakGpuGiB": 4.42,
+            "loadSeconds": 0.6,
+            "chat": {
+              "shortTokPerSec": 73.8,
+              "shortGenTokens": 256,
+              "longTokPerSec": 50.5,
+              "longGenTokens": 256,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 5.3,
+              "prefill8kTokPerSec": 1509
+            },
+            "cpuLoad": {
+              "short": 12.32,
+              "long": 11.5
+            },
+            "caveats": [
+              "high-cpu-load"
+            ]
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.0,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.4,
+            "chat": {
+              "shortTokPerSec": 65.6,
+              "shortGenTokens": 256,
+              "longTokPerSec": 37.6,
+              "longGenTokens": 256,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 18.1,
+              "prefill8kTokPerSec": 442
+            },
+            "cpuLoad": {
+              "short": 8.07,
+              "long": 7.59
+            },
+            "caveats": [
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "qwen3-vl-4b": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.79,
+            "peakGpuGiB": 4.4,
+            "loadSeconds": 0.4,
+            "chat": {
+              "shortTokPerSec": 67.3,
+              "shortGenTokens": 256,
+              "longTokPerSec": 44.2,
+              "longGenTokens": 247,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 7.6,
+              "prefill8kTokPerSec": 1053
+            },
+            "cpuLoad": {
+              "short": 7.66,
+              "long": 7.77
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.25,
+            "peakGpuGiB": 4.51,
+            "loadSeconds": 0.6,
+            "chat": {
+              "shortTokPerSec": 73.4,
+              "shortGenTokens": 256,
+              "longTokPerSec": 50.4,
+              "longGenTokens": 256,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 5.3,
+              "prefill8kTokPerSec": 1509
+            },
+            "cpuLoad": {
+              "short": 9.52,
+              "long": 9.0
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 3.99,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.4,
+            "chat": {
+              "shortTokPerSec": 64.6,
+              "shortGenTokens": 256,
+              "longTokPerSec": 37.5,
+              "longGenTokens": 252,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 18.4,
+              "prefill8kTokPerSec": 435
+            },
+            "cpuLoad": {
+              "short": 6.4,
+              "long": 6.13
+            },
+            "caveats": [
+              "vision-text-only",
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "medgemma-4b": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.98,
+            "peakGpuGiB": 4.5,
+            "loadSeconds": 0.6,
+            "chat": {
+              "shortTokPerSec": 57.4,
+              "shortGenTokens": 256,
+              "longTokPerSec": 47.4,
+              "longGenTokens": 256,
+              "longPromptTokens": 8543,
+              "longFirstTokenSeconds": 5.2,
+              "prefill8kTokPerSec": 1643
+            },
+            "cpuLoad": {
+              "short": 6.17,
+              "long": 5.75
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.24,
+            "peakGpuGiB": 4.78,
+            "loadSeconds": 0.8,
+            "chat": {
+              "shortTokPerSec": 67.8,
+              "shortGenTokens": 256,
+              "longTokPerSec": 56.0,
+              "longGenTokens": 256,
+              "longPromptTokens": 8543,
+              "longFirstTokenSeconds": 4.3,
+              "prefill8kTokPerSec": 1987
+            },
+            "cpuLoad": {
+              "short": 5.76,
+              "long": 5.62
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          }
+        }
+      }
+    },
+    "qwen3.5-4b": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.0,
+            "peakGpuGiB": 3.72,
+            "loadSeconds": 0.6,
+            "chat": {
+              "shortTokPerSec": 56.4,
+              "shortGenTokens": 256,
+              "longTokPerSec": 52.3,
+              "longGenTokens": 256,
+              "longPromptTokens": 8144,
+              "longFirstTokenSeconds": 4.7,
+              "prefill8kTokPerSec": 1733
+            },
+            "cpuLoad": {
+              "short": 6.67,
+              "long": 6.54
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.28,
+            "peakGpuGiB": 3.96,
+            "loadSeconds": 1.3,
+            "chat": {
+              "shortTokPerSec": 58.2,
+              "shortGenTokens": 256,
+              "longTokPerSec": 54.3,
+              "longGenTokens": 256,
+              "longPromptTokens": 8144,
+              "longFirstTokenSeconds": 5.9,
+              "prefill8kTokPerSec": 1380
+            },
+            "cpuLoad": {
+              "short": 5.33,
+              "long": 5.05
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          }
+        }
+      }
+    },
+    "ace-step-turbo": {
+      "kind": "SONG",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.92,
+            "peakGpuGiB": 5.93,
+            "loadSeconds": 0.1,
+            "audio": {
+              "rtf": 0.153,
+              "audioSeconds": 30.0,
+              "processingSeconds": 4.6
+            },
+            "cpuLoad": {
+              "song": 8.61
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.77,
+            "peakGpuGiB": 4.83,
+            "loadSeconds": 0.1,
+            "audio": {
+              "rtf": 0.173,
+              "audioSeconds": 30.0,
+              "processingSeconds": 5.2
+            },
+            "cpuLoad": {
+              "song": 8.83
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.66,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.0,
+            "audio": {
+              "rtf": 0.17,
+              "audioSeconds": 30.0,
+              "processingSeconds": 5.1
+            },
+            "cpuLoad": {
+              "song": 7.07
+            },
+            "caveats": [
+              "lazy-load",
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "yue2": {
+      "kind": "SONG",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 2.44,
+            "peakGpuGiB": 8.08,
+            "loadSeconds": 0.2,
+            "audio": {
+              "rtf": 1.097,
+              "audioSeconds": 30.0,
+              "processingSeconds": 32.9
+            },
+            "cpuLoad": {
+              "song": 5.56
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 2.35,
+            "peakGpuGiB": 7.55,
+            "loadSeconds": 0.3,
+            "audio": {
+              "rtf": 1.4,
+              "audioSeconds": 30.0,
+              "processingSeconds": 42.0
+            },
+            "cpuLoad": {
+              "song": 7.66
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        }
+      }
+    },
+    "hy-mt3-7b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.0,
+            "peakGpuGiB": 6.7,
+            "loadSeconds": 0.8,
+            "chat": {
+              "shortTokPerSec": 37.8,
+              "shortGenTokens": 256,
+              "longTokPerSec": 31.4,
+              "longGenTokens": 186,
+              "longPromptTokens": 7989,
+              "longFirstTokenSeconds": 9.1,
+              "prefill8kTokPerSec": 878
+            },
+            "cpuLoad": {
+              "short": 8.3,
+              "long": 7.81
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.26,
+            "peakGpuGiB": 7.02,
+            "loadSeconds": 1.0,
+            "chat": {
+              "shortTokPerSec": 38.1,
+              "shortGenTokens": 256,
+              "longTokPerSec": 31.8,
+              "longGenTokens": 250,
+              "longPromptTokens": 7989,
+              "longFirstTokenSeconds": 11.6,
+              "prefill8kTokPerSec": 689
+            },
+            "cpuLoad": {
+              "short": 6.35,
+              "long": 6.22
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
+    "ocria-1": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.11,
+            "peakGpuGiB": 5.24,
+            "loadSeconds": 0.7,
+            "chat": {
+              "shortTokPerSec": 39.0,
+              "shortGenTokens": 256,
+              "longTokPerSec": 38.0,
+              "longGenTokens": 256,
+              "longPromptTokens": 8144,
+              "longFirstTokenSeconds": 4.7,
+              "prefill8kTokPerSec": 1733
+            },
+            "cpuLoad": {
+              "short": 3.37,
+              "long": 3.39
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.29,
+            "peakGpuGiB": 5.74,
+            "loadSeconds": 0.9,
+            "chat": {
+              "shortTokPerSec": 40.7,
+              "shortGenTokens": 256,
+              "longTokPerSec": 38.0,
+              "longGenTokens": 256,
+              "longPromptTokens": 8144,
+              "longFirstTokenSeconds": 4.3,
+              "prefill8kTokPerSec": 1894
+            },
+            "cpuLoad": {
+              "short": 7.97,
+              "long": 7.42
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 5.47,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.6,
+            "chat": {
+              "shortTokPerSec": 45.2,
+              "shortGenTokens": 256,
+              "longTokPerSec": 34.8,
+              "longGenTokens": 256,
+              "longPromptTokens": 8144,
+              "longFirstTokenSeconds": 13.3,
+              "prefill8kTokPerSec": 612
+            },
+            "cpuLoad": {
+              "short": 6.95,
+              "long": 6.71
+            },
+            "caveats": [
+              "vision-text-only",
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "ace-step-xl-turbo": {
+      "kind": "SONG",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.49,
+            "peakGpuGiB": 8.51,
+            "loadSeconds": 0.1,
+            "audio": {
+              "rtf": 0.207,
+              "audioSeconds": 30.0,
+              "processingSeconds": 6.2
+            },
+            "cpuLoad": {
+              "song": 4.14
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.34,
+            "peakGpuGiB": 7.4,
+            "loadSeconds": 0.1,
+            "audio": {
+              "rtf": 0.28,
+              "audioSeconds": 30.0,
+              "processingSeconds": 8.4
+            },
+            "cpuLoad": {
+              "song": 3.7
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        }
+      }
+    },
+    "qwen3.5-9b": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.06,
+            "peakGpuGiB": 6.0,
+            "loadSeconds": 1.3,
+            "chat": {
+              "shortTokPerSec": 35.0,
+              "shortGenTokens": 256,
+              "longTokPerSec": 33.2,
+              "longGenTokens": 256,
+              "longPromptTokens": 8144,
+              "longFirstTokenSeconds": 9.9,
+              "prefill8kTokPerSec": 823
+            },
+            "cpuLoad": {
+              "short": 4.81,
+              "long": 4.83
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.28,
+            "peakGpuGiB": 6.46,
+            "loadSeconds": 2.7,
+            "chat": {
+              "shortTokPerSec": 32.4,
+              "shortGenTokens": 256,
+              "longTokPerSec": 34.6,
+              "longGenTokens": 256,
+              "longPromptTokens": 8144,
+              "longFirstTokenSeconds": 7.8,
+              "prefill8kTokPerSec": 1044
+            },
+            "cpuLoad": {
+              "short": 4.13,
+              "long": 6.21
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          }
+        }
+      }
+    },
+    "ace-step": {
+      "kind": "SONG",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.41,
+            "peakGpuGiB": 12.63,
+            "loadSeconds": 0.1,
+            "audio": {
+              "rtf": 0.527,
+              "audioSeconds": 30.0,
+              "processingSeconds": 15.8
+            },
+            "cpuLoad": {
+              "song": 9.21
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.32,
+            "peakGpuGiB": 11.8,
+            "loadSeconds": 0.1,
+            "audio": {
+              "rtf": 0.599,
+              "audioSeconds": 29.4,
+              "processingSeconds": 17.6
+            },
+            "cpuLoad": {
+              "song": 10.86
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 11.39,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.0,
+            "audio": {
+              "rtf": 0.82,
+              "audioSeconds": 30.0,
+              "processingSeconds": 24.6
+            },
+            "cpuLoad": {
+              "song": 3.72
+            },
+            "caveats": [
+              "lazy-load",
+              "macos-peak-rss"
+            ]
+          }
+        }
+      }
+    },
+    "gemma4-e4b": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.06,
+            "peakGpuGiB": 6.2,
+            "loadSeconds": 1.0,
+            "chat": {
+              "shortTokPerSec": 36.3,
+              "shortGenTokens": 256,
+              "longTokPerSec": 30.9,
+              "longGenTokens": 256,
+              "longPromptTokens": 8555,
+              "longFirstTokenSeconds": 4.4,
+              "prefill8kTokPerSec": 1944
+            },
+            "cpuLoad": {
+              "short": 8.0,
+              "long": 7.94
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.33,
+            "peakGpuGiB": 9.39,
+            "loadSeconds": 1.3,
+            "chat": {
+              "shortTokPerSec": 37.8,
+              "shortGenTokens": 256,
+              "longTokPerSec": 34.6,
+              "longGenTokens": 256,
+              "longPromptTokens": 8555,
+              "longFirstTokenSeconds": 3.4,
+              "prefill8kTokPerSec": 2516
+            },
+            "cpuLoad": {
+              "short": 8.27,
+              "long": 8.1
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          }
+        }
+      }
+    },
+    "ace-step-xl": {
+      "kind": "SONG",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.56,
+            "peakGpuGiB": 15.27,
+            "loadSeconds": 0.1,
+            "audio": {
+              "rtf": 0.533,
+              "audioSeconds": 30.0,
+              "processingSeconds": 16.0
+            },
+            "cpuLoad": {
+              "song": 3.82
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 4.39,
+            "peakGpuGiB": 14.31,
+            "loadSeconds": 0.1,
+            "audio": {
+              "rtf": 0.68,
+              "audioSeconds": 29.4,
+              "processingSeconds": 20.0
+            },
+            "cpuLoad": {
+              "song": 4.43
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        }
+      }
+    },
+    "gpt-oss-20b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.12,
+            "peakGpuGiB": 11.84,
+            "loadSeconds": 1.1,
+            "chat": {
+              "shortTokPerSec": 67.3,
+              "shortGenTokens": 256,
+              "longTokPerSec": 55.8,
+              "longGenTokens": 256,
+              "longPromptTokens": 7961,
+              "longFirstTokenSeconds": 6.1,
+              "prefill8kTokPerSec": 1305
+            },
+            "cpuLoad": {
+              "short": 4.52,
+              "long": 4.13
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.3,
+            "peakGpuGiB": 12.22,
+            "loadSeconds": 2.3,
+            "chat": {
+              "shortTokPerSec": 71.4,
+              "shortGenTokens": 256,
+              "longTokPerSec": 65.3,
+              "longGenTokens": 256,
+              "longPromptTokens": 7961,
+              "longFirstTokenSeconds": 4.9,
+              "prefill8kTokPerSec": 1625
+            },
+            "cpuLoad": {
+              "short": 3.59,
+              "long": 4.09
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
+    "flux2-klein": {
+      "kind": "IMAGE",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 2.46,
+            "peakGpuGiB": 14.27,
+            "loadSeconds": 0.3,
+            "image": {
+              "secondsPerStep": 4.73,
+              "secondsPerImage": 95.0,
+              "width": 1024,
+              "height": 1024,
+              "steps": 20
+            },
+            "cpuLoad": {
+              "image": 5.86
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 2.05,
+            "peakGpuGiB": 12.33,
+            "loadSeconds": 0.1,
+            "image": {
+              "secondsPerStep": 19.29,
+              "secondsPerImage": 386.0,
+              "width": 1024,
+              "height": 1024,
+              "steps": 20
+            },
+            "cpuLoad": {
+              "image": 3.79
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        },
+        "apple-m2-max-32gb": {
+          "metal": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 11.02,
+            "peakGpuGiB": null,
+            "loadSeconds": 0.1,
+            "image": {
+              "secondsPerStep": 28.82,
+              "secondsPerImage": 576.0,
+              "width": 1024,
+              "height": 1024,
+              "steps": 20
+            },
+            "cpuLoad": {
+              "image": 3.31
+            },
+            "caveats": [
+              "lazy-load",
+              "macos-peak-rss",
+              "swapping"
+            ]
+          }
+        }
+      }
+    },
+    "ernie-image-turbo": {
+      "kind": "IMAGE",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.83,
+            "peakGpuGiB": 15.49,
+            "loadSeconds": 0.2,
+            "image": {
+              "secondsPerStep": 6.1,
+              "secondsPerImage": 48.8,
+              "width": 1024,
+              "height": 1024,
+              "steps": 8
+            },
+            "cpuLoad": {
+              "image": 6.17
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.54,
+            "peakGpuGiB": 13.64,
+            "loadSeconds": 0.1,
+            "image": {
+              "secondsPerStep": 7.24,
+              "secondsPerImage": 57.9,
+              "width": 1024,
+              "height": 1024,
+              "steps": 8
+            },
+            "cpuLoad": {
+              "image": 4.53
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        }
+      }
+    },
+    "qwen3-coder-30b": {
+      "kind": "CHAT",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.78,
+            "peakGpuGiB": 17.94,
+            "loadSeconds": 1.6,
+            "chat": {
+              "shortTokPerSec": 61.6,
+              "shortGenTokens": 256,
+              "longTokPerSec": 49.8,
+              "longGenTokens": 127,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 7.4,
+              "prefill8kTokPerSec": 1081
+            },
+            "cpuLoad": {
+              "short": 4.07,
+              "long": 4.23
+            },
+            "caveats": []
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.25,
+            "peakGpuGiB": 18.27,
+            "loadSeconds": 1.9,
+            "chat": {
+              "shortTokPerSec": 71.6,
+              "shortGenTokens": 256,
+              "longTokPerSec": 55.6,
+              "longGenTokens": 125,
+              "longPromptTokens": 8000,
+              "longFirstTokenSeconds": 7.4,
+              "prefill8kTokPerSec": 1081
+            },
+            "cpuLoad": {
+              "short": 4.57,
+              "long": 4.47
+            },
+            "caveats": []
+          }
+        }
+      }
+    },
+    "gemma4-26b": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.29,
+            "peakGpuGiB": 18.78,
+            "loadSeconds": 3.0,
+            "chat": {
+              "shortTokPerSec": 43.5,
+              "shortGenTokens": 256,
+              "longTokPerSec": 30.2,
+              "longGenTokens": 256,
+              "longPromptTokens": 8555,
+              "longFirstTokenSeconds": 9.9,
+              "prefill8kTokPerSec": 864
+            },
+            "cpuLoad": {
+              "short": 5.0,
+              "long": 5.61
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.34,
+            "peakGpuGiB": 19.32,
+            "loadSeconds": 3.2,
+            "chat": {
+              "shortTokPerSec": 49.2,
+              "shortGenTokens": 256,
+              "longTokPerSec": 41.0,
+              "longGenTokens": 256,
+              "longPromptTokens": 8555,
+              "longFirstTokenSeconds": 7.3,
+              "prefill8kTokPerSec": 1172
+            },
+            "cpuLoad": {
+              "short": 6.59,
+              "long": 6.43
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          }
+        }
+      }
+    },
+    "qwen3.8-27b": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.19,
+            "peakGpuGiB": 18.91,
+            "loadSeconds": 2.4,
+            "chat": {
+              "shortTokPerSec": 10.7,
+              "shortGenTokens": 256,
+              "longTokPerSec": 10.4,
+              "longGenTokens": 256,
+              "longPromptTokens": 8186,
+              "longFirstTokenSeconds": 26.1,
+              "prefill8kTokPerSec": 314
+            },
+            "cpuLoad": {
+              "short": 5.65,
+              "long": 6.05
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.29,
+            "peakGpuGiB": 19.45,
+            "loadSeconds": 2.9,
+            "chat": {
+              "shortTokPerSec": 10.5,
+              "shortGenTokens": 256,
+              "longTokPerSec": 10.4,
+              "longGenTokens": 256,
+              "longPromptTokens": 8186,
+              "longFirstTokenSeconds": 24.1,
+              "prefill8kTokPerSec": 340
+            },
+            "cpuLoad": {
+              "short": 6.03,
+              "long": 6.73
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          }
+        }
+      }
+    },
+    "z-image-turbo": {
+      "kind": "IMAGE",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 2.3,
+            "peakGpuGiB": 22.83,
+            "loadSeconds": 0.2,
+            "image": {
+              "secondsPerStep": 17.91,
+              "secondsPerImage": 143.0,
+              "width": 1024,
+              "height": 1024,
+              "steps": 8
+            },
+            "cpuLoad": {
+              "image": 4.07
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.89,
+            "peakGpuGiB": 21.72,
+            "loadSeconds": 0.2,
+            "image": {
+              "secondsPerStep": 11.92,
+              "secondsPerImage": 95.0,
+              "width": 1024,
+              "height": 1024,
+              "steps": 8
+            },
+            "cpuLoad": {
+              "image": 4.41
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        }
+      }
+    },
+    "inkling-2-mini": {
+      "kind": "VISION",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 1.05,
+            "peakGpuGiB": 29.64,
+            "loadSeconds": 4.7,
+            "chat": {
+              "shortTokPerSec": 21.7,
+              "shortGenTokens": 256,
+              "longTokPerSec": 13.6,
+              "longGenTokens": 256,
+              "longPromptTokens": 8997,
+              "longFirstTokenSeconds": 56.8,
+              "prefill8kTokPerSec": 158
+            },
+            "cpuLoad": {
+              "short": 3.96,
+              "long": 3.77
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 0.34,
+            "peakGpuGiB": 29.14,
+            "loadSeconds": 6.3,
+            "chat": {
+              "shortTokPerSec": 26.1,
+              "shortGenTokens": 256,
+              "longTokPerSec": 22.9,
+              "longGenTokens": 256,
+              "longPromptTokens": 8997,
+              "longFirstTokenSeconds": 32.9,
+              "prefill8kTokPerSec": 274
+            },
+            "cpuLoad": {
+              "short": 7.17,
+              "long": 6.13
+            },
+            "caveats": [
+              "vision-text-only"
+            ]
+          }
+        }
+      }
+    },
+    "qwen-image": {
+      "kind": "IMAGE",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 2.66,
+            "peakGpuGiB": 30.94,
+            "loadSeconds": 0.3,
+            "image": {
+              "secondsPerStep": 91.88,
+              "secondsPerImage": 1838.0,
+              "width": 1024,
+              "height": 1024,
+              "steps": 20
+            },
+            "cpuLoad": {
+              "image": 9.03
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 2.33,
+            "peakGpuGiB": 31.05,
+            "loadSeconds": 0.1,
+            "image": {
+              "secondsPerStep": 35.11,
+              "secondsPerImage": 702.0,
+              "width": 1024,
+              "height": 1024,
+              "steps": 20
+            },
+            "cpuLoad": {
+              "image": 4.89
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        }
+      }
+    },
+    "qwen-image-edit": {
+      "kind": "IMAGE",
+      "results": {
+        "strix-halo-128gb": {
+          "hip": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 3.25,
+            "peakGpuGiB": 50.0,
+            "loadSeconds": 0.3,
+            "image": {
+              "secondsPerStep": 91.31,
+              "secondsPerImage": 1826.0,
+              "width": 1024,
+              "height": 1024,
+              "steps": 20
+            },
+            "cpuLoad": {
+              "image": 5.41
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          },
+          "vulkan": {
+            "date": "2026-12-07",
+            "fornaxCommit": "c9899a15",
+            "peakRssGiB": 2.87,
+            "peakGpuGiB": 51.69,
+            "loadSeconds": 0.1,
+            "image": {
+              "secondsPerStep": 68.59,
+              "secondsPerImage": 1372.0,
+              "width": 1024,
+              "height": 1024,
+              "steps": 20
+            },
+            "cpuLoad": {
+              "image": 1.29
+            },
+            "caveats": [
+              "lazy-load"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
