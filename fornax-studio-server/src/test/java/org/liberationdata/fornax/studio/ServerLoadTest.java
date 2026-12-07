@@ -151,6 +151,29 @@ class ServerLoadTest {
         assertEquals(List.of(), remote.manages);
     }
 
+    /** A model the server lists, but not as the id's kind, isn't unloaded or unpinned by its name as one not listed is. */
+    @Test void anUnloadOrUnpinByTheWrongKindDoesntReachTheModel() throws Exception {
+        for (String path : List.of("/api/models/unload", "/api/models/unpin")) {
+            for (String id : List.of("chat:" + EMBEDDER, "embedding:qwen3-0.6b")) {
+                var r = post(path, Json.write(Json.obj("id", id)));
+                assertEquals(409, r.statusCode(), path + " " + id + ": " + r.body());
+                assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+            }
+        }
+        assertEquals(List.of(), remote.manages);
+    }
+
+    /** One model the server serves both to chat and to embed: listed as each, and either id reaches it by its name. */
+    @Test void aModelThatChatsAndEmbedsIsListedAndLoadedAsEither() throws Exception {
+        remote.served = new java.util.HashMap<>(remote.served);
+        remote.served.put(OTHER, List.of("chat", "embedding"));
+        assertEquals("chat", listed("chat:" + OTHER).get("kind"));
+        assertEquals("embedding", listed("embedding:" + OTHER).get("kind"));
+        ok("/api/models/load", "chat:" + OTHER);
+        ok("/api/models/unload", "embedding:" + OTHER);
+        assertEquals(List.of("load " + OTHER, "unload " + OTHER), remote.manages);
+    }
+
     @Test void aPinLoadsAndKeepsItAndAnUnpinLetsItGo() throws Exception {
         var p = ok("/api/models/pin", "chat:qwen3-0.6b");
         assertEquals(true, p.get("pinned"));

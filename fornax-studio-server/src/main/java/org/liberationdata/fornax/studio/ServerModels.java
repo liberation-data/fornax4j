@@ -107,7 +107,8 @@ final class ServerModels implements ModelListing {
      */
     @Override public Catalog.Model known(String id, Catalog.Kind kind) {
         if (!SERVER_KINDS.contains(kind))
-            throw new IllegalArgumentException(id + " isn't run on a server: Studio runs only chat, vision and embedding models there");
+            throw new IllegalArgumentException(id + " isn't run on a server: Studio runs only chat and vision models there,"
+                    + " and loads embedding models");
         var here = id == null ? null : studio.catalog().find(id).filter(m -> m.kind() == kind).orElse(null);
         if (here != null) return here;
         String prefix = kind.name() + ":";
@@ -207,10 +208,11 @@ final class ServerModels implements ModelListing {
      * run it (a vision model's, one that sees; an embedding model's, one that embeds). A load
      * or pin of one the server doesn't list, or lists downloading or failed, is refused here in Studio's words, as
      * nothing could load; an unload or unpin of one not listed goes to the server by the id's own name, as it may hold
-     * a pin of a model no longer on its disk.
+     * a pin of a model no longer on its disk, but not one it lists as another kind only, which the id doesn't name.
      *
      * @throws IllegalArgumentException for an id that isn't a chat, vision or embedding model's ({@link #known})
-     * @throws Placement.InvalidServer  for a load or pin of a model the server doesn't have ready
+     * @throws Placement.InvalidServer  for a load or pin of a model the server doesn't have ready, or any action on one
+     *                                  it lists as another kind only
      */
     private String serverName(String id, Placement.Manage action, List<ModelInfo> served) {
         Catalog.Kind kind = kind(id);
@@ -234,8 +236,15 @@ final class ServerModels implements ModelListing {
         String ready = Placement.serverName(m, all.stream().filter(Placement::ready).toList(), needs);
         if (ready != null) return ready;
         String listed = Placement.serverName(m, all, needs);
-        if (!loads) return listed != null ? listed : m.id().substring(m.id().indexOf(':') + 1);
         String server = placement.server();
+        if (!loads) {
+            if (listed != null) return listed;
+            // one the server lists, but not as a model of this kind (an embedder by a chat id), isn't reached by its name
+            if (Placement.serverName(m, served == null ? List.<ModelInfo>of() : served, Set.of()) != null)
+                throw new Placement.InvalidServer(m.name() + " is not served by " + server + " as a " + kind + " model",
+                        Placement.MODEL_NOT_SERVED);
+            return m.id().substring(m.id().indexOf(':') + 1);
+        }
         if (listed == null)
             throw new Placement.InvalidServer(m.name() + " is not served by " + server + ", so it can't be loaded there",
                     Placement.MODEL_NOT_SERVED);
