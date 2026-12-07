@@ -27,8 +27,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <p>The catalogue is the server's: a set is downloaded when the server lists it ready (not downloading, its last
  * download not failed), and downloading while its listing says so, whoever started it. Only the kinds the studio runs
- * on a server are offered (chat and vision): a song or video set on the server's disk is one nothing here can use. Progress is the server's listing, polled by fornax-api's client: the
- * bytes it has of the bytes it needs, the rate worked out here. A refusal names the server, as every other failure of
+ * on a server are offered (chat and vision): a song or video set on the server's disk is one nothing here can use.
+ * Progress is the server's listing, polled by fornax-api's client: the bytes it has of the bytes it needs, the rate
+ * worked out here. A refusal names the server, as every other failure of
  * the server does ({@link Placement#failure}), with a {@code reason} for the page: {@code DISK_SPACE} (no room on the
  * server's disk), {@code NOT_FOUND} (a name the server, or the Hub, hasn't), {@code REFUSED} (a model nothing on the
  * server runs), {@link #SERVER_ACCESS} (a gated or private repo the server's own Hugging Face access can't read),
