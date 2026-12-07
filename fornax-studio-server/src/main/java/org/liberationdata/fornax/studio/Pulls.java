@@ -2,6 +2,7 @@ package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.HubToken;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelRef;
@@ -156,6 +157,12 @@ final class Pulls implements ModelDownloads {
 
     /** The Hub's address ({@code HF_ENDPOINT}, or huggingface.co), or null when it isn't usable. */
     URI endpoint() { return endpoint; }
+
+    /**
+     * Whether a plan or pull for a request sends the Hub a token: the request's, the app's, or else the hub's own
+     * ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
+     */
+    boolean sendsToken(String requested) { return tokenFor(requested) != null || HubToken.find().isPresent(); }
 
     /** A request's token, else the app's: what {@link Lookups} reads a reference's files with. */
     String tokenOr(String requested) { return tokenFor(requested); }

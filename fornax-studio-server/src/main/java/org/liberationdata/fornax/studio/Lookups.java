@@ -39,6 +39,9 @@ final class Lookups {
     /** The reason a model whose card names an architecture the engine doesn't run is refused with. */
     static final String ARCHITECTURE = "ARCHITECTURE";
 
+    /** The reason a token the Hub refused for a public, ungated repo is reported with: the token is at fault, not the repo. */
+    static final String TOKEN_REFUSED = "TOKEN_REFUSED";
+
     /** The architectures llama.cpp runs at the pinned commit ({@code llama-architectures.txt}, which says how it's made). */
     static final Set<String> ARCHITECTURES = architectures();
 
@@ -72,6 +75,21 @@ final class Lookups {
     }
 
     /**
+     * The Hub's refusal of the token sent, for a repo that needs none ({@link #TOKEN_REFUSED}): the token is mistyped,
+     * expired or revoked, and is to be replaced or forgotten. The Hub answers such a token with a 401 even for a public
+     * repo, which, said as it comes, reads as a gated one (fornax4j#490).
+     */
+    static final class TokenRefused extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        TokenRefused(String repo, URI endpoint) {
+            super("Hugging Face refused the token sent for " + repo + ". " + repo + " is public and not gated, so it"
+                    + " needs no token: the token itself was refused (mistyped, expired or revoked). Replace it with a read"
+                    + " token from " + endpoint + "/settings/tokens, or forget it.");
+        }
+    }
+
+    /**
      * The reference's files, size, licence, gated and architecture: {@code id} (the reference as written), {@code repo},
      * {@code revision}, {@code commit}, {@code files} ({@code path}, {@code size}), {@code bytesTotal} (-1 when the Hub
      * didn't give a size), {@code cardUrl}, {@code license} (the card's {@code license}, or for {@code other} its
@@ -81,6 +99,7 @@ final class Lookups {
      * @throws IllegalArgumentException for a name that isn't a reference, or a tag that matches several models (naming
      *                                  them), or with an unusable Hub address
      * @throws HubException             as the Hub refuses the file list: {@code NOT_FOUND}, {@code ACCESS_DENIED}, ...
+     * @throws TokenRefused             when the Hub refuses the token for a repo whose public card says it isn't gated
      * @throws Refused                  for a repo without a GGUF model ({@link #NOT_GGUF}), or a card naming an
      *                                  architecture llama.cpp doesn't run ({@link #ARCHITECTURE})
      */
@@ -92,7 +111,10 @@ final class Lookups {
         catch (HubException e) {
             // The Hub answers a name it has no public repo for as it does a gated one (401). A gated repo's card is
             // public, so one that can't be read either is no model anybody can get here: it is said as not found.
-            if (e.reason() != HubException.Reason.ACCESS_DENIED || card(ref) != null) throw e;
+            if (e.reason() != HubException.Reason.ACCESS_DENIED) throw e;
+            Map<String, Object> card = card(ref);
+            if (token != null && ungated(card)) throw new TokenRefused(ref.repo(), endpoint);
+            if (card != null) throw e;
             throw new HubException(HubException.Reason.NOT_FOUND, ref.repo(), ref.repo() + ": Hugging Face has no public model by"
                     + " that name (names are case-sensitive). A private one needs a token that can read it.");
         }
@@ -143,10 +165,26 @@ final class Lookups {
         }
     }
 
+    /**
+     * The refusal {@code e} as the token's ({@link TokenRefused}), when it is: an {@code ACCESS_DENIED}, for a request
+     * that sent a token, of a repo whose public card (read without the token, at {@code main}) says it isn't gated. Null
+     * otherwise, and when the card can't be read or doesn't say: the refusal then stands as the Hub gave it.
+     */
+    TokenRefused tokenRefused(HubException e) {
+        if (e.reason() != HubException.Reason.ACCESS_DENIED || e.repo() == null || endpoint == null) return null;
+        return ungated(card(e.repo(), "main")) ? new TokenRefused(e.repo(), endpoint) : null;
+    }
+
+    /** Whether a card says its repo isn't gated: {@code "gated": false}, as the Hub gives it for a public repo. */
+    private static boolean ungated(Map<String, Object> card) { return card != null && Boolean.FALSE.equals(card.get("gated")); }
+
     /** The repo's card as the Hub's API gives it, or null when it can't be read: the licence is then not stated. */
-    private Map<String, Object> card(ModelRef ref) {
-        String revision = URLEncoder.encode(ref.revision() == null ? "main" : ref.revision(), StandardCharsets.UTF_8);
-        var req = HttpRequest.newBuilder(URI.create(endpoint + "/api/models/" + ref.repo() + "/revision/" + revision))
+    private Map<String, Object> card(ModelRef ref) { return card(ref.repo(), ref.revision() == null ? "main" : ref.revision()); }
+
+    /** The repo's card at {@code revision}, read without a token, or null when it can't be read. */
+    private Map<String, Object> card(String repo, String revision) {
+        var req = HttpRequest.newBuilder(URI.create(endpoint + "/api/models/" + repo + "/revision/"
+                        + URLEncoder.encode(revision, StandardCharsets.UTF_8)))
                 .header("User-Agent", "fornax").timeout(CARD_TIMEOUT).GET().build();
         try {
             HttpResponse<String> r = http.send(req, HttpResponse.BodyHandlers.ofString());

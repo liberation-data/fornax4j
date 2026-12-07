@@ -61,8 +61,8 @@ import java.util.regex.Pattern;
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), licence, gated, downloading; and following, the references being downloaded
- * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, 502 for another answer from the Hub
- * POST /api/models/lookup  {name, token?}   a Hugging Face reference's files, size, licence (as its card states it, or null), gated and architecture ({@link Lookups#lookup}); 403 gated, 404 no such repo or revision, 422 (reason NOT_GGUF or ARCHITECTURE) one Studio wouldn't run, 400 not a reference or a tag that matches several models
+ * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 502 for another answer from the Hub
+ * POST /api/models/lookup  {name, token?}   a Hugging Face reference's files, size, licence (as its card states it, or null), gated and architecture ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 422 (reason NOT_GGUF or ARCHITECTURE) one Studio wouldn't run, 400 not a reference or a tag that matches several models
  * POST /api/models/pull  {id, token?}   downloads it (id: a set's, or a Hugging Face reference, org/name[@revision][:TAG]) (start, progress, done | cancelled | error), or watches its download
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
@@ -188,9 +188,12 @@ public final class StudioServer {
         route("/api/models/plan", "POST", Feature.PULL, ex -> {
             var b = body(ex);
             String id = Json.str(b, "id", null);
-            try { json(ex, 200, downloads().plan(id, token(b))); }
+            String token = token(b);
+            try { json(ex, 200, downloads().plan(id, token)); }
             catch (HubException e) {   // the Hub's answer (a gated repo, say) is the page's to show, not the server's failure
-                json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, hubFailure(downloads().id(id), e));
+                Lookups.TokenRefused refused = pulls.sendsToken(token) ? lookups.tokenRefused(e) : null;
+                if (refused != null) json(ex, 403, tokenRefused(downloads().id(id), refused));
+                else json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, hubFailure(downloads().id(id), e));
             }
         });
         route("/api/models/lookup", "POST", Feature.PULL, ex -> {
@@ -205,6 +208,8 @@ public final class StudioServer {
                     default -> 502;
                 };
                 json(ex, status, hubFailure(Pulls.reference(name).toString(), e));
+            } catch (Lookups.TokenRefused e) {
+                json(ex, 403, tokenRefused(Pulls.reference(name).toString(), e));
             } catch (Lookups.Refused e) {
                 json(ex, 422, Json.obj("error", e.getMessage(), "reason", e.reason));
             }
@@ -1066,6 +1071,11 @@ public final class StudioServer {
         var f = pulls.failure(id, e);
         f.put("error", f.get("message"));
         return f;
+    }
+
+    /** A token the Hub refused for a repo that needs none, as the page is told it: no terms to accept, the token to change. */
+    private static Map<String, Object> tokenRefused(String id, Lookups.TokenRefused e) {
+        return Json.obj("id", id, "reason", Lookups.TOKEN_REFUSED, "message", e.getMessage(), "error", e.getMessage());
     }
 
     /**

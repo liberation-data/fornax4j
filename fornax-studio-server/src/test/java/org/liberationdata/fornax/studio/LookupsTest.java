@@ -55,6 +55,8 @@ class LookupsTest {
     private volatile boolean cardFails;
     /** The Hub answers a name it has no public repo for with 401, as huggingface.co does; else 404. */
     private volatile boolean missingIs401;
+    /** A token the Hub doesn't take (mistyped, expired, revoked): it answers any request carrying it with 401, as huggingface.co does. */
+    static final String REVOKED = "hf_revoked_test_token";
 
     @BeforeEach void start() throws Exception {
         repos.put("acme/tiny-GGUF", Map.of("tiny-Q4_K_M.gguf", PullsTest.bytes(40_000, 1), "tiny-Q8_0.gguf", PullsTest.bytes(70_000, 2),
@@ -65,6 +67,11 @@ class LookupsTest {
             String path = ex.getRequestURI().getPath();
             String auth = ex.getRequestHeaders().getFirst("Authorization");
             var api = Pattern.compile("/api/models/(.+?/.+?)/revision/(.+)").matcher(path);
+            if (("Bearer " + REVOKED).equals(auth)) {   // before anything else, whatever the repo: the token is what is refused
+                if (path.startsWith("/api/")) apiAuth.add(path + " " + auth);
+                send(ex, 401, "{\"error\":\"Invalid credentials in Authorization header\"}");
+                return;
+            }
             if (api.matches()) {
                 apiAuth.add(path + " " + (auth == null ? "none" : auth));
                 if (cardFails && ex.getRequestURI().getQuery() == null) { send(ex, 500, "{}"); return; }
@@ -228,6 +235,51 @@ class LookupsTest {
         var r = post("/api/models/lookup", Json.obj("name", "acme/locked-GGUF:Q4_K_M", "token", TOKEN));
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(true, Json.object(r.body()).get("gated"));
+    }
+
+    @Test void aTokenTheHubRefusesForAPublicRepoIsSaidAsTheTokensNotAsGated() throws Exception {
+        var r = post("/api/models/lookup", Json.obj("name", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(403, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertEquals(Lookups.TOKEN_REFUSED, b.get("reason"));
+        assertEquals("acme/tiny-GGUF:Q4_K_M", b.get("id"));
+        assertNull(b.get("termsUrl"), "a public repo has no terms to accept: " + r.body());
+        String message = b.get("message").toString();
+        assertTrue(message.contains("refused the token") && message.contains("not gated") && message.contains("forget it"), message);
+        assertEquals(message, b.get("error"));
+        assertFalse(r.body().contains(REVOKED), "the token is never echoed: " + r.body());
+        // planning it says the same, whether the request brings the token or the app gave it
+        var plan = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(403, plan.statusCode(), plan.body());
+        assertEquals(Lookups.TOKEN_REFUSED, Json.object(plan.body()).get("reason"));
+        assertEquals(200, post("/api/hub/token", Json.obj("token", REVOKED)).statusCode());
+        var kept = Json.object(post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M")).body());
+        assertEquals(Lookups.TOKEN_REFUSED, kept.get("reason"));
+        assertNull(kept.get("termsUrl"));
+        assertEquals(Lookups.TOKEN_REFUSED, Json.object(lookup("acme/tiny-GGUF:Q4_K_M").body()).get("reason"));
+    }
+
+    @Test void aTokenTheHubRefusesForAGatedRepoIsStillAGatedRepos() throws Exception {
+        repos.put("acme/locked-GGUF", Map.of("locked-Q4_K_M.gguf", PullsTest.bytes(1000, 3)));
+        cards.put("acme/locked-GGUF", Map.of("cardData", Map.of("license", "other"), "gated", "manual"));
+        for (var r : List.of(post("/api/models/lookup", Json.obj("name", "acme/locked-GGUF:Q4_K_M", "token", REVOKED)),
+                post("/api/models/plan", Json.obj("id", "acme/locked-GGUF:Q4_K_M", "token", REVOKED)))) {
+            assertEquals(403, r.statusCode(), r.body());
+            var b = Json.object(r.body());
+            assertEquals("ACCESS_DENIED", b.get("reason"), r.body());
+            assertTrue(String.valueOf(b.get("termsUrl")).endsWith("/acme/locked-GGUF"), r.body());
+        }
+    }
+
+    @Test void aTokenRefusedWhereTheCardCantBeReadOrDoesntSayStandsAsTheHubGaveIt() throws Exception {
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "mit"), "gguf", Map.of("architecture", "llama")));   // no "gated"
+        var r = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals("ACCESS_DENIED", Json.object(r.body()).get("reason"), r.body());
+        cards.put("acme/tiny-GGUF", Map.of("cardData", Map.of("license", "mit"), "gated", false));
+        cardFails = true;   // a lookup says a repo without a readable card as not found, as before (aRepoTheHubAnswers401For...)
+        var refused = post("/api/models/plan", Json.obj("id", "acme/tiny-GGUF:Q4_K_M", "token", REVOKED));
+        assertEquals(403, refused.statusCode(), refused.body());
+        assertEquals("ACCESS_DENIED", Json.object(refused.body()).get("reason"), refused.body());
     }
 
     @Test void aRepoWithoutAGgufIsRefused() throws Exception {
