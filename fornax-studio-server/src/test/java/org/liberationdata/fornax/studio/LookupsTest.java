@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelFolders;
 
 import java.io.IOException;
@@ -315,12 +316,27 @@ class LookupsTest {
             var b = Json.object(r.body());
             assertEquals(Lookups.TOKEN_REFUSED, b.get("reason"));
             String message = b.get("message").toString();
-            assertTrue(message.contains("the token from HF_TOKEN or your hf login") && message.contains("unset HF_TOKEN")
-                    && message.contains("hf auth logout") && !message.contains("forget"), message);
+            assertTrue(message.contains("the token from HF_TOKEN (or HUGGING_FACE_HUB_TOKEN) or your hf login")
+                    && message.contains("unset HF_TOKEN or HUGGING_FACE_HUB_TOKEN") && message.contains("hf auth logout")
+                    && !message.contains("forget"), message);
             assertFalse(r.body().contains(REVOKED), r.body());
         } finally {
             withEnvironment.stop();
         }
+    }
+
+    @Test void onlyAnAccessDeniedForANamedRepoWithATokenSentAndAUsableHubIsAskedOfTheCard() {
+        URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
+        var denied = new HubException(HubException.Reason.ACCESS_DENIED, "acme/tiny-GGUF", "acme/tiny-GGUF: access denied");
+        assertNotNull(new Lookups(endpoint).tokenRefused(denied, Lookups.TokenFrom.STUDIO), "the card says it isn't gated");
+        apiAuth.clear();
+        assertNull(new Lookups(endpoint).tokenRefused(denied, null), "no token sent");
+        assertNull(new Lookups(null).tokenRefused(denied, Lookups.TokenFrom.STUDIO), "no usable Hub address");
+        assertNull(new Lookups(endpoint).tokenRefused(new HubException(HubException.Reason.ACCESS_DENIED, null,
+                "the token can't be sent"), Lookups.TokenFrom.STUDIO), "no repo named");
+        assertNull(new Lookups(endpoint).tokenRefused(new HubException(HubException.Reason.NOT_FOUND, "acme/tiny-GGUF",
+                "acme/tiny-GGUF: not found"), Lookups.TokenFrom.STUDIO), "not a refusal");
+        assertEquals(List.of(), apiAuth, "none of them reads the card");
     }
 
     @Test void aRepoWithoutAGgufIsRefused() throws Exception {

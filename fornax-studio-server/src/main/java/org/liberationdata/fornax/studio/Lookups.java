@@ -83,11 +83,13 @@ final class Lookups {
         private static final long serialVersionUID = 1L;
 
         TokenRefused(String repo, URI endpoint, TokenFrom from) {
-            super("Hugging Face refused " + (from == TokenFrom.STUDIO ? "the token Fornax4j Studio keeps" : "the token from"
-                    + " HF_TOKEN or your hf login") + ", sent for " + repo + ". " + repo + " is public and not gated, so it"
-                    + " needs no token: the token itself was refused (mistyped, expired, revoked, or without read access)."
+            super("Hugging Face refused " + (from == TokenFrom.STUDIO ? "the token Fornax4j Studio keeps"
+                    : "the token from HF_TOKEN (or HUGGING_FACE_HUB_TOKEN) or your hf login") + ", sent for " + repo + ". "
+                    + repo + " is public and not gated, so it needs no token: the token itself was refused (mistyped,"
+                    + " expired, revoked, or without read access)."
                     + " Replace it with a read token from " + endpoint + "/settings/tokens, or "
-                    + (from == TokenFrom.STUDIO ? "forget it." : "remove it (unset HF_TOKEN, or run `hf auth logout`)."));
+                    + (from == TokenFrom.STUDIO ? "forget it." : "remove it (unset HF_TOKEN or HUGGING_FACE_HUB_TOKEN, or run"
+                    + " `hf auth logout`)."));
         }
     }
 
@@ -95,7 +97,10 @@ final class Lookups {
     enum TokenFrom {
         /** The request's own, or the one the desktop app gave from its keychain: forgotten in Studio. */
         STUDIO,
-        /** {@code HF_TOKEN}, or the token file {@code hf auth login} writes: unset, or logged out of. */
+        /**
+         * {@code HF_TOKEN} (or {@code HUGGING_FACE_HUB_TOKEN}), or the token file {@code hf auth login} writes: unset, or
+         * logged out of.
+         */
         ENVIRONMENT
     }
 
