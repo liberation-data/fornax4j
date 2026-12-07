@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.sd;
 
+import org.liberationdata.fornax.GreyLevels;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -96,19 +97,35 @@ public final class ImageGeneration {
     /**
      * A reference image as the engine gets it: scaled down (keeping its shape) to at most
      * {@link Requests#MAX_IMAGE_PIXELS} when it is larger, as the engine encodes each reference whole, at every step, and
-     * the models make nothing larger.
+     * the models make nothing larger. An image with alpha has it dropped first, as the engine's input drops it for one
+     * not scaled ({@code GreyLevels.rgb}): drawn as it is, a transparent pixel would be blended to black.
      */
     public static BufferedImage reference(BufferedImage image) {
         long pixels = (long) image.getWidth() * image.getHeight();
         if (pixels <= Requests.MAX_IMAGE_PIXELS) return image;
         double scale = Math.sqrt((double) Requests.MAX_IMAGE_PIXELS / pixels);
         int w = Math.max(1, (int) (image.getWidth() * scale)), h = Math.max(1, (int) (image.getHeight() * scale));
+        BufferedImage source = image.getColorModel().hasAlpha() ? opaque(image) : image;
         BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
         var g = out.createGraphics();
         try {
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            g.drawImage(image, 0, 0, w, h, null);
+            g.drawImage(source, 0, 0, w, h, null);
         } finally { g.dispose(); }
+        return out;
+    }
+
+    /** The image's colours with its alpha dropped, row by row, as {@code GreyLevels.rgb} takes them: grey as stored. */
+    private static BufferedImage opaque(BufferedImage image) {
+        int w = image.getWidth(), h = image.getHeight();
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        byte[] levels = GreyLevels.of(image);
+        int[] row = new int[w];
+        for (int y = 0; y < h; y++) {
+            if (levels == null) image.getRGB(0, y, w, 1, row, 0, w);
+            else for (int x = 0; x < w; x++) row[x] = (levels[y * w + x] & 0xff) * 0x010101;
+            out.setRGB(0, y, w, 1, row, 0, w);
+        }
         return out;
     }
 

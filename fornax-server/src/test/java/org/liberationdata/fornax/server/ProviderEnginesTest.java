@@ -607,6 +607,25 @@ class ProviderEnginesTest {
     }
 
     /**
+     * An image whose header reads but whose image doesn't decode is a 400 on image, as Engines.edit says, before its
+     * set is downloaded (flux2-klein isn't on disk here) or loaded.
+     */
+    @Test void anImageThatDoesntDecodeIsRefusedBeforeTheSetIsFetched() throws Exception {
+        downloaded("qwen-image-edit");
+        byte[] cut = java.util.Arrays.copyOf(FornaxServerTest.picture("png", 64, 64), 40);   // its header, not its image
+        var broken = ImageFile.of("image", new Multipart.Part("image", "a.png", cut));
+        try (var e = faked(List.of("qwen-image-edit"), s -> {})) {
+            for (String model : List.of("flux2-klein", "qwen-image-edit")) {
+                ApiError x = assertThrows(ApiError.class, () -> e.edit(model, new Engines.EditJob(JOB, List.of(broken), null)));
+                assertEquals(400, x.status, model + ": " + x.getMessage());
+                assertEquals("image", x.param, model);
+            }
+            assertEquals(List.of(), fake.loaded, "nothing loaded");
+            assertEquals(List.of(), fake.edited, "nothing edited");
+        }
+    }
+
+    /**
      * An edit's prompt is held to a draw's length (Requests.imagePrompt): a 400 on prompt before any model is looked up
      * or loaded, whatever the model, one not served or not there included, and whatever its images.
      */

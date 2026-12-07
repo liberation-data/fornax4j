@@ -147,6 +147,41 @@ class DiffusionProviderTest {
         assertEquals(4.0 / 3, (double) scaled.getWidth() / scaled.getHeight(), 0.01);
     }
 
+    /**
+     * A reference scaled down reaches the engine as one under the limit does (GreyLevels.rgb): a grey image's levels as
+     * stored, not brightened to sRGB (100 stays 100, not 168), and a transparent pixel's colour, its alpha dropped,
+     * not blackened.
+     */
+    @Test
+    void aScaledReferenceKeepsGreyLevelsAndDropsAlphaAsAnUnscaledOne() {
+        int side = 2100;   // 4.4 megapixels: scaled down
+        for (int type : List.of(BufferedImage.TYPE_BYTE_GRAY, BufferedImage.TYPE_USHORT_GRAY)) {
+            var grey = new BufferedImage(side, side, type);
+            int level = type == BufferedImage.TYPE_BYTE_GRAY ? 100 : 100 << 8;
+            for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) grey.getRaster().setSample(x, y, 0, level);
+            byte[] small = org.liberationdata.fornax.GreyLevels.rgb(grey.getSubimage(0, 0, 64, 64));
+            byte[] scaled = org.liberationdata.fornax.GreyLevels.rgb(ImageGeneration.reference(grey));
+            assertEquals(100, small[0] & 0xff);
+            assertEquals(small[0] & 0xff, scaled[scaled.length / 2] & 0xff, 1, "grey type " + type);
+        }
+        var clear = new BufferedImage(side, side, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) clear.setRGB(x, y, 0x00_c0_40_20);
+        byte[] small = org.liberationdata.fornax.GreyLevels.rgb(clear.getSubimage(0, 0, 64, 64));
+        byte[] scaled = org.liberationdata.fornax.GreyLevels.rgb(ImageGeneration.reference(clear));
+        int mid = scaled.length / 2 / 3 * 3;
+        assertArrayEquals(new byte[] {small[0], small[1], small[2]}, new byte[] {scaled[mid], scaled[mid + 1], scaled[mid + 2]});
+        assertEquals(0xc0, small[0] & 0xff);
+
+        // grey with alpha, as ImageIO reads such a PNG: its levels as stored, alpha dropped
+        var cm = new java.awt.image.ComponentColorModel(java.awt.color.ColorSpace.getInstance(java.awt.color.ColorSpace.CS_GRAY),
+                true, false, java.awt.Transparency.TRANSLUCENT, java.awt.image.DataBuffer.TYPE_BYTE);
+        var greyAlpha = new BufferedImage(cm, cm.createCompatibleWritableRaster(side, side), false, null);
+        for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) greyAlpha.getRaster().setPixel(x, y, new int[] {100, 0});
+        byte[] scaledGrey = org.liberationdata.fornax.GreyLevels.rgb(ImageGeneration.reference(greyAlpha));
+        assertEquals(org.liberationdata.fornax.GreyLevels.rgb(greyAlpha.getSubimage(0, 0, 64, 64))[0] & 0xff,
+                scaledGrey[scaledGrey.length / 2] & 0xff, 1, "grey with alpha");
+    }
+
     @Test
     void aClosedProviderRefusesCalls() {
         var p = provider();
