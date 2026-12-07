@@ -89,12 +89,13 @@ class LookupsTest {
                 if (cardFails && ex.getRequestURI().getQuery() == null) { send(ex, 500, "{}"); return; }
                 if (cardRaw != null && ex.getRequestURI().getQuery() == null) { send(ex, 200, cardRaw); return; }
                 if (cardCut && ex.getRequestURI().getQuery() == null) {
-                    ex.sendResponseHeaders(200, 1000);
-                    try (OutputStream out = ex.getResponseBody()) { out.write("{\"gated\":".getBytes(StandardCharsets.UTF_8)); }
-                    catch (IOException gone) {
-                        // the body is short of its length, as the client will find
-                    }
-                    return;
+                    // chunked, then the connection dropped: a handler's IOException closes it on every JDK, where a
+                    // fixed-length body left short can hold it open (Java 22), and the client waits for the rest
+                    ex.sendResponseHeaders(200, 0);
+                    OutputStream out = ex.getResponseBody();
+                    out.write("{\"gated\":".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    throw new IOException("the Hub drops the connection partway through the card");
                 }
                 String repo = api.group(1);
                 var files = repos.get(repo);
