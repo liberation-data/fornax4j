@@ -13,6 +13,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -152,6 +153,66 @@ class RepoIndexTest {
         hub.createContext("/api/models/deep/Name/", x -> send(x, 200, "{\"siblings\":" + "[".repeat(1_000_000)));
         var e = assertThrows(IllegalArgumentException.class, () -> index().info("deep/Name", "main"));
         assertTrue(e.getMessage().contains("nested more than 128 levels deep"), e.getMessage());
+    }
+
+    /**
+     * {@code LISTING} padded to {@code total} bytes ({@code ..., "pad": "xxx"}), sent 64 KiB at a time with status
+     * {@code code} and counted in {@code served} as each write returns; the client closing the connection ends it.
+     */
+    static void sendPadded(HttpExchange x, int code, long total, AtomicLong served) throws IOException {
+        byte[] head = (LISTING.substring(0, LISTING.length() - 1) + ",\"pad\":\"").getBytes(StandardCharsets.UTF_8);
+        byte[] tail = "\"}".getBytes(StandardCharsets.UTF_8);
+        byte[] pad = "x".repeat(64 << 10).getBytes(StandardCharsets.UTF_8);
+        x.sendResponseHeaders(code, total);
+        try (var out = x.getResponseBody()) {
+            out.write(head);
+            served.addAndGet(head.length);
+            for (long left = total - head.length - tail.length; left > 0; ) {
+                int n = (int) Math.min(pad.length, left);
+                out.write(pad, 0, n);
+                served.addAndGet(n);
+                left -= n;
+            }
+            out.write(tail);
+            served.addAndGet(tail.length);
+        } catch (IOException gone) {
+            // the client stopped reading and closed the connection
+        } finally {
+            x.close();
+        }
+    }
+
+    @Test void aListingOverTheCapIsRefusedWithoutReadingItAll() {
+        var served = new AtomicLong();
+        hub.createContext("/api/models/huge/Name/", x -> sendPadded(x, 200, 256L << 20, served));
+        var e = assertThrows(HubException.class, () -> index().info("huge/Name", "main"));
+        assertEquals(HubException.Reason.PROTOCOL, e.reason());
+        assertEquals("huge/Name: the Hub's file list is over 4 MiB, more than Fornax reads", e.getMessage());
+        // the cap, plus at most the sockets' buffers: not the 256 MiB the Hub would send
+        assertTrue(served.get() > RepoIndex.MAX_LISTING_BYTES && served.get() < RepoIndex.MAX_LISTING_BYTES + (16L << 20),
+                "read past the cap: the Hub sent " + served.get() + " bytes");
+    }
+
+    @Test void aListingOfTheCapExactlyIsReadAndOneByteMoreIsNot() throws IOException {
+        var served = new AtomicLong();
+        hub.createContext("/api/models/full/Name/", x -> sendPadded(x, 200, RepoIndex.MAX_LISTING_BYTES, served));
+        assertEquals("m.gguf", index().info("full/Name", "main").files().get(0).path());
+        hub.createContext("/api/models/over/Name/", x -> sendPadded(x, 200, RepoIndex.MAX_LISTING_BYTES + 1L, served));
+        assertEquals(HubException.Reason.PROTOCOL, assertThrows(HubException.class, () -> index().info("over/Name", "main")).reason());
+    }
+
+    @Test void neitherARedirectsNorARefusalsBodyIsRead() throws IOException {
+        var redirected = new AtomicLong();
+        hub.createContext("/api/models/moved/Name/", x -> {
+            x.getResponseHeaders().set("Location", "/api/models/new/Name/revision/main?blobs=true");
+            sendPadded(x, 307, 256L << 20, redirected);
+        });
+        assertEquals("m.gguf", index().info("moved/Name", "main").files().get(0).path());
+        var refused = new AtomicLong();
+        hub.createContext("/api/models/denied/Name/", x -> sendPadded(x, 403, 256L << 20, refused));
+        assertEquals(HubException.Reason.ACCESS_DENIED, assertThrows(HubException.class, () -> index().info("denied/Name", "main")).reason());
+        for (long served : List.of(redirected.get(), refused.get()))
+            assertTrue(served < 16L << 20, "read a body it doesn't use: the Hub sent " + served + " bytes");
     }
 
     @Test void aCommitThatIsntOneIsRefused() {

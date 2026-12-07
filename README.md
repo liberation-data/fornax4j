@@ -613,9 +613,11 @@ words naming the models that hold the memory.
 A model the catalogue doesn't name is added by its Hugging Face reference (fornax-studio#87). `/api/models/lookup`
 `{name}` says what the Hub has for it before anything downloads: the files the reference picks and their sizes, the
 licence as the model's card states it (`null` when it doesn't), the card's link, whether the repo is gated, and its
-architecture. It refuses a gated repo the token can't read (`403`, with where its terms are), a token the Hub refuses
-for a repo whose public card says it isn't gated (`403`, `reason` `TOKEN_REFUSED`: the token is mistyped, expired or
-revoked, so it is to be replaced, or forgotten in Studio, or for `HF_TOKEN` or the hf login, removed;
+architecture. A card that can't be read states no licence, and `cardUnreadable` says why: Studio reads at most
+512 KiB of a card, and one longer is too large to read. A file list over 4 MiB is refused (`502`). It refuses a gated
+repo the token can't read (`403`, with where its terms are), a token the Hub refuses for a repo whose public card
+says it isn't gated (`403`, `reason` `TOKEN_REFUSED`: the token is mistyped, expired or revoked, so it is to be
+replaced, or forgotten in Studio, or for `HF_TOKEN` or the hf login, removed;
 `/api/models/plan` says it the same way), a repo, revision or tag the
 Hub doesn't have (`404`), a repo with no GGUF or one
 whose architecture llama.cpp doesn't run (`422`, `reason` `NOT_GGUF` or `ARCHITECTURE`, from the architectures of the
