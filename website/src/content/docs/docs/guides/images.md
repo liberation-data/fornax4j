@@ -327,7 +327,8 @@ else that stable-diffusion.cpp accepts goes in the request's `extra` map, under 
 [C API guide](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/guides/c_api.md)). Values can be
 `Boolean`, `Integer` or `Long` (set as an integer), any other `Number` (set as a float), `String` or `float[]`.
 The engine doesn't convert between them, so a float option needs a floating-point value: `"strength", 1.0`, not
-`"strength", 1`.
+`"strength", 1`. The prompt, and a `negative_prompt` here, may be at most 4000 characters, as a server takes; a
+longer one is refused with an `IllegalArgumentException`.
 
 <!-- snippet: Images#extra -->
 ```java
