@@ -77,6 +77,24 @@ class RerankServerIT {
                 .map(x -> get(x, "index")).toList());
     }
 
+    /**
+     * A query too long for the model's context (but under the server's own cap) is a 400 on query, from the engine's
+     * check of the query before any document; a document too long a 400 on documents.
+     */
+    @Test void aQueryTooLongForTheContextIsA400OnQuery() throws Exception {
+        // a token a digit: 10000 tokens, past the default context (8192) but under the server's cap of characters
+        String query = "0123456789".repeat(1000);
+        assertTrue(query.length() < FornaxServer.MAX_RERANK_QUERY);
+        var r = post("/v1/rerank", "{\"query\": " + org.liberationdata.fornax.Json.quote(query) + ", \"documents\": ["
+                + String.join(", ", java.util.Collections.nCopies(1000, "\"\"")) + "]}");
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("query", get(org.liberationdata.fornax.Json.parse(r.body()), "error", "param"), r.body());
+        var doc = post("/v1/rerank", "{\"query\": " + org.liberationdata.fornax.Json.quote(QUERY) + ", \"documents\": ["
+                + org.liberationdata.fornax.Json.quote(query) + "]}");
+        assertEquals(400, doc.statusCode(), doc.body());
+        assertEquals("documents", get(org.liberationdata.fornax.Json.parse(doc.body()), "error", "param"), doc.body());
+    }
+
     /** Listed as a reranker, never as a chat model; the chat route refuses it. */
     @Test void itIsAReranker() throws Exception {
         var list = HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models")).GET().build(),

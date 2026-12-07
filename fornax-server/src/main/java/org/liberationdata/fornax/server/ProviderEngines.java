@@ -56,6 +56,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -313,20 +314,20 @@ final class ProviderEngines implements Engines {
      */
     @Override public Embeddings embed(String model, List<String> texts) {
         Found f = find(model, Capability.EMBEDDING, true);
-        return pooled("embeddings", "input", () -> embedder.embed(f.id(), texts));
+        return pooled("embeddings", refused -> "input", () -> embedder.embed(f.id(), texts));
     }
 
     /**
      * An embedding's or a reranking's call: a text the engine refused (an {@link IllegalArgumentException} caused by
-     * its own exception) is a 400 on {@code param}, its code logged as "{what} refused: ..."; any other failure as
-     * {@link #provided} tells it.
+     * its own exception) is a 400 on the field {@code param} names for the refusal, its code logged as
+     * "{what} refused: ..."; any other failure as {@link #provided} tells it.
      */
-    private <T> T pooled(String what, String param, Supplier<T> call) {
+    private <T> T pooled(String what, Function<RuntimeException, String> param, Supplier<T> call) {
         try { return call.get(); }
         catch (RuntimeException e) {
             if (e instanceof IllegalArgumentException && e.getCause() instanceof IllegalStateException engine)
                 runtime.settings().log().accept(what + " refused: " + engine.getMessage());
-            throw provided(e, param);
+            throw provided(e, param.apply(e));
         }
     }
 
@@ -343,13 +344,19 @@ final class ProviderEngines implements Engines {
      * The reranking provider's scores, found and leased as every route's model is ({@link #find}, through the
      * runtime's {@link LocalRuntime#forCall}): a model of another kind is a 400 on {@code model}, one not loaded where
      * models load only when told to a 409. A pair the engine refuses (one longer than the context) is a 400 on
-     * {@code documents}, with the engine's message without its code; the code goes to the server's log.
+     * {@code documents}, and a query it refuses (too long for the context with the template, whatever the document:
+     * fornax-llama checks it before any document) a 400 on {@code query}, each with the engine's message without its
+     * code; the code goes to the server's log.
      */
     @Override public JsonChat.Ranking rerank(String model, String query, List<String> documents) {
         if (reranker == null) checkReranker(find(model, Capability.RERANK, false).id());   // before anything is downloaded
         Found f = find(model, Capability.RERANK, true);
-        return pooled("rerank", "documents", () -> reranker.rerank(f.id(), query, documents));
+        return pooled("rerank", refused -> String.valueOf(refused.getMessage()).startsWith(QUERY_REFUSED) ? "query" : "documents",
+                () -> reranker.rerank(f.id(), query, documents));
     }
+
+    /** How fornax-llama's refusal of a rerank's query starts, where one of a pair names its input. */
+    static final String QUERY_REFUSED = "query has ";
 
     // ---- images ----
 
