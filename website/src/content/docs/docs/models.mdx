@@ -4,6 +4,7 @@ description: Every model in Fornax4j's catalogue, with its traits, download size
 tableOfContents: false
 ---
 
+import FitsTable from '../../../components/docs/FitsTable.astro';
 import ModelList from '../../../components/docs/ModelList.astro';
 
 Every model in Fornax4j's catalogue: `fornax pull <id>` fetches one, and the Java API and Fornax Studio take the
@@ -13,5 +14,18 @@ it has been, and otherwise estimated from the download. Other models load by Hug
 
 Models not in the catalogue, such as Meta's Llama, run by reference: `fornax pull <org>/<repo>:<quant>`. Their licence
 is yours to accept.
+
+## What fits your machine
+
+These figures are measured, not estimated from the download. Each is a model's highest need in any run in [Catalogue
+measurements](/docs/catalogue-benchmarks/). Both machines measured share one memory between CPU and GPU, so a run's
+need is its rise in GPU memory plus the process's peak RSS, or its peak RSS alone where there is no GPU figure
+(macOS). The two can count the same weights twice, so a need is about, and may be high. "Each model's figure", under
+the table, says which, with the machine, backend, settings and caveats. More context, bigger pictures or longer audio
+than the settings shown use more. One model at a time is what was measured.
+
+<FitsTable />
+
+## All models
 
 <ModelList />

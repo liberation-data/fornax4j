@@ -1,0 +1,73 @@
+---
+/**
+ * The Models page's "What fits your machine", from src/lib/fits.ts over src/data/catalog.json and
+ * src/data/catalogue-benchmarks.json: what each machine size adds, by what you can do, then every model's figure with
+ * what it counts, where it was measured and its caveats, then the models with no figures.
+ */
+import catalogData from '../../data/catalog.json';
+import benchData from '../../data/catalogue-benchmarks.json';
+import type { Catalog } from '../../lib/catalog';
+import { GROUPS, TIERS, fits, overLabel, tierLabel, usable, type Benchmarks } from '../../lib/fits';
+
+const { placed, notMeasured } = fits(catalogData as unknown as Catalog, benchData as unknown as Benchmarks);
+const label = (g: string | undefined) => GROUPS.find((x) => x.id === g)?.label ?? 'Other';
+const gib = (v: number) => v.toFixed(2);
+const rule = TIERS.map((t) => `${usable(t)} of ${t}`).join(', ');
+const rows = TIERS.map((tier) => ({
+    tier,
+    groups: GROUPS.map((g) => ({ label: g.label, models: placed.filter((p) => p.tier === tier && p.group === g.id).sort((a, b) => a.figure.gib - b.figure.gib) })).filter((g) => g.models.length),
+}));
+const byGroup = GROUPS.flatMap((g) => placed.filter((p) => p.group === g.id).sort((a, b) => a.figure.gib - b.figure.gib));
+---
+<p>
+    A model is listed at the smallest machine whose memory holds its measured need with a quarter kept back for the
+    system and your other apps: {rule} GB. Each size runs everything listed for the sizes above it in the table too.
+</p>
+<table>
+    <thead><tr><th>Memory</th><th>What it adds (measured need, about, GiB)</th></tr></thead>
+    <tbody>
+        {rows.map(({ tier, groups }) => (
+            <tr>
+                <th scope="row" class="tier">{tierLabel(tier)}</th>
+                <td>
+                    {groups.length === 0 ? 'Nothing more measured.' : groups.map((g) => (
+                        <p class="group"><strong>{g.label}:</strong> {g.models.map((p, i) => <>{i > 0 && ', '}<a href={`#${p.model.id}`}>{p.model.id}</a> {gib(p.figure.gib)}{p.over && <> ({overLabel()})</>}</>)}</p>
+                    ))}
+                </td>
+            </tr>
+        ))}
+    </tbody>
+</table>
+<details>
+    <summary>Each model's figure, where it was measured, and its caveats</summary>
+    <table>
+        <thead><tr><th>Model</th><th>For</th><th>Need, about, GiB</th><th>Memory</th><th>Machine, backend</th><th>Settings</th><th>Caveats</th><th>Listed at</th></tr></thead>
+        <tbody>
+            {byGroup.map(({ model, group, figure, tier, over }) => (
+                <tr>
+                    <td><a href={`#${model.id}`}><code>{model.id}</code></a></td>
+                    <td>{label(group)}</td>
+                    <td class="figure">{gib(figure.gib)}</td>
+                    <td>{figure.source === 'rss' ? 'Peak RSS' : 'GPU rise + peak RSS'}</td>
+                    <td>{figure.profile}, {figure.backend}</td>
+                    <td>{figure.settings}</td>
+                    <td>{figure.caveats.map((c, i) => <>{i > 0 && ', '}<a href={`/docs/catalogue-benchmarks/#caveat-${c}`}>{c}</a></>)}</td>
+                    <td class="figure">{over ? overLabel() : tierLabel(tier)}</td>
+                </tr>
+            ))}
+        </tbody>
+    </table>
+</details>
+{notMeasured.length > 0 && (
+    <p><strong>Not measured</strong>, so not placed:</p>
+    <ul>
+        {notMeasured.map(({ model, group, why }) => <li><a href={`#${model.id}`}><code>{model.id}</code></a> ({label(group).toLowerCase()}): {why}</li>)}
+    </ul>
+)}
+
+<style>
+    .tier { white-space: nowrap; vertical-align: top; }
+    .group { margin: 0; }
+    .group + .group { margin-top: 0.35rem; }
+    .figure { white-space: nowrap; text-align: right; }
+</style>
