@@ -6,8 +6,8 @@ description: Run ONNX models from Java with fornax-onnx, through ONNX Runtime on
 Fornax4j's `fornax-onnx` module runs [ONNX](https://onnx.ai/) models through [ONNX Runtime](https://onnxruntime.ai/)
 1.29, in your JVM through FFM: no JNI, and no Microsoft library on the class path. You give it model files pinned by
 their sha256, and tensors in; you get tensors out. Two models already have Java around them,
-[Grounding DINO and SAM 2.1](/docs/guides/detection/); this page is about the layer under them, for any other ONNX
-model you want to run.
+[Grounding DINO tiny and SAM 2.1 tiny and small](/docs/guides/detection/); this page is about the layer under them,
+for any other ONNX model you want to run.
 
 ONNX Runtime runs these models on the CPU for now. The rest of Fornax4j runs on the GPU; `fornax-onnx` doesn't use
 the GPU natives at all.
@@ -19,7 +19,7 @@ for `linux-x86_64`, `linux-aarch64` and `macos-aarch64`, and hold ONNX Runtime 1
 without telemetry. One jar serves every GPU backend, so it is found whatever `fornax.backend` says, and you don't
 need `fornax-natives` for it.
 
-With Gradle, name the jar for the machine that builds:
+With Gradle, name the jar for the machine that builds (`linux-aarch64` on Linux on ARM):
 
 ```kotlin
 val onnxRuntime =
@@ -161,8 +161,8 @@ everything else. The [isolation guide](/docs/guides/isolation/) has what a worke
 - `RuntimeFailure`: ONNX Runtime refused this run (a missing input, a wrong type), and the model can run again.
   `code()` is ONNX Runtime's error code, or -1 when it came from a worker.
 - `SessionBroken`: the failure may have left ONNX Runtime's state unknown (an engine error, a runtime exception), so
-  the session refuses every later run. Its cause is the `RuntimeFailure`. In process, close the model and open it
-  again; in a worker, the next run does that for you.
+  the session refuses every later run. The run that breaks it has the `RuntimeFailure` as its cause. In process,
+  close the model and open it again; in a worker, the next run does that for you.
 
 A `RuntimeFailure`'s message is ONNX Runtime's own text, which can quote names from the model: keep it to your logs
 rather than an error reply.
@@ -211,9 +211,9 @@ sibling, as `open` does.
 ## Embeddings with WordPiece
 
 `WordPiece` is BERT's uncased WordPiece tokenizer in plain Java, with no native library. With it, an ONNX
-sentence-embedding model runs from Java alone. This example uses all-MiniLM-L6-v2 (sentence-transformers,
-Apache-2.0), which gives 384-float vectors. It isn't in Fornax4j's catalogue, so fetch its ONNX export and tokenizer at
-the commit the example pins (about 90 MB):
+sentence-embedding model runs from Java alone. This example uses sentence-transformers' all-MiniLM-L6-v2 (its licence
+is on its model card), which gives 384-float vectors. It isn't in Fornax4j's catalogue, so fetch its ONNX export and
+tokenizer at the commit the example pins (about 90 MB):
 
 ```sh
 hf download sentence-transformers/all-MiniLM-L6-v2 onnx/model.onnx tokenizer.json --revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41
@@ -282,12 +282,12 @@ static float[] embed(OnnxModel miniLm, WordPiece tokenizer, String text) {
 Before the scaling, MiniLM's mean vectors made this way match those made with ONNX Runtime's own Java binding and
 DJL's tokenizer to within 1e-5.
 
-For embeddings with no tensor code, on the GPU, use an embedding GGUF through llama.cpp instead: Qwen3-Embedding,
+For embeddings with no tensor code, on the GPU, use an embedding GGUF through llama.cpp instead: Qwen3-Embedding 0.6B,
 EmbeddingGemma 2 or bge-m3, as the [embeddings guide](/docs/guides/embeddings/) shows.
 
 ## Detection and segmentation
 
-Grounding DINO tiny and SAM 2.1 come with Java of their own, in `org.liberationdata.fornax.onnx.vision`.
+Grounding DINO tiny and SAM 2.1 (tiny or small) come with Java of their own, in `org.liberationdata.fornax.onnx.vision`.
 `GroundingDino` finds what you name in an image, as boxes with labels and scores; it runs the model once per label,
 because the ONNX export only scores a prompt's first phrase the way the model was trained. `Sam2` outlines what each
 box holds: it encodes the image once, then runs its small decoder once per box, and gives a `Mask` with an area in
