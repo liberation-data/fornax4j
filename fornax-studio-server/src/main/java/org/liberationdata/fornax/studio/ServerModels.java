@@ -164,8 +164,8 @@ final class ServerModels implements ModelListing {
 
     /** {@code action} on the server's model that {@code id} lists, as {@link ModelListing#load} answers. */
     private Map<String, Object> managed(String id, Placement.Manage action) {
-        String name = serverName(id, action, placement.served());
         long deadline = System.nanoTime() + Placement.manageTimeout.toNanos();
+        String name = serverName(id, action, placement.served());
         ModelInfo after = placement.answer(placement.manage(name, action), deadline);
         return answer(id, action, after);
     }
@@ -181,7 +181,8 @@ final class ServerModels implements ModelListing {
 
     /**
      * The server's name for the model {@code id} lists ({@code chat:} or {@code vision:} and its name, or one of this
-     * computer's catalogue that the server runs by its own name), the ready copy first, as a chat would run it. A load
+     * computer's catalogue that the server runs by its own name), the ready copy first, as a chat would run it (a
+     * vision model's, one that sees). A load
      * or pin of one the server doesn't list, or lists downloading or failed, is refused here in Studio's words, as
      * nothing could load; an unload or unpin of one not listed goes to the server by the id's own name, as it may hold
      * a pin of a model no longer on its disk.
@@ -193,10 +194,16 @@ final class ServerModels implements ModelListing {
         Catalog.Kind kind = id != null && id.startsWith("vision:") ? Catalog.Kind.vision : Catalog.Kind.chat;
         Catalog.Model m = known(id, kind);
         List<ModelInfo> all = served == null ? List.of() : served;
-        String ready = Placement.serverName(m, all.stream().filter(Placement::ready).toList(), Set.of());
-        if (ready != null) return ready;
-        String listed = Placement.serverName(m, all, Set.of());
+        // a vision model by one the server serves seeing, as Inspect would run it
+        Set<Capability> needs = kind == Catalog.Kind.vision ? Set.of(Capability.VISION) : Set.of();
         boolean loads = action == Placement.Manage.LOAD || action == Placement.Manage.PIN;
+        // an unload or unpin goes to the copy that is loaded (or pinned), should the server list the model by two names
+        String held = loads ? null : Placement.serverName(m, all.stream()
+                .filter(i -> i.pinned() || i.state() == ModelInfo.State.LOADED || i.state() == ModelInfo.State.LOADING).toList(), needs);
+        if (held != null) return held;
+        String ready = Placement.serverName(m, all.stream().filter(Placement::ready).toList(), needs);
+        if (ready != null) return ready;
+        String listed = Placement.serverName(m, all, needs);
         if (!loads) return listed != null ? listed : m.id().substring(m.id().indexOf(':') + 1);
         String server = placement.server();
         if (listed == null)
@@ -211,19 +218,23 @@ final class ServerModels implements ModelListing {
     /** The code of a 409 for a load or pin of a model the server lists still downloading, or whose download failed. */
     static final String MODEL_NOT_READY = "model_not_ready";
 
-    /** Unloads every model the server lists loaded or loading (pinned ones only with {@code includePinned}), all at once. */
+    /**
+     * Unloads every model the server lists loaded or loading (pinned ones only with {@code includePinned}), all at once:
+     * {@code models} names them by the server's ids, not the listing's.
+     */
     private Map<String, Object> unloadAll(boolean includePinned) {
+        long deadline = System.nanoTime() + Placement.manageTimeout.toNanos();
         List<ModelInfo> served = placement.served();
         List<ModelInfo> loaded = (served == null ? List.<ModelInfo>of() : served).stream()
                 .filter(m -> m.state() == ModelInfo.State.LOADED || m.state() == ModelInfo.State.LOADING)
                 .filter(m -> includePinned || !m.pinned()).toList();
-        long deadline = System.nanoTime() + Placement.manageTimeout.toNanos();
         List<FutureTask<ModelInfo>> asked = new ArrayList<>();
         for (ModelInfo m : loaded) asked.add(placement.manage(m.id(), Placement.Manage.UNLOAD));
         RuntimeException first = null;
         boolean underway = false;
         for (FutureTask<ModelInfo> task : asked) {
             try { underway |= placement.answer(task, deadline) == null; }
+            catch (java.util.concurrent.CancellationException e) { throw e; }   // interrupted: the rest isn't waited for
             catch (RuntimeException e) { if (first == null) first = e; }   // the others are still asked, and waited for
         }
         if (first != null) throw first;

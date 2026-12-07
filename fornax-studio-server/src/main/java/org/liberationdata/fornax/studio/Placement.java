@@ -115,7 +115,7 @@ final class Placement implements AutoCloseable {
     private final boolean local;
     private final Fornax fornax;   // null without a server, or with one that can't be used
     private final String problem;  // why the server set in Settings can't be used, in fixed words; null when it can
-    private final String key;      // for /health alone (downloads()); fornax-api's client holds its own
+    private final String key;      // for /health alone (health()); fornax-api's client holds its own
     /** What asks the server's {@code /health}: redirects not followed, so the key goes nowhere else. */
     private final HttpClient health = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(5)).build();
@@ -487,12 +487,13 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * How long a load, unload or pin waits for the server's answer before the route answers that it is still under way:
-     * a large model takes minutes to load, an unload waits for the replies running on it, and the studio's proxy gives
-     * up on a reply silent for five minutes. The server's work goes on after: the listing, polled, shows how it ends. A
-     * test shortens it.
+     * How long a load, unload or pin waits, from when its server's models are asked for, before the route answers that
+     * it is still under way: a large model takes minutes to load, an unload waits for the replies running on it, and the
+     * studio's proxy gives up on a reply silent for five minutes. The route may first wait for the server's health and
+     * its models ({@link #askTimeout} each, and a connect), so this leaves them room within the five. The server's work
+     * goes on after: the listing, polled, shows how it ends. A test shortens it.
      */
-    static volatile Duration manageTimeout = Duration.ofMinutes(4);
+    static volatile Duration manageTimeout = Duration.ofSeconds(210);
 
     /**
      * {@code action} on the server's model {@code name}, through fornax-api ({@link Fornax#load}, {@link Fornax#unload},

@@ -52,8 +52,10 @@ class ServerLoadTest {
         server.start(() -> null);
     }
 
+    private final Duration manageTimeout = Placement.manageTimeout;
+
     @AfterEach void stop() {
-        Placement.manageTimeout = Duration.ofMinutes(4);
+        Placement.manageTimeout = manageTimeout;
         server.stop();
         studio.close();
         remote.close();
@@ -242,13 +244,93 @@ class ServerLoadTest {
         assertEquals(List.of(), remote.manages);
     }
 
-    @Test void aServerWhoseHealthDoesntAnswerIsTriedAndItsFailureNamesIt() throws Exception {
+    /** A health that can't be read (not JSON, or refused) says nothing either way: the load is tried, and goes through. */
+    @Test void aServerWhoseHealthCantBeReadIsTried() throws Exception {
         remote.health = "not json";
         assertEquals("server", feature());
         assertEquals(200, post("/api/models/load", "{\"id\": \"chat:qwen3-0.6b\"}").statusCode());
     }
 
-    @Test void withNoServerThereIsNoPinAndLoadsStayHere() throws Exception {
+    @Test void aHealthRefusedForTheKeyIsTriedAndTheRefusalNamesTheServer() throws Exception {
+        serve(new Placement(remote.url(), "fxk_wrong", true, false));
+        remote.key = "fxk_right";
+        assertEquals("server", feature());
+        var r = post("/api/models/load", "{\"id\": \"chat:qwen3-0.6b\"}");
+        assertEquals(502, r.statusCode(), r.body());
+        assertEquals("the server refused the key (" + remote.url() + ")", Json.object(r.body()).get("error"));
+    }
+
+    @Test void thePlacementAsksTheServersHealthOnceForBothFlags() throws Exception {
+        remote.paths.clear();
+        get("/api/placement");
+        assertEquals(List.of("/health"), remote.paths);
+    }
+
+    /** An unload or unpin isn't held back by a download: it goes to the server, by its name there, or the id's own. */
+    @Test void anUnloadOrUnpinOfAModelNotReadyOrNotListedGoesToTheServer() throws Exception {
+        remote.served = new java.util.HashMap<>(remote.served);
+        remote.served.put(DOWNLOADING, List.of("chat"));   // so the stub answers its unload as the server would
+        for (String path : List.of("/api/models/unload", "/api/models/unpin")) {
+            assertEquals(200, post(path, Json.write(Json.obj("id", "chat:" + DOWNLOADING))).statusCode(), path);
+            var gone = post(path, Json.write(Json.obj("id", "chat:acme/gone-GGUF:Q4_K_M")));
+            assertEquals(409, gone.statusCode(), gone.body());
+            assertEquals(Placement.REFUSED_NOT_FOUND, Json.object(gone.body()).get("code"), "the server's own 404, by its name");
+        }
+        assertEquals(List.of("unload " + DOWNLOADING, "unload acme/gone-GGUF:Q4_K_M", "unpin " + DOWNLOADING,
+                "unpin acme/gone-GGUF:Q4_K_M"), remote.manages);
+    }
+
+    @Test void unloadingEveryModelAsksEachAndSaysTheFirstRefusal() throws Exception {
+        ok("/api/models/load", "chat:qwen3-0.6b");
+        ok("/api/models/load", "chat:" + OTHER);
+        remote.manages.clear();
+        remote.manageStatus = 404;
+        remote.manageBody = "{\"error\": {\"message\": \"gone\", \"code\": \"model_not_found\"}}";
+        var r = post("/api/models/unload", "{\"id\": \"*\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Json.obj("error", "the server (" + remote.url() + "): gone", "code", Placement.REFUSED_NOT_FOUND,
+                "server", remote.url()), Json.object(r.body()));
+        assertEquals(Set.of("unload Qwen3-0.6B", "unload " + OTHER), Set.copyOf(remote.manages), "each still asked");
+    }
+
+    /** A vision model goes to a server model that sees: a chat model of the same name isn't loaded for it. */
+    @Test void aVisionLoadNeedsAModelThatSees() throws Exception {
+        remote.served = Map.of("Qwen3-VL-4B", List.of("chat"));
+        var r = post("/api/models/load", "{\"id\": \"vision:qwen3-vl-4b\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        assertEquals(List.of(), remote.manages);
+    }
+
+    @Test void unloadingEveryModelSaysWhenTheServerHasntFinished() throws Exception {
+        ok("/api/models/load", "chat:qwen3-0.6b");
+        Placement.manageTimeout = Duration.ofMillis(200);
+        var gate = new CountDownLatch(1);
+        remote.manageGate = gate;
+        try {
+            var r = post("/api/models/unload", "{\"id\": \"*\"}");
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals(true, Json.object(r.body()).get("underway"));
+        } finally {
+            gate.countDown();
+        }
+    }
+
+    @Test void aServerSetInSettingsThatCantBeUsedIsAskedNothing() throws Exception {
+        serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/", Placement.MARKER, "settings",
+                "FORNAX_API_KEY", "fxk_secret-key")::get));
+        for (String path : List.of("/api/models/load", "/api/models/pin", "/api/models/unpin", "/api/models/unload")) {
+            for (String id : List.of("chat:qwen3-0.6b", "*")) {
+                var r = post(path, Json.write(Json.obj("id", id)));
+                assertEquals(409, r.statusCode(), path + " " + r.body());
+                assertEquals(Placement.SERVER_UNUSABLE, Json.object(r.body()).get("code"));
+                assertFalse(r.body().contains("fxk_"), "never the key");
+            }
+        }
+        assertEquals(0, remote.requests.get());
+    }
+
+    @Test void withNoServerThereIsNoPin() throws Exception {
         serve(new Placement(null, null, false, true));
         assertEquals("local", feature());
         var r = post("/api/models/pin", "{\"id\": \"chat:qwen3-0.6b\"}");

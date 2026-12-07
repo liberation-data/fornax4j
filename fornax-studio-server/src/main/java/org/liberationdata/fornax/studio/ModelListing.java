@@ -36,7 +36,9 @@ interface ModelListing {
      * {@code loadSeconds} where it was timed, and on a server's side {@code pinned}, {@code underway} (true when the
      * server hadn't answered in time, its load going on there) and {@code server}. Nothing is downloaded.
      *
-     * @throws IllegalArgumentException for an id this side doesn't list
+     * @throws IllegalArgumentException for an id this side can't know (on a server's side, one that isn't a chat or
+     *                                  vision model's)
+     * @throws Placement.InvalidServer  on a server's side, for a model it doesn't list ready to load
      */
     Map<String, Object> load(String id);
 
