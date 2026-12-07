@@ -111,6 +111,7 @@ class Yue2ModelTest {
         assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked("[]"));
         assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked("{\"style\": "));
         assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked("{\"duration\": 1e999}"));
+        assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked("{\"lyrics\": \"la\\ud800\"}"));
         assertThrows(NullPointerException.class, () -> Yue2Model.checked(null));
     }
 }

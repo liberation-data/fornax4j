@@ -28,9 +28,16 @@ int main() {
     CHECK(!pipeline_parse_tokens("1,2,3,4", &v, 3) && v.size() == 3);
     CHECK(pipeline_parse_tokens(csv(YUE2_CONTEXT + 1, ","), &v) && v.size() == (size_t) YUE2_CONTEXT + 1);   // no bound given
     CHECK(!pipeline_parse_tokens("1,-2", &v, 3));   // a value out of range, as before
-    // The shim's reading of a refusal: max_frames values parsed only when another follows them, fewer for a bad value
-    CHECK(!pipeline_parse_tokens("1,2,x", &v, 3) && v.size() == 2);
-    CHECK(!pipeline_parse_tokens("1,2,3,x", &v, 3) && v.size() == 3);
+    // The shim's too_long, for a context of 3, parses with a bound of 4 and reads more than 3 values as too long: 4 values,
+    // or more, are; 3 values and then one refused (x, -1) aren't, nor fewer, nor exactly 3
+    CHECK(pipeline_parse_tokens("1,2,3,4", &v, 4) && v.size() == 4);
+    CHECK(!pipeline_parse_tokens("1,2,3,4,5", &v, 4) && v.size() == 4);
+    CHECK(!pipeline_parse_tokens("1,2,3,4,x", &v, 4) && v.size() == 4);
+    CHECK(!pipeline_parse_tokens("1,2,3,x", &v, 4) && v.size() == 3);
+    CHECK(!pipeline_parse_tokens("1,2,3,-1", &v, 4) && v.size() == 3);
+    CHECK(!pipeline_parse_tokens("1,2,x", &v, 4) && v.size() == 2);
+    CHECK(pipeline_parse_tokens("1,2,3", &v, 4) && v.size() == 3);
+    CHECK(!pipeline_parse_tokens("", &v, 4) && v.empty());
     // Never more values than runs of digits, which Yue2Model.frames counts: a sign starts a value, strtol
     // skips a vertical tab or form feed, leading zeros are one value, and a NUL ends the list
     CHECK(pipeline_parse_tokens("+1+2", &v, 2) && v.size() == 2);

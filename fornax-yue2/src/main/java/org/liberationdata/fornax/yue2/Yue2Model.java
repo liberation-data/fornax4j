@@ -97,8 +97,9 @@ public final class Yue2Model implements FailableModel {
      * Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}).
      *
      * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
-     * @throws IllegalArgumentException for a request that isn't a JSON object, has a number too large for a double, or
-     *                                  breaks a bound of {@link #checkRequest}, before anything reaches the engine; and
+     * @throws IllegalArgumentException for a request that isn't a JSON object, has a number too large for a double or
+     *                                  half a surrogate pair, or breaks a bound of {@link #checkRequest}, before anything
+     *                                  reaches the engine; and
      *                                  for another request the engine refuses
      */
     public Result generate(String requestJson) { return result(engine.run(checked(requestJson))); }

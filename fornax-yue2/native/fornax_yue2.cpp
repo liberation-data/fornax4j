@@ -27,11 +27,13 @@ struct fornax_yue2 {
 namespace {
 bool cancelled(void * h) { return static_cast<fornax_yue2 *>(h)->cancel.load(std::memory_order_relaxed); }
 
-// A token list of more values than the context, as yue2.cpp's own parser reads it: pipeline_parse_tokens stops with the
-// context's values parsed only when another follows them, and sooner for a value it refuses
+// A token list of more values than the context, as yue2.cpp's own parser reads it, allowed one value more: it has read
+// more than the context's values only when there are. The context's values and then one it refuses (x, -1) aren't too
+// long: pipeline_generate refuses them as it does any list with such a value.
 bool too_long(const std::string & csv, int context) {
     std::vector<int> values;
-    return !pipeline_parse_tokens(csv, &values, (size_t) context) && values.size() == (size_t) context;
+    pipeline_parse_tokens(csv, &values, (size_t) context + 1);
+    return values.size() > (size_t) context;
 }
 }  // namespace
 
