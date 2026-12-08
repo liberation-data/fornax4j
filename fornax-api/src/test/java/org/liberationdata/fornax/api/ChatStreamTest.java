@@ -159,6 +159,7 @@ class ChatStreamTest {
         assertEquals(Map.of("type", "object"), engine.get("json_schema"), "response_format as the server gives the engine it");
         assertEquals(false, engine.get("enable_thinking"));
         assertEquals(true, engine.get("stream_reasoning"), "the reasoning streamed apart, as the server streams it");
+        assertEquals(true, engine.get("stream_tool_calls"), "and the tool calls as they are written (#392)");
         assertEquals(List.of("temperature", "top_p", "min_p", "max_tokens", "seed"),
                 engine.keySet().stream().filter(body::containsKey).filter(k -> !k.equals("messages") && !k.equals("tools")).toList());
         assertFalse(engine.containsKey("chat_template_kwargs") || engine.containsKey("model") || engine.containsKey("stream"));
@@ -201,7 +202,7 @@ class ChatStreamTest {
     void leavesWhatIsntAskedForToTheModel() {
         Map<String, Object> body = Requests.chatCompletion("m", ChatRequest.of(ASK));
         assertEquals(List.of("model", "messages", "stream", "stream_options"), List.copyOf(body.keySet()));
-        assertEquals(List.of("messages", "stream_reasoning"), List.copyOf(Requests.engineChat(ChatRequest.of(ASK)).keySet()));
+        assertEquals(List.of("messages", "stream_reasoning", "stream_tool_calls"), List.copyOf(Requests.engineChat(ChatRequest.of(ASK)).keySet()));
         assertEquals(true, Requests.chatCompletion("m", ChatRequest.of(ASK).withThinking(true)).get("chat_template_kwargs")
                 instanceof Map<?, ?> k && Boolean.TRUE.equals(k.get("enable_thinking")));
     }
@@ -299,7 +300,10 @@ class ChatStreamTest {
             List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
             Reply r = server.events(stream(": keep-alive\n\nevent: chunk\nid: 1\n" + STREAM), new ChatAssembly(deltas::add));
             assertEquals(List.of(new ChatDelta("Weather ", true), new ChatDelta("first.", true), new ChatDelta("Let me ", false),
-                    new ChatDelta("look.", false)), deltas, "in order, the empty role chunk left out");
+                    new ChatDelta("look.", false)), deltas.stream().filter(d -> d.kind() != ChatDelta.Kind.TOOL_CALL).toList(),
+                    "in order, the empty role chunk left out");
+            List<ToolCall> calls = deltas.stream().filter(d -> d.kind() == ChatDelta.Kind.TOOL_CALL).map(ChatDelta::call).toList();
+            assertEquals(r.toolCalls().getFirst(), calls.getLast(), "the call as it took shape, ending as the reply's: " + calls);
             assertEquals("Let me look.", r.text());
             assertEquals("Weather first.", r.reasoning());
             assertEquals(List.of(new ToolCall("call_abc", "weather", "{\"city\":\"Oslo\"}")), r.toolCalls());
@@ -326,7 +330,7 @@ class ChatStreamTest {
                     "a call with no arguments written has none");
             for (ToolCall c : r.toolCalls()) assertTrue(c.id().matches("call_[0-9a-f]{24}"), "an engine's numbered id replaced: " + c.id());
             assertEquals("", r.text());
-            assertEquals(r.elapsed(), r.firstToken(), "no piece came: the first token is the end");
+            assertTrue(r.firstToken().compareTo(r.elapsed()) <= 0, "a call's first delta is the first token: " + r);
         } finally { server.close(); }
     }
 
@@ -575,7 +579,7 @@ class ChatStreamTest {
             Reply r = server.events(stream(":fornax loading\n\n: keep-alive\n\n: fornax loaded 1.500\n\n: fornax loaded soon\n\n" + STREAM),
                     new ChatAssembly(deltas::add));
             assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(Duration.ofMillis(1500))), deltas.subList(0, 2));
-            assertEquals(6, deltas.size(), "then the pieces alone");
+            assertEquals(8, deltas.size(), "then the pieces alone: 4 of text and reasoning, 2 of the tool call");
             assertEquals("Let me look.", r.text());
 
             var gone = new IllegalStateException("the page has gone");

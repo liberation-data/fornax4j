@@ -316,7 +316,7 @@ class FornaxServerTest {
         assertEquals(Boolean.TRUE, get(org.liberationdata.fornax.Json.parse(engines.requests.get(0)), "stream_tool_calls"));
         List<Object> deltas = new ArrayList<>();
         for (Object e : events(s.body())) {
-            List<Object> calls = org.liberationdata.fornax.Json.list(get(e, "choices", 0, "delta", "tool_calls"));
+            List<Object> calls = Json.list(get(e, "choices", 0, "delta", "tool_calls"));
             if (calls != null) {
                 assertEquals(1, calls.size(), "one call a delta");
                 deltas.add(calls.get(0));

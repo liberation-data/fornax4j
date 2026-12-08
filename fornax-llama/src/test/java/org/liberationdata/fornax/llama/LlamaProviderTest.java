@@ -173,7 +173,7 @@ class LlamaProviderTest {
     void asksTheEngineForAStreamedRequestWhatTheServerWould() {
         var r = ChatRequest.of(List.of(Message.user("hi"))).withResponseSchema("{\"type\":\"object\"}").withThinking(false).withSeed(3);
         assertEquals("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"json_schema\":{\"type\":\"object\"},\"seed\":3,"
-                + "\"enable_thinking\":false,\"stream_reasoning\":true}", LlamaProvider.request(r));
+                + "\"enable_thinking\":false,\"stream_reasoning\":true,\"stream_tool_calls\":true}", LlamaProvider.request(r));
     }
 
     /** The engine's marked pieces are the reasoning's, the rest the answer's; its whole reply gives the rest. */
@@ -184,11 +184,15 @@ class LlamaProviderTest {
             onContent.accept("\u0001Two and ");
             onContent.accept("\u0001two.");
             onContent.accept("4");
+            onContent.accept("\u0002{\"index\": 0, \"name\": \"sum\", \"arguments\": \"{\"}");   // a tool call's piece (#392)
             return "{\"message\": {\"role\": \"assistant\", \"content\": \"4\", \"reasoning_content\": \"Two and two.\", "
                     + "\"tool_calls\": [{\"id\": \"call_0\", \"type\": \"function\", \"function\": {\"name\": \"sum\", \"arguments\": \"{}\"}}]},"
                     + " \"finish_reason\": \"tool_calls\", \"usage\": {\"prompt_tokens\": 12, \"completion_tokens\": 6}}";
         });
-        assertEquals(List.of(new ChatDelta("Two and ", true), new ChatDelta("two.", true), new ChatDelta("4", false)), deltas);
+        String id = r.toolCalls().getFirst().id();
+        assertEquals(List.of(new ChatDelta("Two and ", true), new ChatDelta("two.", true), new ChatDelta("4", false),
+                ChatDelta.toolCall(new ToolCall(id, "sum", "{")), ChatDelta.toolCall(new ToolCall(id, "sum", "{}"))), deltas,
+                "the call's piece, then the rest of it from the whole reply");
         assertEquals("4", r.text());
         assertEquals("Two and two.", r.reasoning(), "once: it came as pieces");
         assertEquals("sum", r.toolCalls().getFirst().name());
