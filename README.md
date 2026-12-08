@@ -214,8 +214,8 @@ native/build.sh vulkan            # or hip | cuda | metal | cpu (see Building)
 ```
 
 The first run downloads the three models into the Hugging Face cache, logging each file; later runs need no network.
-To fetch them ahead of time, run `fornax pull qwen3-4b`, `fornax pull ace-step-turbo` and `fornax pull flux2-klein`,
-or `hf download` (the files are listed under [Models](#models)).
+To fetch them ahead of time, run `fornax pull qwen3-4b`, `fornax pull ace-step-turbo` and `fornax pull flux2-klein`
+([Models](#models) says how to get the `fornax` command).
 To try models without writing code, use [Fornax Studio](https://github.com/liberation-data/fornax-studio).
 
 ## Status
@@ -397,26 +397,18 @@ listener)` fetches a model's missing files with resume, SHA-256 checks, progress
 reports what is on disk and evicts a model's files. Or pass file paths directly. See
 [Downloading models](https://fornax4j.org/docs/guides/models/).
 
-Or fetch the files with the Hugging Face CLI:
+A model that isn't in the catalogue has no alias: fetch it by repo and file name with `fornax pull` (above), or, as
+a fallback, with the Hugging Face CLI. The embedder, reranker and stem splitter the examples use are such models:
 
 ```sh
-hf download unsloth/Qwen3-4B-Instruct-2507-GGUF Qwen3-4B-Instruct-2507-Q4_K_M.gguf
-hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf
-hf download PaddlePaddle/PaddleOCR-VL-1.6-GGUF PaddleOCR-VL-1.6-GGUF.gguf PaddleOCR-VL-1.6-GGUF-mmproj.gguf
 hf download Qwen/Qwen3-Embedding-0.6B-GGUF Qwen3-Embedding-0.6B-Q8_0.gguf
 hf download ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF qwen3-reranker-0.6b-q8_0.gguf
-hf download Serveurperso/ACE-Step-1.5-GGUF acestep-5Hz-lm-4B-Q8_0.gguf Qwen3-Embedding-0.6B-Q8_0.gguf \
-    acestep-v15-turbo-Q8_0.gguf vae-BF16.gguf
-hf download Serveurperso/YuE2-GGUF YuE2-3B-Q8_0.gguf YuE2-Vae-F32.gguf
-hf download ggerganov/whisper.cpp ggml-large-v3-turbo-q5_0.bin ggml-base.en.bin
 hf download thepatch/htdemucs-GGUF htdemucs-42M-v1.0-F32.gguf
-hf download black-forest-labs/FLUX.2-klein-base-4b-fp8 flux-2-klein-base-4b-fp8.safetensors
-hf download Comfy-Org/flux2-dev split_files/vae/flux2-vae.safetensors
-hf download Comfy-Org/z_image_turbo split_files/text_encoders/qwen_3_4b.safetensors
 ```
 
-Fornax loads a catalogue model's file at the commit the catalogue pins. `hf download` fetches `main`: if the repo has
-changed the file since, add the `--revision` that `HfCache.require`'s error names, or use `fornax pull`.
+For a catalogue model, use `fornax pull <alias>`: Fornax4j loads a catalogue model's files at the commit the catalogue
+pins, and `hf download` fetches `main`. If the repo has changed a file since, `hf download` needs the `--revision` that
+`HfCache.require`'s error names.
 
 ## The fornax command
 

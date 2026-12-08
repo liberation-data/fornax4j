@@ -75,8 +75,9 @@ How each module binds its engine depends on what the engine offers:
   planar audio in, planar stems out.
 
 Give an engine a catalogue name (`qwen3-4b`) or a Hugging Face reference (`unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`)
-and Fornax4j downloads it into the Hugging Face cache on first use. Or fetch weights ahead of time with `fornax pull` or
-the Hugging Face CLI, or pass file paths directly: a path never downloads anything.
+and Fornax4j downloads it into the Hugging Face cache on first use. Or fetch weights ahead of time with
+`fornax pull qwen3-4b` (the Hugging Face CLI, which shares the cache, is the fallback for a model that isn't in the
+catalogue), or pass file paths directly: a path never downloads anything.
 
 ## Status
 

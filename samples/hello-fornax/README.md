@@ -18,8 +18,8 @@ mvn -q compile exec:java                       # or: mvn -q compile exec:java -D
 
 The first run downloads the model (Qwen3 4B, 2.5 GB) into the Hugging Face cache, shared with `hf`, Fornax Studio and
 the `fornax` command, and the natives jar (about 130 MB on Linux), whose engine Fornax extracts to its cache. To
-fetch the model ahead of time: `fornax pull qwen3-4b`, or `hf download unsloth/Qwen3-4B-Instruct-2507-GGUF
-Qwen3-4B-Instruct-2507-Q4_K_M.gguf`.
+fetch the model ahead of time: `fornax pull qwen3-4b` (to get the `fornax` command, see
+[Installing it](https://fornax4j.org/docs/guides/cli/#installing-it)).
 
 ## Building against another Fornax
 

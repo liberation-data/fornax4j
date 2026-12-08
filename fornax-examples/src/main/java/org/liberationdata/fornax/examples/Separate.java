@@ -17,7 +17,8 @@ import java.nio.file.Path;
  * writes song-vocals.wav and song-backing.wav beside it (with --all, song-drums.wav, song-bass.wav, ... too).
  * -Dmodel picks the weights: htdemucs (default), htdemucs-f16, htdemucs-6s, htdemucs-ft, or a path to a stems.cpp
  * GGUF. Convert an MP3 first: ffmpeg -i song.mp3 song.wav
- * Default model: hf download thepatch/htdemucs-GGUF htdemucs-42M-v1.0-F32.gguf
+ * Default model (not in Fornax4j's catalogue, so fetched by repo and file, with fornax pull or the Hugging Face CLI):
+ *   hf download thepatch/htdemucs-GGUF htdemucs-42M-v1.0-F32.gguf
  */
 public class Separate {
     public static void main(String[] args) throws Exception {

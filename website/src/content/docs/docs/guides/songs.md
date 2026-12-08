@@ -35,11 +35,11 @@ try (var songs = new AceStepModel("ace-step")) {     // the four files, download
 
 `"ace-step"` is a catalogue set: turbo with the 4B LM. `"ace-step-turbo"` is the DiT without the LM, and
 `"ace-step-xl"` and `"ace-step-xl-turbo"` the same with the XL DiT. `new AceStepModel(name, false)` sets
-`keepLoaded` (below). To fetch a set ahead of time, use `fornax pull ace-step`, or `hf download`:
+`keepLoaded` (below). To fetch a set ahead of time, use the [`fornax` command](/docs/guides/cli/) with its catalogue
+name:
 
 ```sh
-hf download Serveurperso/ACE-Step-1.5-GGUF acestep-5Hz-lm-4B-Q8_0.gguf Qwen3-Embedding-0.6B-Q8_0.gguf \
-    acestep-v15-turbo-Q8_0.gguf vae-BF16.gguf
+fornax pull ace-step          # the 4B LM, the text encoder, the turbo DiT and the VAE: four files
 ```
 
 To pick each file yourself, pass the four, as paths or [model references](/docs/guides/models/#by-reference):
@@ -113,7 +113,7 @@ try (var yue = new Yue2Model("yue2", true, 0)) {     // the model and its VAE, d
 [model references](/docs/guides/models/#by-reference). To fetch them ahead of time:
 
 ```sh
-hf download Serveurperso/YuE2-GGUF YuE2-3B-Q8_0.gguf YuE2-Vae-F32.gguf
+fornax pull yue2      # YuE2 3B and its VAE
 ```
 
 The last two constructor arguments are `keepLoaded`, as for ACE-Step, and `maxSeq`, the model's context in tokens
