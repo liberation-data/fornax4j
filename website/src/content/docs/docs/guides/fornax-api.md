@@ -382,6 +382,15 @@ Every exception about a server names it as `server()` does: without user info, a
 a password. So a client tells the server's words (`ServerFailedException.serverMessage()`) apart from fornax-api's by
 the type, never by reading the message.
 
-Not there yet: OpenAI's `stop` sequences, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, logprobs, `n`
+`ChatRequest.withToolChoice` says which tools the model may or must call: `ToolChoice.AUTO` (it chooses, the default),
+`NONE` (the tools stay in the prompt, but it calls none), `REQUIRED` (at least one) or `ToolChoice.of("get_weather")`
+(that one). `withParallelToolCalls(false)` holds it to one call a turn; otherwise it may make several, each with an id
+of its own. Both are kept to by the engine's grammar, not asked for in the prompt, in-process and remote alike, and a
+named tool that isn't among the request's, or `REQUIRED` with no tools, is refused before anything is sent.
+A tool choice holds for every turn of the request, `withMessages` keeping it: a tool loop like the one in
+[Tools](#tools), asked again with `REQUIRED` or a named tool, calls again each turn and never answers, so ask the turns
+after the call with `withToolChoice(ToolChoice.AUTO)`.
+
+Not there yet: OpenAI's `stop` sequences, `reasoning_effort`, logprobs, `n`
 above 1, `top_k`, other `chat_template_kwargs` than thinking, and JPEG images (convert to PNG); a Fornax4j Server
 takes them all but logprobs and `n` from other clients.

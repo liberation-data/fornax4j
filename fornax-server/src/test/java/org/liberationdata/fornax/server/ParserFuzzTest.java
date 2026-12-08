@@ -214,6 +214,44 @@ class ParserFuzzTest {
     }
 
     /**
+     * tool_choice, allowed_tools and parallel_tool_calls of random shapes, where maps, lists and strings are expected:
+     * each a request or a 400 (#390, #391).
+     */
+    @Test void toolChoices() {
+        Random r = new Random(11);
+        assertTimeoutPreemptively(EACH, () -> {
+            for (int i = 0; i < ROUNDS; i++) {
+                Map<String, Object> body = request(r);
+                Object tool = Json.obj("type", "function", "function", r.nextBoolean() ? Json.obj("name", "f") : value(r, 2));
+                body.put("tools", r.nextInt(4) == 0 ? value(r, 2) : new ArrayList<>(java.util.Arrays.asList(tool, value(r, 2))));
+                Object named = r.nextBoolean() ? Json.obj("function", Json.obj("name", r.nextBoolean() ? "f" : value(r, 1))) : value(r, 2);
+                Object choice = switch (r.nextInt(4)) {
+                    case 0 -> value(r, 3);
+                    case 1 -> Json.obj("type", r.nextBoolean() ? "function" : value(r, 0), "function", r.nextBoolean() ? Json.obj("name", "f") : value(r, 2));
+                    default -> Json.obj("type", "allowed_tools", "allowed_tools", r.nextInt(4) == 0 ? value(r, 2)
+                            : Json.obj("mode", r.nextBoolean() ? "required" : value(r, 0), "tools", r.nextInt(4) == 0 ? value(r, 2) : new ArrayList<>(java.util.Arrays.asList(named, value(r, 1)))));
+                };
+                if (choice != null) body.put("tool_choice", choice);
+                if (r.nextBoolean()) body.put("parallel_tool_calls", value(r, 1));
+                survives("tool_choice", body, () -> org.liberationdata.fornax.Json.parse(ChatRequest.of(body, "qwen3-4b").engineJson()));
+            }
+        });
+    }
+
+    /** Many tools, all of them allowed: time in proportion, not the square of the count. */
+    @Test void manyAllowedToolsAreLinear() {
+        int n = 100_000;
+        List<Object> tools = new ArrayList<>(), allowed = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            tools.add(Json.obj("type", "function", "function", Json.obj("name", "f" + i, "parameters", Json.obj("type", "object"))));
+            allowed.add(Json.obj("type", "function", "function", Json.obj("name", "f" + (n - 1 - i))));
+        }
+        Map<String, Object> body = Json.obj("messages", List.of(Json.obj("role", "user", "content", "Hi")), "tools", tools,
+                "tool_choice", Json.obj("type", "allowed_tools", "allowed_tools", Json.obj("mode", "required", "tools", allowed)));
+        fast(Duration.ofSeconds(3), () -> { survives("allowed_tools", "many", () -> ChatRequest.of(body, "qwen3-4b")); return null; });
+    }
+
+    /**
      * Random bodies over HTTP, to every route, streamed or not: each answer is a reply or a 4xx in OpenAI's shape, never
      * a 500 (an exception the server didn't expect), and a stream ends with [DONE].
      */

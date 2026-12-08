@@ -16,6 +16,7 @@ import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.ToolCall;
+import org.liberationdata.fornax.api.ToolChoice;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 
 import java.time.Duration;
@@ -183,6 +184,56 @@ abstract class ChatContract {
         assertEquals("stop", second.finishReason(), second.toString());
         assertTrue(second.toolCalls().isEmpty(), second.toString());
         assertTrue(second.text().contains("21") || second.text().toLowerCase(java.util.Locale.ROOT).contains("sunny"), second.text());
+    }
+
+    static final Tool TIME = new Tool("get_time", "The local time in a city now",
+            "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+
+    static final List<Message> THREE_CITIES = List.of(Message.system("Use the tools for anything they can tell you."),
+            Message.user("What is the weather in Oslo, Paris and Tokyo now? Call the tool once for each city, all at once."));
+
+    /** Several calls the model makes in one turn all come back, each with an id of its own (#391). */
+    @Test
+    void severalToolCallsInOneTurnComeBackWithTheirOwnIds() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        Reply r = chat().chat(ChatRequest.of(THREE_CITIES).withTools(List.of(WEATHER)).withTemperature(0).withSeed(1), deltas::add);
+        assertEquals("tool_calls", r.finishReason(), r.toString());
+        assertTrue(r.toolCalls().size() >= 2, r.toString());
+        assertEquals(r.toolCalls().size(), r.toolCalls().stream().map(ToolCall::id).distinct().count(), r.toString());
+        String args = r.toolCalls().stream().map(ToolCall::arguments).reduce("", String::concat);
+        assertTrue(args.contains("Oslo") && args.contains("Paris"), args);
+    }
+
+    /** parallel_tool_calls false: the same question gets one call a turn (#391). */
+    @Test
+    void noParallelToolCallsIsOneCallATurn() {
+        Reply r = chat().chat(ChatRequest.of(THREE_CITIES).withTools(List.of(WEATHER)).withParallelToolCalls(false)
+                .withTemperature(0).withSeed(1), d -> {});
+        assertEquals("tool_calls", r.finishReason(), r.toString());
+        assertEquals(1, r.toolCalls().size(), r.toString());
+    }
+
+    /**
+     * tool_choice, kept to by the grammar (#390): none answers in words though the question wants a tool; required calls
+     * one where words would do; a named tool is the one called, though the question wants the other.
+     */
+    @Test
+    void theToolChoiceIsKeptTo() {
+        var weather = ChatRequest.of(List.of(Message.user("What is the weather in Oslo now?"))).withTools(List.of(WEATHER, TIME))
+                .withTemperature(0).withSeed(1).withMaxTokens(200);
+        Reply none = chat().chat(weather.withToolChoice(ToolChoice.NONE), d -> {});
+        assertTrue(none.toolCalls().isEmpty(), none.toString());
+        assertFalse(none.text().isBlank(), none.toString());
+
+        Reply named = chat().chat(weather.withToolChoice(ToolChoice.of("get_time")), d -> {});
+        assertEquals(List.of("get_time"), named.toolCalls().stream().map(ToolCall::name).toList(), named.toString());
+
+        Reply required = chat().chat(weather.withMessages(List.of(Message.user("Say hello.")))
+                .withToolChoice(ToolChoice.REQUIRED), d -> {});
+        assertFalse(required.toolCalls().isEmpty(), required.toString());
+
+        var e = assertThrows(IllegalArgumentException.class, () -> chat().chat(weather.withToolChoice(ToolChoice.of("get_news")), d -> {}));
+        assertTrue(e.getMessage().contains("get_news"), e.getMessage());
     }
 
     @Test

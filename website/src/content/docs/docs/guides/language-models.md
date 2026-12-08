@@ -238,7 +238,7 @@ The request keys it reads:
 | `messages` | (required) | OpenAI chat messages, including `tool` messages with a `tool_call_id` |
 | `tools` | none | OpenAI function tools |
 | `tool_choice` | `auto` | `auto`, `none` or `required` |
-| `parallel_tool_calls` | `true` | |
+| `parallel_tool_calls` | `true` | `false`: at most one tool call a turn |
 | `json_schema` | none | a JSON Schema the reply must follow (see below) |
 | `enable_thinking` | `true` | `false` asks a thinking model to skip its reasoning, where its template allows that |
 | `reasoning_effort` | the template's | `low`, `medium` or `high`, for a model whose template takes it (gpt-oss) |

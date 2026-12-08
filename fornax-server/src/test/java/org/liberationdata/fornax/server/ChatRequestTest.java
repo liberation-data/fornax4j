@@ -63,6 +63,47 @@ class ChatRequestTest {
         assertNull(get(engine("{" + MSG + ", \"tools\": []}"), "tools"));
     }
 
+    /**
+     * tool_choice and parallel_tool_calls as OpenAI's Java SDK 4.49.0 writes them, which Spring AI 2.0.1 (and so Embabel)
+     * sends through, captured from the SDK as it serializes a request: the named function with its "function" first,
+     * and allowed_tools, which keeps to its mode with its tools alone (#390, #391).
+     */
+    @Test void toolChoiceAsTheOpenAiJavaSdkWritesIt() {
+        String tools = "[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"parameters\":{\"type\":\"object\"}}},"
+                + "{\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"parameters\":{\"type\":\"object\"}}}]";
+        for (String s : List.of("auto", "none", "required")) {
+            Object e = engine("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": \"" + s + "\", \"parallel_tool_calls\": false}");
+            assertEquals(s, get(e, "tool_choice"));
+            assertEquals(2, ((List<?>) get(e, "tools")).size());
+            assertEquals(false, get(e, "parallel_tool_calls"));
+        }
+        Object named = engine("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": {\"function\":{\"name\":\"get_weather\"},\"type\":\"function\"}}");
+        assertEquals("required", get(named, "tool_choice"));
+        assertEquals(List.of("get_weather"), ((List<?>) get(named, "tools")).stream().map(t -> get(t, "function", "name")).toList());
+        for (String mode : List.of("auto", "required")) {
+            Object allowed = engine("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": {\"allowed_tools\":{\"mode\":\"" + mode
+                    + "\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_time\"}}]},\"type\":\"allowed_tools\"}}");
+            assertEquals(mode, get(allowed, "tool_choice"));
+            assertEquals(List.of("get_time"), ((List<?>) get(allowed, "tools")).stream().map(t -> get(t, "function", "name")).toList());
+        }
+        var unknown = assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": {\"allowed_tools\":"
+                + "{\"mode\":\"auto\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_news\"}}]},\"type\":\"allowed_tools\"}}"));
+        assertTrue(unknown.getMessage().contains("get_news"), unknown.getMessage());
+        assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": {\"type\":\"custom\",\"custom\":{\"name\":\"x\"}}}"));
+        assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": {\"allowed_tools\":{\"mode\":\"none\",\"tools\":[]},\"type\":\"allowed_tools\"}}"));
+        assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tools\": " + tools + ", \"parallel_tool_calls\": \"false\"}"));
+        Object twice = engine("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": {\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"auto\","
+                + "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_time\"}},{\"type\":\"function\",\"function\":{\"name\":\"get_time\"}}]}}}");
+        assertEquals(1, ((List<?>) get(twice, "tools")).size(), "a tool allowed twice goes to the engine once");
+        // with no tools the engine would drop the required call and answer in words: a 400, not a reply that breaks it
+        var noTools = assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tool_choice\": \"required\"}"));
+        assertTrue(noTools.getMessage().contains("required"), noTools.getMessage());
+        assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tools\": [], \"tool_choice\": \"required\"}"));
+        assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tool_choice\": {\"type\":\"function\",\"function\":{\"name\":\"get_time\"}}}"));
+        assertEquals("none", get(engine("{" + MSG + ", \"tool_choice\": \"none\"}"), "tool_choice"), "auto and none need no tools");
+        assertNull(get(engine("{" + MSG + ", \"tools\": " + tools + "}"), "parallel_tool_calls"), "left to the engine, which allows several");
+    }
+
     @Test void thinkingCanBeTurnedOff() {
         assertEquals(false, get(engine("{" + MSG + ", \"chat_template_kwargs\": {\"enable_thinking\": false}}"), "enable_thinking"));
         assertEquals(false, get(engine("{" + MSG + ", \"enable_thinking\": false}"), "enable_thinking"));
