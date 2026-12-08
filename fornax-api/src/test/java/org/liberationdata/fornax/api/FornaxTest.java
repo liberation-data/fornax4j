@@ -1310,6 +1310,8 @@ class FornaxTest {
         assertEquals(Capability.AUDIO_INPUT, Capability.fromWire("audio_input"));
         assertEquals(Capability.OCR, Capability.fromWire("ocr"));
         assertEquals(Capability.TRANSLATION, Capability.fromWire("translation"));
+        assertEquals(Capability.WORD_TIMES, Capability.fromWire("word_times"));
+        assertNull(Capability.WORD_TIMES.api(), "a trait of how a model transcribes, not a way to call it");
     }
 
     @Test

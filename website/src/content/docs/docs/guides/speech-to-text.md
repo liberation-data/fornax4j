@@ -388,6 +388,12 @@ refused. A Whisper model's `Transcription` has each word in `words()`, a `Transc
 and `end` in seconds: in-process the words `WhisperModel` gives, on a server those of its `verbose_json`, so the two
 are the same.
 
+To know before a run whether a model times its words, look for its `WORD_TIMES` trait rather than at its name:
+`fornax.models(Capability.WORD_TIMES)` lists the transcription models that do, in-process or on a server, and a
+server's `GET /v1/models` lists `word_times` in their `capabilities`. Whisper's sets and any whisper.cpp file have it;
+Qwen3-ASR's haven't. An empty `words()` after a run doesn't tell you, as a clip with no speech gives none too. A server
+from before the trait lists it for no model, so its absence means "no, or not known": there, only a run's words say.
+
 ## Try it
 
 ```sh

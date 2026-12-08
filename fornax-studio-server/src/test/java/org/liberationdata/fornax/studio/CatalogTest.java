@@ -325,8 +325,11 @@ class CatalogTest {
         assertEquals(List.of("song"), Catalog.wire(Catalog.traits(catalog.find("song:yue2-3b").orElseThrow(), none)));
         assertEquals(List.of("video"), Catalog.wire(Catalog.traits(catalog.find("video:ltx-2.5-distilled").orElseThrow(), none)),
                 "a kind Studio runs itself, which no provider serves");
-        assertEquals(List.of("transcription"),
+        assertEquals(List.of("transcription", "word_times"),
                 Catalog.wire(Catalog.traits(catalog.find("transcription:whisper-base.en").orElseThrow(), none)));
+        assertEquals(List.of("transcription"),
+                Catalog.wire(Catalog.traits(catalog.find("transcription:qwen3-asr-0.6b").orElseThrow(), none)),
+                "Qwen3-ASR gives text alone");
     }
 
     /**

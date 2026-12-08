@@ -223,6 +223,21 @@ class StudioServerTest {
     }
 
     /**
+     * A transcription model says whether it times its words (#582), here as a server would, so the Transcribe window's
+     * Word times option knows before a run: Whisper's presets and sets {@code word_times}, Qwen3-ASR's not.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void eachTranscriptionModelAndSetSaysWhetherItTimesItsWords() throws Exception {
+        assertEquals(List.of("transcription", "word_times"), model("transcription:whisper-base.en").get("capabilities"));
+        assertEquals(List.of("transcription", "word_times"), model("transcription:whisper-large-v3-turbo").get("capabilities"));
+        assertEquals(List.of("transcription"), model("transcription:qwen3-asr-0.6b").get("capabilities"));
+        var sets = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
+                .map(o -> (Map<String, Object>) o).collect(java.util.stream.Collectors.toMap(m -> (String) m.get("id"), m -> m));
+        assertEquals(List.of("transcription", "word_times"), sets.get("whisper-base.en").get("capabilities"));
+        assertEquals(List.of("transcription"), sets.get("qwen3-asr-1.7b").get("capabilities"));
+    }
+
+    /**
      * A chat model that isn't the catalogue's says what its template can do once it is here, as a server reads it
      * ({@code LlamaModel.templateTraits}, a stand-in here): tools through the generic format, for one without a format.
      */

@@ -46,7 +46,8 @@ class WhisperProviderTest {
     void isFoundThroughServiceLoader() {
         assertTrue(ServiceLoader.load(LocalProvider.Factory.class).stream().anyMatch(p -> p.type() == WhisperProvider.Factory.class));
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
-            assertEquals(Set.of(Capability.TRANSCRIPTION), fornax.transcriber("whisper-base.en").capabilities());
+            assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES),
+                    fornax.transcriber("whisper-base.en").capabilities(), "a Whisper set times its words (#582)");
         }
     }
 
@@ -54,9 +55,10 @@ class WhisperProviderTest {
     void opensWhisperModelsOnly() throws Exception {
         try (var p = provider()) {
             assertEquals(Set.of(Capability.TRANSCRIPTION), p.capabilities());
-            assertEquals(Set.of(Capability.TRANSCRIPTION), p.open("ggerganov/whisper.cpp:ggml-base.en.bin").capabilities());
+            var timed = Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES);   // a whisper.cpp file's too (#582)
+            assertEquals(timed, p.open("ggerganov/whisper.cpp:ggml-base.en.bin").capabilities());
             Path file = Files.writeString(dir.resolve("my-whisper.bin"), "not loaded");
-            assertEquals(Set.of(Capability.TRANSCRIPTION), p.open(file.toString()).capabilities());
+            assertEquals(timed, p.open(file.toString()).capabilities());
             assertNull(p.open("qwen3-4b"));
             assertNull(p.open("no such model"));
             // Qwen3-ASR's sets are fornax-llama's provider's (#553), which isn't here: the module to add, not "no model"

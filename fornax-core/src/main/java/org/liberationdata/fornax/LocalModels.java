@@ -646,9 +646,14 @@ public final class LocalModels {
      * images too, and a set of a kind the use doesn't take (a song model named for chat) has none, as nothing can be
      * asked of it. An image set that takes reference images ({@link ModelCatalog#takesRefImages}) edits them too
      * ({@link Capability#IMAGE_EDIT}), and one that needs one to edit ({@link ModelCatalog#needsRefImage}) has only
-     * that: it draws nothing from a prompt alone. One mapping, so a model has the same traits in-process as on a server.
+     * that: it draws nothing from a prompt alone. A transcription model whisper.cpp runs times its words
+     * ({@link Capability#WORD_TIMES}): a whisper.cpp file (the only transcription model by file or reference) or a set
+     * that isn't {@link #textOnly}, as the catalogue declares for its own. One mapping, so a model has the same traits
+     * in-process as on a server.
      */
     public static Set<Capability> traits(Capability use, ModelSet set) {
+        if (use == Capability.TRANSCRIPTION && (set == null || set.kind() == Kind.TRANSCRIPTION && !textOnly(set)))
+            return Collections.unmodifiableSet(EnumSet.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES));
         if (set == null || BY_FILE.contains(use)) return Collections.unmodifiableSet(EnumSet.of(use));
         if (use == Capability.IMAGE && ModelCatalog.needsRefImage(set)) return Set.of(Capability.IMAGE_EDIT);
         if (use == Capability.IMAGE && ModelCatalog.takesRefImages(set))

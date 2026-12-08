@@ -407,6 +407,21 @@ abstract class ModelsContract {
         assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
     }
 
+    /**
+     * Whether a transcription model times its words is listed the same in-process and on a server (#582), from one
+     * place ({@link LocalModels#traits}): a Whisper set has {@code WORD_TIMES}, before a load and after, and Qwen3-ASR's
+     * sets, which give text alone, haven't; so {@code models(WORD_TIMES)} finds Whisper's alone.
+     */
+    @Test void whetherATranscriptionModelTimesItsWordsIsListedTheSameWhereverItRuns() {
+        var timed = Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES);
+        assertEquals(timed, listed().get(TRANSCRIPTION).capabilities(), "a Whisper set, before a load");
+        for (String id : List.of(ASR, ASR_LARGE))
+            assertEquals(Set.of(Capability.TRANSCRIPTION), listed().get(id).capabilities(), id);
+        assertEquals(timed, fornax.load(TRANSCRIPTION).capabilities(), "loaded");
+        assertEquals(timed, listed().get(TRANSCRIPTION).capabilities());
+        assertEquals(List.of(TRANSCRIPTION), fornax.models(Capability.WORD_TIMES).stream().map(ModelInfo::id).toList());
+    }
+
     // ---- calls ----
 
     /**
