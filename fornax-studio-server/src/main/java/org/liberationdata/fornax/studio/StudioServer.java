@@ -105,7 +105,8 @@ import java.util.regex.Pattern;
  *
  * Settings, as system properties or the environment: {@code fornax.studio.port} / {@code FORNAX_STUDIO_PORT} (5191),
  * {@code fornax.studio.budget} / {@code FORNAX_STUDIO_BUDGET_GB} (the pool's budget in GB, 24),
- * {@code fornax.studio.stub} / {@code FORNAX_STUDIO_STUB} (kinds answered by stubs, as {@code image,song,video}),
+ * {@code fornax.studio.stub} / {@code FORNAX_STUDIO_STUB} (kinds answered by stubs, as {@code image,song,video}: any
+ * of chat, image, song, video, vision and transcription; another fails the start),
  * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's),
  * {@code FORNAX_STUDIO_HOME} (~/.fornax-studio, where outputs are kept), {@code FORNAX_STUDIO_IDLE_MINUTES} (15),
  * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
@@ -277,10 +278,7 @@ public final class StudioServer {
         CoreDumps.offForThisServer("Fornax Studio's server");
         int port = Integer.parseInt(setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191"));
         long budget = (long) (Double.parseDouble(setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "24")) * (1L << 30));
-        Set<Catalog.Kind> stubs = EnumSet.noneOf(Catalog.Kind.class);
-        for (String k : setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", "").split(",")) {
-            if (!k.isBlank()) stubs.add(Catalog.Kind.valueOf(k.trim()));
-        }
+        Set<Catalog.Kind> stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
         Path home = Path.of(setting("fornax.studio.home", "FORNAX_STUDIO_HOME", defaultHome(Path.of(System.getProperty("user.home"))).toString()));
         Duration idle = Duration.ofMinutes(Long.parseLong(setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15")));
 
@@ -313,6 +311,26 @@ public final class StudioServer {
         server.stop();
         for (ModelPool.Entry e : studio.close(timeout))
             err.println("[fornax-studio] " + StoppedWaiting.words(e.key(), e.loading(), timeout));
+    }
+
+    /** The kinds of work a stub can answer: each one Studio runs itself. An embedder only ever runs on a server. */
+    static final Set<Catalog.Kind> STUBBABLE = EnumSet.complementOf(EnumSet.of(Catalog.Kind.embedding));
+
+    /**
+     * The kinds {@code FORNAX_STUDIO_STUB} names, as {@code image,song,video}. A kind no stub answers is refused with
+     * the ones that can be, rather than taken and ignored, so a mistyped or unsupported kind fails the start.
+     */
+    static Set<Catalog.Kind> stubKinds(String setting) {
+        Set<Catalog.Kind> kinds = EnumSet.noneOf(Catalog.Kind.class);
+        for (String k : setting.split(",")) {
+            String name = k.trim();
+            if (name.isEmpty()) continue;
+            Catalog.Kind kind = STUBBABLE.stream().filter(s -> s.name().equals(name)).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("FORNAX_STUDIO_STUB: no stub answers '" + name
+                            + "'; the kinds it takes are " + String.join(", ", STUBBABLE.stream().map(Enum::name).toList())));
+            kinds.add(kind);
+        }
+        return kinds;
     }
 
     /** {@code ~/.fornax-studio}, or {@code ~/.kiln-studio} from before the rename when only that one exists, so earlier outputs stay. */

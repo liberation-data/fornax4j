@@ -1280,6 +1280,18 @@ class StudioServerTest {
         assertEquals(404, call("GET", "/api/models/extra", null).statusCode());
     }
 
+    /** FORNAX_STUDIO_STUB takes the kinds Studio runs itself, and refuses one no stub answers, naming those it takes. */
+    @Test
+    void theStubSettingTakesOnlyKindsAStubAnswers() {
+        assertEquals(EnumSet.of(Catalog.Kind.chat, Catalog.Kind.image), StudioServer.stubKinds(" chat, ,image "));
+        assertEquals(EnumSet.noneOf(Catalog.Kind.class), StudioServer.stubKinds(""));
+        for (String bad : new String[] {"embedding", "chat,embedding", "imag"}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.stubKinds(bad));
+            assertTrue(e.getMessage().contains("the kinds it takes are chat, image, song, video, vision, transcription"),
+                    e.getMessage());
+        }
+    }
+
     @Test void keepsTheHomeFromBeforeTheRenameWhenItIsTheOnlyOne() throws Exception {
         Path user = Files.createDirectories(dir.resolve("user"));
         assertEquals(user.resolve(".fornax-studio"), StudioServer.defaultHome(user));
