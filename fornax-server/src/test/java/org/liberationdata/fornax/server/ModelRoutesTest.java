@@ -2251,6 +2251,8 @@ class ModelRoutesTest {
         assertTrue(isListed(RANK_REF), "served all the same");
 
         Files.delete(data);
+        download(RANK_REF);   // nothing new: saved again all the same, as the last save failed
+        assertEquals(List.of(RANK_REF), savedRequested(), "the retry");
         download(STEMS_REF);
         assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested(), "the whole set");
     }
