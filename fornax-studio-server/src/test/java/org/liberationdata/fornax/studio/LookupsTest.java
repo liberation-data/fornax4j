@@ -72,6 +72,8 @@ class LookupsTest {
     private volatile boolean cardCut;
     /** Each GET of a file, as its path and the {@code Range} it asked for ("null" for none). */
     private final List<String> fileGets = new CopyOnWriteArrayList<>();
+    /** Where the Hub redirects each GET of a file (null: it serves the file). */
+    private volatile String fileRedirect;
 
     @BeforeEach void start() throws Exception {
         repos.put("acme/tiny-GGUF", Map.of("tiny-Q4_K_M.gguf", PullsTest.bytes(40_000, 1), "tiny-Q8_0.gguf", PullsTest.bytes(70_000, 2),
@@ -121,6 +123,12 @@ class LookupsTest {
             byte[] content = m.matches() && repos.containsKey(m.group(1)) ? repos.get(m.group(1)).get(m.group(2)) : null;
             if (content == null) { ex.sendResponseHeaders(404, -1); ex.close(); return; }
             if (ex.getRequestMethod().equals("GET")) fileGets.add(path + " " + ex.getRequestHeaders().getFirst("Range"));
+            if (fileRedirect != null && ex.getRequestMethod().equals("GET")) {
+                ex.getResponseHeaders().set("Location", fileRedirect);
+                ex.sendResponseHeaders(302, -1);
+                ex.close();
+                return;
+            }
             ex.getResponseHeaders().set("X-Repo-Commit", COMMIT);
             ex.getResponseHeaders().set("ETag", "\"" + PullsTest.sha256(content) + "\"");
             if (ex.getRequestMethod().equals("HEAD")) {
@@ -285,6 +293,24 @@ class LookupsTest {
         assertNull(b.get("kind"), r.body());
         assertNull(b.get("poolingType"), r.body());
         assertEquals("llama", b.get("architecture"));
+    }
+
+    /**
+     * A file redirected where it can't be read from (another scheme, an address that isn't one) is a header that can't
+     * be read: the kind and pooling type are null, and the lookup answers all the same, never a 400 or a 500.
+     */
+    @Test void aHeaderRedirectedWhereItCantBeReadSaysNoKind() throws Exception {
+        repo("acme/model-GGUF", "model-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L), "qwen3");
+        for (String to : List.of("ftp://cdn.example/model.gguf", "http://[bad", "file:///etc/passwd")) {
+            fileRedirect = to;
+            var r = lookup("acme/model-GGUF:Q8_0");
+            assertEquals(200, r.statusCode(), to + ": " + r.body());
+            var b = Json.object(r.body());
+            assertNull(b.get("kind"), to + ": " + r.body());
+            assertNull(b.get("poolingType"), to + ": " + r.body());
+        }
+        fileRedirect = null;
+        assertEquals("embedding", Json.object(lookup("acme/model-GGUF:Q8_0").body()).get("kind"));
     }
 
     @Test void aLicenceTheCardDoesntStateIsNullNeverGuessed() throws Exception {

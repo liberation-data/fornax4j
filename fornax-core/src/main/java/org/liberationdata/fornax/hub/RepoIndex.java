@@ -203,7 +203,8 @@ public final class RepoIndex {
      *                                  and offline
      * @throws IOException              when the Hub can't be reached, or it or the CDN doesn't answer, or send the
      *                                  bytes, within {@link #HEADER_TIMEOUT} ({@link HttpTimeoutException})
-     * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message
+     * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message, or a
+     *                                  redirect is to an address the client can't ask (not HTTP, or not an address)
      */
     public Optional<Map<String, Object>> ggufMetadata(String repo, String commit, String path, Predicate<String> stop)
             throws IOException {
