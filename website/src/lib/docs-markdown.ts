@@ -19,7 +19,7 @@ export type Renderer = (props: Record<string, unknown>) => string;
 export interface FlattenContext {
     /** The page's canonical URL, absolute: links and anchors resolve against it. */
     url: string;
-    /** .mdx: imports, components and `{expressions}` are MDX; in .md, braces and capitalised tags are plain text. */
+    /** .mdx: imports, components and `{expressions}` are MDX; in .md, braces are plain text (a capitalised tag is still an error: the site's Markdown would swallow it as HTML). */
     mdx: boolean;
     /** An imported .json, by its import path as the page spells it. */
     readJson: (from: string) => unknown;
@@ -448,6 +448,9 @@ export const grouped = (pages: Page[], sidebar: Section[]): { label: string; pag
     return [...groups, { label: 'More', pages: rest }].filter((g) => g.pages.length);
 };
 
+/** A link label's text with the characters that would end or break the link escaped. */
+const labelOf = (title: string): string => title.replace(/[\\[\]]/g, '\\$&');
+
 export interface About {
     /** The site's one-line description, astro.config.mjs's. */
     summary: string;
@@ -473,7 +476,7 @@ export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo:
     for (const g of grouped(pages, sidebar)) {
         out.push(`## ${g.label}`, '');
         for (const p of g.pages) {
-            const line = linkTo === 'files' ? `- [${p.title}](${p.path}) (${p.url})` : `- [${p.title}](${p.url})`;
+            const line = linkTo === 'files' ? `- [${labelOf(p.title)}](${p.path}) (${p.url})` : `- [${labelOf(p.title)}](${p.url})`;
             out.push(p.description ? `${line}: ${p.description}` : line);
         }
         out.push('');

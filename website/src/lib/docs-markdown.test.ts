@@ -238,6 +238,14 @@ test('the sidebar gives the sections and their order; a page it doesn\'t list go
     assert.ok(full.indexOf('Source: https://fornax4j.org/docs/\n\n# Introduction') < full.indexOf('Source: https://fornax4j.org/docs/guides/cli/'));
 });
 
+test('a title\'s brackets and backslashes are escaped in the index lines, not in index.json', () => {
+    const odd: Page[] = [{ ...pages[0], title: 'Models [beta] \\ more' }];
+    const label = 'Models \\[beta\\] \\\\ more';
+    assert.match(indexOf(odd, sidebar, { summary: 's', version: '1', commit: 'c' }, 'files'), new RegExp(`- \\[${label.replace(/[\\[\]]/g, '\\$&')}\\]\\(docs/index\\.md\\)`));
+    assert.ok(indexOf(odd, sidebar, { summary: 's' }, 'urls').includes(`- [${label}](https://fornax4j.org/docs/)`));
+    assert.equal(JSON.parse(manifestOf(odd, sidebar, '1', 'c')).pages[0].title, 'Models [beta] \\ more');
+});
+
 test('index.json: the format, version, commit and every page with its path, title and URL', () => {
     assert.deepEqual(JSON.parse(manifestOf(pages, sidebar, '0.3.9', 'c'.repeat(40))), {
         format: FORMAT,

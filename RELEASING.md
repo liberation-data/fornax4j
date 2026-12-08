@@ -56,7 +56,7 @@ reader raises `format`. Format 1:
 - **Links** are absolute, to `https://fornax4j.org/...` (anchors included), never relative. Images the site serves
   are linked absolutely; an image beside a page is dropped for its alt text. Audio is a `[Listen](...)` link.
 - **`index.md`** lists every page by the site's sidebar sections, in its order, in the llms.txt convention: a line
-  each, `- [<title>](<path>) (<url>): <description>`, under `## <section>`.
+  each, `- [<title>](<path>) (<url>): <description>`, under `## <section>`. A `[`, `]` or `\` in a title is backslash-escaped there; `index.json` has it as it is.
 - **`index.json`**, for programs:
 
   ```json
