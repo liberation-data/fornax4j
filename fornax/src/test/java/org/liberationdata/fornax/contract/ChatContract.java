@@ -245,9 +245,9 @@ abstract class ChatContract {
     }
 
     /**
-     * Tools with a response schema, as an agent asking for structured output uses them (#603): the model calls the tool
-     * first, under auto as under required, and its answer after the call's result follows the schema; with tool_choice
-     * none, the schema alone.
+     * Tools with a response schema, as an agent asking for structured output uses them (#603): a required call comes
+     * first, auto's reply is a call or the schema's answer, and the answer after the call's result follows the schema;
+     * with tool_choice none, the schema alone.
      */
     @Test
     void toolsWithAResponseSchemaCallThenAnswerToTheSchema() {
@@ -257,12 +257,18 @@ abstract class ChatContract {
                 Message.system("Use the tools for anything they can tell you."), Message.user("What is the weather in Oslo now?")));
         var request = ChatRequest.of(conversation).withTools(List.of(WEATHER)).withResponseSchema(schema)
                 .withTemperature(0).withSeed(1).withMaxTokens(300);
-        Reply first = chat().chat(request, d -> {});
+        // required must call; auto may call or answer to the schema, as a small model chooses
+        Reply first = chat().chat(request.withToolChoice(ToolChoice.REQUIRED), d -> {});
         assertEquals("tool_calls", first.finishReason(), first.toString());
         assertEquals("get_weather", first.toolCalls().getFirst().name(), first.toString());
 
-        Reply required = chat().chat(request.withToolChoice(ToolChoice.REQUIRED), d -> {});
-        assertEquals("get_weather", required.toolCalls().getFirst().name(), required.toString());
+        Reply auto = chat().chat(request, d -> {});
+        if (auto.toolCalls().isEmpty()) {
+            assertTrue(org.liberationdata.fornax.Json.get(org.liberationdata.fornax.Json.parse(auto.text().strip()), "city") instanceof String,
+                    auto.toString());
+        } else {
+            assertEquals("get_weather", auto.toolCalls().getFirst().name(), auto.toString());
+        }
 
         conversation.add(first.message());
         conversation.add(Message.tool(first.toolCalls().getFirst().id(), "{\"city\":\"Oslo\",\"sky\":\"sunny\",\"celsius\":21}"));
