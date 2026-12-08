@@ -9,6 +9,7 @@ import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.ToolCall;
+import org.liberationdata.fornax.api.ToolChoice;
 import org.liberationdata.fornax.api.Track;
 
 import java.util.ArrayList;
@@ -97,6 +98,7 @@ public final class Requests {
         if (r.maxTokens() != null && r.maxTokens() < 1)
             throw new IllegalArgumentException("max_tokens must be a whole number (1 or more)");
         if (r.responseSchema() != null) schema(r.responseSchema());
+        if (r.toolChoice() != null) toolChoice(toolChoice(r.toolChoice()), tools(r.tools()));   // a named tool is among them
         long pixels = 0;
         for (Message m : r.messages()) for (Image i : m.images()) {
             // the size its header gives, as a server reads it and the engine decodes it, not the Image's own, which a
@@ -145,6 +147,8 @@ public final class Requests {
         body.put("stream", true);
         body.put("stream_options", Map.of("include_usage", true));
         if (!r.tools().isEmpty()) body.put("tools", tools(r.tools()));
+        if (r.toolChoice() != null) body.put("tool_choice", toolChoice(r.toolChoice()));
+        if (r.parallelToolCalls() != null) body.put("parallel_tool_calls", r.parallelToolCalls());
         if (r.responseSchema() != null)
             body.put("response_format", Json.obj("type", "json_schema",
                     "json_schema", Json.obj("name", "reply", "schema", schema(r.responseSchema()))));
@@ -161,12 +165,73 @@ public final class Requests {
     public static Map<String, Object> engineChat(ChatRequest r) {
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("messages", messages(r.messages()));
-        if (!r.tools().isEmpty()) req.put("tools", tools(r.tools()));
+        ToolsChosen chosen = toolChoice(r.toolChoice() == null ? null : toolChoice(r.toolChoice()), tools(r.tools()));
+        chosen.into(req);
+        if (r.parallelToolCalls() != null) req.put("parallel_tool_calls", r.parallelToolCalls());
         if (r.responseSchema() != null) req.put("json_schema", schema(r.responseSchema()));
         sampling(r, req);
         if (r.thinking() != null) req.put("enable_thinking", r.thinking());
         req.put("stream_reasoning", true);
         return req;
+    }
+
+    /**
+     * The tools an engine is given and the {@code tool_choice} it keeps to ({@code auto}, {@code none} or
+     * {@code required}, or null for its default, auto), from a request's: see {@link #toolChoice(Object, List)}.
+     */
+    public record ToolsChosen(List<Object> tools, String choice) {
+        /** Puts them into an engine request: the tools, if any, and the choice, if one was given. */
+        public void into(Map<String, Object> req) {
+            if (tools != null && !tools.isEmpty()) req.put("tools", tools);
+            if (choice != null) req.put("tool_choice", choice);
+        }
+    }
+
+    /**
+     * A request's {@code tool_choice} as an engine keeps to it, the one rule for a server's request, streamed or not,
+     * and fornax-api's in-process: {@code "auto"}, {@code "none"} or {@code "required"} as given, with every tool; a
+     * function ({@code {"type":"function","function":{"name":...}}}) as {@code required} with that tool alone; and
+     * {@code {"type":"allowed_tools","allowed_tools":{"mode":"auto"|"required","tools":[...]}}}, the form OpenAI's Java
+     * SDK (and so Spring AI) also writes, as its mode with those tools alone. Null leaves the tools and the engine's
+     * default (#390).
+     *
+     * @throws IllegalArgumentException for another value, or a tool named that isn't among {@code tools}
+     */
+    public static ToolsChosen toolChoice(Object choice, List<Object> tools) {
+        if (choice == null) return new ToolsChosen(tools, null);
+        if (choice instanceof String s) {
+            if (!CHOICES.contains(s)) throw new IllegalArgumentException(CHOICE_VALUES);
+            return new ToolsChosen(tools, s);
+        }
+        Object type = Json.get(choice, "type");
+        if ("allowed_tools".equals(type)) {
+            Object mode = Json.get(choice, "allowed_tools", "mode");
+            List<Object> allowed = Json.list(Json.get(choice, "allowed_tools", "tools"));
+            if (!("auto".equals(mode) || "required".equals(mode)) || allowed == null || allowed.isEmpty())
+                throw new IllegalArgumentException("tool_choice's allowed_tools needs a mode, auto or required, and its tools");
+            List<Object> kept = new ArrayList<>();
+            for (Object t : allowed) kept.addAll(named(Json.get(t, "function", "name"), tools));
+            return new ToolsChosen(kept, (String) mode);
+        }
+        if (type != null && !"function".equals(type)) throw new IllegalArgumentException(CHOICE_VALUES);
+        return new ToolsChosen(named(Json.get(choice, "function", "name"), tools), "required");
+    }
+
+    private static final Set<String> CHOICES = Set.of("auto", "none", "required");
+    private static final String CHOICE_VALUES = "tool_choice must be auto, none, required, a function or allowed_tools";
+
+    /** The tool of {@code tools} called {@code name}, alone; refused when it isn't one of them. */
+    private static List<Object> named(Object name, List<Object> tools) {
+        if (!(name instanceof String n) || n.isBlank()) throw new IllegalArgumentException(CHOICE_VALUES);
+        List<Object> named = tools == null ? List.of() : tools.stream().filter(t -> n.equals(Json.get(t, "function", "name"))).toList();
+        if (named.isEmpty()) throw new IllegalArgumentException("tool_choice names " + n + ", which isn't among the tools");
+        return named;
+    }
+
+    /** A tool choice as OpenAI's {@code tool_choice} says it: a string, or a function by name. */
+    static Object toolChoice(ToolChoice c) {
+        if (c.tool() != null) return Json.obj("type", "function", "function", Json.obj("name", c.tool()));
+        return c.mode().name().toLowerCase(Locale.ROOT);
     }
 
     private static List<Object> tools(List<Tool> tools) {

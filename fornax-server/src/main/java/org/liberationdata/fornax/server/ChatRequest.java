@@ -64,24 +64,14 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
 
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("messages", messages);
-        List<Object> tools = Json.list(body.get("tools"));
-        Object choice = body.get("tool_choice");
-        if (choice instanceof String s) {
-            if (!Set.of("auto", "none", "required").contains(s))
-                throw ApiError.badRequest("tool_choice must be auto, none, required or a function", "tool_choice");
-            req.put("tool_choice", s);
-        } else if (choice != null) {
-            // {"type": "function", "function": {"name": "f"}}: that tool alone, which must be called
-            String name = org.liberationdata.fornax.Json.get(choice, "function", "name") instanceof String s ? s : null;
-            if (name == null) throw ApiError.badRequest("tool_choice must be auto, none, required or a function", "tool_choice");
-            List<Object> named = tools == null ? List.of()
-                    : tools.stream().filter(t -> name.equals(org.liberationdata.fornax.Json.get(t, "function", "name"))).toList();
-            if (named.isEmpty()) throw ApiError.badRequest("tool_choice names " + name + ", which isn't among the tools", "tool_choice");
-            tools = named;
-            req.put("tool_choice", "required");
-        }
-        if (tools != null && !tools.isEmpty()) req.put("tools", buildable(tools, "tools"));
-        if (body.get("parallel_tool_calls") instanceof Boolean b) req.put("parallel_tool_calls", b);
+        org.liberationdata.fornax.api.internal.Requests.ToolsChosen chosen;
+        try { chosen = org.liberationdata.fornax.api.internal.Requests.toolChoice(body.get("tool_choice"), Json.list(body.get("tools"))); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "tool_choice"); }
+        if (chosen.tools() != null && !chosen.tools().isEmpty()) req.put("tools", buildable(chosen.tools(), "tools"));
+        if (chosen.choice() != null) req.put("tool_choice", chosen.choice());
+        Object parallel = body.get("parallel_tool_calls");
+        if (parallel != null && !(parallel instanceof Boolean)) throw ApiError.badRequest("parallel_tool_calls must be true or false", "parallel_tool_calls");
+        if (parallel != null) req.put("parallel_tool_calls", parallel);
         Object schema = schema(body.get("response_format"));
         if (schema != null) req.put("json_schema", buildable(schema, "response_format"));
         number(body, "temperature", 0, 2, req, "temperature");

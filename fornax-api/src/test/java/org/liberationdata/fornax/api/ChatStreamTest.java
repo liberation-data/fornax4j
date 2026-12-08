@@ -164,6 +164,37 @@ class ChatStreamTest {
         assertFalse(engine.containsKey("chat_template_kwargs") || engine.containsKey("model") || engine.containsKey("stream"));
     }
 
+    /**
+     * A tool choice and the parallel calls setting go to a server as OpenAI's tool_choice and parallel_tool_calls, and
+     * in-process as the server gives the engine them: a named tool as required, with it alone (#390, #391).
+     */
+    @Test
+    void toolChoiceAndParallelCallsGoAsTheServerTakesThem() {
+        Tool a = new Tool("get_weather", null, "{\"type\":\"object\"}"), b = new Tool("get_time", null, "{\"type\":\"object\"}");
+        ChatRequest r = ChatRequest.of(ASK).withTools(List.of(a, b)).withParallelToolCalls(false);
+        for (ToolChoice c : List.of(ToolChoice.AUTO, ToolChoice.NONE, ToolChoice.REQUIRED)) {
+            String mode = c.mode().name().toLowerCase(java.util.Locale.ROOT);
+            assertEquals(mode, Requests.chatCompletion("m", r.withToolChoice(c)).get("tool_choice"));
+            Map<String, Object> engine = Requests.engineChat(r.withToolChoice(c));
+            assertEquals(mode, engine.get("tool_choice"));
+            assertEquals(2, ((List<?>) engine.get("tools")).size());
+            assertEquals(false, engine.get("parallel_tool_calls"));
+        }
+        ChatRequest named = r.withToolChoice(ToolChoice.of("get_time"));
+        assertEquals("{\"type\":\"function\",\"function\":{\"name\":\"get_time\"}}", Json.write(Requests.chatCompletion("m", named).get("tool_choice")));
+        assertEquals(false, Requests.chatCompletion("m", named).get("parallel_tool_calls"));
+        Map<String, Object> engine = Requests.engineChat(named);
+        assertEquals("required", engine.get("tool_choice"));
+        assertEquals(List.of("get_time"), ((List<?>) engine.get("tools")).stream().map(t -> Json.get(t, "function", "name")).toList());
+        var refused = assertThrows(IllegalArgumentException.class, () -> Requests.chat(r.withToolChoice(ToolChoice.of("get_news"))));
+        assertTrue(refused.getMessage().contains("get_news"), refused.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new ToolChoice(ToolChoice.Mode.NONE, "get_time"));
+        assertThrows(IllegalArgumentException.class, () -> ToolChoice.of(" "));
+        ChatRequest kept = named.withTemperature(0.5).withMessages(ASK);
+        assertEquals(ToolChoice.of("get_time"), kept.toolChoice(), "kept by the other withs");
+        assertEquals(false, kept.parallelToolCalls());
+    }
+
     @Test
     void leavesWhatIsntAskedForToTheModel() {
         Map<String, Object> body = Requests.chatCompletion("m", ChatRequest.of(ASK));

@@ -44,6 +44,31 @@ class RemoteChatIT extends ChatContract {
     }
 
     /**
+     * The server's own reply, unstreamed, as an OpenAI client that doesn't stream reads it: every call the model makes in
+     * the turn, each with an id of its own, and one with parallel_tool_calls false, as Spring AI sends it (#391).
+     */
+    @Test
+    void anUnstreamedReplyHasEveryCallWithItsOwnId() throws Exception {
+        String body = "{\"model\":\"" + Sides.CHAT + "\",\"temperature\":0,\"seed\":1,\"messages\":["
+                + "{\"role\":\"system\",\"content\":\"Use the tools for anything they can tell you.\"},"
+                + "{\"role\":\"user\",\"content\":\"What is the weather in Oslo, Paris and Tokyo now? Call the tool once for each city, all at once.\"}],"
+                + "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"parameters\":" + WEATHER.parameters() + "}}]";
+        for (boolean parallel : new boolean[] {true, false}) {
+            var res = java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
+                            java.net.URI.create("http://127.0.0.1:" + server.port() + "/v1/chat/completions"))
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body + ",\"parallel_tool_calls\":" + parallel + "}")).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, res.statusCode(), res.body());
+            Object reply = org.liberationdata.fornax.Json.parse(res.body());
+            assertEquals("tool_calls", org.liberationdata.fornax.Json.get(reply, "choices", 0, "finish_reason"), res.body());
+            List<?> calls = (List<?>) org.liberationdata.fornax.Json.get(reply, "choices", 0, "message", "tool_calls");
+            if (parallel) assertTrue(calls.size() >= 2, res.body());
+            else assertEquals(1, calls.size(), res.body());
+            assertEquals(calls.size(), calls.stream().map(c -> org.liberationdata.fornax.Json.get(c, "id")).distinct().count(), res.body());
+        }
+    }
+
+    /**
      * A server with a key refuses a client with another, saying so without either key: {@link ServerRefusedException},
      * from the model routes too.
      */

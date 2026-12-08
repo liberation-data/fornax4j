@@ -147,7 +147,11 @@ tool-call format, with llama-server's templates and parsers (or Fornax4j's gener
 has none). A request takes:
 
 - `messages`, with `system`, `user`, `assistant` and `tool` roles, as OpenAI sends them
-- `tools` and `tool_choice` (`auto`, `none`, `required`, or a function by name); the reply's `tool_calls` and
+- `tools`, `tool_choice` (`auto`, `none`, `required`, a function by name, or `allowed_tools`, as OpenAI's Java SDK and
+  so Spring AI send it: its `mode` with its tools alone) and `parallel_tool_calls` (`false`: one call a turn), both
+  kept to by the grammar, not asked for in the prompt; a required call comes first, after any reasoning, and a tool
+  named that isn't among `tools` is a 400 naming it. The reply's `tool_calls` (every call of the turn, each with an id
+  of its own) and
   `finish_reason: "tool_calls"` come back as OpenAI's, and the tool results go back as `tool` messages. Tools are
   for a model that lists `tools` in `GET /v1/models`: one whose chat template can't be read is a 400. A model that
   lists `generic_tools` too has no tool-call format in its template, so the tools go through Fornax4j's generic
