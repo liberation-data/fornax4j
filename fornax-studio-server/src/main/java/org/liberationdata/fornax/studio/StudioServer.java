@@ -754,7 +754,8 @@ public final class StudioServer {
      * {"model", "caption", "lyrics", "duration", "bpm", "keyscale", "seed", "steps", "cfg", "shift", "language"}, made into
      * the engine's own request (as fornax-examples' requests are), or {"request": {...}} to send one as it is. For YuE2 the
      * caption is its style (genre, voice, instruments, and the tempo and key in words), and only the lyrics, duration,
-     * seed and steps go with it.
+     * seed and steps go with it. done's "ranOn" says where it ran ("this computer" or the server's URL): with a server
+     * it is made there ({@link #songOnServer}).
      */
     @SuppressWarnings("unchecked")   // see ACE_FIELDS
     private void song(HttpExchange ex) throws IOException {

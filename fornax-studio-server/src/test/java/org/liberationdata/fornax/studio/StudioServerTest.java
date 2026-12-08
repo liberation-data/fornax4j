@@ -359,6 +359,7 @@ class StudioServerTest {
         assertEquals(3L, event(s, "progress").get("step"));
         var done = event(s, "done");
         assertEquals(7L, done.get("seed"));
+        assertEquals(Placement.THIS_COMPUTER, done.get("ranOn"));
         var png = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + done.get("url"))).build(),
                 HttpResponse.BodyHandlers.ofByteArray());
         assertEquals("image/png", png.headers().firstValue("Content-Type").orElse(""));
@@ -536,6 +537,7 @@ class StudioServerTest {
         var done = event(s, "done");
         assertEquals(2.0, done.get("audioSeconds"));
         assertEquals("country", ((Map<?, ?>) done.get("request")).get("caption"));
+        assertEquals(Placement.THIS_COMPUTER, done.get("ranOn"));
         var part = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + done.get("url")))
                 .header("Range", "bytes=0-43").build(), HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(206, part.statusCode());
@@ -980,6 +982,7 @@ class StudioServerTest {
         assertEquals("de", done.get("language"));
         assertEquals(2.0, done.get("audioSeconds"));
         assertEquals(true, done.get("stub"));
+        assertEquals(Placement.THIS_COMPUTER, done.get("ranOn"));
         assertTrue(Json.dbl(done, "realtime", 0) > 0, done.toString());
         @SuppressWarnings("unchecked") var first = (Map<String, Object>) Json.list(done, "words").getFirst();
         assertEquals("(stub)", first.get("text"));   // stripped of whisper's leading space
