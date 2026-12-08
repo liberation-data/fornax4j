@@ -116,10 +116,13 @@ check, so the server's own JVM doesn't load the library to list models ([isolati
 request on: a vision model with `--engine jitllm`. An image set that edits has `image_edit` (`/v1/images/edits`):
 `flux2-klein` with `image`, as it draws from a prompt alone too, and `qwen-image-edit` alone, as it needs a picture.
 
-`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true}`: `load` is
+`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
+"idle_minutes": 15}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
-whether a client may [download a model](#downloading-a-model), and `context_sizes` that a load or pin takes a
-[context size](#context-size) and the estimate route answers. A server from before each leaves it out. Errors are OpenAI's: the HTTP status and
+whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
+[context size](#context-size) and the estimate route answers, and `idle_minutes` how long a model stays loaded unused
+before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle). A
+server from before each leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.

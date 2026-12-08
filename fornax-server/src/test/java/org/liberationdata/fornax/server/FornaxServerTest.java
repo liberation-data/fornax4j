@@ -28,6 +28,7 @@ import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -2118,6 +2119,28 @@ class FornaxServerTest {
             assertEquals("ok", get(json(r), "status"));
             assertEquals("explicit", get(json(r), "load"));
         }
+    }
+
+    /**
+     * /health says how long a model stays loaded unused (fornax4j#542): {@code idle_minutes}, whole minutes as
+     * --idle-minutes sets them (15 by default), a fraction for a builder's seconds, and null, said, for never
+     * (--idle-minutes 0); the pool's own where the server runs on Fornax's engines.
+     */
+    @Test void theHealthSaysTheIdleTimeout() throws Exception {
+        Map<?, ?> health = (Map<?, ?>) json(getPath("/health"));
+        assertEquals(15L, ((Number) health.get("idle_minutes")).longValue(), "the default: " + health);
+        for (var c : List.of(new Object[] {null, null}, new Object[] {Duration.ofSeconds(90), 1.5}, new Object[] {Duration.ofHours(2), 120L})) {
+            try (var s = FornaxServer.builder().port(0).engines(new StubEngines()).idleTimeout((Duration) c[0]).log(m -> {}).build().start()) {
+                var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + "/health")).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                Map<?, ?> said = (Map<?, ?>) json(r);
+                assertTrue(said.containsKey("idle_minutes"), "never is said, as null: " + r.body());
+                assertEquals(c[1], said.get("idle_minutes"), r.body());
+            }
+        }
+        assertNull(FornaxServer.idleMinutes(null));
+        assertEquals(15L, FornaxServer.idleMinutes(Duration.ofMinutes(15)));
+        assertEquals(0.25, FornaxServer.idleMinutes(Duration.ofSeconds(15)));
     }
 
     @Test void verboseJsonNamesTheLanguageAsOpenAiDoes() {

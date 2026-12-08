@@ -73,6 +73,9 @@ public final class FakeProvider implements LocalProvider {
                 : ModelInfo.State.LOADED, action == Action.UNLOAD ? 0 : 42, 42, 40, action == Action.PIN);
     }
 
+    /** Its pool's idle timeout: 7 minutes, so that a test can tell it from a default. */
+    @Override public java.util.Optional<java.time.Duration> idleTimeout() { return java.util.Optional.of(java.time.Duration.ofMinutes(7)); }
+
     @Override public void close() {
         closed.incrementAndGet();
         events.add("provider " + model);

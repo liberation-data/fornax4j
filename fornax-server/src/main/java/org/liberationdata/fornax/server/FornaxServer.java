@@ -152,6 +152,8 @@ public final class FornaxServer implements AutoCloseable {
     private final LocalRuntime.Loading loading;
     /** Whether {@code POST /v1/models/{id}/download} downloads ({@link Builder#downloadRoute}). */
     private final boolean downloadRoute;
+    /** How long a model stays loaded unused, as {@code /health} says it ({@link #idleMinutes}); null for never. */
+    private final Duration idleTimeout;
     private final Guard guard;
     private final Consumer<String> log;
     private final long maxBody;
@@ -192,6 +194,8 @@ public final class FornaxServer implements AutoCloseable {
         this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
         this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
         this.engines = b.engines != null ? b.engines : new ProviderEngines(b.settings(), b.languageEngine);
+        // the pool's own, which a test's engines set apart from the builder's
+        this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
         // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
         this.warm = engines instanceof ProviderEngines provided
                 ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
@@ -322,6 +326,17 @@ public final class FornaxServer implements AutoCloseable {
         }
     }
 
+    /**
+     * An idle timeout as {@code /health}'s {@code idle_minutes} says it: whole minutes as an integer, as
+     * {@code --idle-minutes} sets them, else a fraction of one (a timeout set in seconds through the builder); null for
+     * a server that never unloads a model for being idle ({@code --idle-minutes 0}).
+     */
+    static Number idleMinutes(Duration idleTimeout) {
+        if (idleTimeout == null) return null;
+        long millis = idleTimeout.toMillis();
+        return millis % 60_000 == 0 ? (Number) (millis / 60_000) : (Number) (millis / 60_000.0);
+    }
+
     /** What the log says of a model a bounded close left: its id and use, and whether it was loading or in use. */
     static String stuckWords(ModelPool.Entry e, Duration timeout) {
         String key = e.key();
@@ -338,10 +353,11 @@ public final class FornaxServer implements AutoCloseable {
     private Route route(String method, String path) {
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
         // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
-        // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes)
+        // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
+        // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
-                    "downloads", downloadRoute, "context_sizes", true)) : null;
+                    "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout))) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
