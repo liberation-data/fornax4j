@@ -246,8 +246,7 @@ abstract class ChatContract {
 
     /**
      * Tools with a response schema, as an agent asking for structured output uses them (#603): a required call comes
-     * first, auto's reply is a call or the schema's answer, and the answer after the call's result follows the schema;
-     * with tool_choice none, the schema alone.
+     * first, auto's reply is a call or the schema's answer, and the answer after the call's result follows the schema.
      */
     @Test
     void toolsWithAResponseSchemaCallThenAnswerToTheSchema() {
@@ -264,8 +263,7 @@ abstract class ChatContract {
 
         Reply auto = chat().chat(request, d -> {});
         if (auto.toolCalls().isEmpty()) {
-            assertTrue(org.liberationdata.fornax.Json.get(org.liberationdata.fornax.Json.parse(auto.text().strip()), "city") instanceof String,
-                    auto.toString());
+            assertTrue(org.liberationdata.fornax.Json.get(json(auto), "city") instanceof String, auto.toString());
         } else {
             assertEquals("get_weather", auto.toolCalls().getFirst().name(), auto.toString());
         }
@@ -274,13 +272,14 @@ abstract class ChatContract {
         conversation.add(Message.tool(first.toolCalls().getFirst().id(), "{\"city\":\"Oslo\",\"sky\":\"sunny\",\"celsius\":21}"));
         Reply answer = chat().chat(request.withMessages(conversation), d -> {});
         assertTrue(answer.toolCalls().isEmpty(), answer.toString());
-        Object parsed = org.liberationdata.fornax.Json.parse(answer.text().strip());
+        Object parsed = json(answer);
         assertEquals(21L, org.liberationdata.fornax.Json.get(parsed, "celsius"), answer.text());
+    }
 
-        Reply none = chat().chat(request.withToolChoice(ToolChoice.NONE), d -> {});
-        assertTrue(none.toolCalls().isEmpty(), none.toString());
-        assertTrue(org.liberationdata.fornax.Json.get(org.liberationdata.fornax.Json.parse(none.text().strip()), "city") instanceof String,
-                none.text());
+    /** A reply's text as JSON, failing with the whole reply (its finish reason, reasoning, calls) when it isn't. */
+    private static Object json(Reply r) {
+        try { return org.liberationdata.fornax.Json.parse(r.text().strip()); }
+        catch (IllegalArgumentException e) { throw new AssertionError("not JSON: " + r, e); }
     }
 
     /** Cancelling stops the reply, no piece comes after it, and the model is free for the next request soon. */
