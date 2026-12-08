@@ -39,10 +39,11 @@ import java.util.stream.Stream;
 final class Catalog {
 
     /**
-     * What a model does. An {@code embedding} model is only ever a Fornax4j Server's ({@link ServerModels}): Studio lists
-     * the server's embedders for the person to load, unload and pin there, for the apps that use the server, and runs none.
+     * What a model does. An {@code embedding}, {@code speech}, {@code stems} or {@code rerank} model is only ever a
+     * Fornax4j Server's ({@link ServerModels}): Studio lists the server's for the person to load, unload and pin there,
+     * for the apps that use the server, and runs none. Each is spelled as the server's {@code kind} says it.
      */
-    enum Kind { chat, image, song, video, vision, transcription, embedding }
+    enum Kind { chat, image, song, video, vision, transcription, embedding, speech, stems, rerank }
 
     /** One file a model needs: which part it is, where on the Hub it comes from, and where it is now (or null). */
     record Part(String role, String repo, String file, Path path) {

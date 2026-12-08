@@ -20,7 +20,8 @@ interface ModelListing {
      * loaded or loading with, else what a load without a size would give; null where unknown) and
      * {@code maxContextLength} (the window it was trained for; null where unknown); on a
      * server's side also {@code residentBytes}, what it holds of the server's memory while loading or loaded, KV cache
-     * included (0 when it holds nothing, and from a server that doesn't say), and {@code download}: null,
+     * included (0 when it holds nothing, and from a server that doesn't say), {@code capabilities}, what the server says
+     * the model can do there, in its spelling ({@code ["image", "image_edit"]}), and {@code download}: null,
      * {@code {state: downloading, progress}} or {@code {state: failed, code,
      * message, failure}}, failure in a download's error event's shape), with this computer's {@code budgetBytes},
      * {@code loadedBytes}, {@code gpu} and {@code stubs};
@@ -42,8 +43,8 @@ interface ModelListing {
      * {@code loadSeconds} where it was timed, and on a server's side {@code pinned}, {@code underway} (true when the
      * server hadn't answered in time, its load going on there) and {@code server}. Nothing is downloaded.
      *
-     * @throws IllegalArgumentException for an id this side can't know (on a server's side, one that isn't a chat,
-     *                                  vision or embedding model's)
+     * @throws IllegalArgumentException for an id this side can't know (on a server's side, one of a kind it doesn't
+     *                                  list, video)
      * @throws Placement.InvalidServer  on a server's side, for a model it doesn't list ready to load
      */
     default Map<String, Object> load(String id) { return load(id, 0); }

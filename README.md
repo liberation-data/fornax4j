@@ -583,10 +583,15 @@ tool-calling demo and Inspect run a model on the server when it serves it (by th
 or `qwen3-vl-4b`, or the Hugging Face reference the server was started with); each reply says where it ran (`ranOn`),
 and a load on the server streams the same status as a load here. With a server, `GET /api/models` lists the server's
 models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): each it serves for chat as `chat:<name>`,
-and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`, which Studio
-runs nothing with but loads, unloads and pins there for the server's other clients (fornax-studio#102), where `<name>`
-is the catalogue's id for a set or vision preset it serves (`qwen3-4b`, `qwen3-vl-4b`, whatever its spelling) and else
-the server's own name; `"server"` is set and `cacheRoot` null. Each listing asks the server, waiting at most five
+and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`
+(fornax-studio#102), and each it serves for images (drawing or editing), songs, speech, transcription, stems or
+reranking as `image:`, `song:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
+([#558](https://github.com/liberation-data/fornax4j/issues/558); video isn't served yet), where `<name>` is the id of
+Studio's preset or the catalogue's set it serves (`qwen3-4b`, `qwen3-vl-4b`, `qwen-image-2512`, `whisper-base.en`,
+whatever its spelling) and else the server's own name. Each has its `capabilities` as the server says them (an image
+model's `image`, `image_edit` or both); `"server"` is set and `cacheRoot` null. Studio runs chat and vision models
+there; the rest it loads, unloads and pins there for the server's other clients, while its Image, Song and Transcribe
+windows say "Not supported in server mode yet" (#417), never running them here instead. Each listing asks the server, waiting at most five
 seconds; Load, Unload, Pin and Unpin act on the server's models there (`/api/models/load`, `unload`, `pin`,
 `unpin`). A language model can be loaded with the context it needs (fornax-studio#103), here or on a server: each
 model is listed with `takesContext`, `contextLength` (what it has, or a load without a size would give it) and

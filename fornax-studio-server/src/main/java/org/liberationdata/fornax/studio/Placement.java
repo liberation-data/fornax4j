@@ -793,14 +793,14 @@ final class Placement implements AutoCloseable {
     /**
      * The server's name for {@code m}, among those it serves with every trait in {@code needs}, or null when it serves
      * none of them. In order: the server's own name, as {@link ServerModels} lists it after the kind ({@code chat:},
-     * {@code vision:}, {@code embedding:}); one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
+     * {@code vision:}, {@code image:} and the rest); one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
      * Hugging Face reference the server was started with ({@code owner/repo[:tag]}) for the repo of {@code m}'s GGUF,
      * whose tag picks its file as the server's own lookup does: no tag (the repo's only GGUF), the file's name or path,
      * or a part of its path (a quant such as {@code Q4_K_M}, which may be a folder's name).
      */
     static String serverName(Catalog.Model m, List<ModelInfo> served, Set<Capability> needs) {
         List<ModelInfo> usable = served.stream().filter(s -> s.capabilities().containsAll(needs)).toList();
-        // the server's own name, as its listing gave it (ServerModels: chat:, vision: or embedding:<name>), case aside
+        // the server's own name, as its listing gave it (ServerModels: chat:, image: and so on, then <name>), case aside
         String own = m.id().substring(m.id().indexOf(':') + 1);
         for (ModelInfo s : usable) if (s.id().equalsIgnoreCase(own)) return s.id();
         for (String name : names(m))

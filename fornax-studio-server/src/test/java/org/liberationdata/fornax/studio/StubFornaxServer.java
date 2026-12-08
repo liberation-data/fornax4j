@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class StubFornaxServer implements AutoCloseable {
     /** What it serves: each model's name and traits, as {@code /v1/models} lists them. */
     volatile Map<String, List<String>> served = Map.of("qwen3-0.6b", List.of("chat"));
+    /** A model's {@code kind}, as {@code /v1/models} lists it, by its name; none listed for one absent (an older server). */
+    volatile Map<String, String> kinds = Map.of();
     /** The key every request needs, or null for none; a wrong one is a 401, with this error message. */
     volatile String key;
     static final String REFUSAL = "a valid API key is required (Authorization: Bearer <key>) SERVER-SAID";
@@ -205,6 +207,7 @@ final class StubFornaxServer implements AutoCloseable {
             out.put("max_context_length", window);
         }
         if (resident.containsKey(id)) out.put("resident_bytes", loaded.contains(id) ? resident.get(id) : 0L);
+        if (kinds.containsKey(id)) out.put("kind", kinds.get(id));
         return out;
     }
 

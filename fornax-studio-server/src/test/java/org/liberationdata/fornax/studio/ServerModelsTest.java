@@ -311,6 +311,192 @@ class ServerModelsTest {
         assertTrue(remote.chats.isEmpty());
     }
 
+    // ---- every kind the server serves (#558) ----
+
+    static final String STEMS = "thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf";
+    static final String RERANKER = "acme/reranker-GGUF:Q8_0";
+
+    /** One model of each kind a server serves, by its name, with its traits and kind as a real one lists them. */
+    private void serveEveryKind() {
+        Map<String, List<String>> served = new java.util.LinkedHashMap<>();
+        Map<String, String> kinds = new java.util.LinkedHashMap<>();
+        Object[][] models = {
+                {"Qwen3-0.6B", "chat", List.of("chat")},
+                {"qwen-image", "image", List.of("image")},
+                {"qwen-image-edit", "image", List.of("image_edit")},
+                {"flux2-klein", "image", List.of("image", "image_edit")},
+                {"ace-step-turbo", "song", List.of("song")},
+                {"kokoro", "speech", List.of("speech")},
+                {"whisper-base.en", "transcription", List.of("transcription")},
+                {STEMS, "stems", List.of("stems")},
+                {RERANKER, "rerank", List.of("rerank")},
+                {"ltx-2.5-distilled", "video", List.of("video")},
+        };
+        for (Object[] m : models) {
+            @SuppressWarnings("unchecked") var caps = (List<String>) m[2];
+            served.put((String) m[0], caps);
+            kinds.put((String) m[0], (String) m[1]);
+        }
+        remote.served = served;
+        remote.kinds = kinds;
+        remote.downloading.clear();
+        remote.downloadErrors.clear();
+    }
+
+    /** Each listed id, and the server's name it reaches. */
+    static final Map<String, String> EVERY_KIND = new java.util.LinkedHashMap<>();
+    static {
+        EVERY_KIND.put("image:qwen-image-2512", "qwen-image");
+        EVERY_KIND.put("image:qwen-image-edit", "qwen-image-edit");
+        EVERY_KIND.put("image:flux2-klein", "flux2-klein");
+        EVERY_KIND.put("song:acestep-turbo", "ace-step-turbo");
+        EVERY_KIND.put("speech:kokoro", "kokoro");
+        EVERY_KIND.put("transcription:whisper-base.en", "whisper-base.en");
+        EVERY_KIND.put("stems:" + STEMS, STEMS);
+        EVERY_KIND.put("rerank:" + RERANKER, RERANKER);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void everyKindTheServerServesIsListedWithItsKindCapabilitiesAndState() throws Exception {
+        serveEveryKind();
+        List<Object> ids = Json.list(status(), "models").stream().map(o -> ((Map<String, Object>) o).get("id")).toList();
+        var expected = new java.util.ArrayList<>(EVERY_KIND.keySet());
+        expected.add("chat:qwen3-0.6b");
+        assertEquals(expected.stream().sorted().toList(), ids.stream().map(String::valueOf).sorted().toList(),
+                "each by its preset's id where it is one of this computer's, else the set's or the server's name;"
+                        + " no video model, which no server serves yet (#554)");
+
+        // kind, capabilities in the server's spelling, and the preset's name, engine and settings
+        Object[][] rows = {
+                {"image:qwen-image-2512", "image", List.of("image"), "Qwen-Image 2512", "stable-diffusion.cpp"},
+                {"image:qwen-image-edit", "image", List.of("image_edit"), "Qwen-Image-Edit 2511", "stable-diffusion.cpp"},
+                {"image:flux2-klein", "image", List.of("image", "image_edit"), "FLUX.2 [klein] base 4B", "stable-diffusion.cpp"},
+                {"song:acestep-turbo", "song", List.of("song"), "ACE-Step 1.5 turbo", "acestep.cpp"},
+                {"speech:kokoro", "speech", List.of("speech"), "Kokoro 82M", "llama.cpp"},
+                {"transcription:whisper-base.en", "transcription", List.of("transcription"), "Whisper base.en", "whisper.cpp"},
+                {"stems:" + STEMS, "stems", List.of("stems"), STEMS, "stems.cpp"},
+                {"rerank:" + RERANKER, "rerank", List.of("rerank"), RERANKER, "llama.cpp"},
+        };
+        for (Object[] row : rows) {
+            var m = listed((String) row[0]);
+            assertEquals(row[1], m.get("kind"), m.toString());
+            assertEquals(row[2], m.get("capabilities"), m.toString());
+            assertEquals(row[3], m.get("name"), m.toString());
+            assertEquals(row[4], m.get("engine"), m.toString());
+            assertEquals(true, m.get("available"), m.toString());
+            assertEquals(false, m.get("loaded"), m.toString());
+            assertEquals(false, m.get("pinned"), m.toString());
+            assertEquals(List.of(), m.get("parts"), "its files are the server's");
+            assertEquals(false, m.get("takesContext"), "only a chat or vision model takes a context size: " + m);
+            assertNull(m.get("contextLength"), m.toString());
+            assertNull(m.get("download"), m.toString());
+        }
+        assertEquals(List.of("chat"), listed("chat:qwen3-0.6b").get("capabilities"));
+        assertEquals(true, listed("chat:qwen3-0.6b").get("takesContext"));
+        // the preset's settings, as the Image and Transcribe windows read them: whether it takes reference images
+        assertEquals("required", ((Map<String, Object>) listed("image:qwen-image-edit").get("defaults")).get("refImages"));
+        assertEquals("optional", ((Map<String, Object>) listed("image:flux2-klein").get("defaults")).get("refImages"));
+        assertNull(((Map<String, Object>) listed("image:qwen-image-2512").get("defaults")).get("refImages"));
+        assertEquals(true, ((Map<String, Object>) listed("transcription:whisper-base.en").get("defaults")).get("words"));
+        assertEquals(Map.of(), listed("speech:kokoro").get("defaults"));
+
+        // its state, as the server's
+        remote.loaded.add("kokoro");
+        remote.resident.put("kokoro", 330_000_000L);
+        remote.pinned.add("qwen-image");
+        assertEquals(true, listed("speech:kokoro").get("loaded"));
+        assertEquals(330_000_000L, ((Number) listed("speech:kokoro").get("residentBytes")).longValue());
+        assertEquals(true, listed("image:qwen-image-2512").get("pinned"));
+        remote.downloading.put("ace-step-turbo", new long[] {100, 1000});
+        var song = listed("song:acestep-turbo");
+        assertEquals(false, song.get("available"));
+        assertEquals("downloading", ((Map<String, Object>) song.get("download")).get("state"));
+    }
+
+    @Test void everyKindLoadsUnloadsAndPinsOnTheServerByItsName() throws Exception {
+        serveEveryKind();
+        for (var e : EVERY_KIND.entrySet()) {
+            remote.manages.clear();
+            String id = e.getKey(), name = e.getValue();
+            var load = call("POST", "/api/models/load", Json.write(Json.obj("id", id)));
+            assertEquals(200, load.statusCode(), id + ": " + load.body());
+            assertEquals(Json.obj("id", id, "loaded", true, "loadSeconds", null, "pinned", false, "underway", false,
+                    "server", remote.url()), Json.object(load.body()), id);
+            assertEquals(true, listed(id).get("loaded"), id);
+            var unload = Json.object(call("POST", "/api/models/unload", Json.write(Json.obj("id", id))).body());
+            assertEquals(true, unload.get("unloaded"), id);
+            var pin = Json.object(call("POST", "/api/models/pin", Json.write(Json.obj("id", id))).body());
+            assertEquals(true, pin.get("pinned"), id + ": " + pin);
+            assertEquals(true, listed(id).get("pinned"), id);
+            var unpin = Json.object(call("POST", "/api/models/unpin", Json.write(Json.obj("id", id))).body());
+            assertEquals(false, unpin.get("pinned"), id + ": " + unpin);
+            assertEquals(List.of("load " + name, "unload " + name, "pin " + name, "unpin " + name), remote.manages,
+                    id + ": by the server's own name");
+            assertFalse(studio.isLoaded(id), "nothing loaded on this computer");
+        }
+    }
+
+    /** As for a chat model: the server's refusal in its words under its name, with its code (and figures, for no room). */
+    @Test void everyKindsRefusalsMapAsAChatModelsDo() throws Exception {
+        serveEveryKind();
+        Object[][] cases = {
+                {409, "{\"error\": {\"message\": \"no room\", \"code\": \"insufficient_memory\"}, \"needed_bytes\": 9,"
+                        + " \"available_bytes\": 4}", Placement.REFUSED_NO_ROOM},
+                {404, "{\"error\": {\"message\": \"no room\", \"code\": \"model_not_found\"}}", Placement.REFUSED_NOT_FOUND},
+        };
+        for (Object[] c : cases) {
+            remote.manageStatus = (int) c[0];
+            remote.manageBody = (String) c[1];
+            for (String id : EVERY_KIND.keySet()) {
+                for (String path : List.of("/api/models/load", "/api/models/pin", "/api/models/unload", "/api/models/unpin")) {
+                    var r = call("POST", path, Json.write(Json.obj("id", id)));
+                    assertEquals(409, r.statusCode(), id + " " + path + ": " + r.body());
+                    var expected = Json.obj("error", "the server (" + remote.url() + "): no room", "code", c[2], "server", remote.url());
+                    if (c[2].equals(Placement.REFUSED_NO_ROOM)) expected.putAll(Json.obj("neededBytes", 9L, "availableBytes", 4L));
+                    assertEquals(expected, Json.object(r.body()), id + " " + path);
+                }
+            }
+        }
+    }
+
+    /** A model listed as one kind isn't reached by an id of another; video, which no server serves yet, isn't an id. */
+    @Test void aModelIsManagedOnlyAsTheKindItIsListedAs() throws Exception {
+        serveEveryKind();
+        for (String id : List.of("chat:kokoro", "image:kokoro", "speech:qwen3-0.6b", "rerank:qwen-image", "image:ace-step-turbo")) {
+            for (String path : List.of("/api/models/load", "/api/models/unload")) {
+                var r = call("POST", path, Json.write(Json.obj("id", id)));
+                assertEquals(409, r.statusCode(), id + " " + path + ": " + r.body());
+                assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"), id);
+            }
+        }
+        var r = call("POST", "/api/models/load", Json.write(Json.obj("id", "video:ltx-2.5-distilled")));
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals(List.of(), remote.manages, "nothing asked of the server");
+    }
+
+    /**
+     * #417: a listed image, song or transcription model is loaded on the server, but Studio's windows don't run one
+     * there yet: each says it isn't supported in server mode, and nothing runs on this computer instead.
+     */
+    @Test void aListedModelOfAKindStudioDoesntRunOnAServerIsRefusedNotRunHere() throws Exception {
+        serveEveryKind();
+        Object[][] routes = {
+                {"/api/image", "image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox")},
+                {"/api/image", "image", Json.obj("model", "image:qwen-image-edit", "prompt", "a fox")},
+                {"/api/song", "song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "lyrics", "la")},
+                {"/api/transcribe", "transcription", Json.obj("model", "transcription:whisper-base.en")},
+        };
+        for (Object[] route : routes) {
+            var r = call("POST", (String) route[0], Json.write(route[2]));
+            assertEquals(409, r.statusCode(), route[0] + ": " + r.body());
+            assertEquals(Json.obj("error", Features.NOT_SUPPORTED, "code", Features.NOT_SUPPORTED_CODE, "feature", route[1]),
+                    Json.object(r.body()), (String) route[0]);
+        }
+        assertEquals(List.of(), remote.manages, "nothing asked of the server's model routes");
+        assertTrue(remote.chats.isEmpty());
+        for (String id : EVERY_KIND.keySet()) assertFalse(studio.isLoaded(id), "nothing loaded on this computer: " + id);
+    }
+
     @Test void aServerThatCantBeAskedListsNothingWithWhy() throws Exception {
         String gone;
         try (var s = new ServerSocket(0)) { gone = "http://127.0.0.1:" + s.getLocalPort(); }
