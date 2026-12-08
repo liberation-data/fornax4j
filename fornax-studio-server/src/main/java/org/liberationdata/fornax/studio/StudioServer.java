@@ -47,7 +47,9 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -78,7 +80,8 @@ import java.util.regex.Pattern;
  * The backend Fornax Studio (the desktop app) starts: Fornax's engines behind a small HTTP API on localhost, JDK only.
  *
  * <pre>
- * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", ...}; those two null when not known (yet)
+ * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", "fornaxCommit", "engines": [{"name", "version"}], ...};
+ *                                   the first three null when not known (yet), engines empty (BuildFacts)
  * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}), each with its capabilities ("tools" for a chat model that calls them), what is loaded, and the memory in use
  * POST /api/models/load   {id, contextLength?}  loads a model into the pool, with a context of that many tokens where it takes one (takesContext), else the default; with a server, on the server, strictly (nothing unloaded for it): {id, loaded, pinned, underway (still loading there after a wait), server} ({@link ModelListing#load})
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
@@ -338,8 +341,10 @@ public final class StudioServer {
                 return (long) (gb * (1L << 30));
             });
             stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
-            home = setting("fornax.studio.home", "FORNAX_STUDIO_HOME", defaultHome(Path.of(System.getProperty("user.home"))).toString(),
-                    "a folder", Path::of);
+            // The default only when no home is set: it may move the one from before the rename.
+            String chosen = setting("fornax.studio.home", "FORNAX_STUDIO_HOME", "");
+            home = chosen.isEmpty() ? defaultHome(Path.of(System.getProperty("user.home")), System.err)
+                    : setting("fornax.studio.home", "FORNAX_STUDIO_HOME", chosen, "a folder", Path::of);
             idle = setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15", "a whole number of minutes, 0 or more",
                     v -> Duration.ofMinutes(within(v, 0, MAX_IDLE_MINUTES)));
             shutdown = setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10", "a whole number of seconds, 0 or more",
@@ -415,10 +420,22 @@ public final class StudioServer {
         return kinds;
     }
 
-    /** {@code ~/.fornax-studio}, or {@code ~/.kiln-studio} from before the rename when only that one exists, so earlier outputs stay. */
-    static Path defaultHome(Path userHome) {
+    /**
+     * {@code ~/.fornax-studio}. When only {@code ~/.kiln-studio} from before the rename exists, it is moved there once, so
+     * earlier outputs come along. A move that can't be atomic (another disk) or fails keeps the old folder in use, and
+     * {@code err} says why.
+     */
+    static Path defaultHome(Path userHome, PrintStream err) {
         Path home = userHome.resolve(".fornax-studio"), old = userHome.resolve(".kiln-studio");
-        return !Files.exists(home) && Files.isDirectory(old) ? old : home;
+        if (Files.exists(home, LinkOption.NOFOLLOW_LINKS) || !Files.isDirectory(old)) return home;
+        try {
+            Files.move(old, home, StandardCopyOption.ATOMIC_MOVE);
+            err.println("[fornax-studio] Moved " + old + ", from before the rename, to " + home);
+            return home;
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            err.println("[fornax-studio] WARN: keeping " + old + " (from before the rename): it can't be moved to " + home + ": " + e);
+            return old;
+        }
     }
 
     /** The longest idle time taken: what the pool's reaper can still take from the clock's {@link Instant} (it fails past it). */
@@ -480,8 +497,12 @@ public final class StudioServer {
                 "fornaxLibraryPath", System.getProperty("fornax.library.path", System.getenv("FORNAX_LIBRARY_PATH")),
                 "cacheRoot", studio.catalog().root().toString(), "stubs", studio.stubs().stream().map(Enum::name).sorted().toList(),
                 "ffmpeg", ffmpeg, "fornaxVersion", StudioServer.class.getPackage().getImplementationVersion(),
-                "gpuBackend", gpuBackend.exceptionally(e -> null).getNow(null)));
+                "gpuBackend", gpuBackend.exceptionally(e -> null).getNow(null), "fornaxCommit", BUILD.commit(),
+                "engines", BUILD.shipped(BuildFacts::located).stream().map(e -> Json.obj("name", e.name(), "version", e.version())).toList()));
     }
+
+    /** What this jar is built from, for health. */
+    private static final BuildFacts BUILD = BuildFacts.read();
 
     /**
      * The GPU runtimes these libraries are built for ("Vulkan", or "HIP (ROCm), Vulkan"), or null when none is found: CPU

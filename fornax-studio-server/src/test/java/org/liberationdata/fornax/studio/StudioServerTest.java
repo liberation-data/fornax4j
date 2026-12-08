@@ -12,6 +12,8 @@ import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.sd.Mp4;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -1361,12 +1363,53 @@ class StudioServerTest {
                 "one line, whatever the value holds");
     }
 
-    @Test void keepsTheHomeFromBeforeTheRenameWhenItIsTheOnlyOne() throws Exception {
+    @Test void movesTheHomeFromBeforeTheRenameOnceWhenItIsTheOnlyOne() throws Exception {
         Path user = Files.createDirectories(dir.resolve("user"));
-        assertEquals(user.resolve(".fornax-studio"), StudioServer.defaultHome(user));
+        var err = new ByteArrayOutputStream();
+        assertEquals(user.resolve(".fornax-studio"), StudioServer.defaultHome(user, new PrintStream(err, true)));
+        assertFalse(Files.exists(user.resolve(".fornax-studio")), "nothing made when there is nothing to move");
+
+        Files.writeString(Files.createDirectories(user.resolve(".kiln-studio/outputs")).resolve("a.png"), "png");
+        assertEquals(user.resolve(".fornax-studio"), StudioServer.defaultHome(user, new PrintStream(err, true)));
+        assertEquals("png", Files.readString(user.resolve(".fornax-studio/outputs/a.png")));
+        assertFalse(Files.exists(user.resolve(".kiln-studio")));
+        assertTrue(err.toString().contains("Moved " + user.resolve(".kiln-studio")), err.toString());
+    }
+
+    @Test void leavesBothHomesWhereTheyAreWhenTheNewOneExists() throws Exception {
+        Path user = Files.createDirectories(dir.resolve("user"));
         Files.createDirectories(user.resolve(".kiln-studio"));
-        assertEquals(user.resolve(".kiln-studio"), StudioServer.defaultHome(user));
         Files.createDirectories(user.resolve(".fornax-studio"));
-        assertEquals(user.resolve(".fornax-studio"), StudioServer.defaultHome(user));
+        var err = new ByteArrayOutputStream();
+        assertEquals(user.resolve(".fornax-studio"), StudioServer.defaultHome(user, new PrintStream(err, true)));
+        assertTrue(Files.isDirectory(user.resolve(".kiln-studio")), "the old one isn't merged or removed");
+        assertEquals("", err.toString());
+    }
+
+    @Test void keepsTheHomeFromBeforeTheRenameAndSaysWhyWhenItCantBeMoved() throws Exception {
+        Path user = Files.createDirectories(dir.resolve("user"));
+        Files.createDirectories(user.resolve(".kiln-studio"));
+        assumeTrue(user.toFile().setWritable(false), "a folder that can't be written to");
+        try {
+            assumeTrue(!Files.isWritable(user), "not as root, who writes anywhere");
+            var err = new ByteArrayOutputStream();
+            assertEquals(user.resolve(".kiln-studio"), StudioServer.defaultHome(user, new PrintStream(err, true)));
+            assertTrue(Files.isDirectory(user.resolve(".kiln-studio")));
+            assertTrue(err.toString().startsWith("[fornax-studio] WARN: keeping " + user.resolve(".kiln-studio")), err.toString());
+            assertTrue(err.toString().contains("AccessDeniedException"), err.toString());
+        } finally {
+            user.toFile().setWritable(true);
+        }
+    }
+
+    @Test void healthSaysTheCommitAndTheEnginesItIsBuiltFrom() throws Exception {
+        var health = Json.object(call("GET", "/api/health", null).body());
+        var built = BuildFacts.read();
+        assertEquals(built.commit(), health.get("fornaxCommit"));
+        assertNotNull(health.get("fornaxCommit"), "the build writes the commit (git is there)");
+        var engines = Json.list(health, "engines");
+        assertEquals(built.shipped(BuildFacts::located).stream().map(e -> Map.of("name", e.name(), "version", e.version())).toList(), engines);
+        assertTrue(engines.stream().map(e -> ((Map<?, ?>) e).get("name")).toList()
+                .containsAll(List.of("llama.cpp", "stable-diffusion.cpp", "acestep.cpp", "yue2.cpp", "whisper.cpp")), engines.toString());
     }
 }
