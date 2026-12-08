@@ -2,6 +2,7 @@ package org.liberationdata.fornax.studio;
 
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.ContextFullException;
+import org.liberationdata.fornax.EngineFailure;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -24,19 +25,18 @@ class EnginesTest {
         Engines.PROGRESS.progress(1, 1, 0f);
     }
 
-    /**
-     * A local llama model's prompt longer than its context (rc 2) is fornax-core's ContextFullException, without the
-     * code, so the chat's error event has {@code context_length_exceeded} as with a server; its other failures as they are.
-     */
+    /** A local llama failure as Engines throws it (EngineFailure.typed): a prompt too long has the chat's code, others don't. */
     @Test void aLocalPromptLongerThanTheContextIsContextFull() {
-        var full = Engines.llamaFailure(new IllegalStateException("llama chat failed (rc=2): the prompt is longer than the context"));
+        var full = EngineFailure.typed(new IllegalStateException("llama chat failed (rc=2): the prompt is longer than the context"));
         assertInstanceOf(ContextFullException.class, full);
         assertEquals("the prompt is longer than the context", full.getMessage());
         assertEquals(StudioServer.CONTEXT_FULL, StudioServer.failed(full).get("code"));
-        var engine = new IllegalStateException("llama chat failed (rc=1): decode failed");
-        assertSame(engine, Engines.llamaFailure(engine));
         var bad = new IllegalStateException("llama chat failed (rc=7): bad input");
-        assertSame(bad, Engines.llamaFailure(bad));
+        var refused = EngineFailure.typed(bad);
+        assertInstanceOf(IllegalArgumentException.class, refused);
+        assertSame(bad, refused.getCause());
+        assertNull(StudioServer.failed(refused).get("code"));
+        assertEquals("bad input", StudioServer.failed(refused).get("message"));
     }
 
     private static void run(CyclicBarrier barrier, String name, List<String> seen) {
