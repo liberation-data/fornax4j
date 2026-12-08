@@ -462,6 +462,38 @@ class ServerDownloadsTest {
     }
 
     /**
+     * An embedding model the server knows by a short name goes to the server's download route by that name, in its own
+     * case, as the server's route takes it, not as a reference the Hub would refuse (#572).
+     */
+    @Test void anEmbeddingModelGoesToTheServerByItsShortName() throws Exception {
+        var stream = pullAsync(" BGE-M3 ");
+        await(() -> !remote.downloads.isEmpty(), "the download route");
+        assertEquals(List.of("bge-m3"), Json.object(call("GET", "/api/catalogue", null).body()).get("following"));
+        remote.finish("bge-m3", null, null);
+        event(stream.get(10, TimeUnit.SECONDS), "done");
+        assertEquals(List.of("POST bge-m3"), remote.downloads);
+        assertEquals("qwen3-embedding-0.6b", ServerDownloads.embedding("Qwen3-Embedding-0.6B"));
+        assertNull(ServerDownloads.embedding("bge-m4"));
+    }
+
+    /**
+     * An embedding model's download is stopped by its short name in any case, the one this studio follows and one
+     * another client started, which the server lists under that name (#572).
+     */
+    @Test void cancelStopsAnEmbeddingModelByItsShortName() throws Exception {
+        var stream = pullAsync("bge-m3");
+        await(() -> remote.downloads.contains("POST bge-m3"), "the download route");
+        assertEquals(Json.obj("cancelled", true),
+                Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \" BGE-M3 \"}").body()));
+        assertFalse(events(stream.get(10, TimeUnit.SECONDS), "cancelled").isEmpty());
+        assertEquals(List.of("POST bge-m3", "DELETE bge-m3"), remote.downloads);
+        remote.downloading.put("qwen3-embedding-0.6b", new long[] {10, 100});
+        assertEquals(Json.obj("cancelled", true),
+                Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \"Qwen3-Embedding-0.6B\"}").body()));
+        assertEquals("DELETE qwen3-embedding-0.6b", remote.downloads.getLast());
+    }
+
+    /**
      * A set no server serves, so not offered there, isn't got there either: video (#554), detection, segmentation and
      * a voice activity detector.
      */

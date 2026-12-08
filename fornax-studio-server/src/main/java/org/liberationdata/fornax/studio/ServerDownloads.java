@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.studio;
 
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.HubAccessDeniedException;
@@ -31,7 +32,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * serves is offered ({@link #offered}): chat, vision, image, song, speech and transcription, the kinds Studio lists and
  * manages there ({@link ServerModels#kinds}, #560), Qwen3-ASR's transcription sets among them (#553); not video, which
  * no server serves yet (#554). The catalogue has no
- * embedding, stems or rerank sets: those are got by their Hugging Face reference, as any model outside it. A set of
+ * embedding, stems or rerank sets: an embedding model the server knows by a short name ({@code bge-m3},
+ * {@link #embedding}) is got by that name, as the server's own download route takes it (#572); any other model outside
+ * the catalogue by its Hugging Face reference. A set of
  * several files (an image model's diffusion model, VAE and text encoder; ACE-Step's with its LM) goes to the server by
  * its id, which downloads every part it hasn't got as one download. Progress is the server's listing, polled by
  * fornax-api's client: the bytes it has of the bytes it needs (of every part it downloads, a set's), the rate worked
@@ -90,7 +93,8 @@ final class ServerDownloads implements ModelDownloads {
     }
 
     /**
-     * A catalogue set's id, for its id or alias, or a Hugging Face reference as written ({@code org/name[@revision][:TAG]}),
+     * A catalogue set's id, for its id or alias, an embedding model the server knows by name ({@link #embedding}), or a
+     * Hugging Face reference as written ({@code org/name[@revision][:TAG]}),
      * which the server resolves itself; never a path or a URL, nor a set the server doesn't serve ({@link #offered}),
      * which its download route would refuse and nothing there would use.
      */
@@ -101,7 +105,19 @@ final class ServerDownloads implements ModelDownloads {
             throw new IllegalArgumentException(s.id() + " can't be downloaded to the server: a server runs no "
                     + s.kind().noun() + "s");
         if (s != null) return s.id();
+        String embedding = embedding(name);
+        if (embedding != null) return embedding;
         return Pulls.reference(name).toString();
+    }
+
+    /**
+     * The embedding model a server knows by this short name ({@link LocalRuntime#EMBEDDINGS}, {@code bge-m3}), in its
+     * own case, as the server's download route takes it ({@link LocalRuntime#downloadId}); or null. A server configured
+     * with other embedding models refuses one it hasn't, as it refuses any name it doesn't know (#572).
+     */
+    static String embedding(String name) {
+        String n = name.strip();
+        return LocalRuntime.EMBEDDINGS.keySet().stream().filter(n::equalsIgnoreCase).findFirst().orElse(null);
     }
 
     private ModelSet set(String name) {
