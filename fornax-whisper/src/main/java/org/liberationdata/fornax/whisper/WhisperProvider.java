@@ -8,7 +8,6 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.Transcription;
-import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.whisper.internal.Transcripts;
@@ -71,14 +70,6 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
         return WhisperModel.Options.DEFAULT.withLanguage(language).withInitialPrompt(prompt);
     }
 
-    /**
-     * A transcript as a {@link Transcription}: its text stripped, and its language as a server's client reads it, the
-     * code put through the server's name for it and back, so the two say the same.
-     */
-    static Transcription transcription(Transcript t) {
-        return new Transcription(t.text().strip(), Languages.code(Languages.name(t.language())));
-    }
-
     /** A Whisper model as a {@link Transcriber}. */
     final class Handle extends InProcessProvider.Handle implements Transcriber {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
@@ -88,7 +79,8 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
             Requests.audio(samples, sampleRate);
             var options = WhisperModel.Options.DEFAULT.withLanguage(Requests.language(language));
             Audio audio = Audio.ofMono(samples, sampleRate);
-            return call(id(), Capability.TRANSCRIPTION, (WhisperModel m) -> transcription(m.transcribe(audio, options)));
+            return call(id(), Capability.TRANSCRIPTION,
+                    (WhisperModel m) -> Transcripts.transcription(m.transcribe(audio, options)));
         }
     }
 }

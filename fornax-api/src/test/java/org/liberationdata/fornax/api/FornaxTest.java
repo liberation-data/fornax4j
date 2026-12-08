@@ -722,7 +722,24 @@ class FornaxTest {
                             List.of("{\"data\":[{\"index\":0,\"embedding\":[1]}]}",
                                     "{\"data\":[{\"embedding\":[1]},{\"embedding\":[1]}]}")),
                     new Route("a transcription", List.of(() -> m.transcribe(new float[16000], 16000)),
-                            List.of("{}", "[]", "{\"text\":5}", "{\"language\":\"english\"}")),
+                            List.of("{}", "[]", "{\"text\":5}", "{\"language\":\"english\"}",
+                                    // words that aren't a list of words, each a word with a start and an end in seconds,
+                                    // the end not before the start, nor more of them than the text has characters
+                                    "{\"text\":\"Hi\",\"words\":5}", "{\"text\":\"Hi\",\"words\":{}}",
+                                    "{\"text\":\"Hi\",\"words\":[5]}", "{\"text\":\"Hi\",\"words\":[null]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":null,\"start\":0,\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"start\":0,\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":5,\"start\":0,\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":0}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":\"0\",\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":0,\"end\":null}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":1,\"end\":0.5}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":-0.1,\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":0,\"end\":1e400}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":-1e400,\"end\":1}]}",
+                                    "{\"text\":\" Hi \",\"words\":[{\"word\":\"H\",\"start\":0,\"end\":1},"
+                                            + "{\"word\":\"i\",\"start\":1,\"end\":2},{\"word\":\"!\",\"start\":2,\"end\":3}]}")),
                     new Route(null, List.of(() -> m.generate(ImageRequest.of("a kiln")), () -> unwrap(m.generateAsync(ImageRequest.of("a kiln")))),
                             List.of("[]", "{\"data\":5}", "{\"data\":[5]}")),
                     new Route(null, List.of(() -> m.edit(edit), () -> unwrap(m.editAsync(edit))),
@@ -1107,6 +1124,62 @@ class FornaxTest {
             assertFalse(seen.keySet().stream().anyMatch(p -> !p.startsWith("/v1/models") && !p.equals("auth")),
                     seen.keySet().toString());
         }
+    }
+
+    /**
+     * A transcription's words are verbose_json's {@code words}, in order, each word's times as sent: asked for with
+     * nothing more than verbose_json, as a server fills them for a Whisper model (and refuses
+     * {@code timestamp_granularities} for Qwen3-ASR). A reply without them, or with none, from Qwen3-ASR or a server
+     * from before words, has no words.
+     */
+    @Test
+    void aTranscriptionsWordsAreTheRepliesWithTheirTimes() throws Exception {
+        HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var body = new AtomicReference<String>();
+        var asked = new AtomicReference<String>();
+        b.createContext("/", ex -> {
+            asked.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.ISO_8859_1));
+            send(ex, 200, body.get());
+        });
+        b.start();
+        var server = new RemoteServer(URI.create("http://127.0.0.1:" + b.getAddress().getPort()), null);
+        try {
+            var m = server.new RemoteModel("m", EnumSet.of(Capability.TRANSCRIPTION));
+            body.set("{\"text\":\" Hello, kiln. \",\"language\":\"english\",\"words\":[{\"word\":\"Hello,\",\"start\":0,"
+                    + "\"end\":0.1},{\"word\":\"kiln.\",\"start\":0.30000000000000004,\"end\":12}]}");
+            assertEquals(new Transcription("Hello, kiln.", "en", List.of(new Transcription.Word("Hello,", 0, 0.1),
+                    new Transcription.Word("kiln.", 0.30000000000000004, 12))), m.transcribe(new float[16000], 16000));
+            assertTrue(asked.get().contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"), asked.get());
+            assertFalse(asked.get().contains("timestamp_granularities"), asked.get());
+            for (String reply : List.of("{\"text\":\"Hi.\"}", "{\"text\":\"Hi.\",\"words\":null}",
+                    "{\"text\":\"Hi.\",\"words\":[]}")) {
+                body.set(reply);
+                assertEquals(new Transcription("Hi.", null), m.transcribe(new float[16000], 16000), reply);
+            }
+            // as many words as the text has characters, and times sent as whole numbers, are still words
+            body.set("{\"text\":\"Hi\",\"words\":[{\"word\":\"H\",\"start\":0,\"end\":1},"
+                    + "{\"word\":\"i\",\"start\":1,\"end\":12345678901234}]}");
+            assertEquals(List.of(new Transcription.Word("H", 0, 1), new Transcription.Word("i", 1, 12345678901234.0)),
+                    m.transcribe(new float[16000], 16000).words());
+        } finally {
+            server.close();
+            b.stop(0);
+        }
+    }
+
+    /** A word's own checks: a time negative or not finite, or an end before its start, isn't a word's. */
+    @Test
+    void aWordsTimesAreFiniteFromZeroAndInOrder() {
+        assertEquals(1.5, new Transcription.Word("kiln", 1.5, 1.5).end(), "a word may take no time");
+        for (double[] t : new double[][] {{-0.01, 1}, {1, 0.5}, {Double.NaN, 1}, {0, Double.NaN},
+                {0, Double.POSITIVE_INFINITY}, {Double.NEGATIVE_INFINITY, 0}})
+            assertThrows(IllegalArgumentException.class, () -> new Transcription.Word("kiln", t[0], t[1]),
+                    java.util.Arrays.toString(t));
+        assertThrows(NullPointerException.class, () -> new Transcription.Word(null, 0, 1));
+        var words = new java.util.ArrayList<>(List.of(new Transcription.Word("kiln", 0, 1)));
+        var t = new Transcription("kiln", "en", words);
+        words.clear();
+        assertEquals(1, t.words().size(), "a copy, not the list given");
     }
 
     @Test

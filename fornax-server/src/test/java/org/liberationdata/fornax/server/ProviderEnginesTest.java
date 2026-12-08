@@ -1055,8 +1055,14 @@ class ProviderEnginesTest {
             return result;
         }
 
+        /**
+         * " Hi.", in the language asked for, as Whisper says it: one segment of one word, its times ones a double holds
+         * only nearly and its text with whisper's space before it, so that a server's verbose_json and its client have to
+         * carry them as they are.
+         */
         @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
-            return call(model, Capability.TRANSCRIPTION, (Engine e) -> run(e, new Transcript(" Hi.", language, List.of())));
+            return call(model, Capability.TRANSCRIPTION, (Engine e) -> run(e, new Transcript(" Hi.", language, List.of(
+                    new Transcript.Segment(0.1, 0.7, " Hi.", List.of(new Transcript.Word(0.1, 0.7, " Hi.", 0.9f)))))));
         }
 
         /** Two stems, "a" the input and "b" silence, at its rate and length; empty audio refused as stems.cpp's model does. */
@@ -1155,12 +1161,15 @@ class ProviderEnginesTest {
             Handle(String id, Set<Capability> traits) { super(id, traits); }
 
             /**
-             * "Hi.", in the language asked for (null if none), as fornax-llama's Qwen3-ASR handle is called: what it was
-             * given in {@link #heard}.
+             * A Qwen3-ASR set's "Hi.", in the language asked for (null if none), as fornax-llama's handle is called: what
+             * it was given in {@link #heard}. Any other model's is its {@link #transcript} as fornax-whisper's handle
+             * gives it, words and all ({@link Transcripts#transcription}).
              */
             @Override public org.liberationdata.fornax.api.Transcription transcribe(float[] samples, int sampleRate,
                     String language) {
                 need(Capability.TRANSCRIPTION);
+                if (!ModelCatalog.byName(id()).map(LocalModels::textOnly).orElse(false))
+                    return Transcripts.transcription(transcript(id(), Audio.ofMono(samples, sampleRate), language, null));
                 return call(id(), Capability.TRANSCRIPTION, (Engine e) -> {
                     heard.add(id() + "|" + samples.length + "|" + sampleRate + "|" + language);
                     return run(e, new org.liberationdata.fornax.api.Transcription("Hi.", language));

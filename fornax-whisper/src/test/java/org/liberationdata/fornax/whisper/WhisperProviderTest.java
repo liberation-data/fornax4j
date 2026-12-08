@@ -16,6 +16,7 @@ import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.whisper.internal.Transcripts;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -108,9 +109,14 @@ class WhisperProviderTest {
     }
 
     @Test
-    void givesTheTextAndLanguageAsAServersClientDoes() {
-        assertEquals(new Transcription("Hello there.", "en"), WhisperProvider.transcription(new Transcript(" Hello there. ", "en", List.of())));
-        assertEquals("jw", WhisperProvider.transcription(new Transcript("", "jw", List.of())).language());   // whisper's own code
-        assertNull(WhisperProvider.transcription(new Transcript("", null, List.of())).language());   // no speech, none asked for
+    void givesTheTextLanguageAndWordsAsAServersClientDoes() {
+        assertEquals(new Transcription("Hello there.", "en"), Transcripts.transcription(new Transcript(" Hello there. ", "en", List.of())));
+        assertEquals("jw", Transcripts.transcription(new Transcript("", "jw", List.of())).language());   // whisper's own code
+        assertNull(Transcripts.transcription(new Transcript("", null, List.of())).language());   // no speech, none asked for
+        var heard = new Transcript(" Hello there.", "en", List.of(
+                new Transcript.Segment(0.1, 0.5, " Hello", List.of(new Transcript.Word(0.1, 0.5, " Hello", 0.9f))),
+                new Transcript.Segment(0.5, 0.92, " there.", List.of(new Transcript.Word(0.5, 0.92, "there.", 0.8f)))));
+        assertEquals(List.of(new Transcription.Word("Hello", 0.1, 0.5), new Transcription.Word("there.", 0.5, 0.92)),
+                Transcripts.transcription(heard).words(), "every segment's, in order, without the space before");
     }
 }

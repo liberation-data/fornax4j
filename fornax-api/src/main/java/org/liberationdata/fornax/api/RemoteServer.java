@@ -793,8 +793,32 @@ final class RemoteServer {
             var req = form("audio/transcriptions", fields, List.of(FilePart.wav("file", Wav.write(sampleRate, samples))));
             Map<String, Object> r = object(json(req), "a transcription");
             if (!(r.get("text") instanceof String t)) throw notA("a transcription");
-            return new Transcription(t.strip(),
-                    r.get("language") instanceof String l ? Languages.code(l) : null);
+            String text = t.strip();
+            return new Transcription(text, r.get("language") instanceof String l ? Languages.code(l) : null,
+                    words(r.get("words"), text));
+        }
+
+        /**
+         * verbose_json's {@code words}, {@code [{word, start, end}]} in seconds, which the server fills for a model that
+         * times its words (Whisper's) with nothing more asked for; none, for one that gives text alone (Qwen3-ASR) or a
+         * server from before words, is no words. A word is a piece of the text, so more words than the text has
+         * characters isn't a transcription, nor is a word that isn't one ({@link Transcription.Word}'s checks: a time
+         * negative or not finite, or an end before its start).
+         */
+        private List<Transcription.Word> words(Object words, String text) {
+            if (words == null) return List.of();
+            String what = "a transcription";
+            List<Object> given = list(words, what);   // read already: what is made from it is sized by the reply itself
+            if (given.size() > text.length()) throw notA(what);
+            List<Transcription.Word> out = new ArrayList<>(given.size());
+            for (Object o : given) {
+                Map<String, Object> w = object(o, what);
+                if (!(w.get("word") instanceof String word) || !(w.get("start") instanceof Number start)
+                        || !(w.get("end") instanceof Number end)) throw notA(what);
+                try { out.add(new Transcription.Word(word, start.doubleValue(), end.doubleValue())); }
+                catch (IllegalArgumentException e) { throw notA(what); }
+            }
+            return out;
         }
 
         /**
