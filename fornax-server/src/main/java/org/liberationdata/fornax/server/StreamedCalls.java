@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Requests;
 
 import java.util.ArrayList;
@@ -53,10 +54,9 @@ final class StreamedCalls {
             Map<String, Object> call = Json.map(calls.get(i));
             if (call == null) continue;
             if (i < ids.size()) {
-                if (i == ids.size() - 1
-                        && org.liberationdata.fornax.Json.get(call, "function", "arguments") instanceof String whole
-                        && whole.startsWith(arguments.get(i)))
-                    more(i, whole.substring(arguments.get(i).length()));
+                if (i == ids.size() - 1)
+                    more(i, ChatAssembly.argumentsBeyond(arguments.get(i),
+                            org.liberationdata.fornax.Json.get(call, "function", "arguments")));
                 continue;
             }
             Map<String, Object> c = new LinkedHashMap<>();

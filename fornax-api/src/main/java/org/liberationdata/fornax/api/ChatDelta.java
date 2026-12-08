@@ -12,7 +12,7 @@ import java.util.Objects;
  * <p>A tool call comes as {@link Kind#TOOL_CALL}s, each with the {@link #call()} so far: its id and name from the
  * first, and its arguments as the model has written them up to then, so the last one's call is the {@link Reply}'s.
  * One call's deltas all come before the next call's. An engine that writes its calls only once the reply is done
- * (jitllm) gives each in one delta at the end.
+ * (jitllm, or tools in the generic format) gives each in one delta at the end.
  *
  * <p>The load comes through the same callback as the pieces, rather than a second one, so that a caller sees it in
  * order with them (a {@link Kind#LOADING} and a {@link Kind#LOADED} before the first piece, when the call loads its

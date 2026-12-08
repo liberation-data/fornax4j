@@ -8,7 +8,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.Consumer;
@@ -39,7 +38,7 @@ public final class ChatAssembly {
     private long generating = start;   // when generating began: the call, or the end of its model's load
     private long first;
     private final StringBuilder text = new StringBuilder(), reasoning = new StringBuilder();
-    private final Map<Integer, String[]> calls = new TreeMap<>();   // index -> id, name, arguments so far
+    private final TreeMap<Integer, String[]> calls = new TreeMap<>();   // index -> id, name, arguments so far
     private String finish;
     private int promptTokens, completionTokens;
     private volatile boolean cancelled;
@@ -164,7 +163,8 @@ public final class ChatAssembly {
      */
     public synchronized void enginePiece(String json) {
         Object p = Json.parse(json);
-        toolCall(Json.whole(Json.get(p, "index")), Json.obj("function", Json.obj("name", Json.get(p, "name"),
+        if (!(Json.get(p, "index") instanceof Number index)) return;   // no call's: dropped, as the server drops it
+        toolCall(index.intValue(), Json.obj("function", Json.obj("name", Json.get(p, "name"),
                 "arguments", Json.get(p, "arguments"))));
     }
 
@@ -188,17 +188,29 @@ public final class ChatAssembly {
             content(content.substring(text.length()));
         if (!reasoningStreamed() && Json.get(r, "message", "reasoning_content") instanceof String thought) reasoning(thought);
         List<Object> toolCalls = Json.list(Json.get(r, "message", "tool_calls"));
+        int last = calls.isEmpty() ? -1 : calls.lastKey();   // the last call streamed, which may not be whole yet
         if (toolCalls != null) for (int i = 0; i < toolCalls.size(); i++) {
-            // a call streamed already gets the rest of its arguments, if any; one that wasn't, all of it
+            // a call that wasn't streamed comes whole; of those that were, only the last can have more, as the engine
+            // ends each before the next begins: as a server streams them, so a call reads the same from one
             Object call = toolCalls.get(i);
-            String[] had = calls.get(i);
-            String whole = arguments(Json.get(call, "function", "arguments"));
-            if (had != null && whole != null)
-                call = Json.obj("function", Json.obj("arguments", whole.startsWith(had[2]) ? whole.substring(had[2].length()) : ""));
-            toolCall(i, call);
+            if (!calls.containsKey(i)) toolCall(i, call);
+            else if (i == last)
+                toolCall(i, Json.obj("function", Json.obj("arguments",
+                        argumentsBeyond(calls.get(i)[2], Json.get(call, "function", "arguments")))));
         }
         finish(Json.get(r, "finish_reason") instanceof String f ? f : null);
         usage(Json.whole(Json.get(r, "usage", "prompt_tokens")), Json.whole(Json.get(r, "usage", "completion_tokens")));
+    }
+
+    /**
+     * What a streamed call's whole arguments (a string, or an object from an engine that parsed them) have beyond the
+     * {@code streamed}: the rest, or nothing when they don't go on from them (an engine's partial parse only extends
+     * them), as what was streamed has gone to the caller. {@link #engineReply} and a Fornax4j Server's stream both
+     * finish the last streamed call with it, so that it reads the same in-process and from a server.
+     */
+    public static String argumentsBeyond(String streamed, Object whole) {
+        String w = arguments(whole);
+        return w != null && w.startsWith(streamed) ? w.substring(streamed.length()) : "";
     }
 
     /** A call's arguments as the model wrote them: a string, or (from an engine that parsed them) an object, written. */

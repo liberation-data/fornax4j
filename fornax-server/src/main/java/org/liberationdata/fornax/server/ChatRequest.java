@@ -18,7 +18,8 @@ import java.util.Set;
  * the template, and its {@code enable_thinking} mapped to what the engine calls it) and {@code reasoning_effort} ("none"
  * or "minimal" turning thinking off when the request has no enable_thinking of its own). {@code stop} sequences are applied by the server ({@link Stops}).
  * A streamed request asks the engine for its reasoning as it comes too ({@code stream_reasoning}), to stream as
- * {@code reasoning_content} deltas.
+ * {@code reasoning_content} deltas, and for its tool calls as they are written ({@code stream_tool_calls}), to stream
+ * as {@code tool_calls} deltas ({@link StreamedCalls}).
  *
  * @param model        the model asked for
  * @param engineJson   the request for chatJson

@@ -407,6 +407,38 @@ class ChatStreamTest {
         for (ChatDelta d : deltas) assertEquals("", d.text(), "joining the text gives the answer alone");
     }
 
+    /**
+     * Of the calls an engine streamed, only the last gets more from its whole reply, as a server's stream gives it, so
+     * that one call's deltas stay before the next's; a piece with no call's index is dropped, as the server drops it.
+     */
+    @Test
+    void onlyTheLastStreamedCallGetsMoreFromTheWholeReply() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(deltas::add);
+        into.enginePiece("{\"index\":0,\"name\":\"weather\",\"arguments\":\"{}\"}");
+        into.enginePiece("{\"index\":\"0\",\"arguments\":\"late\"}");
+        into.enginePiece("{\"arguments\":\"late\"}");
+        into.enginePiece("{\"index\":1,\"name\":\"time\",\"arguments\":\"{\"}");
+        into.engineReply("{\"message\":{\"content\":\"\",\"tool_calls\":["
+                + "{\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{} \"}},"
+                + "{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"time\",\"arguments\":\"{}\"}}]},"
+                + "\"finish_reason\":\"tool_calls\"}");
+        Reply r = into.reply();
+        assertEquals(List.of("{}", "{}"), r.toolCalls().stream().map(ToolCall::arguments).toList());
+        assertEquals(List.of(0, 1, 1), deltas.stream().map(d -> d.call().name().equals("weather") ? 0 : 1).toList(),
+                "one call's deltas before the next's: " + deltas);
+    }
+
+    /** A callback that throws on a TOOL_CALL stops the reply: the reply throws it, rather than passing as whole. */
+    @Test
+    void aCallbackThatThrowsOnAToolCallIsTheReplysFailure() {
+        var gone = new IllegalStateException("the page has gone");
+        var into = new ChatAssembly(d -> { if (d.kind() == ChatDelta.Kind.TOOL_CALL) throw gone; });
+        assertSame(gone, assertThrows(IllegalStateException.class,
+                () -> into.enginePiece("{\"index\":0,\"name\":\"weather\",\"arguments\":\"{\"}")));
+        assertSame(gone, assertThrows(IllegalStateException.class, into::reply));
+    }
+
     /** A TOOL_CALL delta has a call and no text; nothing else has a call. */
     @Test
     void onlyAToolCallDeltaHasACall() {
