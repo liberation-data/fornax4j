@@ -66,7 +66,8 @@ public final class SpeechRecognition {
          *
          * @param language the language spoken, a code ({@code "de"}) or a name ({@code "German"}), or null (or "auto") to leave
          *                 it to the model
-         * @throws IllegalArgumentException for a language, from a recogniser that doesn't {@link #takesLanguage}
+         * @throws IllegalArgumentException as {@link #spoken} does: for a language, from a recogniser that doesn't
+         *         {@link #takesLanguage}, and for one the model doesn't know
          */
         public List<Message> ask(Audio piece, String language) {
             language = spoken(language);

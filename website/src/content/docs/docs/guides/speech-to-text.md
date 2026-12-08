@@ -350,8 +350,10 @@ second of silence. Both belong to the model rather than to the caller: each `Lla
 `SpeechRecognition.Recogniser` (`recogniser()`), `LFM3` for LFM3-Audio and `DEFAULT` (Qwen3-ASR's, as above) for the
 rest, and `Recogniser.of(set)` finds a catalogue set's. `SpeechRecognition.transcribe(asr, recogniser, talk, language,
 null)` asks each piece as its recogniser does, and `recogniser.ask(piece, language)` gives the messages for one piece,
-its lead-in included. A language is a code (`de`) or a name; `takesLanguage()` says whether a recogniser takes one, and
-Qwen3-ASR's refuses it. `leadInSeconds()` is how much later a time read from a padded piece is than in the audio given;
+its lead-in included. A language is a code (`de`, or `de-AT`: the region is ignored) or a name (`German`), in any
+case, and blank or `auto` is none; LFM3-Audio knows Arabic, Chinese, Danish, Dutch, English, Finnish, French, German,
+Greek, Hebrew, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Swedish and Turkish, and refuses any other before
+the model loads. `takesLanguage()` says whether a recogniser takes one, and Qwen3-ASR's refuses it. `leadInSeconds()` is how much later a time read from a padded piece is than in the audio given;
 nothing here reads times from it yet, as it gives text alone.
 
 ## Gemma 4 E4B: chat about a recording
@@ -381,7 +383,7 @@ second there. Like Qwen3-ASR, it takes the whole clip into its context, so give 
 |---|---|---|---|
 | Gives | text, each word's start, end and probability, segments, SRT and WebVTT | text alone | text alone |
 | Speed (above) | large-v3-turbo: 1.2 s a clip, 16× real time | 0.6B: 0.59 s a clip, 32× real time | not measured here |
-| Languages | 99 (large-v3-turbo), or English (base.en); give one or it's detected | 30, always detected | give one or it's detected |
+| Languages | 99 (large-v3-turbo), or English (base.en); give one or it's detected | 30, always detected | 18; give one or it's detected |
 | Long audio | any length, in 30 s windows | cut at pauses into pieces of up to 4 minutes | as Qwen3-ASR |
 | License | MIT | Apache-2.0 | LFM Open License v1.0, not open source |
 
