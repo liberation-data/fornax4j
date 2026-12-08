@@ -37,16 +37,19 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.TreeSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -107,18 +110,21 @@ import java.util.regex.Pattern;
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
  *
- * Settings, as system properties or the environment: {@code fornax.studio.port} / {@code FORNAX_STUDIO_PORT} (5191),
- * {@code fornax.studio.budget} / {@code FORNAX_STUDIO_BUDGET_GB} (the pool's budget in GB, 24),
+ * Settings, as system properties or the environment (the property first; blank is unset):
+ * {@code fornax.studio.port} / {@code FORNAX_STUDIO_PORT} (a port from 0 to 65535, 0 for any free one; 5191),
+ * {@code fornax.studio.budget} / {@code FORNAX_STUDIO_BUDGET_GB} (the pool's budget, a number of GB above 0; 24),
  * {@code fornax.studio.stub} / {@code FORNAX_STUDIO_STUB} (kinds answered by stubs, as {@code image,song,video}: any
- * of chat, image, song, video, vision and transcription; another fails the start),
+ * of chat, image, song, video, vision and transcription),
  * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's),
- * {@code FORNAX_STUDIO_HOME} (~/.fornax-studio, where outputs are kept), {@code FORNAX_STUDIO_IDLE_MINUTES} (15),
+ * {@code fornax.studio.home} / {@code FORNAX_STUDIO_HOME} (the folder where outputs are kept; ~/.fornax-studio),
+ * {@code fornax.studio.idle} / {@code FORNAX_STUDIO_IDLE_MINUTES} (whole minutes, 0 to {@link #MAX_IDLE_MINUTES}; 15),
  * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
- * or request under way before it exits anyway, naming the model; 10),
+ * or request under way before it exits anyway, naming the model: whole seconds, 0 or more; 10),
  * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
- * gone already), so a model never stays on the GPU after the app has gone; blank is none, and another value fails the
- * start, and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
- * core dumps are off, unless {@code FORNAX_CORE_DUMPS=on} ({@link CoreDumps#offForThisServer}).
+ * gone already), so a model never stays on the GPU after the app has gone; blank is none ({@link #parentPid}), and
+ * {@code FORNAX_STUDIO_SECRET} (environment only; see below). A malformed setting fails the start before anything
+ * starts, in one line naming it as it was given and its value ({@link #setting(String, String, String, String,
+ * Function)}), with exit status 1. On Linux and macOS its core dumps are off, unless {@code FORNAX_CORE_DUMPS=on} ({@link CoreDumps#offForThisServer}).
  *
  * <p>Who may call it. Listening on loopback alone doesn't keep out the web pages open in the user's browser: a page can
  * send a "simple" POST to 127.0.0.1 with no CORS preflight, and DNS rebinding gets round the same-origin check. So every
@@ -293,20 +299,41 @@ public final class StudioServer {
         // Before any engine loads: an abort() would leave a core holding the prompts, the models and the secret. The
         // hard limit is inherited by what this starts (ffmpeg), which is intended: it handles the same frames and sound.
         CoreDumps.offForThisServer("Fornax Studio's server");
-        int port = Integer.parseInt(setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191"));
-        long budget = (long) (Double.parseDouble(setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "24")) * (1L << 30));
-        Set<Catalog.Kind> stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
-        Path home = Path.of(setting("fornax.studio.home", "FORNAX_STUDIO_HOME", defaultHome(Path.of(System.getProperty("user.home"))).toString()));
-        Duration idle = Duration.ofMinutes(Long.parseLong(setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15")));
+        // Every setting is read before anything starts, and a malformed one ends the start in one line saying which
+        OptionalLong parent;
+        int port;
+        long budget;
+        Set<Catalog.Kind> stubs;
+        Path home;
+        Duration idle, shutdown;
+        try {
+            parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID"));
+            port = setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191", "a port, from 0 to 65535",
+                    v -> (int) within(v, 0, 65535));
+            budget = setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "24", "a number of GB above 0", v -> {
+                double gb = Double.parseDouble(v);
+                if (!(gb > 0) || Double.isInfinite(gb)) throw new IllegalArgumentException();
+                return (long) (gb * (1L << 30));
+            });
+            stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
+            home = setting("fornax.studio.home", "FORNAX_STUDIO_HOME", defaultHome(Path.of(System.getProperty("user.home"))).toString(),
+                    "a folder", Path::of);
+            idle = setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15", "a whole number of minutes, 0 or more",
+                    v -> Duration.ofMinutes(within(v, 0, MAX_IDLE_MINUTES)));
+            shutdown = setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10", "a whole number of seconds, 0 or more",
+                    v -> Duration.ofSeconds(within(v, 0, Long.MAX_VALUE)));
+        } catch (IllegalArgumentException e) {
+            System.err.println("[fornax-studio] " + e.getMessage());   // the app shows its backend's last line
+            System.exit(1);
+            return;
+        }
 
         var studio = new Studio(new Catalog(), budget, idle, stubs, home.resolve("outputs"));
         var server = new StudioServer(studio, port);
-        Duration shutdown = Duration.ofSeconds(Long.parseLong(setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10")));
         Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown(server, studio, shutdown, System.err),
                 "fornax-studio-shutdown"));
-        String parent = System.getenv("FORNAX_STUDIO_PARENT_PID");
-        if (parent != null && !parent.isBlank()) {
-            ProcessHandle.of(Long.parseLong(parent.trim())).ifPresentOrElse(
+        if (parent.isPresent()) {
+            ProcessHandle.of(parent.getAsLong()).ifPresentOrElse(
                     p -> p.onExit().thenRun(() -> System.exit(0)),
                     () -> System.exit(0));
         }
@@ -317,6 +344,18 @@ public final class StudioServer {
                 + (server.placement.server() == null ? "" : ", server " + server.placement.server())
                 + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
                 + ")");
+    }
+
+    /**
+     * {@code FORNAX_STUDIO_PARENT_PID}'s process id: none when it is unset or blank. Checked before anything starts.
+     *
+     * @throws IllegalArgumentException for a value that isn't a process id (a whole number above 0), its message one
+     *                                  line naming the variable and the value
+     */
+    static OptionalLong parentPid(String value) {
+        if (value == null || value.isBlank()) return OptionalLong.empty();
+        return OptionalLong.of(checked("FORNAX_STUDIO_PARENT_PID", value, "a process id; leave it unset to run without a parent",
+                v -> within(v, 1, Long.MAX_VALUE)));
     }
 
     /**
@@ -360,10 +399,56 @@ public final class StudioServer {
         return !Files.exists(home) && Files.isDirectory(old) ? old : home;
     }
 
+    /** The longest idle time taken: what the pool's reaper can still take from the clock's {@link Instant} (it fails past it). */
+    static final long MAX_IDLE_MINUTES = Instant.MAX.getEpochSecond() / 60;
+
+    /** A setting taken as it is: its system property, else its environment variable, else {@code dflt}. */
     private static String setting(String property, String env, String dflt) {
         String v = System.getProperty(property);
         if (v == null || v.isBlank()) v = System.getenv(env);
         return v == null || v.isBlank() ? dflt : v;
+    }
+
+    /**
+     * A start setting: its system property, else its environment variable, else {@code dflt}, read by {@code parse}. A
+     * value {@code parse} refuses (an {@link IllegalArgumentException}, a {@link NumberFormatException} among them) is
+     * refused as {@link #refused} says, by the name it was given under.
+     */
+    static <T> T setting(String property, String env, String dflt, String expected, Function<String, T> parse) {
+        String name = property, v = System.getProperty(property);
+        if (v == null || v.isBlank()) {
+            name = env;
+            v = System.getenv(env);
+        }
+        if (v == null || v.isBlank()) return parse.apply(dflt);
+        return checked(name, v, expected, parse);
+    }
+
+    /**
+     * {@code value}, as it is (a folder's name may start or end with a space), read by {@code parse}; refused
+     * ({@link #refused}) where {@code parse} refuses it.
+     */
+    static <T> T checked(String name, String value, String expected, Function<String, T> parse) {
+        try { return parse.apply(value); }
+        catch (IllegalArgumentException | ArithmeticException e) { throw refused(name, value, expected); }
+    }
+
+    /**
+     * A malformed start setting's refusal, one line naming it and its value: {@code NAME is "value", not expected}.
+     * Control characters in the value print as {@code ?}, so the line stays one.
+     */
+    static IllegalArgumentException refused(String name, String value, String expected) {
+        return new IllegalArgumentException(name + " is \"" + value.strip().replaceAll("\\p{Cntrl}", "?") + "\", not " + expected);
+    }
+
+    /**
+     * {@code value}, stripped, as a whole number from {@code min} to {@code max}; else an IllegalArgumentException (a
+     * NumberFormatException among them), for {@link #checked}.
+     */
+    static long within(String value, long min, long max) {
+        long v = Long.parseLong(value.strip());
+        if (v < min || v > max) throw new IllegalArgumentException();
+        return v;
     }
 
     // ---- routes ----

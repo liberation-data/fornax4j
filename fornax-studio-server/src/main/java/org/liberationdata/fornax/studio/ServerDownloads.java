@@ -8,15 +8,14 @@ import org.liberationdata.fornax.api.ModelRefusedException;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
 import org.liberationdata.fornax.api.ServerRefusedException;
 import org.liberationdata.fornax.api.UnknownModelException;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -28,22 +27,49 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * {@link Pulls}, with the same events, so the page shows a download alike wherever it goes.
  *
  * <p>The catalogue is the server's: a set is downloaded when the server lists it ready (not downloading, its last
- * download not failed), and downloading while its listing says so, whoever started it. Only the kinds the studio runs
- * on a server are offered (chat and vision): getting the other kinds a server lists and manages (#558) isn't offered yet.
- * Progress is the server's listing, polled by fornax-api's client: the bytes it has of the bytes it needs, the rate
- * worked out here. A refusal names the server, as every other failure of
- * the server does ({@link Placement#failure}), with a {@code reason} for the page: {@code DISK_SPACE} (no room on the
- * server's disk), {@code NOT_FOUND} (a name the server, or the Hub, hasn't), {@code REFUSED} (a model nothing on the
- * server runs), {@link #SERVER_ACCESS} (a gated or private repo the server's own Hugging Face access can't read),
- * {@code INVALID} (a name it doesn't take), or {@code SERVER} (it can't be reached, refused the key, or failed, the
- * Hub's other refusals among them).
+ * download not failed), and downloading while its listing says so, whoever started it. Every set of a kind the server
+ * serves is offered ({@link #offered}): chat, vision, image, song, speech and transcription, the kinds Studio lists and
+ * manages there ({@link ServerModels#kinds}, #560), Qwen3-ASR's transcription sets among them (#553); not video, which
+ * no server serves yet (#554). The catalogue has no
+ * embedding, stems or rerank sets: those are got by their Hugging Face reference, as any model outside it. A set of
+ * several files (an image model's diffusion model, VAE and text encoder; ACE-Step's with its LM) goes to the server by
+ * its id, which downloads every part it hasn't got as one download. Progress is the server's listing, polled by
+ * fornax-api's client: the bytes it has of the bytes it needs (of every part it downloads, a set's), the rate worked
+ * out here. A refusal names the server, as every other failure of the server does ({@link Placement#failure}), with a
+ * {@code reason} for the page: {@code DISK_SPACE} (no room on the server's disk), {@code NOT_FOUND} (a name the server,
+ * or the Hub, hasn't), {@code REFUSED} (a model nothing on the server runs), {@link #SERVER_ACCESS} (a gated or private
+ * repo the server's own Hugging Face access can't read), {@code INVALID} (a name it doesn't take), or {@code SERVER} (it
+ * can't be reached, refused the key, or failed, the Hub's other refusals among them), whatever the set's kind.
  *
  * <p>A download belongs to the server: closing Get models, or the studio stopping, stops following it, never the
  * download; only {@link #cancel} does, which deletes its partial files there.
  */
 final class ServerDownloads implements ModelDownloads {
-    /** The kinds of set the studio runs on a server, so the only ones it offers to get there. */
-    static final Set<ModelSet.Kind> KINDS = Set.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION);
+    /**
+     * Whether a catalogue set is offered to get on the server: one of a kind Studio lists there
+     * ({@link ServerModels#SERVER_KINDS}), so it is listed once it is there, that the server's download route takes, as
+     * a route of the server runs it ({@link ModelCatalog#hasServerEndpoint}, the server's own check, which refuses any
+     * other set with a 400 before anything downloads). Every set of those kinds, Qwen3-ASR's among them (#553); not
+     * video (#554), detection, segmentation or a voice activity detector.
+     */
+    static boolean offered(ModelSet s) {
+        Catalog.Kind kind = kind(s.kind());
+        return kind != null && ServerModels.SERVER_KINDS.contains(kind) && ModelCatalog.hasServerEndpoint(s.kind());
+    }
+
+    /** The kind Studio lists a catalogue set's model as ({@link Catalog.Kind}), or null for one it lists as none. */
+    static Catalog.Kind kind(ModelSet.Kind kind) {
+        return switch (kind) {
+            case CHAT -> Catalog.Kind.chat;
+            case VISION -> Catalog.Kind.vision;
+            case IMAGE -> Catalog.Kind.image;
+            case SONG -> Catalog.Kind.song;
+            case SPEECH -> Catalog.Kind.speech;
+            case TRANSCRIPTION -> Catalog.Kind.transcription;
+            case VIDEO -> Catalog.Kind.video;
+            case DETECTION, SEGMENTATION, VAD -> null;
+        };
+    }
 
     private final Placement placement;
     private final List<ModelSet> sets;
@@ -65,14 +91,15 @@ final class ServerDownloads implements ModelDownloads {
 
     /**
      * A catalogue set's id, for its id or alias, or a Hugging Face reference as written ({@code org/name[@revision][:TAG]}),
-     * which the server resolves itself; never a path or a URL, nor a set of a kind the studio doesn't run there
-     * ({@link #KINDS}), which nothing would use.
+     * which the server resolves itself; never a path or a URL, nor a set the server doesn't serve ({@link #offered}),
+     * which its download route would refuse and nothing there would use.
      */
     @Override public String id(String name) {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("id is required");
         ModelSet s = set(name);
-        if (s != null && !KINDS.contains(s.kind()))
-            throw new IllegalArgumentException(s.id() + " isn't got on a server: Studio gets only chat and vision models there");
+        if (s != null && !offered(s))
+            throw new IllegalArgumentException(s.id() + " can't be downloaded to the server: a server runs no "
+                    + s.kind().noun() + "s");
         if (s != null) return s.id();
         return Pulls.reference(name).toString();
     }
@@ -82,11 +109,12 @@ final class ServerDownloads implements ModelDownloads {
     }
 
     /**
-     * The sets of {@link #KINDS}, each as the server lists it: downloaded, downloading, or not there ({@code MISSING}:
-     * the server doesn't say what of a set it has in part, and one whose last download failed isn't there to run, though
-     * the server lists it). A failed one carries its {@code failure}, in an {@code error} event's shape, from the
-     * listing's {@link ModelInfo#downloadError}, whoever started the download; null otherwise. Asked of the server each
-     * time.
+     * The sets the server serves ({@link #offered}), each as the server lists it: downloaded, downloading, or not there
+     * ({@code MISSING}: the server doesn't say what of a set it has in part, and one whose last download failed isn't
+     * there to run, though the server lists it). A failed one carries its {@code failure}, in an {@code error} event's
+     * shape, from the listing's {@link ModelInfo#downloadError}, whoever started the download; null otherwise. Its
+     * {@code kind} is Studio's ({@link Catalog.Kind}), as {@code GET /api/models} lists the model. Asked of the server
+     * each time.
      *
      * @throws Placement.ServerFailure  when the server can't be reached, refuses the key, or doesn't list its models
      * @throws Placement.InvalidServer  when the server set in Settings can't be used
@@ -95,7 +123,7 @@ final class ServerDownloads implements ModelDownloads {
         List<ModelInfo> listed = placement.served();
         List<Object> out = new ArrayList<>();
         for (ModelSet s : sets) {
-            if (!KINDS.contains(s.kind())) continue;
+            if (!offered(s)) continue;
             // where the server lists the set by two names: the ready copy, as Placement.place runs that one, else the
             // one downloading, which is the news, over one whose download failed
             ModelInfo m = listed == null ? null : listed.stream().filter(i -> s.isNamed(i.id()))
@@ -109,7 +137,7 @@ final class ServerDownloads implements ModelDownloads {
             for (var p : s.parts())
                 parts.add(Json.obj("role", p.role(), "repo", p.primary().repo(), "file", p.primary().file(),
                         "state", state, "bytesOnDisk", 0L, "size", -1L));
-            out.add(Json.obj("id", s.id(), "aliases", s.aliases(), "kind", s.kind().name().toLowerCase(Locale.ROOT),
+            out.add(Json.obj("id", s.id(), "aliases", s.aliases(), "kind", kind(s.kind()).name(),
                     "title", s.title(), "engine", s.engine(), "capabilities", Catalog.declared(s),
                     "license", s.license(), "gated", s.gated(), "termsUrl", null,
                     "state", state, "bytesOnDisk", 0L, "parts", parts, "downloading", downloading,
