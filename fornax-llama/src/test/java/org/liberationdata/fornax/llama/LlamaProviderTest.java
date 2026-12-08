@@ -37,6 +37,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** fornax-llama's provider without a model or the native library: what it opens, refuses and reads. */
 class LlamaProviderTest {
@@ -333,6 +334,31 @@ class LlamaProviderTest {
         assumeFalse(w.downloaded(), "downloaded here, so model() doesn't fail");
         var e = assertThrows(IllegalStateException.class, w::model);
         assertTrue(e.getMessage().endsWith("fetch it with: " + w.downloadCommand()), e.getMessage());
+    }
+
+    /**
+     * Weights in the catalogue are fetched by its name, as their failure to load says; weights outside it, or files of a
+     * catalogue repo at another commit, with hf.
+     */
+    @Test
+    void catalogueWeightsAreFetchedByTheirCatalogueName() {
+        var w = LlamaModel.Weights.DEEPSEEK_R1_32B;
+        assertEquals("fornax pull deepseek-r1-32b", w.downloadCommand());
+        assertEquals("fornax pull gemma4-e4b", LlamaModel.Weights.GEMMA4_E4B.downloadCommand(), "its model and mmproj");
+        var e = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
+        assertEquals("hf download " + e.repo + " " + e.modelFile, e.downloadCommand(), "not in the catalogue");
+        String pin = org.liberationdata.fornax.hub.ModelCatalog.source(w.repo, w.modelFile).orElseThrow().revision();
+        assertEquals("fornax pull deepseek-r1-32b", LlamaModel.Weights.downloadCommand(w.repo, w.modelFile, null, pin));
+        assertEquals("hf download " + w.repo + " " + w.modelFile + " --revision " + "a".repeat(40),
+                LlamaModel.Weights.downloadCommand(w.repo, w.modelFile, null, "a".repeat(40)));
+        // their failure to load, for catalogue weights not downloaded here, so it runs on a machine with models too
+        var missing = java.util.Arrays.stream(LlamaModel.Weights.values())
+                .filter(m -> m.mmprojFile == null && !m.downloaded() && m.downloadCommand().startsWith("fornax pull "))
+                .findFirst();
+        assumeTrue(missing.isPresent(), "every catalogue model is downloaded here");
+        var failure = assertThrows(IllegalStateException.class, missing.get()::model);
+        assertTrue(failure.getMessage().endsWith("fetch it with: " + missing.get().downloadCommand()), failure.getMessage());
+        assertTrue(failure.getMessage().contains("fetch it with: fornax pull "), failure.getMessage());
     }
 
     /** Weights' download command in each shape: pinned or not, with an mmproj or without, both files at the pin. */

@@ -172,16 +172,8 @@ class ImageTest {
         assertFalse(LlamaModel.Weights.GPT_OSS_120B.vision());
         assertTrue(LlamaModel.Weights.OCRIA_1.vision());
         assertFalse(LlamaModel.Weights.QWEN3_4B.vision());
-        assertNull(LlamaModel.Weights.QWEN3_4B.mmproj());  // text only: no mmproj, and none in its download command
-        assertEquals("hf download unsloth/Qwen3-4B-Instruct-2507-GGUF Qwen3-4B-Instruct-2507-Q4_K_M.gguf --revision " + pin(LlamaModel.Weights.QWEN3_4B),
-                LlamaModel.Weights.QWEN3_4B.downloadCommand());
-        assertEquals("hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf --revision "
-                        + pin(LlamaModel.Weights.QWEN3_VL_4B),
-                LlamaModel.Weights.QWEN3_VL_4B.downloadCommand());
-    }
-
-    /** The commit the catalogue pins these weights' repo to, which their download command names. */
-    private static String pin(LlamaModel.Weights w) {
-        return org.liberationdata.fornax.hub.ModelCatalog.source(w.repo, w.modelFile).orElseThrow().revision();
+        assertNull(LlamaModel.Weights.QWEN3_4B.mmproj());  // text only: no mmproj, so its set pulls the model alone
+        assertEquals("fornax pull qwen3-4b", LlamaModel.Weights.QWEN3_4B.downloadCommand());
+        assertEquals("fornax pull qwen3-vl-4b", LlamaModel.Weights.QWEN3_VL_4B.downloadCommand());
     }
 }

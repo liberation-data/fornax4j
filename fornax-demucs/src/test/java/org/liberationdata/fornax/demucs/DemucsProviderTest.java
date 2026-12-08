@@ -52,6 +52,12 @@ class DemucsProviderTest {
         }
     }
 
+    /** The demucs weights aren't in the catalogue, so a missing one is fetched with hf, not fornax pull. */
+    @Test
+    void weightsOutsideTheCatalogueAreFetchedWithHf() {
+        assertEquals("hf download thepatch/htdemucs-GGUF htdemucs-42M-v1.0-F32.gguf", DemucsModel.Weights.HTDEMUCS.downloadCommand());
+    }
+
     /** Stems models only: by a header that says so, or a name that does; a chat model or a name naming nothing is another's. */
     @Test
     void opensStemsModelsOnly() throws Exception {
