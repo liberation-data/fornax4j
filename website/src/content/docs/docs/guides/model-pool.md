@@ -10,6 +10,13 @@ An app with several models (a chat model, an image model, a song model) can't al
 `ModelPool`, in `fornax-core`, does what ComfyUI does: it keeps models loaded between uses, within a memory budget,
 and unloads the ones used least recently when it needs room.
 
+## Native memory isn't garbage-collected
+
+A model's weights, on the GPU too, live in native memory that the garbage collector doesn't manage, and Fornax4j has no
+`Cleaner` or finalizer for them. A model you never close keeps its weights until the JVM exits, even once nothing refers
+to it. This differs from CPython, where an object's memory is freed when its last reference goes. Close the model, use
+try-with-resources, or let a `ModelPool` own it: closing the pool unloads its models.
+
 ## Borrowing a model
 
 <!-- snippet: ModelPoolGuide#pool -->

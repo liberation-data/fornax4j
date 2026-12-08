@@ -104,6 +104,9 @@ and fetches Java if you have none: `jbang fornax@fornax4j`. [Installing it](/doc
    cover. It writes `single/single.wav`, `single/cover.png` and `single/lyrics.txt`. Pass your own idea with
    `--args='out-dir "what the song is about"'`.
 
+   The demo closes each model when it is done with it. Fornax4j's models aren't freed by the garbage collector, so yours
+   need the same: see [Native memory isn't garbage-collected](/docs/guides/model-pool/#native-memory-isnt-garbage-collected).
+
 </Steps>
 
 ## More examples

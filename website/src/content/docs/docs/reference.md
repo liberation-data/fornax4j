@@ -11,7 +11,8 @@ For every method and parameter, build the Javadoc from a clone:
 ```
 
 All packages are under `org.liberationdata.fornax`. Every model class is `AutoCloseable` (its weights are freed on
-`close()`, which is idempotent). A model can be called from any thread, one call at a time; the `...Async` methods run
+`close()`, which is idempotent, and not before: the garbage collector doesn't free them, see
+[Native memory isn't garbage-collected](/docs/guides/model-pool/#native-memory-isnt-garbage-collected)). A model can be called from any thread, one call at a time; the `...Async` methods run
 on its own thread. See [Threading](/docs/guides/threading/).
 
 ## fornax-core

@@ -29,6 +29,9 @@ try (Fornax fornax = Fornax.open()) {   // in-process, or on the Fornax4j Server
 }
 ```
 
+Closing the `Fornax` unloads its models, and nothing else does it for you: the garbage collector doesn't free a model's
+native or GPU memory (see [Native memory isn't garbage-collected](/docs/guides/model-pool/#native-memory-isnt-garbage-collected)).
+
 ## Streaming
 
 `chat(ChatRequest, onDelta)` streams the reply: each piece goes to the callback as it is generated, the model's
