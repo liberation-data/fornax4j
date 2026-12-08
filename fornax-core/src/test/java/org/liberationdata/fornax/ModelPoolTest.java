@@ -55,11 +55,11 @@ class ModelPoolTest {
     void neverEvictsAModelInUse() {
         List<String> log = new ArrayList<>();
         try (var pool = roomy(50)) {
-            var held = pool.acquire("a", 40, () -> new Fake("a", log));
-            pool.acquire("b", 40, () -> new Fake("b", log)).close();  // over budget, but a is busy, and the floor holds
-            assertFalse(held.model().closed);
-            assertEquals(80, pool.loadedBytes());
-            held.close();
+            try (var held = pool.acquire("a", 40, () -> new Fake("a", log))) {
+                pool.acquire("b", 40, () -> new Fake("b", log)).close();  // over budget, but a is busy, and the floor holds
+                assertFalse(held.model().closed);
+                assertEquals(80, pool.loadedBytes());
+            }
         }
     }
 
@@ -206,19 +206,20 @@ class ModelPoolTest {
     void aModelWithAnyUserLeftIsNeverEvictedOrUnloadedUnderIt() throws Exception {
         List<String> log = new ArrayList<>();
         try (var pool = roomy(50)) {
-            var one = pool.acquire("a", 40, 2, () -> new Fake("a", log));
-            Fake a = one.model();
-            pool.acquire("a", 40, 2, () -> new Fake("a", log)).close();   // the other user has gone; one remains
-            pool.acquire("b", 40, () -> new Fake("b", log)).close();       // over budget, but a is still in use
-            assertFalse(one.model().closed);
-            pool.unloadAll();
-            assertFalse(one.model().closed, "unloadAll skips it while one user remains");
-            var unloading = Thread.ofPlatform().start(() -> pool.unload("a"));
-            unloading.join(200);
-            assertTrue(unloading.isAlive(), "unload waits for every user");
-            one.close();
-            unloading.join(5000);
-            assertTrue(a.closed);
+            try (var one = pool.acquire("a", 40, 2, () -> new Fake("a", log))) {   // closed again below: that is fine
+                Fake a = one.model();
+                pool.acquire("a", 40, 2, () -> new Fake("a", log)).close();   // the other user has gone; one remains
+                pool.acquire("b", 40, () -> new Fake("b", log)).close();       // over budget, but a is still in use
+                assertFalse(one.model().closed);
+                pool.unloadAll();
+                assertFalse(one.model().closed, "unloadAll skips it while one user remains");
+                var unloading = Thread.ofPlatform().start(() -> pool.unload("a"));
+                unloading.join(200);
+                assertTrue(unloading.isAlive(), "unload waits for every user");
+                one.close();
+                unloading.join(5000);
+                assertTrue(a.closed);
+            }
         }
     }
 
@@ -226,10 +227,10 @@ class ModelPoolTest {
     void theIdleReaperLeavesAModelWithAUserLeftAndUnloadsItOnceAllAreDone() throws Exception {
         List<String> log = java.util.Collections.synchronizedList(new ArrayList<>());
         try (var pool = new ModelPool(100, Duration.ofSeconds(1))) {
-            var one = pool.acquire("a", 10, 2, () -> new Fake("a", log));
-            Thread.sleep(2500);   // past the timeout, with the reaper running every second
-            assertFalse(one.model().closed, "one of its two users still holds it");
-            one.close();
+            try (var one = pool.acquire("a", 10, 2, () -> new Fake("a", log))) {
+                Thread.sleep(2500);   // past the timeout, with the reaper running every second
+                assertFalse(one.model().closed, "one of its two users still holds it");
+            }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (pool.loadedBytes() > 0 && System.nanoTime() < deadline) Thread.sleep(50);
             assertEquals(List.of("load a", "close a"), log);
