@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -85,12 +86,16 @@ class CatalogTest {
                 new Catalog(root).chatModels().stream().map(Catalog.Model::id).sorted().toList());
     }
 
-    /** A text encoder an image or video model uses is no chat model, whatever its name says (fornax-studio#152, #589). */
+    /**
+     * A text encoder an image or video model uses is no chat model, whatever its name says (fornax-studio#152, #589):
+     * every architecture of the rule lookups and the server share ({@link GgufHeader#ENCODER_ARCHITECTURES}, #590).
+     */
     @Test void textEncodersAreNotChatModels() throws Exception {
         bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
         bytes("city96/umt5-xxl-encoder-gguf", "a", "umt5-xxl-encoder-Q8_0.gguf",
                 GgufHeaderTest.gguf("general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"));
-        bytes("some/clip-l-GGUF", "a", "clip-l-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "clip"));
+        for (String arch : GgufHeader.ENCODER_ARCHITECTURES)
+            bytes("some/" + arch + "-GGUF", "a", arch + "-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", arch));
         assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"),
                 new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
     }

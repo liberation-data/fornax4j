@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -204,6 +205,8 @@ public class GgufHeaderTest {
             assertEquals(Optional.empty(), GgufHeader.encoderOnly(write(arch + ".gguf", gguf("general.architecture", arch))), arch);
         assertEquals(Optional.empty(), GgufHeader.encoderOnly(write("text.gguf", "not a gguf".getBytes(StandardCharsets.US_ASCII))));
         assertEquals(Optional.empty(), GgufHeader.encoderOnly(dir.resolve("missing.gguf")));
+        // the one set that Studio's listing and lookups, the server and in-process providers all ask
+        assertEquals(Set.of("t5encoder", "clip"), GgufHeader.ENCODER_ARCHITECTURES);
     }
 
     @Test void readsScalarsAndStringsPastArrays() throws Exception {
