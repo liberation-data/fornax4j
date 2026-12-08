@@ -19,11 +19,13 @@ class StartSettingsTest {
 
     @Test
     void aValueIsReadStrippedAndCheckedOrRefusedNamingIt() {
-        long port = StudioServer.<Long>checked("FORNAX_STUDIO_PORT", " 5191\n", "a port", v -> StudioServer.within(Long.parseLong(v), 0, 65535));
+        long port = StudioServer.<Long>checked("FORNAX_STUDIO_PORT", " 5191\n", "a port", v -> StudioServer.within(v, 0, 65535));
         assertEquals(5191L, port);
+        assertEquals(Path.of(" a folder "), StudioServer.checked("FORNAX_STUDIO_HOME", " a folder ", "a folder", Path::of),
+                "a folder's name is taken as it is, never stripped");
         for (String bad : new String[] {"abc", "65536", "-1", "51 91", "99999999999999999999"}) {
             var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.checked("FORNAX_STUDIO_PORT", bad, "a port, from 0 to 65535",
-                    v -> StudioServer.within(Integer.parseInt(v), 0, 65535)));
+                    v -> StudioServer.within(v, 0, 65535)));
             assertEquals("FORNAX_STUDIO_PORT is \"" + bad.strip() + "\", not a port, from 0 to 65535", e.getMessage());
         }
         var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.checked("X", "1\n2", "one", Long::parseLong));
@@ -60,6 +62,17 @@ class StartSettingsTest {
     @Test
     void aStubNoneAnswersEndsTheStartInOneLine() throws Exception {
         assertStartRefused(Map.of("FORNAX_STUDIO_STUB", "imag"), "[fornax-studio] FORNAX_STUDIO_STUB: no stub answers 'imag'; the kinds it takes are");
+    }
+
+    @Test
+    void eachBoundEndsTheStartInOneLine() throws Exception {
+        assertStartRefused(Map.of("FORNAX_STUDIO_BUDGET_GB", "-2"), "[fornax-studio] FORNAX_STUDIO_BUDGET_GB is \"-2\", not a number of GB above 0");
+        assertStartRefused(Map.of("FORNAX_STUDIO_BUDGET_GB", "Infinity"),
+                "[fornax-studio] FORNAX_STUDIO_BUDGET_GB is \"Infinity\", not a number of GB above 0");
+        assertStartRefused(Map.of("FORNAX_STUDIO_IDLE_MINUTES", "-1"),
+                "[fornax-studio] FORNAX_STUDIO_IDLE_MINUTES is \"-1\", not a whole number of minutes, 0 or more");
+        assertStartRefused(Map.of("FORNAX_STUDIO_SHUTDOWN_SECONDS", "ten"),
+                "[fornax-studio] FORNAX_STUDIO_SHUTDOWN_SECONDS is \"ten\", not a whole number of seconds, 0 or more");
     }
 
     private void assertStartRefused(Map<String, String> env, String line) throws Exception {
