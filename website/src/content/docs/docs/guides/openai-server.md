@@ -492,8 +492,9 @@ unloading one doesn't):
 fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
 the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)). Fornax4j Studio
 connected to a server, in server mode or as a workspace in a Desk host, loads, unloads and pins through them, from its
-Models window, the server's chat, vision and embedding models alike (an embedding model loaded there is for the
-server's other clients, such as the host's apps): it offers them when `GET /health` says how the server loads (`load`), as a server with these routes
+Models window, every kind of model the server lists alike: chat, vision, embedding, image, song, speech, transcription,
+stems and rerank (one loaded there that Studio doesn't run on a server yet, such as an embedding or image model, is for
+the server's other clients, such as the host's apps): it offers them when `GET /health` says how the server loads (`load`), as a server with these routes
 does, and shows each refusal as the server's, under its name.
 
 ```sh

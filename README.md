@@ -583,13 +583,18 @@ tool-calling demo and Inspect run a model on the server when it serves it (by th
 or `qwen3-vl-4b`, or the Hugging Face reference the server was started with); each reply says where it ran (`ranOn`),
 and a load on the server streams the same status as a load here. With a server, `GET /api/models` lists the server's
 models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): each it serves for chat as `chat:<name>`,
-and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`, which Studio
-runs nothing with but loads, unloads and pins there for the server's other clients (fornax-studio#102), where `<name>`
-is the catalogue's id for a set or vision preset it serves (`qwen3-4b`, `qwen3-vl-4b`, whatever its spelling) and else
-the server's own name; `"server"` is set and `cacheRoot` null. Each model, here or on a server, and each set in
+and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`
+(fornax-studio#102), and each it serves for images (drawing or editing), songs, speech, transcription, stems or
+reranking as `image:`, `song:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
+([#558](https://github.com/liberation-data/fornax4j/issues/558); video isn't served yet), where `<name>` is the id of
+Studio's preset or the catalogue's set it serves (`qwen3-4b`, `qwen3-vl-4b`, `qwen-image-2512`, `whisper-base.en`,
+whatever its spelling) and else the server's own name; `"server"` is set and `cacheRoot` null. Studio runs chat and
+vision models there; the rest it loads, unloads and pins there for the server's other clients, while its Image, Song
+and Transcribe windows say "Not supported in server mode yet" (#417), never running them here instead. Each model,
+here or on a server, and each set in
 `/api/catalogue` is listed with `capabilities` (fornax4j#540), its traits as a server's `GET /v1/models` names them:
 `"tools"` for a chat model that calls tools (with `"generic_tools"` where it calls them through Fornax4j's generic
-format), so Studio can offer a Tools segment. They come from one place: what Fornax4j's catalogue declares for its sets
+format), so Studio can offer a Tools segment, and `"image"`, `"image_edit"` or both for an image model. They come from one place: what Fornax4j's catalogue declares for its sets
 (`ModelCatalog.declared`, the data the website's Tools segment shows), and for any other GGUF what llama.cpp reads from
 its chat template once it is downloaded (`LlamaModel.templateTraits`), through the mapping the server and `Fornax.models()`
 use (`LocalModels.traits`); a server's models list what the server says. Reading such a template, once a file until

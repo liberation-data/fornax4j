@@ -95,7 +95,8 @@ import java.util.regex.Pattern;
  * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
  * server, usable or not, what has no remote path yet (images, songs, video, transcription, setting the hub token) is
  * refused at its route as {@linkplain Features not supported}, a 409, and never runs here instead. Loading, unloading
- * and pinning a model go to the server's model routes ({@link ServerModels}); a refusal there is a 409 with the server's
+ * and pinning a model of any kind the server lists (#558: its image, song, speech, transcription, stems and rerank
+ * models too, which Studio's windows don't run there yet) go to the server's model routes ({@link ServerModels}); a refusal there is a 409 with the server's
  * words under its name and a {@code code} ({@code insufficient_memory}, {@code model_not_found}, {@code model_refused},
  * {@code server_refused}; {@link Placement#refusal}), a model it lists downloading or failed a 409
  * {@code model_not_ready}, and a server older than those routes a 409 {@code off_on_server}.
@@ -328,8 +329,12 @@ public final class StudioServer {
             err.println("[fornax-studio] " + StoppedWaiting.words(e.key(), e.loading(), timeout));
     }
 
-    /** The kinds of work a stub can answer: each one Studio runs itself. An embedder only ever runs on a server. */
-    static final Set<Catalog.Kind> STUBBABLE = EnumSet.complementOf(EnumSet.of(Catalog.Kind.embedding));
+    /**
+     * The kinds of work a stub can answer: each one Studio runs itself. An embedder, a speech, stems or rerank model only
+     * ever runs on a server.
+     */
+    static final Set<Catalog.Kind> STUBBABLE = EnumSet.complementOf(
+            EnumSet.of(Catalog.Kind.embedding, Catalog.Kind.speech, Catalog.Kind.stems, Catalog.Kind.rerank));
 
     /**
      * The kinds {@code FORNAX_STUDIO_STUB} names, as {@code image,song,video}. A kind no stub answers is refused with

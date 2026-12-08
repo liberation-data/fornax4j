@@ -42,11 +42,12 @@ import java.util.stream.Stream;
 final class Catalog {
 
     /**
-     * What a model does. An {@code embedding} model is only ever a Fornax4j Server's ({@link ServerModels}): Studio lists
-     * the server's embedders for the person to load, unload and pin there, for the apps that use the server, and runs none.
+     * What a model does. An {@code embedding}, {@code speech}, {@code stems} or {@code rerank} model is only ever a
+     * Fornax4j Server's ({@link ServerModels}): Studio lists the server's for the person to load, unload and pin there,
+     * for the apps that use the server, and runs none. Each is spelled as the server's {@code kind} says it.
      */
     enum Kind {
-        chat, image, song, video, vision, transcription, embedding;
+        chat, image, song, video, vision, transcription, embedding, speech, stems, rerank;
 
         /**
          * What a model of this kind is used for, as {@link LocalModels#traits} takes it: chat for a vision model too, whose
@@ -60,6 +61,9 @@ final class Catalog {
                 case video -> Capability.VIDEO;   // a use of Studio's own: no Fornax4j provider serves it
                 case transcription -> Capability.TRANSCRIPTION;
                 case embedding -> Capability.EMBEDDING;
+                case speech -> Capability.SPEECH;
+                case stems -> Capability.STEMS;
+                case rerank -> Capability.RERANK;
             };
         }
     }

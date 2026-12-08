@@ -224,7 +224,12 @@ class ServerLoadTest {
         var r = post("/api/models/load", "{\"id\": \"chat:acme/nowhere-GGUF:Q4_K_M\"}");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
-        assertEquals(400, post("/api/models/load", "{\"id\": \"image:flux2-klein\"}").statusCode(), "not a kind a server runs");
+        // an image model this server doesn't serve: not served, as any kind (#558)
+        r = post("/api/models/load", "{\"id\": \"image:flux2-klein\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        assertEquals(400, post("/api/models/load", "{\"id\": \"video:ltx-2.5-distilled\"}").statusCode(),
+                "not a kind a server serves yet (#554)");
     }
 
     /** By fornax-api's type, each refusal's code; its words always under the server's name, whatever they say. */
