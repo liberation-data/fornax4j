@@ -79,9 +79,8 @@ final class Features {
         };
     }
 
-    /** The table as {@code /api/placement} gives it: each feature's key to its use's, the server's health asked once. */
-    static Map<String, Object> of(Placement p) {
-        Placement.Health health = p.onServer() ? p.health() : Placement.Health.UNKNOWN;
+    /** The table as {@code /api/placement} gives it: each feature's key to its use's, by the server's {@code health}. */
+    static Map<String, Object> of(Placement p, Placement.Health health) {
         Map<String, Object> m = new LinkedHashMap<>();
         for (Feature f : Feature.values()) m.put(f.key, use(p, f, health).key);
         return m;
