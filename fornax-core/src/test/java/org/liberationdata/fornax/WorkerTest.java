@@ -1544,21 +1544,18 @@ class WorkerTest {
     }
 
     @Test void aStartThatFailsForAnyReasonLeavesNothing() throws Exception {
+        // its own folders, as they are made: never by listing the temp folders, which other JVMs make and remove too (#386)
+        java.util.Set<java.nio.file.Path> made = java.util.concurrent.ConcurrentHashMap.newKeySet();
         Worker w = worker(FAST.withJvmArgs("no\0argument"));   // ProcessBuilder's IOException
-        var before = workerDirs();
+        w.madeFolder = made::add;
         assertThrows(RuntimeException.class, () -> w.open(SERVICE, null));
         Worker v = worker(FAST);
+        v.madeFolder = made::add;
         v.afterConnect = () -> { throw new ArithmeticException("test"); };   // after it connected
         assertThrows(ArithmeticException.class, () -> v.open(SERVICE, null));
         assertFalse(v.isRunning());
-        java.util.Set<java.nio.file.Path> left = workerDirs();
-        for (int i = 0; i < 100; i++) {   // another process on this machine may start and end one meanwhile
-            left.removeAll(before);
-            left.retainAll(workerDirs());
-            if (left.isEmpty()) break;
-            Thread.sleep(50);
-        }
-        assertEquals(java.util.Set.of(), left);
+        assertFalse(made.isEmpty());
+        assertEquals(List.of(), made.stream().filter(Files::exists).toList());
         for (int i = 0; i < 100 && ProcessHandle.current().children().anyMatch(ProcessHandle::isAlive); i++) Thread.sleep(50);
         assertEquals(0, ProcessHandle.current().children().filter(ProcessHandle::isAlive).count(), "nor the process");
     }
@@ -1570,13 +1567,6 @@ class WorkerTest {
      */
     private static void deleteTree(java.nio.file.Path dir) throws java.io.IOException {
         try (var s = Files.walk(dir)) { for (var p : s.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p); }
-    }
-
-    private static java.util.Set<java.nio.file.Path> workerDirs() throws java.io.IOException {
-        var dirs = new java.util.TreeSet<java.nio.file.Path>();
-        for (var d : List.of(java.nio.file.Path.of(System.getProperty("java.io.tmpdir")), java.nio.file.Path.of("/dev/shm")))
-            if (Files.isDirectory(d)) try (var s = Files.list(d)) { s.filter(f -> f.getFileName().toString().startsWith("fornax-worker-") && Files.isDirectory(f)).forEach(dirs::add); }
-        return dirs;
     }
 
     @Test void aModelThatCantBeFreedEndsItsWorker() throws Exception {
