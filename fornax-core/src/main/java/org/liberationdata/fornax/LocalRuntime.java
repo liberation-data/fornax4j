@@ -213,14 +213,17 @@ public final class LocalRuntime implements AutoCloseable {
     private final Map<String, ModelFacts> facts = new ConcurrentHashMap<>();
     /**
      * For each use, how the providers that run it lease a model found for it, in the order registered: what
-     * {@link #warm} loads with. A use has one provider but songs, whose sets two engines run ({@link #leases(Capability,
-     * Set, Leases)}).
+     * {@link #warm} loads with. A use has one provider but songs and transcription, whose sets two engines run
+     * ({@link #leases(Capability, Set, Leases)}).
      */
     private final Map<Capability, List<Registered>> leases = new ConcurrentHashMap<>();
 
-    /** A provider's way to lease a use's models, for the catalogue engines it runs: all of them when empty. */
-    private record Registered(Set<String> engines, Leases leases) {
-        boolean runs(String engine) { return engines.isEmpty() || engine == null || engines.contains(engine); }
+    /**
+     * A provider's way to lease a use's models, for the catalogue engines it runs (all of them when empty), and for a
+     * model named by reference or path, which has no catalogue set, if {@code files}.
+     */
+    private record Registered(Set<String> engines, boolean files, Leases leases) {
+        boolean runs(String engine) { return engine == null ? files : engines.isEmpty() || engines.contains(engine); }
     }
 
     /**
@@ -377,10 +380,17 @@ public final class LocalRuntime implements AutoCloseable {
      * as {@code acestep.cpp}): a use two engine modules run, each its own sets, as songs are. The first provider made
      * for an engine keeps it; an empty set is every engine, as {@link #leases(Capability, Leases)} is.
      */
-    public void leases(Capability use, Set<String> engines, Leases lease) {
+    public void leases(Capability use, Set<String> engines, Leases lease) { leases(use, engines, true, lease); }
+
+    /**
+     * {@link #leases(Capability, Set, Leases)}, and for a model named by reference or path only if {@code files}: false
+     * for a provider that runs its engines' catalogue sets alone, as Qwen3-ASR's (llama.cpp) transcription does, so that
+     * a whisper.cpp file named for transcription goes to the provider that runs those.
+     */
+    public void leases(Capability use, Set<String> engines, boolean files, Leases lease) {
         Objects.requireNonNull(use, "use");
         Objects.requireNonNull(lease, "lease");
-        leases.computeIfAbsent(use, u -> new CopyOnWriteArrayList<>()).add(new Registered(Set.copyOf(engines), lease));
+        leases.computeIfAbsent(use, u -> new CopyOnWriteArrayList<>()).add(new Registered(Set.copyOf(engines), files, lease));
     }
 
     /** The uses some provider has registered a way to lease models for ({@link #leases}): the ones {@link #warm} loads. */

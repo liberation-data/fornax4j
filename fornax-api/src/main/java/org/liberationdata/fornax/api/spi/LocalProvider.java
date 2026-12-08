@@ -49,8 +49,8 @@ public interface LocalProvider extends AutoCloseable {
     /**
      * The model by this name, or null if it isn't one this provider runs. Nothing loads until a call.
      *
-     * @throws IllegalArgumentException for a model of a kind it runs that it can't run (Qwen3-ASR for whisper's
-     *                                  transcription): {@code Fornax.open} asks no other provider
+     * @throws IllegalArgumentException for a model of a kind it runs that it refuses as named: {@code Fornax.open}
+     *                                  asks no other provider
      */
     Model open(String id);
 

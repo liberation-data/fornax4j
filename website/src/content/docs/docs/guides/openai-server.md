@@ -310,10 +310,23 @@ The reply is a WAV, so ask for `response_format: "wav"` (an OpenAI client asking
 `ffmpeg -i in.mp3 in.wav`) at 8 to 384 kHz, with `whisper-base.en` unless `model` names another (`whisper-large-v3-turbo` for 99
 languages), and `language` and `prompt`. `response_format` is `json` (the default), `text`, `srt`, `vtt` or
 `verbose_json`, which has the segments, each word's start and end, and the language spoken by its English name
-(`english`), as OpenAI gives it. The server transcribes with Whisper only: `qwen3-asr-0.6b` and `qwen3-asr-1.7b`, which
-give text without word times, are refused (`fornax transcribe --model qwen3-asr-0.6b` runs them). A `language`
-whisper doesn't know is a 400 naming `language`, and audio too long to resample to whisper's 16 kHz a 400 naming
-`file`, as fornax-api's in-process transcriber refuses them.
+(`english`), as OpenAI gives it. A `language` whisper doesn't know is a 400 naming `language`, and audio too long to
+resample to whisper's 16 kHz a 400 naming `file`, as fornax-api's in-process transcriber refuses them.
+
+`qwen3-asr-0.6b` and `qwen3-asr-1.7b` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
+faster, but with no times, and the language detected but not said. They are listed with `kind: transcription` and
+`capabilities: ["transcription"]`, and load, pin and count against the memory budget as any model does (their GGUF,
+their audio mmproj and an 8192-token KV cache). For them `json` and `text` are as Whisper's, and `verbose_json` is
+OpenAI's shape without its optional `segments` and `words`, which a model with no times can't fill, and with
+`language: null`:
+
+```json
+{"task": "transcribe", "language": null, "duration": 4.2, "text": "Hello there."}
+```
+
+What needs times or what they don't take is a 400 naming why, before the audio is decoded: `response_format` `srt` or
+`vtt`, `timestamp_granularities`, `language` (they detect it themselves, as `fornax transcribe --language` is refused
+for them) and `prompt`.
 
 ### Stems
 

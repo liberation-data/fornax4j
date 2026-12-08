@@ -2256,4 +2256,134 @@ class ModelRoutesTest {
         download(STEMS_REF);
         assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested(), "the whole set");
     }
+
+    // ---- Qwen3-ASR (#553) ----
+
+    static final String ASR = "qwen3-asr-0.6b";
+
+    /**
+     * A transcription request with these fields: a tenth of a second of stereo at 16 kHz, its channels apart (as
+     * {@link FornaxServerTest#song}), so the route's mix down to mono shows.
+     */
+    private HttpResponse<String> transcribe(List<FornaxServerTest.FormPart> fields) throws Exception {
+        List<FornaxServerTest.FormPart> parts = new java.util.ArrayList<>(fields);
+        parts.add(new FornaxServerTest.FormPart("file", "a.wav", "audio/wav", FornaxServerTest.song(16000, 1600)));
+        var r = FornaxServerTest.multipartRequest("http://127.0.0.1:" + server.port() + "/v1/audio/transcriptions", parts);
+        return http.send(HttpRequest.newBuilder(r, (name, value) -> true).header("Authorization", "Bearer " + KEY).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** {@link #transcribe(List)} with the model and response_format, if not null, and nothing else. */
+    private HttpResponse<String> transcribe(String model, String format) throws Exception {
+        List<FornaxServerTest.FormPart> fields = new java.util.ArrayList<>(List.of(FornaxServerTest.FormPart.field("model", model)));
+        if (format != null) fields.add(FornaxServerTest.FormPart.field("response_format", format));
+        return transcribe(fields);
+    }
+
+    /**
+     * Qwen3-ASR transcribes over HTTP through the seam every route's request goes through: found and leased as a
+     * transcription model (its own pool key), its provider's {@code Transcriber} given the audio mixed down to mono,
+     * listed with {@code kind: transcription} and {@code capabilities: [transcription]}. It gives text alone: json and
+     * text as Whisper's, verbose_json OpenAI's shape without its segments and words, and with no language.
+     */
+    @Test void qwen3AsrTranscribesAsTextAlone() throws Exception {
+        onDisk(ASR);
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        Object before = listed(ASR);
+        assertEquals("transcription", get(before, "kind"));
+        assertEquals(List.of("transcription"), get(before, "capabilities"));
+
+        var r = transcribe(ASR, null);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(Map.of("text", "Hi."), json(r), "json, the default");
+        assertEquals(List.of(ASR + "|1600|16000|null"), fake.heard, "mono, at its own rate, with no language");
+        assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
+        assertTrue(logged.contains("loading " + ASR + " for transcription"), logged.toString());
+        assertEquals(true, get(listed(ASR), "loaded"));
+
+        var text = transcribe(ASR, "text");
+        assertEquals(200, text.statusCode(), text.body());
+        assertEquals("Hi.\n", text.body());
+        assertTrue(text.headers().firstValue("Content-Type").orElse("").startsWith("text/plain"), text.headers().toString());
+
+        var verbose = transcribe(ASR, "verbose_json");
+        assertEquals(200, verbose.statusCode(), verbose.body());
+        var v = (Map<?, ?>) json(verbose);
+        assertEquals(Set.of("task", "language", "duration", "text"), v.keySet(), "no segments or words: " + verbose.body());
+        assertEquals("transcribe", v.get("task"));
+        assertNull(v.get("language"), "Qwen3-ASR doesn't say the language");
+        assertEquals(0.1, ((Number) v.get("duration")).doubleValue(), 1e-9);
+        assertEquals("Hi.", v.get("text"));
+
+        // Whisper's verbose_json keeps its segments and words, beside it
+        var whisper = transcribe(TRANSCRIPTION, "verbose_json");
+        assertEquals(200, whisper.statusCode(), whisper.body());
+        assertTrue(((Map<?, ?>) json(whisper)).keySet().containsAll(Set.of("segments", "words")), whisper.body());
+        assertEquals(1, fake.loaded.stream().filter(k -> k.equals("TRANSCRIPTION:" + ASR)).count(), "loaded once");
+    }
+
+    /**
+     * What Qwen3-ASR can't give or take is a 400 naming why, on the field, before the audio is decoded or the model
+     * found with its files, loaded or called: subtitles and timestamp_granularities need times, it detects the
+     * language itself, and it takes no prompt. Whisper takes them all.
+     */
+    @Test void whatNeedsTimesOrAWhisperOptionIsRefusedForQwen3Asr() throws Exception {
+        onDisk(ASR);
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        Map<String, List<FornaxServerTest.FormPart>> refused = new java.util.LinkedHashMap<>();
+        refused.put("response_format", List.of(FornaxServerTest.FormPart.field("response_format", "srt")));
+        refused.put("response_format ", List.of(FornaxServerTest.FormPart.field("response_format", "vtt")));
+        refused.put("timestamp_granularities", List.of(FornaxServerTest.FormPart.field("response_format", "verbose_json"),
+                FornaxServerTest.FormPart.field("timestamp_granularities[]", "word")));
+        refused.put("timestamp_granularities ", List.of(FornaxServerTest.FormPart.field("timestamp_granularities", "segment")));
+        refused.put("language", List.of(FornaxServerTest.FormPart.field("language", "en")));
+        refused.put("prompt", List.of(FornaxServerTest.FormPart.field("prompt", "Fornax, ggml")));
+        String whisper = "a Whisper model (whisper-large-v3-turbo, whisper-base.en)";
+        Map<String, String> why = Map.of(
+                "response_format", ASR + " gives text alone, with no times: response_format srt needs " + whisper,
+                "response_format ", ASR + " gives text alone, with no times: response_format vtt needs " + whisper,
+                "timestamp_granularities", ASR + " gives text alone, with no times: timestamp_granularities needs " + whisper,
+                "timestamp_granularities ", ASR + " gives text alone, with no times: timestamp_granularities needs " + whisper,
+                "language", ASR + " detects the language itself and takes none: language is for " + whisper,
+                "prompt", ASR + " takes no prompt: prompt is for " + whisper);
+        for (var q : refused.entrySet()) {
+            List<FornaxServerTest.FormPart> fields = new java.util.ArrayList<>(List.of(FornaxServerTest.FormPart.field("model", ASR)));
+            fields.addAll(q.getValue());
+            var r = transcribe(fields);
+            assertEquals(400, r.statusCode(), q.getKey() + ": " + r.body());
+            assertEquals(q.getKey().strip(), get(json(r), "error", "param"), r.body());
+            assertTrue(((String) get(json(r), "error", "message")).startsWith(why.get(q.getKey())), r.body());
+        }
+        assertEquals(List.of(), fake.heard, "nothing transcribed");
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+
+        // Whisper takes each of them
+        for (String format : List.of("srt", "vtt")) assertEquals(200, transcribe(TRANSCRIPTION, format).statusCode(), format);
+        var w = transcribe(List.of(FornaxServerTest.FormPart.field("model", TRANSCRIPTION),
+                FornaxServerTest.FormPart.field("language", "en"), FornaxServerTest.FormPart.field("prompt", "Fornax"),
+                FornaxServerTest.FormPart.field("timestamp_granularities[]", "word")));
+        assertEquals(200, w.statusCode(), w.body());
+    }
+
+    /**
+     * With models loaded only when told to, a transcription with Qwen3-ASR not loaded is the 409 every request gets,
+     * saying its size as the listing does, and loads nothing; once /load has loaded it, the request is served.
+     */
+    @Test void explicitRefusesQwen3AsrNotLoadedAndNeverLoadsIt() throws Exception {
+        onDisk(ASR);
+        explicit();
+        var r = transcribe(ASR, "json");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("model_not_loaded", get(json(r), "error", "code"));
+        assertEquals(ASR, get(json(r), "id"));
+        long size = ((Number) get(json(r), "size_bytes")).longValue();
+        assertEquals(size, ((Number) get(listed(ASR), "size_bytes")).longValue(), "the listing says the same");
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+        assertEquals(List.of(), fake.heard);
+
+        assertEquals(200, post("/v1/models/" + ASR + "/load").statusCode());
+        var served = transcribe(ASR, "json");
+        assertEquals(200, served.statusCode(), served.body());
+        assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
+    }
 }

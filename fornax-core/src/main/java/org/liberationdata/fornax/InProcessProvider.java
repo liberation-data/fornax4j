@@ -73,6 +73,8 @@ public abstract class InProcessProvider implements LocalProvider {
     private final Set<Capability> uses;
     /** The catalogue engines whose sets it runs ({@link ModelSet#engine}): every one when empty. */
     private final Set<String> engines;
+    /** Whether it runs a model named by reference or path, which has no catalogue set. */
+    private final boolean files;
     /** For each call under way, what stops it: {@link #close} runs them all. */
     private final Set<Runnable> running = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
@@ -95,9 +97,20 @@ public abstract class InProcessProvider implements LocalProvider {
      *
      * @param engines the engines whose sets it runs; empty for every one
      */
-    @SuppressWarnings("this-escape")
     protected InProcessProvider(Shared shared, Set<Capability> capabilities, Set<String> engines) {
+        this(shared, capabilities, engines, true);
+    }
+
+    /**
+     * {@link #InProcessProvider(Shared, Set, Set)}, and a model named by reference or path (which has no catalogue set)
+     * only if {@code files}: false for an engine that runs its catalogue sets alone, as Qwen3-ASR's transcription
+     * through llama.cpp does, so that it opens, lists, loads and calls none of the whisper.cpp files that the provider
+     * for those runs.
+     */
+    @SuppressWarnings("this-escape")
+    protected InProcessProvider(Shared shared, Set<Capability> capabilities, Set<String> engines, boolean files) {
         this.engines = Set.copyOf(engines);
+        this.files = files;
         this.capabilities = Collections.unmodifiableSet(EnumSet.copyOf(capabilities));
         EnumSet<Capability> u = EnumSet.copyOf(capabilities);
         u.retainAll(LocalModels.USES);
@@ -134,7 +147,7 @@ public abstract class InProcessProvider implements LocalProvider {
                 return InProcessProvider.this.contextLength(f, contextSize);
             }
         };
-        for (Capability use : uses) runtime.leases(use, this.engines, leases);
+        for (Capability use : uses) runtime.leases(use, this.engines, files, leases);
     }
 
     // ---- what the engine module provides ----
@@ -198,8 +211,11 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     public Set<Capability> templateTraits(Path gguf) { return Set.of(); }
 
-    /** Whether it runs this catalogue set (null for a file or reference): every set, unless it was made for some engines. */
-    private boolean runs(ModelSet set) { return set == null || engines.isEmpty() || engines.contains(set.engine()); }
+    /**
+     * Whether it runs this catalogue set: every set, unless it was made for some engines; and a file or reference (null)
+     * unless it was made for catalogue sets alone.
+     */
+    private boolean runs(ModelSet set) { return set == null ? files : engines.isEmpty() || engines.contains(set.engine()); }
 
     /**
      * The catalogue engines whose sets it runs ({@link ModelSet#engine}), as it was made with them; empty for every
@@ -230,7 +246,7 @@ public abstract class InProcessProvider implements LocalProvider {
      * catalogue alias, a reference's form and a path's file (its header, for what it is) are looked at, and the chat
      * template of a chat model that isn't the catalogue's, once its GGUF is on disk ({@link #templateTraits}).
      *
-     * @throws IllegalArgumentException for a model of its kind that it can't run (Qwen3-ASR for transcription)
+     * @throws IllegalArgumentException for a model of its kind that the lookup refuses ({@link LocalModels#find})
      * @throws UnknownModelException    for a model of its kind its runtime doesn't serve (one not downloaded, when the
      *                                  runtime allows no downloads), with the runtime's wording of what to do about it
      */
@@ -460,9 +476,10 @@ public abstract class InProcessProvider implements LocalProvider {
             ModelSet set = ModelCatalog.byName(id).orElse(null);
             // another engine's set for this use, refused before it is downloaded: this provider's load can't load it (a
             // set of another kind is refused by the lookup, for its kind)
+            String mine = String.join(" or ", new java.util.TreeSet<>(engines));
             if (!runs(set) && models.use(id) == use)
-                throw new IllegalArgumentException(set.id() + " runs on " + set.engine() + ", not on "
-                        + String.join(" or ", new java.util.TreeSet<>(engines)));
+                throw new IllegalArgumentException(set == null ? id + " isn't a catalogue set, and " + mine
+                        + " runs only those here" : set.id() + " runs on " + set.engine() + ", not on " + mine);
             Found found = runtime.forCall(id, use);
             // its host keeps it pinned: its load is a pin
             if (runtime.pinsOnCall(found)) pin(found, runtime.context(found, 0), false, loads);

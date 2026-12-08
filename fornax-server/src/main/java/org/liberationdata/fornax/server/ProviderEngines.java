@@ -24,6 +24,7 @@ import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speaker;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -43,6 +44,7 @@ import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.LlamaProvider;
+import org.liberationdata.fornax.llama.SpeechRecognitionProvider;
 import org.liberationdata.fornax.sd.DiffusionProvider;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.sd.internal.ImageEdits;
@@ -70,8 +72,9 @@ import java.util.stream.Stream;
  * The server's engines, on the in-process providers a Java caller gets through fornax-api ({@code Fornax.open()}), so
  * each capability has one implementation: chat and embeddings run on fornax-llama's provider (or fornax-jitllm's, when
  * jitllm is the language engine), reranking on fornax-llama's (jitllm doesn't rerank), images and their edits, speech,
- * transcription and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs', and songs on fornax-acestep's
- * and fornax-yue2's (each its own engine's sets), all made here over one
+ * transcription and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs' (and Qwen3-ASR's
+ * transcription on fornax-llama's), and songs on fornax-acestep's and fornax-yue2's (each its own engine's sets), all
+ * made here over one
  * {@link LocalRuntime} with the server's settings. Nothing is loaded here: the providers load
  * their own models. What stays is the server's: each request's model looked up first (a name that names nothing is a
  * 404 before anything is downloaded), what the providers throw as HTTP errors, and the listing.
@@ -99,8 +102,9 @@ final class ProviderEngines implements Engines {
      * rather than found with {@link java.util.ServiceLoader}: the server depends on these engine modules, and a provider
      * found on the classpath besides would serve a route the server's own code doesn't.
      */
-    static final List<LocalProvider.Factory> PROVIDERS = List.of(new WhisperProvider.Factory(), new DiffusionProvider.Factory(),
-            new TtsProvider.Factory(), new DemucsProvider.Factory(), new AceStepProvider.Factory(), new Yue2Provider.Factory());
+    static final List<LocalProvider.Factory> PROVIDERS = List.of(new WhisperProvider.Factory(),
+            new SpeechRecognitionProvider.Factory(), new DiffusionProvider.Factory(), new TtsProvider.Factory(),
+            new DemucsProvider.Factory(), new AceStepProvider.Factory(), new Yue2Provider.Factory());
 
     /**
      * The language engine's provider, for chat and embeddings, then {@link #PROVIDERS}: fornax-llama's, or fornax-jitllm's
@@ -120,7 +124,13 @@ final class ProviderEngines implements Engines {
     private final LocalProvider imageProvider, speechProvider;
     /** The image provider, which edits images too ({@link ImageEdits}), in the pool it draws them in. */
     private final ImageEdits edits;
+    /** The provider of whole transcripts, with times: fornax-whisper's, for its sets and models named by file. */
     private final Transcripts transcripts;
+    /**
+     * The providers that transcribe, in the order made: a set that transcribes as text alone ({@link LocalModels#textOnly},
+     * Qwen3-ASR) goes to the first that opens it, through fornax-api's {@link Transcriber} (fornax-llama's).
+     */
+    private final List<LocalProvider> transcribers;
     private final Separations separations;
     /** The providers that make songs, each for its own engines' sets ({@link Songs#engines}): ACE-Step's and YuE2's. */
     private final List<Songs> songs;
@@ -201,9 +211,10 @@ final class ProviderEngines implements Engines {
                     ? jsonChat(Capability.RERANK) : null;
             this.imageProvider = provider(Capability.IMAGE);
             this.speechProvider = provider(Capability.SPEECH);
-            if (!(provider(Capability.TRANSCRIPTION) instanceof Transcripts t))
-                throw new IllegalStateException("the transcription provider gives no whole transcripts (Transcripts)");
-            this.transcripts = t;
+            this.transcribers = providers.stream().filter(p -> p.capabilities().contains(Capability.TRANSCRIPTION)).toList();
+            this.transcripts = transcribers.stream().filter(p -> p instanceof Transcripts).map(p -> (Transcripts) p)
+                    .findFirst().orElseThrow(() -> new IllegalStateException(
+                            "no transcription provider gives whole transcripts (Transcripts)"));
             if (!(provider(Capability.STEMS) instanceof Separations s))
                 throw new IllegalStateException("the stem separation provider gives no stems (Separations)");
             this.separations = s;
@@ -462,12 +473,32 @@ final class ProviderEngines implements Engines {
     // ---- transcription ----
 
     /**
-     * fornax-whisper's provider, through {@link Transcripts} for the whole transcript; whisper's own refusals (a
-     * language, audio that is no sound) are thrown as they are, for the route to place.
+     * Whether the model transcribes as text alone ({@link LocalModels#textOnly}: a Qwen3-ASR set), found as
+     * {@link #transcribe} finds it but with nothing downloaded or loaded, its refusals the same.
+     */
+    @Override public boolean textOnly(String model) {
+        Found f = find(model, Capability.TRANSCRIPTION, false);
+        return f.set() != null && LocalModels.textOnly(f.set());
+    }
+
+    /**
+     * fornax-whisper's provider, through {@link Transcripts} for the whole transcript; or, for a set that gives text
+     * alone (Qwen3-ASR), the provider that opens it, through fornax-api's {@link Transcriber}, as an in-process caller
+     * transcribes with it: the audio mixed down to mono, and a transcript with no segments, nor a language. Either way the
+     * model is found and leased as every route's is ({@link #find}), so one not loaded where models load only when told
+     * to is a 409. The engines' own refusals (a language, audio that is no sound) are thrown as they are, for the route
+     * to place.
      */
     @Override public Transcript transcribe(String model, Audio audio, String language, String prompt) {
         Found f = find(model, Capability.TRANSCRIPTION, true);
-        try { return transcripts.transcript(f.id(), audio, language, prompt); }
+        try {
+            if (f.set() == null || !LocalModels.textOnly(f.set())) return transcripts.transcript(f.id(), audio, language, prompt);
+            Transcriber t = transcribers.stream().map(p -> p.open(f.id())).filter(java.util.Objects::nonNull).findFirst()
+                    .map(Transcriber.class::cast).orElseThrow(() -> new IllegalStateException(
+                            f.id() + " runs on " + f.set().engine() + ", which no transcription provider here has"));
+            var heard = t.transcribe(audio.mono(), audio.sampleRate(), language);
+            return new Transcript(heard.text(), heard.language(), List.of());
+        }
         catch (RuntimeException e) { throw provided(e, null); }
     }
 
@@ -628,7 +659,7 @@ final class ProviderEngines implements Engines {
 
     /** A catalogue set a route here serves; else a 400 on {@code model}, as nothing here could run it once downloaded. */
     private void served(ModelSet set) {
-        if (!ModelCatalog.hasServerEndpoint(set.kind()) || !LocalModels.served(set))
+        if (!ModelCatalog.hasServerEndpoint(set.kind()))
             throw ApiError.badRequest(set.id() + " is a " + set.kind().name().toLowerCase(Locale.ROOT) + " model, "
                     + "which no route of this server runs: it isn't downloaded", "model");
     }

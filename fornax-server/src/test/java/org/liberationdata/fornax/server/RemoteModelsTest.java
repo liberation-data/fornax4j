@@ -20,6 +20,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link ModelsContract} on a Fornax4j Server in this process, over its own engines and pool, through fornax-api's
@@ -62,11 +63,23 @@ class RemoteModelsTest extends ModelsContract {
         calls.put(EDIT, () -> fornax.imageEditor(EDIT).edit("make it blue", picture));
         calls.put(SONG, () -> fornax.songMaker(SONG).song(SongRequest.of("lo-fi").withSeconds(1)));
         calls.put(separator, () -> fornax.stemSeparator(separator).separate(new Track(new float[1], new float[1], 44100)));
+        calls.put(ASR, () -> fornax.transcriber(ASR).transcribe(new float[16000], 16000));
         calls.forEach((id, call) -> {
             var e = assertThrows(NotLoadedException.class, call, id);
             assertEquals(id, e.model(), e.getMessage());
         });
         assertEquals(List.of(), fake == null ? List.of() : fake.loaded, "nothing loaded");
+    }
+
+    /**
+     * A language for Qwen3-ASR is the route's 400 on {@code language}, which says why: it detects the language itself, as
+     * its in-process handle refuses one (#553). Nothing is sent to the model.
+     */
+    @Test void aLanguageForQwen3AsrIsRefusedSayingWhy() {
+        var e = assertThrows(IllegalArgumentException.class, () -> fornax.transcriber(ASR).transcribe(new float[16000], 16000, "de"));
+        assertTrue(e.getMessage().contains(ASR + " detects the language itself and takes none: language is for a Whisper model"),
+                e.getMessage());
+        assertEquals(List.of(), fake.heard);
     }
 
     @Override void closeSide() { if (server != null) server.close(); }

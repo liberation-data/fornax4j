@@ -58,8 +58,9 @@ class WhisperProviderTest {
             assertEquals(Set.of(Capability.TRANSCRIPTION), p.open(file.toString()).capabilities());
             assertNull(p.open("qwen3-4b"));
             assertNull(p.open("no such model"));
-            var asr = assertThrows(IllegalArgumentException.class, () -> p.open("qwen3-asr-0.6b"));
-            assertTrue(asr.getMessage().contains("transcribes through llama.cpp"), asr.getMessage());
+            // Qwen3-ASR's sets are fornax-llama's provider's (#553): left to it, not refused
+            assertNull(p.open("qwen3-asr-0.6b"));
+            assertNull(p.download("qwen3-asr-0.6b", d -> {}));
         }
     }
 

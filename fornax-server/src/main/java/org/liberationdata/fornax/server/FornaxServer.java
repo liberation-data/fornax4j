@@ -3,6 +3,7 @@ package org.liberationdata.fornax.server;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
@@ -91,7 +92,9 @@ import java.util.function.Consumer;
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein]), answered as {@code /v1/images/generations} is</li>
- *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart)</li>
+ *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a
+ *       Whisper model, with times (verbose_json's segments and words, srt, vtt), or a Qwen3-ASR set, as text alone
+ *       ({@code refuseTimes})</li>
  *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
  *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
  *   <li>{@code POST /v1/audio/songs}: a song from a prompt (its style) and lyrics, by a catalogue song set
@@ -1115,6 +1118,8 @@ public final class FornaxServer implements AutoCloseable {
             throw ApiError.badRequest("response_format must be json, text, verbose_json, srt or vtt", "response_format");
         String language = form.given("language") == null ? null : form.given("language").strip();
         String prompt = form.given("prompt");
+        boolean textOnly = engines.textOnly(model);
+        if (textOnly) refuseTimes(model, format, form);
         // Decoded, a WAV is floats for two channels: an 8-bit mono file is 8 times its size, more again resampled and
         // mixed down, which {@link #buffering} doesn't count. So one is decoded at a time, and held only while it is
         // transcribed (as each whisper model takes one request at a time anyway); others wait with just their bytes.
@@ -1134,17 +1139,44 @@ public final class FornaxServer implements AutoCloseable {
             case "srt" -> send(ex, 200, "text/plain; charset=utf-8", t.srt().getBytes(StandardCharsets.UTF_8));
             case "vtt" -> send(ex, 200, "text/vtt; charset=utf-8", t.vtt().getBytes(StandardCharsets.UTF_8));
             case "verbose_json" -> {
-                List<Object> segments = new ArrayList<>(), words = new ArrayList<>();
-                for (int i = 0; i < t.segments().size(); i++) {
-                    var s = t.segments().get(i);
-                    segments.add(Json.obj("id", i, "start", s.start(), "end", s.end(), "text", s.text()));
+                Map<String, Object> reply = new LinkedHashMap<>(Json.obj("task", "transcribe", "language",
+                        languageName(t.language()), "duration", audio.seconds(), "text", text));
+                if (!textOnly) {   // a model that gives text alone has no times: no segments or words, rather than none heard
+                    List<Object> segments = new ArrayList<>(), words = new ArrayList<>();
+                    for (int i = 0; i < t.segments().size(); i++) {
+                        var s = t.segments().get(i);
+                        segments.add(Json.obj("id", i, "start", s.start(), "end", s.end(), "text", s.text()));
+                    }
+                    for (var w : t.words()) words.add(Json.obj("word", w.text().strip(), "start", w.start(), "end", w.end()));
+                    reply.put("segments", segments);
+                    reply.put("words", words);
                 }
-                for (var w : t.words()) words.add(Json.obj("word", w.text().strip(), "start", w.start(), "end", w.end()));
-                json(ex, 200, Json.obj("task", "transcribe", "language", languageName(t.language()), "duration", audio.seconds(), "text", text,
-                        "segments", segments, "words", words));
+                json(ex, 200, reply);
             }
             default -> json(ex, 200, Json.obj("text", text));
         }
+    }
+
+    /**
+     * What a model that gives text alone ({@link Engines#textOnly}: Qwen3-ASR) can't answer, as a 400 naming why, before
+     * the audio is decoded: subtitles ({@code srt}, {@code vtt}) and {@code timestamp_granularities}, which need times;
+     * a {@code language}, which it detects itself and takes none of (as {@code fornax transcribe --language} is refused
+     * for it); and a {@code prompt}, which it takes none of. Its {@code json}, {@code text} and {@code verbose_json}
+     * (the text, with no segments or words) are answered.
+     */
+    private static void refuseTimes(String model, String format, AudioForm form) {
+        String whisper = "a Whisper model (" + LocalModels.transcriptionIds(false) + ")";
+        if (format.equals("srt") || format.equals("vtt"))
+            throw ApiError.badRequest(model + " gives text alone, with no times: response_format " + format + " needs "
+                    + whisper + "; json, text and verbose_json (the text, with no segments or words) work", "response_format");
+        for (String name : List.of("timestamp_granularities[]", "timestamp_granularities"))
+            if (form.given(name) != null)
+                throw ApiError.badRequest(model + " gives text alone, with no times: timestamp_granularities needs " + whisper,
+                        "timestamp_granularities");
+        if (form.given("language") != null)
+            throw ApiError.badRequest(model + " detects the language itself and takes none: language is for " + whisper, "language");
+        if (form.given("prompt") != null)
+            throw ApiError.badRequest(model + " takes no prompt: prompt is for " + whisper, "prompt");
     }
 
     /** The longest song {@code /v1/audio/stems} separates, in seconds ({@link Requests#MAX_STEMS_SECONDS}). */

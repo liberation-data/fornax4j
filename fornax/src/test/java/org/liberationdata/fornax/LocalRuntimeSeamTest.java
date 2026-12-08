@@ -83,6 +83,22 @@ public class LocalRuntimeSeamTest {
     }
 
     /**
+     * Transcription runs on two engines' providers, found through ServiceLoader in whatever order: Qwen3-ASR's sets open on
+     * fornax-llama's, and Whisper's sets and a whisper.cpp file by path on fornax-whisper's (#553). Nothing loads.
+     */
+    @Test
+    void eachTranscriptionModelOpensOnTheProviderForItsEngine() throws Exception {
+        Path file = Files.writeString(dir.resolve("ggml-whisper-tiny.bin"), "x");
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            for (String id : List.of("qwen3-asr-0.6b", "qwen3-asr-1.7b"))
+                assertTrue(fornax.transcriber(id).getClass().getName().startsWith(
+                        org.liberationdata.fornax.llama.SpeechRecognitionProvider.class.getName()), id);
+            for (String id : List.of("whisper-base.en", file.toString()))
+                assertTrue(fornax.transcriber(id).getClass().getName().startsWith(WhisperProvider.class.getName()), id);
+        }
+    }
+
+    /**
      * A server makes its runtime, puts it in a fresh state, and makes each engine's provider from its factory over
      * that state, without ServiceLoader: they all run on its runtime, and find models with its settings (its models,
      * no downloads, its wording).

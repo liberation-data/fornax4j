@@ -61,6 +61,8 @@ abstract class ModelsContract {
     static final String EDIT = "qwen-image-edit";
     /** A song set, on disk too. */
     static final String SONG = "ace-step-turbo";
+    /** Qwen3-ASR's sets, on disk too: transcription as text alone, through llama.cpp (#553). */
+    static final String ASR = "qwen3-asr-0.6b", ASR_LARGE = "qwen3-asr-1.7b";
     /**
      * The context the catalogue files' headers say their models were trained for ({@link ProviderEnginesTest#header}),
      * and so what a load without a size gives them here, where the settings' context is 0, the model's own.
@@ -90,7 +92,7 @@ abstract class ModelsContract {
         Path meminfo = dir.resolve("machine/proc/meminfo");
         Files.createDirectories(meminfo.getParent());
         Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (6L << 20) + " kB\n");
-        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT, SONG))
+        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT, SONG, ASR, ASR_LARGE))
             for (var p : ModelCatalog.require(id).parts()) {
                 Path f = dir.resolve("models").resolve(p.primary().file());
                 Files.createDirectories(f.getParent());
@@ -332,7 +334,8 @@ abstract class ModelsContract {
      * use for a reranker or a file of no set; loaded or not (a reranker's or stems file, listed in-process once loaded).
      */
     @Test void eachModelIsListedWithItsKind() {
-        var kinds = Map.of(CHAT, "chat", IMAGE, "image", SPEECH, "speech", TRANSCRIPTION, "transcription", SONG, "song");
+        var kinds = Map.of(CHAT, "chat", IMAGE, "image", SPEECH, "speech", TRANSCRIPTION, "transcription", SONG, "song",
+                ASR, "transcription", ASR_LARGE, "transcription");
         var listed = listed();
         kinds.forEach((id, kind) -> assertEquals(kind, listed.get(id) == null ? null : listed.get(id).kind(), id));
         assertEquals("chat", fornax.load(CHAT).kind(), "loaded too");
@@ -351,7 +354,36 @@ abstract class ModelsContract {
         assertEquals(List.of("SONG:" + SONG, "SONG:" + SONG), fake.loaded);
     }
 
+    /**
+     * Both Qwen3-ASR sets are listed as transcription models, with the transcription trait alone, sized as any model is
+     * (their GGUF and mmproj, and what their provider counts besides), and load and pin as their own use (#553).
+     */
+    @Test void qwen3AsrIsListedAsATranscriptionModelAndLoads() {
+        var listed = listed();
+        for (String id : List.of(ASR, ASR_LARGE))
+            assertEquals(new ModelInfo(id, Set.of(Capability.TRANSCRIPTION), ModelInfo.State.NOT_LOADED, 0, size(id), disk(id),
+                    false, null, -1, -1, "transcription"), listed.get(id), id);
+        ModelInfo pinned = fornax.pin(ASR);
+        assertEquals(new ModelInfo(ASR, Set.of(Capability.TRANSCRIPTION), ModelInfo.State.LOADED, size(ASR), size(ASR),
+                disk(ASR), true, null, -1, -1, "transcription"), pinned);
+        assertEquals(pinned, listed().get(ASR));
+        assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
+    }
+
     // ---- calls ----
+
+    /**
+     * A Qwen3-ASR set transcribes through fornax-api's {@code Transcriber} as text alone, with no language: in-process
+     * its provider's handle is called, and on a server its route calls the same handle and answers verbose_json without
+     * one (#553).
+     */
+    @Test void qwen3AsrTranscribesAsTextAlone() {
+        var t = fornax.transcriber(ASR).transcribe(new float[16000], 16000);
+        assertEquals("Hi.", t.text());
+        assertNull(t.language());
+        assertEquals(List.of(ASR + "|16000|16000|null"), fake.heard);
+        assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
+    }
 
     /**
      * A reranker scores each document, best first, with the tokens it read: the fake scores a document its index over
