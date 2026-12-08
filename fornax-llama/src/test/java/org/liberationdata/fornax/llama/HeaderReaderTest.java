@@ -161,6 +161,41 @@ class HeaderReaderTest {
         assertFalse(read.kept(), "not about the file: read it again later");
     }
 
+    /** The devices are listed in the helper too, under fornax.isolation=process (Devices.list): its JSON comes back. */
+    @Test
+    void theDevicesAreListedInTheHelper() {
+        var r = reader(Duration.ofMinutes(1), Duration.ofSeconds(30));
+        String json = r.devices();
+        assertEquals("[{\"name\": \"CPU\", \"pid\": " + r.pid() + "}]", json);
+        assertNotEquals(ProcessHandle.current().pid(), r.pid());
+    }
+
+    /** A listing that crashes the helper says so, of the devices rather than of a header, and the next gets a new one. */
+    @Test
+    void aListingThatCrashesTheHelperSaysSo() {
+        reader = new HeaderReader(Stub.class.getName(), Duration.ofMinutes(1), Duration.ofSeconds(30),
+                FAST.withJvmArgs("-Dfornax.test.devicesCrash=true"));
+        var x = assertThrows(IllegalStateException.class, reader::devices);
+        assertTrue(x.getMessage().startsWith("the helper process reading the devices crashed"), x.getMessage());
+        assertFalse(reader.running(), "ended: the next read starts a new one");
+        assertEquals(ChatTemplates.TOOLS_NATIVE | ChatTemplates.THINKING, reader.chatTraits(Path.of("qwen3.gguf")).bits());
+    }
+
+    /**
+     * A listing that hangs (a GPU driver that hangs) ends at the time limit, said of the devices, so a server's /health
+     * waits no longer than that.
+     */
+    @Test
+    void aListingThatHangsEndsAtTheTimeLimit() {
+        reader = new HeaderReader(Stub.class.getName(), Duration.ofMinutes(1), Duration.ofSeconds(2),
+                FAST.withJvmArgs("-Dfornax.test.devicesHang=true"));
+        long t0 = System.nanoTime();
+        var x = assertThrows(IllegalStateException.class, reader::devices);
+        double seconds = (System.nanoTime() - t0) / 1e9;
+        assertEquals("reading the devices took longer than 2 s, and the helper process reading it was ended", x.getMessage());
+        assertTrue(seconds < 10, "ended at its time limit, not at the hang's end: " + seconds + " s");
+    }
+
     private static boolean waitForEnd(long pid) {
         var p = ProcessHandle.of(pid);
         if (p.isEmpty()) return true;
@@ -177,6 +212,13 @@ class HeaderReaderTest {
         }
 
         @Override public byte[] call(String method, byte[] args, Call call, Consumer<byte[]> events) {
+            if (method.equals("devices")) {   // no file: a crash or a hang asked for by a property
+                if (Boolean.getBoolean("fornax.test.devicesCrash")) Runtime.getRuntime().halt(3);
+                if (Boolean.getBoolean("fornax.test.devicesHang")) {
+                    try { Thread.sleep(60_000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }
+                return new Wire.Out().string("[{\"name\": \"CPU\", \"pid\": " + ProcessHandle.current().pid() + "}]").toBytes();
+            }
             Wire.In in = new Wire.In(args);
             String file = in.string();
             switch (file) {

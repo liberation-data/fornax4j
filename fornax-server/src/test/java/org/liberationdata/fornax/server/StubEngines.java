@@ -317,6 +317,15 @@ class StubEngines implements Engines {
      */
     volatile State kleinState = State.NOT_LOADED;
 
+    /** What {@link #devices} gives, or null to fail as a server whose engine library can't be loaded does. */
+    volatile List<org.liberationdata.fornax.llama.Devices.Device> devices = List.of(new org.liberationdata.fornax.llama.Devices.Device(
+            "CPU", "Test CPU", "CPU", org.liberationdata.fornax.llama.Devices.Type.CPU, java.util.Optional.empty(), 64_000_000_000L, 32_000_000_000L));
+
+    @Override public List<org.liberationdata.fornax.llama.Devices.Device> devices() {
+        if (devices == null) throw new IllegalStateException("the engine library can't be loaded: test");
+        return devices;
+    }
+
     @Override public List<Listed> models() {
         return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768), List.of("chat"), 2500, 2500,
                         2300, false, 8192),

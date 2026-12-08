@@ -69,7 +69,16 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   `-Pfornax.cli.nativesVersion=0.3.8` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 
-`fornax info` shows which Java, engines and cache it uses.
+`fornax info` shows which Java, engines and cache it uses, and the devices models would run on: its Backend line names
+each device ggml lists, with its backend, driver (Vulkan's, where it can be told) and memory, such as
+
+```
+Backend   AMD Radeon 8060S Graphics (RADV STRIX_HALO) (Vulkan, radv Mesa 26.2.8, 70 GB)
+          AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (CPU, 130 GB)
+```
+
+It loads the engine library to list them, which starts the GPU's runtime, but loads no model. When there is no library,
+or it can't list them, the line names the backend from the library's folder or natives jar instead, and says why.
 
 ## When a model may not fit
 

@@ -10,6 +10,11 @@
 #include "gguf.h"
 #include "fornax_llama_vocab.h"
 #include "fornax_log.h"
+#include "ggml-backend.h"
+#ifdef FORNAX_VULKAN
+#include "ggml-vulkan.h"   // GGML_VK_NAME
+#include <vulkan/vulkan.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +26,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -668,13 +674,25 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
     });
 }
 
-// Whether load_model has started llama.cpp's backends: nothing before it reaches ggml's device registry, which is where a
-// GPU backend starts (fornax_llama_backend_started). Reading a header (kv_bytes, chat_traits) never sets it.
+// Whether load_model or fornax_llama_devices has started llama.cpp's backends: nothing before them reaches ggml's device
+// registry, which is where a GPU backend starts (fornax_llama_backend_started). Reading a header (kv_bytes, chat_traits)
+// never sets it.
 std::atomic<bool> g_backend_started{false};
 
 // llama.cpp's and mtmd's log: quiet by default (only errors), all of it with FORNAX_VERBOSE; made printable either way.
 void log_line(ggml_log_level level, const char * text, void *) {
     if (level >= GGML_LOG_LEVEL_ERROR || fornax_log::verbose()) fornax_log::print(text);
+}
+
+// Process-wide setup, once: the log, then llama.cpp's backends, which starts ggml's device registry (a GPU's runtime).
+// Once whichever thread comes first, a load or a listing of the devices (a server's /health, beside a load).
+void start_backends() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        llama_log_set(log_line, nullptr);
+        llama_backend_init();
+        g_backend_started = true;
+    });
 }
 
 // Where this thread's next load reports how far it has got (fornax_llama_set_load_progress), or null.
@@ -685,11 +703,7 @@ thread_local float * t_load_progress = nullptr;
 fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     float * progress = t_load_progress;
     t_load_progress = nullptr;   // for this load only: a pointer left behind would outlive its float
-    if (!g_backend_started.load()) {
-        llama_log_set(log_line, nullptr);
-        llama_backend_init();
-        g_backend_started = true;
-    }
+    start_backends();
     if (std::string why = fornax_vocab::header_refusal(model_path); !why.empty()) { g_err = why; return nullptr; }
     auto * h = new fornax_llama();
     llama_model_params mp = llama_model_default_params();
@@ -1580,6 +1594,136 @@ int fornax_llama_chat_traits(const char * model_path) {
     in.tool_choice = COMMON_CHAT_TOOL_CHOICE_REQUIRED;
     traits |= common_chat_templates_apply(templates.get(), in).grammar.empty() ? 2 : 1;
     return traits;
+    });
+}
+
+namespace {
+// A device's driver, where its backend can say: the Vulkan build asks Vulkan itself, as ggml doesn't give it.
+struct device_driver { std::string name, info; };
+
+#ifdef FORNAX_VULKAN
+// One Vulkan physical device as an instance of this shim's own sees it: what ggml's description of it says (its
+// deviceName), its PCI bus id as ggml's props give it ("domain:bus:device.function", or empty without
+// VK_EXT_pci_bus_info), and its driver (VkPhysicalDeviceDriverProperties).
+struct vulkan_device { std::string device_name, pci_bus_id; device_driver driver; };
+
+// Every physical device the Vulkan loader lists, from an instance of this shim's own (ggml's is private to it), read
+// once: a driver doesn't change while the process runs. Devices older than Vulkan 1.2, which has no driver properties
+// in its core, are left out, as is everything when no 1.2 instance can be had.
+const std::vector<vulkan_device> & vulkan_devices() {
+    static const std::vector<vulkan_device> devices = [] {
+        std::vector<vulkan_device> out;
+        VkApplicationInfo app = {};
+        app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+        app.pApplicationName = "fornax_llama devices";
+        app.apiVersion = VK_API_VERSION_1_2;
+        VkInstanceCreateInfo ci = {};
+        ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+        ci.pApplicationInfo = &app;
+        VkInstance instance = VK_NULL_HANDLE;
+        if (vkCreateInstance(&ci, nullptr, &instance) != VK_SUCCESS) return out;
+        uint32_t n = 0;
+        std::vector<VkPhysicalDevice> physical;
+        if (vkEnumeratePhysicalDevices(instance, &n, nullptr) == VK_SUCCESS) {
+            physical.resize(n);
+            if (vkEnumeratePhysicalDevices(instance, &n, physical.data()) != VK_SUCCESS) n = 0;
+            physical.resize(n);
+        }
+        for (VkPhysicalDevice d : physical) {
+            VkPhysicalDeviceProperties p;
+            vkGetPhysicalDeviceProperties(d, &p);
+            if (p.apiVersion < VK_API_VERSION_1_2) continue;
+            uint32_t n_ext = 0;
+            vkEnumerateDeviceExtensionProperties(d, nullptr, &n_ext, nullptr);
+            std::vector<VkExtensionProperties> ext(n_ext);
+            if (vkEnumerateDeviceExtensionProperties(d, nullptr, &n_ext, ext.data()) != VK_SUCCESS) n_ext = 0;
+            bool pci = false;
+            for (uint32_t i = 0; i < n_ext; i++) pci = pci || strcmp(ext[i].extensionName, VK_EXT_PCI_BUS_INFO_EXTENSION_NAME) == 0;
+            VkPhysicalDevicePCIBusInfoPropertiesEXT bus = {};
+            bus.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT;
+            VkPhysicalDeviceDriverProperties driver = {};
+            driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+            if (pci) driver.pNext = &bus;
+            VkPhysicalDeviceProperties2 p2 = {};
+            p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2.pNext = &driver;
+            vkGetPhysicalDeviceProperties2(d, &p2);
+            char id[16] = "";   // as ggml-vulkan.cpp's ggml_backend_vk_get_device_pci_id writes it
+            if (pci) snprintf(id, sizeof(id), "%04x:%02x:%02x.%x", bus.pciDomain, bus.pciBus, bus.pciDevice, (unsigned) (uint8_t) bus.pciFunction);
+            out.push_back({p2.properties.deviceName, id, {driver.driverName, driver.driverInfo}});
+        }
+        vkDestroyInstance(instance, nullptr);
+        return out;
+    }();
+    return devices;
+}
+#endif
+
+// The driver of one of ggml's devices, or none (false): only a Vulkan device's, in the Vulkan build. ggml's description of
+// a Vulkan device is its deviceName, and its props' device_id the PCI bus id where the device has VK_EXT_pci_bus_info. The
+// driver is the one physical device with both; with none, or several (one GPU under two drivers, or two cards alike
+// without a bus id), there is no telling which ggml took, so none is given.
+bool driver_of(const char * backend, const ggml_backend_dev_props & props, device_driver * out) {
+#ifdef FORNAX_VULKAN
+    if (strcmp(backend, GGML_VK_NAME) != 0 || !props.description) return false;
+    const std::string pci = props.device_id ? props.device_id : "";
+    const vulkan_device * match = nullptr;
+    for (const vulkan_device & d : vulkan_devices()) {
+        if (d.device_name != props.description || (!pci.empty() && d.pci_bus_id != pci)) continue;
+        if (match) return false;
+        match = &d;
+    }
+    if (!match) return false;
+    *out = match->driver;
+    return true;
+#else
+    (void) backend; (void) props; (void) out;
+    return false;
+#endif
+}
+
+// ggml's type of device, as fornax_llama_devices says it
+const char * type_word(enum ggml_backend_dev_type t) {
+    switch (t) {
+        case GGML_BACKEND_DEVICE_TYPE_CPU:   return "cpu";
+        case GGML_BACKEND_DEVICE_TYPE_GPU:   return "gpu";
+        case GGML_BACKEND_DEVICE_TYPE_IGPU:  return "igpu";
+        case GGML_BACKEND_DEVICE_TYPE_ACCEL: return "accel";
+        case GGML_BACKEND_DEVICE_TYPE_META:  return "meta";
+    }
+    return "unknown";
+}
+}  // namespace
+
+int fornax_llama_devices(char ** out_json) {
+    return guarded("listing the devices", 7, [&]() -> int {
+        start_backends();
+        common_json list = common_json::array();
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            ggml_backend_dev_props props = {};
+            ggml_backend_dev_get_props(dev, &props);
+            ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+            const char * backend = reg ? ggml_backend_reg_name(reg) : "";
+            common_json d = common_json::object();
+            d["name"] = props.name ? props.name : "";
+            d["description"] = props.description ? props.description : "";
+            d["backend"] = backend ? backend : "";
+            d["type"] = type_word(props.type);
+            d["memory_total"] = (uint64_t) props.memory_total;
+            d["memory_free"] = (uint64_t) props.memory_free;
+            device_driver driver;
+            if (driver_of(backend ? backend : "", props, &driver)) {
+                common_json v = common_json::object();
+                v["name"] = driver.name;
+                v["info"] = driver.info;
+                d["driver"] = v;
+            }
+            list.push_back(d);
+        }
+        // a driver's or a device's name is the driver's text: any bytes that aren't UTF-8 become U+FFFD, not a throw
+        *out_json = dup(list.dump_safe());
+        return 0;
     });
 }
 

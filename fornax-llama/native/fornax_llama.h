@@ -178,8 +178,22 @@ int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx);
 // fornax_llama_last_error saying why.
 int fornax_llama_chat_traits(const char * model_path);
 
-// 1 once a model has been loaded in this process, which starts llama.cpp's backends (a GPU's among them); 0 until then.
-// Reading a header (fornax_llama_kv_bytes, fornax_llama_chat_traits) doesn't.
+// The devices ggml would run a model on, without loading one: every device in ggml's registry, in its order, as a JSON
+// array in *out_json (free it with fornax_llama_free):
+//   [{"name": "Vulkan0", "description": "AMD Radeon 8060S Graphics (RADV GFX1151)", "backend": "Vulkan",
+//     "type": "igpu", "memory_total": n, "memory_free": n, "driver": {"name": "radv", "info": "Mesa 26.2.8"}}, ...]
+// name, description, type and memory are ggml_backend_dev_get_props': type is "cpu", "gpu", "igpu" (an integrated GPU,
+// using system memory), "accel" (BLAS, AMX: beside the CPU) or "meta"; memory in bytes. backend is the device's registry
+// name (ggml_backend_reg_name: "Vulkan", "MTL", "ROCm", "CUDA", "CPU", "BLAS", ...). driver is there only where it can be told:
+// in the Vulkan build, a Vulkan device's VkPhysicalDeviceDriverProperties, read from an instance of the shim's own and
+// matched to ggml's device by its name and PCI bus id; absent, never guessed, when no physical device or more than one
+// matches. Starts llama.cpp's backends, a GPU's runtime among them (fornax_llama_backend_started is 1 after it), but
+// allocates no buffer on a device (a CUDA or HIP build does make each GPU's context, to read its free memory). 0, or 7
+// with fornax_llama_last_error saying why.
+int fornax_llama_devices(char ** out_json);
+
+// 1 once a model has been loaded in this process, or the devices listed (fornax_llama_devices), which starts llama.cpp's
+// backends (a GPU's among them); 0 until then. Reading a header (fornax_llama_kv_bytes, fornax_llama_chat_traits) doesn't.
 int fornax_llama_backend_started(void);
 
 // Whether a computation in this handle failed part-way, when the GPU may still be at work on its memory. From then on every

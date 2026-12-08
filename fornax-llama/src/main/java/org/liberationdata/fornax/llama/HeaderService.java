@@ -12,9 +12,11 @@ import java.util.function.Consumer;
  * engine library opened without its GPU check ({@link GgufHeaders#unchecked()}), and runs no model. Not for direct
  * use; the worker creates it by name.
  *
- * <p>Methods: {@code chatTraits} (a path; a {@link ChatTemplates.Read}, {@link #encode encoded}) and {@code kvBytes}
+ * <p>Methods: {@code chatTraits} (a path; a {@link ChatTemplates.Read}, {@link #encode encoded}), {@code kvBytes}
  * (a path and a context in tokens; {@code true} and the bytes, or {@code false} and why for a file it can't size a
- * KV cache from: {@link GgufHeaders.Unreadable}, said apart from the library failing, which throws).
+ * KV cache from: {@link GgufHeaders.Unreadable}, said apart from the library failing, which throws) and {@code devices}
+ * (nothing; the engine's JSON of {@link Devices#list}, read through the same library: it starts ggml's backends, a GPU's
+ * runtime among them, in the helper rather than here).
  */
 public final class HeaderService implements WorkerService {
     /** config: none. */
@@ -34,6 +36,7 @@ public final class HeaderService implements WorkerService {
                 try { yield new Wire.Out().bool(true).longValue(headers.kvBytes(gguf, context)).toBytes(); }
                 catch (GgufHeaders.Unreadable e) { yield new Wire.Out().bool(false).string(e.getMessage()).toBytes(); }
             }
+            case "devices" -> new Wire.Out().string(Devices.json(Devices.Engine::unchecked)).toBytes();
             default -> throw new IllegalArgumentException("HeaderService has no method " + method);
         };
     }

@@ -116,8 +116,9 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
   neither `tools` nor `thinking`, and a chat with tools on it is refused. The helper opens the engine library without
   Fornax's GPU check and runs no model, so listing models never reaches the GPU driver from your JVM; it starts on the
   first read (a first listing waits for its JVM to start) and ends after 30 seconds without one. Each file is read once, until
-  it changes. Your JVM still loads the engine library if you call `LlamaModel.kvCacheBytes` or
-  `LlamaModel.mediaMarker()` yourself.
+  it changes. The devices (`Devices.list()`, a server's `/health`, `fornax info`) are listed in the same helper,
+  which does reach the GPU driver there, so a driver that crashes takes down the helper, not your JVM. Your JVM still
+  loads the engine library if you call `LlamaModel.kvCacheBytes` or `LlamaModel.mediaMarker()` yourself.
 - **Its environment** is only what a worker needs: the system's variables (`PATH`, `HOME`, the locale, `LD_LIBRARY_PATH`,
   ...), the settings of the GPU drivers and engines (`VK_*`, `GGML_*`, `HSA_*`, `HIP_*`, `CUDA_*`, `MESA_*`, ...), where
   models are (`HF_HOME`, `HF_HUB_CACHE`), and Fornax's `FORNAX_ACESTEP_VAE_CHUNK`, `FORNAX_ALLOW_CPU`, `FORNAX_BACKEND`,

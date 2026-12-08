@@ -430,7 +430,7 @@ fornax transcribe speech.wav --model qwen3-asr-0.6b   # text only, about twice W
 fornax see qwen3-vl-4b image.png "What is by the door?"
 fornax server -m qwen3-4b                         # an OpenAI-compatible API at http://127.0.0.1:54154/v1
 fornax test flux2-klein                           # load, generate a little, report speed
-fornax info                                       # Java, native libraries, cache, token
+fornax info                                       # Java, native libraries, devices, cache, token
 ```
 
 Every command that runs a model downloads it first if it isn't in the cache yet, as `fornax pull` would. `image`, `song`

@@ -188,6 +188,12 @@ interface Engines extends AutoCloseable {
     List<Listed> models();
 
     /**
+     * The devices models run on, for {@code /health}: {@link org.liberationdata.fornax.llama.Devices#list}, or a test's.
+     * @throws RuntimeException if they can't be listed (the engine library can't be loaded)
+     */
+    List<org.liberationdata.fornax.llama.Devices.Device> devices();
+
+    /**
      * Does {@code action} to the model, and gives it as {@link #models} lists it after. Nothing is downloaded. The
      * actions are fornax-api's ({@link LocalProvider.Action}), so a server's model routes and {@code Fornax.load} and
      * the rest in-process name the same four.

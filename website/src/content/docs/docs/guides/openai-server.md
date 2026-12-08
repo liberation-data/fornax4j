@@ -130,12 +130,27 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"idle_minutes": 15}`: `load` is
+"idle_minutes": 15, "devices": [...]}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
 [context size](#context-size) and the estimate route answers, and `idle_minutes` how long a model stays loaded unused
-before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle). A
-server from before each leaves it out. Errors are OpenAI's: the HTTP status and
+before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle).
+`devices` names the devices models run on, as `fornax info` does, each as
+
+```json
+{"name": "Vulkan0", "description": "AMD Radeon 8060S Graphics (RADV STRIX_HALO)", "backend": "Vulkan",
+ "type": "integrated_gpu", "driver": {"name": "radv", "info": "Mesa 26.2.8"}, "memory_total": 69516578816,
+ "memory_free": 64285470720, "label": "AMD Radeon 8060S Graphics (RADV STRIX_HALO) (Vulkan, radv Mesa 26.2.8, 70 GB)"}
+```
+
+`backend` is `Vulkan`, `Metal`, `HIP`, `CUDA` or `CPU` (or another ggml names, such as `BLAS`); `type` is `gpu`,
+`integrated_gpu`, `cpu`, `accelerator` or `other`; `driver` is `null` where the backend can't say (only Vulkan's is
+read, and only when it can be told which physical device ggml took); memory is in bytes, the free memory read on each
+request (ggml counts all of the CPU's as free, but on Windows). The list is in ggml's order, and empty only when they
+can't be listed (the engine library can't be loaded, or the helper process failed): ggml always lists the CPU. Like
+every route, `/health` needs the server's key when it has [keys](#api-keys). Listing them starts the GPU's runtime in the server, or with
+`fornax.isolation=process` in the [helper process](/docs/guides/isolation/#how-it-works), but loads no model. A
+server from before each field leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
