@@ -481,6 +481,41 @@ abstract class ModelsContract {
     }
 
     /**
+     * The listing and a song's refusal agree (#557): a song set's language model has no context a client sizes or can
+     * count against (the engine's own, shared by the prompt and lyrics with what the LM writes and the song's own
+     * tokens), so a song set is listed with neither {@code contextLength} nor {@code maxContextLength}, loaded or not,
+     * and takes no size; and a request its LM can't hold is a ContextFullException whose message names the limit
+     * itself, the provider's words as they are, in-process and from a server (its 400 context_length_exceeded) alike.
+     */
+    @Test void aSongSetListsNoContextAndItsRefusalNamesTheLimit() throws Exception {
+        onDisk("ace-step");
+        onDisk("yue2");
+        List<String> songs = List.of(SONG, "ace-step", "yue2");
+        for (String id : songs) {
+            ModelInfo m = listed().get(id);
+            assertEquals(-1, m.contextLength(), id);
+            assertEquals(-1, m.maxContextLength(), id);
+            assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED,
+                    assertThrows(ContextLengthException.class, () -> fornax.load(id, 8192), id).reason(), id);
+        }
+        String said = "the song fills the language model's context: ACE-Step's lyric LM has a context of 8192 tokens, "
+                + "shared by the prompt and lyrics, the plan it writes and the song's audio codes, up to 5 a second and 100 "
+                + "more (250 for 30 seconds): shorten the lyrics or the prompt, or ask for a shorter song";
+        fake.failure = new org.liberationdata.fornax.ContextFullException(said);
+        for (String id : List.of("ace-step", "yue2")) {
+            var full = assertThrows(org.liberationdata.fornax.api.ContextFullException.class,
+                    () -> fornax.songMaker(id).song(SongRequest.of("folk").withLyrics("[verse]\nrain").withSeconds(30)), id);
+            assertEquals(said, full.getMessage(), id);
+        }
+        for (String id : songs) {
+            ModelInfo m = fornax.load(id);
+            assertEquals(-1, m.contextLength(), id + " loaded");
+            assertEquals(-1, m.maxContextLength(), id + " loaded");
+            assertEquals(m, listed().get(id), id);
+        }
+    }
+
+    /**
      * A song set makes the song asked for, handed back with its seed through the WAV a server sends: the fake's is a
      * second of silence at 48 kHz but its first sample, the seed in hundredths.
      */

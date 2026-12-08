@@ -150,4 +150,16 @@ class Yue2ProviderTest {
     @Test void noLyricsAreYuE2sOwn() {
         assertEquals("", ((Map<?, ?>) Json.parse(Yue2Provider.request("rock", null, 60, 9, null))).get("lyrics"));
     }
+
+    /**
+     * A refusal for a request the LM can't hold names its context in tokens and what shares it, the song's semantic
+     * frames counted for the request's length, up to the most yue2.cpp writes (#557).
+     */
+    @Test void theContextLimitNamesTheLmsContextAndTheSongsFrames() {
+        assertEquals("YuE2's LM has a context of 24576 tokens, shared by the prompt and lyrics, the score it writes (up to "
+                + "4096 tokens) and the song's semantic frames, 25 a second (750 for 30 seconds): shorten the lyrics or the "
+                + "prompt, or ask for a shorter song", Yue2Provider.contextLimit(30));
+        assertTrue(Yue2Provider.contextLimit(360).contains("(9000 for 360 seconds, the most it writes)"), Yue2Provider.contextLimit(360));
+        assertTrue(Yue2Provider.contextLimit(600).contains("(9000 for 600 seconds, the most it writes)"), Yue2Provider.contextLimit(600));
+    }
 }

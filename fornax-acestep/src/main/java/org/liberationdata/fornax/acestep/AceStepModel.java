@@ -52,11 +52,23 @@ public final class AceStepModel implements FailableModel {
      */
     public static final int MAX_AUDIO_CODES = Songs.MAX_SECONDS * CODES_PER_SECOND;
 
+    /**
+     * The lyric LM's context, in tokens: acestep.cpp's KV cache for it, whichever LM a set has (4B, 1.7B or 0.6B), which
+     * no request or load changes. One song's LM work shares it: the prompt it reads (the caption and lyrics, in the LM's
+     * own tokens, in its template), the plan it writes from them, then the song's audio codes, up to 5 a second and
+     * {@link #CODES_MARGIN} more. A call that doesn't fit throws a {@link ContextFullException}. A set without the LM has
+     * no context.
+     */
+    public static final int LM_CONTEXT = 8192;
+
+    /** The audio codes past 5 a second acestep.cpp lets its LM write for a song, before it must have ended it. */
+    static final int CODES_MARGIN = 100;
+
     private final SingleModelEngine engine;
 
     /**
      * fornax_acestep.cpp's return code for {@code lm_context_full}: the prompt, or the song written from it, is longer than the LM's
-     * context. A call that gets it throws a {@link ContextFullException}.
+     * context ({@link #LM_CONTEXT}). A call that gets it throws a {@link ContextFullException}.
      */
     static final int CONTEXT_FULL = 6;
 
@@ -118,6 +130,7 @@ public final class AceStepModel implements FailableModel {
      * Generates on the calling thread (pinning a virtual thread's carrier meanwhile: see {@link #generateAsync}).
      *
      * @throws ContextFullException     for a prompt and lyrics, or a song, longer than the LM's context
+     *                                  ({@link #LM_CONTEXT})
      * @throws IllegalArgumentException for a request {@link #checked} refuses, before anything reaches the engine; and
      *                                  for another request the engine refuses
      */

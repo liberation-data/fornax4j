@@ -1626,19 +1626,20 @@ class ProviderEnginesTest {
 
     /**
      * A prompt and lyrics longer than the song engine's LM's context (lm_context_full, a ContextFullException) is a 400
-     * with OpenAI's context_length_exceeded, as chat's prompt too long is, on either engine; any other failure is the
-     * engine's own, a 500.
+     * with OpenAI's context_length_exceeded, as chat's prompt too long is, on either engine, with the provider's message
+     * as it is (the engine's providers name the limit there: #557), so that a client reads what an in-process caller
+     * does; any other failure is the engine's own, a 500.
      */
     @Test void aSongLongerThanTheLmsContextIsA400ContextLengthExceeded() throws Exception {
         try (var e = sung(List.of())) {
             for (Singer singer : List.of(ace, yue)) {
-                singer.refusal = new org.liberationdata.fornax.ContextFullException("the prompt is longer than the language model's context");
+                String said = "the prompt is longer than the language model's context: " + (singer == ace ? "ACE-Step's" : "YuE2's") + " limit";
+                singer.refusal = new org.liberationdata.fornax.ContextFullException(said);
                 ApiError full = assertThrows(ApiError.class, () -> e.song(singer == ace ? "ace-step-turbo" : "yue2", SONG));
                 assertEquals(400, full.status);
                 assertEquals("context_length_exceeded", full.code);
                 assertNull(full.param, "the prompt and lyrics together: no one field");
-                assertEquals("the prompt and lyrics don't fit the model's context: the prompt is longer than the language model's context",
-                        full.getMessage());
+                assertEquals(said, full.getMessage());
             }
             var other = new IllegalStateException("fornax_yue2_run failed (rc=2): pipeline_generate failed (see stderr)");
             yue.refusal = other;
