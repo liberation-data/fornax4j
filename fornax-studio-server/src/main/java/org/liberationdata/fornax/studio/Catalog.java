@@ -29,7 +29,8 @@ import java.util.stream.Stream;
  * What in the Hugging Face cache Fornax can run, as the studio offers it:
  * <ul>
  *   <li><b>chat</b>: every GGUF language model in the cache (llama.cpp), found by scanning it, but the speech-only models
- *       (whose mmproj makes or transcribes audio, and doesn't also chat);</li>
+ *       (whose mmproj makes or transcribes audio, and doesn't also chat), embedders, rerankers, stem-separation models
+ *       and the text encoders image and video models use;</li>
  *   <li><b>image</b>, <b>song</b> and <b>video</b>: the presets the Fornax examples use (stable-diffusion.cpp, ACE-Step,
  *       YuE2, LTX-2.5), each a set of files, available when all of them are downloaded;</li>
  *   <li><b>vision</b>: the vision language models Fornax knows by name ({@link LlamaModel.Weights}), each a GGUF and its
