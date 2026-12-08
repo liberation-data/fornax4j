@@ -771,22 +771,32 @@ public final class ModelPool implements AutoCloseable {
     /**
      * What an explicit load or a pin ({@link Admission#STRICT}) of {@code neededBytes} would find now, as the load's own
      * check finds it, without loading anything: the budget free for it, and whether it would be let in (within that, the
-     * machine's floor kept). The model under {@code key}, if it is loaded, counts as unloaded, its size free: what a
+     * machine's floor kept); and for a pin, the pin cap and whether it would be let in within that too, as
+     * {@link #pin}'s own check finds it. The model under {@code key}, if it is loaded, counts as unloaded, its size free,
+     * and if it is pinned, its pin as unpinned, as a refusal of its pin counts only the other pinned models: what a
      * client weighing another size for it (an estimate) needs, as it would unload it first.
      *
      * @param budgetBytes the pool's whole budget
      * @param freeBytes   the budget free for it, never negative
      * @param fits        whether it would be let in: within {@code freeBytes}, and leaving the machine its floor
+     * @param pinCapBytes the most the pinned models may take together
+     * @param pinnedBytes what the other pinned models hold of the pin cap
+     * @param inPinCap    whether a pin of it would be within the pin cap, beside {@code pinnedBytes}
      */
-    public record Room(long budgetBytes, long freeBytes, boolean fits) {}
+    public record Room(long budgetBytes, long freeBytes, boolean fits, long pinCapBytes, long pinnedBytes,
+                       boolean inPinCap) {
+        /** Whether a pin of it would be let in now: a strict load that fits, and within the pin cap. */
+        public boolean pinFits() { return fits && inPinCap; }
+    }
 
-    /** {@link Room}: what a strict load of {@code neededBytes} under {@code key} would find now. */
+    /** {@link Room}: what a strict load, or a pin, of {@code neededBytes} under {@code key} would find now. */
     public Room room(String key, long neededBytes) {
         Slot own;
         synchronized (slots) { own = slots.get(key); }
         synchronized (budgetLock) {
             Strictly w = strictly(neededBytes, own != null && own.model != null ? own.size : 0);
-            return new Room(budget, w.free(), w.inBudget() && w.keepsFloor());
+            Pinning p = pinning(neededBytes, own);
+            return new Room(budget, w.free(), w.inBudget() && w.keepsFloor(), pinCap, p.pinned(), p.fits());
         }
     }
 
@@ -824,20 +834,39 @@ public final class ModelPool implements AutoCloseable {
     }
 
     /**
-     * Refuses a pin that would take the pinned models over the pin cap. A pinned model that failed, and isn't loaded
-     * again yet, counts by its size: it keeps its pin, and is pinned again once a request loads it. Holds budgetLock.
+     * How a pin of {@code size} bytes weighs against the pin cap now: what the pinned models besides {@code requester}
+     * hold of it. A pinned model that failed, and isn't loaded again yet, counts by its size: it keeps its pin, and is
+     * pinned again once a request loads it.
      */
-    private void checkPinCap(String key, long size, Slot requester) {
+    private record Pinning(long size, long pinned, long cap) {
+        /** Without the sum, which a size near {@code Long.MAX_VALUE} would overflow into a fit. */
+        boolean fits() { return size <= cap - pinned; }
+
+        /** What is left of the pin cap beside the other pinned models, never negative. */
+        long left() { return Math.max(0, cap - pinned); }
+    }
+
+    /** {@link Pinning}, for {@link #checkPinCap} and {@link #room} alike. Holds budgetLock. */
+    private Pinning pinning(long size, Slot requester) {
         long pinned = 0;
         for (Slot s : snapshot())
             if (s != requester && s.pinned) pinned += s.model != null ? s.size : s.reserved > 0 ? s.reserved : s.size;
-        if (pinned + size <= pinCap) return;
-        long left = Math.max(0, pinCap - pinned);
+        return new Pinning(size, pinned, pinCap);
+    }
+
+    /**
+     * Refuses a pin that would take the pinned models over the pin cap ({@link Pinning}), saying the pin cap
+     * ({@link NoRoomException#pinCapBytes}) so a caller can tell it from a refusal for the budget. {@link #room} weighs a
+     * pin the same way, without one. Holds budgetLock.
+     */
+    private void checkPinCap(String key, long size, Slot requester) {
+        Pinning p = pinning(size, requester);
+        if (p.fits()) return;
         List<NoRoomException.Holder> holders = holders(requester);
         throw new NoRoomException(key + " can't be pinned: it needs " + NoRoomException.gb(size) + ", and "
-                + NoRoomException.gb(left) + " of the " + NoRoomException.gb(pinCap) + " pin cap is free"
+                + NoRoomException.gb(p.left()) + " of the " + NoRoomException.gb(pinCap) + " pin cap is free"
                 + NoRoomException.held(holders.stream().filter(NoRoomException.Holder::pinned).toList())
-                + ". Unpin a model first, or raise the pin cap", key, size, left, budget, floor, holders);
+                + ". Unpin a model first, or raise the pin cap", key, size, p.left(), budget, floor, pinCap, holders);
     }
 
     /** The refusal of a request's load that would go over the budget without the floor holding. */

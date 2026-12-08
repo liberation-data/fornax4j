@@ -30,12 +30,21 @@ public final class NoRoomException extends org.liberationdata.fornax.api.NoRoomE
 
     /** @param holders by their pool keys, as {@link #model()} is the key */
     NoRoomException(String message, String key, long needed, long available, long budget, long floor, List<Holder> holders) {
-        this(message, key, key, needed, available, budget, floor, -1, holders, null);
+        this(message, key, needed, available, budget, floor, -1, holders);
+    }
+
+    /**
+     * With the pin cap, for a pin refused for it, whose {@code available} is what is left of the cap.
+     * @param pinCap the pool's pin cap ({@link #pinCapBytes}); -1 for a refusal that isn't the pin cap's
+     */
+    NoRoomException(String message, String key, long needed, long available, long budget, long floor, long pinCap,
+                    List<Holder> holders) {
+        this(message, key, key, needed, available, budget, floor, -1, pinCap, holders, null);
     }
 
     private NoRoomException(String message, String key, String model, long needed, long available, long budget,
-                            long floor, int maxContextLength, List<Holder> holders, Throwable cause) {
-        super(message, model, needed, available, budget, maxContextLength, holders, cause);
+                            long floor, int maxContextLength, long pinCap, List<Holder> holders, Throwable cause) {
+        super(message, model, needed, available, budget, maxContextLength, pinCap, holders, cause);
         this.key = key;
         this.budget = budget;
         this.floor = floor;
@@ -65,8 +74,8 @@ public final class NoRoomException extends org.liberationdata.fornax.api.NoRoomE
         String message = getMessage();
         for (String k : keys) message = message.replace(k, id(k));
         List<Holder> told = holders().stream().map(h -> new Holder(id(h.id()), h.bytes(), h.pinned(), h.inUse())).toList();
-        return new NoRoomException(message, key, id(key), needed(), available(), budget, floor, maxContextLength(), told,
-                this);
+        return new NoRoomException(message, key, id(key), needed(), available(), budget, floor, maxContextLength(),
+                pinCapBytes(), told, this);
     }
 
     /**
@@ -76,8 +85,8 @@ public final class NoRoomException extends org.liberationdata.fornax.api.NoRoomE
      */
     public NoRoomException withMaxContextLength(int window) {
         if (window <= 0 || window == maxContextLength()) return this;
-        return new NoRoomException(getMessage(), key, model(), needed(), available(), budget, floor, window, holders(),
-                this);
+        return new NoRoomException(getMessage(), key, model(), needed(), available(), budget, floor, window,
+                pinCapBytes(), holders(), this);
     }
 
     /** The model's id in its pool key ({@link LocalModels#key}: its use, a colon, its id), or the key if it has none. */

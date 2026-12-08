@@ -301,6 +301,7 @@ class ModelRoutesTest {
         assertTrue(message.contains("pin cap"), message);
         assertEquals(IMAGE, get(json(r), "id"));
         assertEquals(false, get(json(r), "pinned"));
+        assertEquals(1L << 29, ((Number) get(json(r), "pin_cap_bytes")).longValue(), "the cap's refusal says the cap");
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded for a pin refused");
     }
 
@@ -1911,6 +1912,46 @@ class ModelRoutesTest {
         var posted = post("/v1/models/" + CHAT + "/estimate?context_length=4096");
         assertEquals(405, posted.statusCode(), posted.body());
         assertEquals("GET, HEAD", posted.headers().firstValue("Allow").orElseThrow());
+    }
+
+    /**
+     * An estimate says whether a pin at each size would be let in (#539), by the names {@code pin_fits},
+     * {@code pin_reason}, {@code pin_cap_bytes} and {@code pinned_bytes}: 8192 tokens load in the 1 GB budget but are
+     * over the 512 MB pin cap, and the pin is the 409 the estimate said, {@code insufficient_memory} with the cap; 4096
+     * are pinned. A refusal for the budget has no {@code pin_cap_bytes}.
+     */
+    @Test void anEstimateSaysWhetherAPinFitsAndThePinAgrees() throws Exception {
+        sized();
+        var r = estimate(CHAT, "?context_length=4096&context_length=8192&context_length=" + (WINDOW + 1));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(true, get(json(r), 0, "pin_fits"));
+        assertNull(get(json(r), 0, "pin_reason"));
+        assertEquals(1L << 29, ((Number) get(json(r), 0, "pin_cap_bytes")).longValue());
+        assertEquals(0L, ((Number) get(json(r), 0, "pinned_bytes")).longValue());
+        assertEquals(true, get(json(r), 1, "fits"), "it would load");
+        assertEquals(false, get(json(r), 1, "pin_fits"), "but not pin");
+        assertEquals("pin_cap_exceeded", get(json(r), 1, "pin_reason"));
+        assertNull(get(json(r), 1, "reason"));
+        assertEquals("context_too_large", get(json(r), 2, "pin_reason"));
+
+        var refused = manage(CHAT, "pin", 8192);
+        assertEquals(409, refused.statusCode(), refused.body());
+        assertEquals("insufficient_memory", get(json(refused), "error", "code"), "the code clients match on");
+        assertEquals(1L << 29, ((Number) get(json(refused), "pin_cap_bytes")).longValue(), refused.body());
+        assertEquals(200, manage(CHAT, "pin", 4096).statusCode());
+
+        var pinned = estimate(CHAT, "?context_length=4096");
+        assertEquals(true, get(json(pinned), 0, "pin_fits"), "its own pin is free: " + pinned.body());
+        assertEquals(0L, ((Number) get(json(pinned), 0, "pinned_bytes")).longValue());
+
+        assertEquals(200, send("DELETE", "/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(200, post("/v1/models/" + CHAT + "/unload").statusCode());
+        for (String m : List.of(IMAGE, SPEECH, TRANSCRIPTION)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+        var short_ = estimate(CHAT, "?context_length=1024");
+        assertEquals("insufficient_memory", get(json(short_), 0, "pin_reason"), short_.body());
+        var budget = manage(CHAT, "pin", 1024);
+        assertEquals(409, budget.statusCode(), budget.body());
+        assertNull(get(json(budget), "pin_cap_bytes"), "the budget's refusal: " + budget.body());
     }
 
     /** A loaded model's own memory is free for its estimate: what fits is what would fit once it is unloaded. */

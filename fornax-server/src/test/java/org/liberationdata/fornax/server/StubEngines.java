@@ -336,8 +336,8 @@ class StubEngines implements Engines {
     final List<String> estimated = new CopyOnWriteArrayList<>();
 
     /**
-     * Records it; each size takes 1000 bytes a token, of a 10 MB budget, the trained window 32768 tokens. "missing"
-     * names nothing.
+     * Records it; each size takes 1000 bytes a token, of a 10 MB budget whose pin cap is 5 MB, 1 MB of it pinned, the
+     * trained window 32768 tokens. "missing" names nothing.
      */
     @Override public List<org.liberationdata.fornax.api.ContextEstimate> estimate(String model, List<Integer> contextLengths) {
         if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
@@ -347,7 +347,11 @@ class StubEngines implements Engines {
             long bytes = 1000L * n;
             var why = n > 32768 ? org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE
                     : bytes > budget ? org.liberationdata.fornax.api.ContextEstimate.Reason.INSUFFICIENT_MEMORY : null;
-            return new org.liberationdata.fornax.api.ContextEstimate(n, bytes, why == null, budget, budget, why);
+            long cap = 5_000_000, pinned = 1_000_000;
+            var pinWhy = why == org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE ? why
+                    : pinned + bytes > cap ? org.liberationdata.fornax.api.ContextEstimate.Reason.PIN_CAP_EXCEEDED : why;
+            return new org.liberationdata.fornax.api.ContextEstimate(n, bytes, why == null, budget, budget, why,
+                    pinWhy == null, pinWhy, cap, pinned);
         }).toList();
     }
 

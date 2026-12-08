@@ -205,8 +205,10 @@ public final class Fornax implements AutoCloseable {
 
     /**
      * What loading the model with each of these context sizes would take of the memory budget, and whether each would
-     * fit now, in the order asked: so that a client can offer sizes with their cost before {@link #load(String, int)}.
-     * Each figure is the one that load would be held to, worked out by the same code. Nothing is loaded or downloaded.
+     * fit now, in the order asked, as a load and as a pin ({@link ContextEstimate#pinFits}, within the pin cap too): so
+     * that a client can offer sizes with their cost before {@link #load(String, int)} or {@link #pin(String, int)}.
+     * Each figure is the one that load or pin would be held to, worked out by the same code. Nothing is loaded or
+     * downloaded.
      * In-process and on a Fornax4j Server ({@code GET /v1/models/{id}/estimate?context_length=N&context_length=M})
      * alike.
      *

@@ -119,7 +119,9 @@ final class ApiError extends RuntimeException {
      * each {@code id} whole, as {@code GET /v1/models} lists it (a path too), so that a client can unload or unpin it;
      * and the {@code budget_bytes} it was refused within; and for a language model's load or pin, the
      * {@code max_context_length} it was trained for ({@code NoRoomException.maxContextLength}), for a client to offer a
-     * smaller size.
+     * smaller size. A pin refused for the pin cap has the {@code pin_cap_bytes} too ({@code NoRoomException.pinCapBytes}),
+     * its {@code available_bytes} then what is left of the cap: the code stays {@code insufficient_memory}, which
+     * clients match on, and the field is how one tells that refusal from one for the budget.
      */
     static ApiError insufficientMemory(NoRoomException refused) {
         var e = refused.told();
@@ -136,6 +138,7 @@ final class ApiError extends RuntimeException {
         Map<String, Object> extra = Json.obj("needed_bytes", e.needed(), "available_bytes", e.available(),
                 "budget_bytes", e.budget(), "holders", holders);
         if (e.maxContextLength() > 0) extra.put("max_context_length", e.maxContextLength());
+        if (e.pinCapBytes() >= 0) extra.put("pin_cap_bytes", e.pinCapBytes());
         return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra);
     }
 
