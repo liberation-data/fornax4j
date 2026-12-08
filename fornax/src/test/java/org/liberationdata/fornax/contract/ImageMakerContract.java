@@ -8,6 +8,7 @@ import org.liberationdata.fornax.api.ImageMaker;
 import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speaker;
+import org.liberationdata.fornax.internal.ImageAgreement;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -70,12 +71,22 @@ abstract class ImageMakerContract {
         assertArrayEquals(drawn().png(), again.getFirst().png());
     }
 
-    /** In-process and on a server, the same request gives the same bytes: the second side to run checks. */
+    /**
+     * In-process and on a server, the same request draws the same picture: the second side to run checks. The same, not
+     * the same bytes: a GPU's sums need not come out alike from run to run (#455: once on Vulkan), and on Metal the
+     * in-process side draws differently after the whole suite has run in its JVM (80% of pixels off, by 0.72 of 255 on
+     * average and 27 at most; the same 102984-byte PNG in two release suites), where run alone the two sides are
+     * identical. So the same size, and at least 30 dB of PSNR ({@link ImageAgreement#psnr}): a difference smaller
+     * than a visible one, where another picture scores under 20.
+     */
     @Test
-    void drawsWhatTheOtherSideDraws() {
+    void drawsWhatTheOtherSideDraws() throws Exception {
         Object other = Sides.GIVEN.putIfAbsent("image " + TINY, new Object[] {side(), drawn().png()});
-        if (other instanceof Object[] o && !o[0].equals(side()))
-            assertArrayEquals((byte[]) o[1], drawn().png(), "drawn " + o[0] + " and " + side());
+        if (other instanceof Object[] o && !o[0].equals(side())) {
+            BufferedImage theirs = ImageIO.read(new ByteArrayInputStream((byte[]) o[1])), ours = ImageIO.read(new ByteArrayInputStream(drawn().png()));
+            double psnr = ImageAgreement.psnr(theirs, ours);
+            assertTrue(psnr >= 30, "drawn " + o[0] + " and " + side() + ": " + psnr + " dB");
+        }
     }
 
     @Test
