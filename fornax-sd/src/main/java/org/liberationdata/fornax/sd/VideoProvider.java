@@ -168,7 +168,7 @@ public final class VideoProvider extends InProcessProvider {
         var stages = new VideoGeneration.Stages(request);
         CompletableFuture<DiffusionModel.Video> engine = m.engine().film(request, (s, n, secs) -> {
             int stage = stages.stage(s);
-            progress.accept(new VideoProgress(Phase.GENERATING, s, n, stage, stages.stages(), stages.fraction(stage, s)));
+            progress.accept(new VideoProgress(Phase.GENERATING, 0, s, n, stage, stages.stages(), stages.fraction(stage, s)));
         });
         if (out != null) out.whenComplete((x, e) -> { if (out.isCancelled()) engine.cancel(true); });
         DiffusionModel.Video clip;
@@ -182,7 +182,7 @@ public final class VideoProvider extends InProcessProvider {
         if (out != null && out.isCancelled()) throw new CancellationException("cancelled");
         if (clip.frames().isEmpty()) throw new IllegalStateException("the model made no frames");
         int last = stages.stages();
-        progress.accept(new VideoProgress(Phase.ENCODING, stages.steps(last), stages.steps(last), last, last, 1));
+        progress.accept(new VideoProgress(Phase.ENCODING, 0, stages.steps(last), stages.steps(last), last, last, 1));
         byte[] mp4;
         try { mp4 = Mp4.encode(clip, plan.ffmpeg(), plan.audio()); }
         catch (IOException e) { throw new UncheckedIOException(e); }
@@ -201,14 +201,23 @@ public final class VideoProvider extends InProcessProvider {
             return call(id(), Capability.VIDEO, (Loaded m) -> make(m, plan, p -> {}, null));
         }
 
-        /** Cancelling the future stops the clip between the engine's steps ({@link #make}). */
+        /**
+         * Cancelling the future stops the clip between the engine's steps ({@link #make}). A clip that waits its turn
+         * for the set, held by another call, is told {@link Phase#QUEUED} once first, its place unknown (the pool's line
+         * says it waits, not behind how many); one that loads it, {@link Phase#LOADING}.
+         */
         @Override public CompletableFuture<Video> videoAsync(VideoRequest request, Consumer<VideoProgress> progress) {
             need(Capability.VIDEO);
             Objects.requireNonNull(progress, "progress");
             Plan plan = plan(id(), request);
             int stages = plan.twoStage() ? 2 : 1;
-            LoadListener loads = LoadListener.of(
-                    () -> progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 1, stages, 0)), took -> {});
+            LoadListener loads = new LoadListener() {
+                @Override public void waiting() { progress.accept(new VideoProgress(Phase.QUEUED, -1, 0, 0, 1, stages, 0)); }
+
+                @Override public void loading() { progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 0, 1, stages, 0)); }
+
+                @Override public void loaded(java.time.Duration took) {}
+            };
             return callAsync(id(), Capability.VIDEO, loads,
                     (Loaded m, CompletableFuture<Video> out) -> make(m, plan, progress, out));
         }

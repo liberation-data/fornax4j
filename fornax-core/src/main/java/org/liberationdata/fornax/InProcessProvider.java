@@ -617,7 +617,8 @@ public abstract class InProcessProvider implements LocalProvider {
      * {@link #slots} and its {@link #extraBytes} counted in its size: what calls (as the runtime's
      * {@link LocalRuntime#callAdmission} allows), and the runtime's warm, load and pin ({@link LocalRuntime.Leases}),
      * lease through. {@code loads} is told when {@link #load} runs for it: the pool runs the loader only for a model not
-     * loaded, and only for the one call that loads it, so this tells no one of a load that doesn't happen.
+     * loaded, and only for the one call that loads it, so this tells no one of a load that doesn't happen. It is told
+     * too, before, if the model is in use and the lease waits its turn ({@link LoadListener#waiting}).
      * {@link LoadListener#loaded} is told once the lease is held, outside the pool's loader: a listener that throws
      * then gives back a model that has loaded, rather than leave the pool with a load it can't account for.
      */
@@ -635,7 +636,7 @@ public abstract class InProcessProvider implements LocalProvider {
                                                  ModelPool.Admission admission, LoadListener loads) {
         long[] took = {-1};
         ModelPool.Lease<AutoCloseable> lease = models.lease(found, extraBytes(found, context), slots(found), admission,
-                context, exact, timed(loads, took, context));
+                context, exact, loads::waiting, timed(loads, took, context));
         if (took[0] >= 0) {
             try { loads.loaded(Duration.ofNanos(took[0])); }
             catch (RuntimeException | Error e) {

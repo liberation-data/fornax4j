@@ -7,7 +7,8 @@ import java.util.function.Consumer;
  * Told when a call's model has to be loaded before the call can run, and when it is ready: what fornax-api's streamed
  * chat gives its caller as {@code LOADING} and {@code LOADED} deltas, in-process and, through Fornax4j Server's stream
  * comments, remotely. {@code InProcessProvider} tells it only when the call itself loads the model: not for a model
- * loaded already, nor for one another call is loading, which the call waits for as it waits for a free slot.
+ * loaded already, nor for one another call is loading, which the call waits for as it waits for a free slot (and is
+ * told so, {@link #waiting}).
  *
  * <p>Here, in fornax-core, because the server and the engine modules' providers both pass it ({@link JsonChat#chatJson}).
  *
@@ -18,6 +19,13 @@ public interface LoadListener {
 
     /** Nothing to tell: a call whose caller doesn't stream. */
     LoadListener NONE = of(() -> {}, took -> {});
+
+    /**
+     * The model is in use to the full by other calls, and this one waits its turn for it, before it is loaded or run:
+     * at most once a call, on the call's thread, and not for a model free when asked. Nothing by default: a caller
+     * whose user sees no queue has nothing to say.
+     */
+    default void waiting() {}
 
     /** The model isn't loaded, and loading it begins now. On the thread that loads it, which the call waits on. */
     void loading();

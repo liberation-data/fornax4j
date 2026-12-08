@@ -11,7 +11,8 @@ import java.util.function.Consumer;
  * <p>A clip comes back as an mp4, made with <b>ffmpeg</b>, which must be installed: on the {@code PATH}, or where
  * Homebrew puts it. The sets are about 40 GB of weights, gated on the Hugging Face Hub (accept Lightricks' terms and set
  * {@code HF_TOKEN} to download them), and a clip takes minutes on a GPU. For now it runs in-process only
- * ({@code org.fornax4j:fornax-sd}): a Fornax4j Server has no video route yet.
+ * ({@code org.fornax4j:fornax-sd}): a Fornax4j Server has no video route yet, so {@code Fornax.videoMaker} for a model
+ * the config puts on a server throws an {@link IllegalStateException} saying so, before any request.
  */
 public interface VideoMaker extends Model {
 
@@ -36,11 +37,13 @@ public interface VideoMaker extends Model {
     Video video(VideoRequest request);
 
     /**
-     * {@link #video(VideoRequest)}, off the calling thread, telling {@code progress} how far it has got: as it loads the
-     * model (if it has to), after each sampling step, and as it encodes the mp4. {@code progress} is called on the thread
-     * that makes the clip, so it should return quickly; an exception it throws fails the clip. The future fails as
-     * {@link #video} does, with the exception itself rather than a wrapper; a request refused up front is thrown here,
-     * before a future is made.
+     * {@link #video(VideoRequest)}, off the calling thread, telling {@code progress} how far it has got as the clip
+     * goes: while it waits its turn for the model, as it loads the model (if it has to), as it samples, and as it encodes
+     * the mp4. Take each as where the clip is now, not as one call per step: a step may be skipped or told twice (where
+     * progress is read by polling, as from a server), and a phase may go untold. {@code progress} is called on a thread
+     * of Fornax4j's, not the caller's, so it should return quickly; an exception it throws fails the clip. The future
+     * fails as {@link #video} does, with the exception itself rather than a wrapper; a request refused up front is
+     * thrown here, before a future is made.
      *
      * <p>Cancelling the future stops the clip between the engine's steps, and frees the model for the next call.
      */

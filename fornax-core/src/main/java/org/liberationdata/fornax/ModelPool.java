@@ -287,7 +287,19 @@ public final class ModelPool implements AutoCloseable {
      */
     public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
                                                       Object variant, boolean mustMatch, Supplier<M> loader) {
-        return lease(key, sizeBytes, concurrency, admission, false, loader, new boolean[1], variant, mustMatch);
+        return acquire(key, sizeBytes, concurrency, admission, variant, mustMatch, null, loader);
+    }
+
+    /**
+     * {@link #acquire(String, long, int, Admission, Object, boolean, Supplier)}, telling {@code waiting} (null for no
+     * one) when the model is in use to the full and the call waits its turn for it, before it waits: so that a caller
+     * whose user waits can say it is queued. Told at most once, and not at all for a model free now; an exception it
+     * throws is the call's, before anything is held. The turns are in order of asking.
+     */
+    public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
+                                                      Object variant, boolean mustMatch, Runnable waiting,
+                                                      Supplier<M> loader) {
+        return lease(key, sizeBytes, concurrency, admission, false, loader, new boolean[1], variant, mustMatch, waiting);
     }
 
     /**
@@ -339,7 +351,7 @@ public final class ModelPool implements AutoCloseable {
             }
         } finally { slot.loading.unlock(); }
         boolean[] pinned = new boolean[1];
-        lease(key, sizeBytes, concurrency, Admission.STRICT, true, loader, pinned, variant, mustMatch).close();
+        lease(key, sizeBytes, concurrency, Admission.STRICT, true, loader, pinned, variant, mustMatch, null).close();
         return pinned[0];
     }
 
@@ -400,6 +412,21 @@ public final class ModelPool implements AutoCloseable {
         }
     }
 
+    /**
+     * One of the slot's turns, waited for; {@code waiting}, if not null, told first when none is free. Asked without
+     * waiting by the timed {@code tryAcquire}, which keeps the semaphore's order (the untimed one would barge past those
+     * waiting). An interrupt pending isn't the call's to act on: it is kept, and the turn waited for untold.
+     */
+    private static void use(Slot slot, Runnable waiting) {
+        if (waiting != null) {
+            try {
+                if (slot.use.tryAcquire(0, TimeUnit.NANOSECONDS)) return;
+                waiting.run();
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        slot.use.acquireUninterruptibly();
+    }
+
     private Slot slot(String key, int concurrency) {
         if (concurrency < 1) throw new IllegalArgumentException("concurrency must be at least 1");
         Slot slot;
@@ -414,14 +441,14 @@ public final class ModelPool implements AutoCloseable {
 
     /**
      * The lease, as {@link #acquire} gives it; with {@code pin}, the model is pinned too, and {@code pinnedNow[0]} says
-     * whether this call pinned it.
+     * whether this call pinned it. {@code waiting}, if not null, is told before it waits for a user's turn.
      */
     @SuppressWarnings("unchecked")
     private <M extends AutoCloseable> Lease<M> lease(String key, long sizeBytes, int concurrency, Admission admission,
                                                      boolean pin, Supplier<M> loader, boolean[] pinnedNow,
-                                                     Object variant, boolean mustMatch) {
+                                                     Object variant, boolean mustMatch, Runnable waiting) {
         Slot slot = slot(key, concurrency);
-        slot.use.acquireUninterruptibly();
+        use(slot, waiting);
         AutoCloseable lent;   // read under the lock: another key's load retires a model that has failed, whoever holds it
         try {
             slot.loading.lock();

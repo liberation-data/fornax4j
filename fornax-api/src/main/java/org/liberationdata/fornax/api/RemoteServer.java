@@ -427,16 +427,23 @@ final class RemoteServer {
     private static long size(Object n) { return n instanceof Number b && b.longValue() >= 0 ? b.longValue() : -1; }
 
     /**
+     * Whether a model on a Fornax4j Server can be called as {@code api}: whether {@link RemoteModel} implements it.
+     * The one rule {@link #traits} and {@code Fornax}'s typed opens go by; video isn't served yet, and runs in-process
+     * alone.
+     */
+    static boolean serves(Class<?> api) { return api.isAssignableFrom(RemoteModel.class); }
+
+    /**
      * The traits the server lists that this client can call there: one it doesn't know is left out, as is one whose
-     * interface {@link RemoteModel} isn't (video, which this client makes in-process alone), so that {@code as} refuses
-     * it as a missing trait rather than casting.
+     * interface this client can't call on a server ({@link #serves}), so that {@code as} refuses it as a missing trait
+     * rather than casting.
      */
     private static Set<Capability> traits(Map<String, Object> model) {
         Set<Capability> out = EnumSet.noneOf(Capability.class);
         List<Object> caps = model == null ? null : Json.list(model.get("capabilities"));
         if (caps != null) for (Object c : caps) {
             Capability t = c instanceof String s ? Capability.fromWire(s) : null;
-            if (t != null && (t.api() == null || t.api().isAssignableFrom(RemoteModel.class))) out.add(t);
+            if (t != null && (t.api() == null || serves(t.api()))) out.add(t);
         }
         return out;
     }

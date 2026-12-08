@@ -1981,6 +1981,33 @@ class ModelRoutesTest {
     }
 
     /**
+     * A video set on disk, which only fornax-api runs (in-process), is one the routes agree isn't here: left out of
+     * {@code /v1/models}, a 404 to {@code GET /v1/models/{id}}, and a 400 on model to its download, the download's
+     * cancel, a load, an unload, a pin, an unpin and an estimate, before anything is looked for.
+     */
+    @Test void everyRouteAgreesAVideoSetIsntServedHere() throws Exception {
+        String video = ModelCatalog.of(org.liberationdata.fornax.hub.ModelSet.Kind.VIDEO).getFirst().id();
+        for (var p : ModelCatalog.require(video).parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, ProviderEnginesTest.header(1024));
+        }
+        var all = send("GET", "/v1/models");
+        assertEquals(200, all.statusCode(), all.body());
+        assertFalse(all.body().contains(video), all.body());
+        assertEquals(404, send("GET", "/v1/models/" + video).statusCode());
+        for (var mp : List.of(List.of("POST", "download"), List.of("DELETE", "download"), List.of("POST", "load"),
+                List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"),
+                List.of("GET", "estimate?context_length=4096"))) {
+            var r = send(mp.get(0), "/v1/models/" + video + "/" + mp.get(1));
+            assertEquals(400, r.statusCode(), mp + ": " + r.body());
+            assertEquals("model", get(json(r), "error", "param"), mp.toString());
+            assertEquals(video + " is a video model, which no route of this server runs", get(json(r), "error", "message"));
+        }
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+    }
+
+    /**
      * An estimate says whether a pin at each size would be let in (#539), by the names {@code pin_fits},
      * {@code pin_reason}, {@code pin_cap_bytes} and {@code pinned_bytes}: 8192 tokens load in the 1 GB budget but are
      * over the 512 MB pin cap, and the pin is the 409 the estimate said, {@code insufficient_memory} with the cap; 4096

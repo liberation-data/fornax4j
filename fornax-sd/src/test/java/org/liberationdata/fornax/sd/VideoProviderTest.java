@@ -353,12 +353,51 @@ class VideoProviderTest {
             assertEquals(1, a.get(60, TimeUnit.SECONDS).seed());
             assertEquals(2, b.get(60, TimeUnit.SECONDS).seed());
             assertEquals(List.of(DISTILLED), loaded);
+            assertEquals(Phase.LOADING, toldA.getFirst().phase(), "the first had the set to itself: not queued");
+            assertEquals(Phase.QUEUED, toldB.getFirst().phase(), "the second waited its turn");
             for (var told : List.of(toldA, toldB)) {
                 var steps = told.stream().filter(t -> t.phase() == Phase.GENERATING)
                         .map(t -> t.stage() + ":" + t.step()).toList();
                 assertEquals(List.of("1:1", "1:2", "1:3", "1:4", "1:5", "1:6", "1:7", "1:8", "2:1", "2:2", "2:3"), steps);
                 assertEquals(Phase.ENCODING, told.getLast().phase());
             }
+        }
+    }
+
+    /**
+     * A clip asked while another holds the set is told {@link Phase#QUEUED} once, first, its place unknown in-process
+     * (-1), and nothing more until its turn; from then on each phase it is told is at 0, running. The first, which had
+     * the set free, is never told it queued. With no ffmpeg here, each fails at its mp4, after its steps.
+     */
+    @Test
+    void aClipThatWaitsItsTurnIsToldItIsQueuedOnceFirst() throws Exception {
+        downloaded(DEV);
+        holding = new CountDownLatch(1);
+        try (var p = provider(() -> "/usr/bin/false")) {
+            VideoMaker m = p.open(DEV).as(VideoMaker.class);
+            var request = VideoRequest.of("a kiln").withSize(128, 128).withFrames(9).withSteps(2);
+            List<VideoProgress> toldA = new CopyOnWriteArrayList<>(), toldB = new CopyOnWriteArrayList<>();
+            CountDownLatch queued = new CountDownLatch(1);
+            CompletableFuture<Video> a = m.videoAsync(request.withSeed(1), toldA::add);
+            assertTrue(firstStep.await(30, TimeUnit.SECONDS), "the first clip began");
+            CompletableFuture<Video> b = m.videoAsync(request.withSeed(2), t -> {
+                toldB.add(t);
+                if (t.phase() == Phase.QUEUED) queued.countDown();
+            });
+            assertTrue(queued.await(30, TimeUnit.SECONDS), "told it waits");
+            assertEquals(List.of(new VideoProgress(Phase.QUEUED, -1, 0, 0, 1, 1, 0)), toldB, "that alone, while it waits");
+            holding.countDown();
+            for (var f : List.of(a, b)) {
+                var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> f.get(60, TimeUnit.SECONDS));
+                assertTrue(e.getCause().getMessage().contains("ffmpeg"), "it got as far as the mp4: " + e.getCause());
+            }
+            assertTrue(toldA.stream().noneMatch(t -> t.phase() == Phase.QUEUED), toldA.toString());
+            assertEquals(1, toldB.stream().filter(t -> t.phase() == Phase.QUEUED).count(), toldB.toString());
+            assertEquals(List.of("1:1", "1:2"), toldB.stream().filter(t -> t.phase() == Phase.GENERATING)
+                    .map(t -> t.stage() + ":" + t.step()).toList());
+            for (var told : List.of(toldA, toldB))
+                assertTrue(told.stream().filter(t -> t.phase() != Phase.QUEUED).allMatch(t -> t.queuePosition() == 0),
+                        told.toString());
         }
     }
 

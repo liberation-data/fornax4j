@@ -86,7 +86,7 @@ public class InProcessModelsTest extends ModelsContract {
     /**
      * A video set on disk is listed in-process with VIDEO alone, as a video model, as fornax-sd's provider lists it. In
      * the contract once a Fornax4j Server lists video sets too (#554's second part); until then the server leaves them
-     * out ({@code ProviderEngines.SERVED}), so the remote side has no assertion to share.
+     * out ({@code ProviderEngines.hasRoute}), so the remote side has no assertion to share.
      */
     @Test void aVideoSetIsListedInProcess() throws Exception {
         onDisk(VIDEO);

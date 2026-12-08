@@ -98,18 +98,6 @@ final class ProviderEngines implements Engines {
     static final String EMBEDDING = "qwen3-embedding-0.6b";
 
     /**
-     * The uses a route here runs, whose models it lists: every use a model is found for but video, which fornax-api runs
-     * in-process ({@code VideoMaker}) and no route here does yet.
-     */
-    static final Set<Capability> SERVED = served();
-
-    private static Set<Capability> served() {
-        var uses = java.util.EnumSet.copyOf(LocalModels.USES);
-        uses.remove(Capability.VIDEO);
-        return java.util.Collections.unmodifiableSet(uses);
-    }
-
-    /**
      * The providers the server runs transcription, images, speech, stem separation and songs on, made from their factories
      * rather than found with {@link java.util.ServiceLoader}: the server depends on these engine modules, and a provider
      * found on the classpath besides would serve a route the server's own code doesn't.
@@ -263,16 +251,16 @@ final class ProviderEngines implements Engines {
      * Loads (downloading first if need be) each model the server was started with, for what {@link LocalModels#use}
      * says it is: {@link LocalRuntime#warm}, through the provider for that use, which logs each "loaded ... in ...s". A
      * chat, embedding or reranking model this server's language engine can't run (a vision model on jitllm, a BERT model
-     * whose file is here, or a reranker on jitllm), and a catalogue set of a kind no route here runs (video,
-     * {@link #routed}), fails first, before anything is downloaded. What the lookup refuses fails as the HTTP error a
-     * request would get ({@link #apiError}), which {@link FornaxServer#start} reports by its message.
+     * whose file is here, or a reranker on jitllm), and a catalogue set of a kind no route here runs
+     * ({@link #requireRoute}), fails first, before anything is downloaded. What the lookup refuses fails as the HTTP
+     * error a request would get ({@link #apiError}), which {@link FornaxServer#start} reports by its message.
      */
     void warm() { warm(WarmListener.NONE); }
 
     /** {@link #warm()}, telling {@code listener} which model loads next ({@link FornaxServer.Preloading}). */
     void warm(WarmListener listener) {
         for (String name : configured) {
-            routed(name);   // a video set: refused as a load is, not as a use no engine module here runs
+            requireRoute(name);   // refused as a load is, not as a use no engine module here runs
             Capability use = models.use(name);
             if (use == Capability.CHAT) checkChat(name, false, false);
             else if (use == Capability.EMBEDDING) checkEmbedding(find(name, use, false));
@@ -606,7 +594,8 @@ final class ProviderEngines implements Engines {
     /**
      * The models it was started with, then what is here ({@link LocalModels#here}): those loaded or loading, the
      * catalogue's downloaded models and the embedding models known by name that are downloaded, as fornax-api's
-     * in-process providers list theirs.
+     * in-process providers list theirs, but only those a route here runs ({@link #hasRoute}), so that a model listed is
+     * one {@code GET /v1/models/{id}}, a load and a download all take.
      */
     @Override public List<Listed> models() {
         // the downloads before what is here: a download marks its model served before it stops being under way, so
@@ -620,11 +609,13 @@ final class ProviderEngines implements Engines {
             String id = models.canonical(name, use);
             out.putIfAbsent(id, listed(id, use, pooled));
         }
-        for (LocalModels.Here h : models.here(SERVED)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
+        for (LocalModels.Here h : models.here(LocalModels.USES))
+            if (hasRoute(h.id())) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
         // the downloads asked for: under way (a model not on disk yet is listed as downloading), or the last that failed,
         // while its model isn't on disk: once it is, by another download or another route, the failure no longer says
         // anything about it (#489)
         for (Downloads.Status d : downloads) {
+            if (!hasRoute(d.id())) continue;   // by the one rule, as what is here is
             if (d.failed() && models.downloaded(d.id(), models.use(d.id()))) continue;
             Listed l = out.get(d.id());
             if (l == null) {
@@ -650,13 +641,13 @@ final class ProviderEngines implements Engines {
 
     /**
      * Through the runtime ({@link LocalRuntime#download}), by {@code fornax pull}'s rules, but only a model a route
-     * here serves: a catalogue set of a kind no endpoint takes, or a reference to a reranker (by its name, as
-     * {@link #rerank} refuses one) where nothing reranks, is a 400 before anything is downloaded. What the lookup refuses
-     * is a 404 or a 400 ({@link #apiError}); the Hub's and the disk's
-     * refusals as {@link ApiError#download} says.
+     * here serves: a catalogue set of a kind no endpoint takes ({@link #requireRoute}), or a reference to a reranker (by
+     * its name, as {@link #rerank} refuses one) where nothing reranks, is a 400 before anything is downloaded. What the
+     * lookup refuses is a 404 or a 400 ({@link #apiError}); the Hub's and the disk's refusals as
+     * {@link ApiError#download} says.
      */
     @Override public Download download(String model) {
-        ModelCatalog.byName(model.strip()).ifPresent(this::served);
+        requireRoute(model);
         if (reranker == null && ModelRef.tryParse(model.strip()).isPresent() && models.use(model.strip()) == Capability.RERANK)
             checkReranker(model.strip());
         Downloads.Download d;
@@ -672,17 +663,15 @@ final class ProviderEngines implements Engines {
         return new Download(l, d != null);
     }
 
-    /** A catalogue set a route here serves; else a 400 on {@code model}, as nothing here could run it once downloaded. */
-    private void served(ModelSet set) {
-        if (!ModelCatalog.hasServerEndpoint(set.kind()))
-            throw ApiError.badRequest(set.id() + " is a " + set.kind().name().toLowerCase(Locale.ROOT) + " model, "
-                    + "which no route of this server runs: it isn't downloaded", "model");
-    }
-
-    /** A path is a 400, as its download is: nothing downloads to one, and its file isn't read to answer. */
+    /**
+     * A path is a 400, as its download is: nothing downloads to one, and its file isn't read to answer. So is a catalogue
+     * set of a kind no route here runs ({@link #requireRoute}), as its download is: none of it was started here, and
+     * answering with it would list a model {@code GET /v1/models/{id}} says isn't here.
+     */
     @Override public Listed cancelDownload(String model) {
         if (ModelReferences.isPath(model.strip()))
             throw ApiError.badRequest(model + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded", "model");
+        requireRoute(model);
         String id = runtime.downloadId(model);
         var stopped = runtime.downloads().cancel(id, true);
         if (stopped.isPresent()) {
@@ -737,7 +726,7 @@ final class ProviderEngines implements Engines {
      * start where there is a data directory ({@link SavedRequested}).
      */
     @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
-        routed(model);
+        requireRoute(model);
         Found f;
         try { f = runtime.manage(model, action, contextLength, this::runnable); }
         catch (IllegalArgumentException | ContextMismatchException e) { throw apiError(e); }
@@ -760,7 +749,7 @@ final class ProviderEngines implements Engines {
      * a model on disk that a route here runs ({@link #runnable}), its refusals as {@link #apiError} gives them.
      */
     @Override public List<ContextEstimate> estimate(String model, List<Integer> contextLengths) {
-        routed(model);
+        requireRoute(model);
         try { return runtime.estimate(model, contextLengths, this::runnable); }
         catch (IllegalArgumentException e) { throw apiError(e); }
     }
@@ -790,7 +779,7 @@ final class ProviderEngines implements Engines {
      * reranks, is a 400 on {@code model}. Every catalogue image set is run: one that edits by {@code /v1/images/edits}.
      */
     private void runnable(Found f) {
-        if (f.set() != null) routed(f.set().id());
+        if (f.set() != null) requireRoute(f.set().id());
         if (f.use() == Capability.CHAT) {
             try { chats.check(f, false); }
             catch (RuntimeException e) { throw provided(e, "model"); }
@@ -799,14 +788,25 @@ final class ProviderEngines implements Engines {
     }
 
     /**
-     * A catalogue set of a kind no route here runs (video, until #554's route) is a 400 on {@code model}, whether it is
-     * on disk or not: before it is looked for, so that one not downloaded isn't sent to a download the server refuses.
+     * Whether a route here runs the model: anything but a catalogue set of a kind the server has no endpoint for
+     * ({@link ModelCatalog#hasServerEndpoint}). The one rule the listing, a model's capabilities, a load, pin, estimate,
+     * download and a download's cancel all go by, whatever the kind; what else a route refuses (a reranker where nothing
+     * reranks, a vision model on jitllm) it checks itself.
      */
-    private static void routed(String model) {
-        ModelSet set = ModelCatalog.byName(model.strip()).orElse(null);
-        if (set != null && !ModelCatalog.hasServerEndpoint(set.kind()))
-            throw ApiError.badRequest(set.id() + " is a " + set.kind().name().toLowerCase(Locale.ROOT) + " model, "
-                    + "which no route of this server runs", "model");
+    private static boolean hasRoute(String model) {
+        return ModelCatalog.byName(model.strip()).map(set -> ModelCatalog.hasServerEndpoint(set.kind())).orElse(true);
+    }
+
+    /**
+     * A model no route here runs ({@link #hasRoute}) is a 400 on {@code model}, whether it is on disk or not: before it
+     * is looked for, so that one not downloaded isn't sent to a download the server refuses, and nothing of it is
+     * downloaded.
+     */
+    private static void requireRoute(String model) {
+        if (hasRoute(model)) return;
+        ModelSet set = ModelCatalog.byName(model.strip()).orElseThrow();
+        throw ApiError.badRequest(set.id() + " is a " + set.kind().name().toLowerCase(Locale.ROOT) + " model, "
+                + "which no route of this server runs", "model");
     }
 
     /**
@@ -819,7 +819,7 @@ final class ProviderEngines implements Engines {
      */
     private List<String> capabilities(String id, Capability use) {
         ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
-        if (!SERVED.contains(use)) return List.of();   // a video set: no route here runs it yet
+        if (!hasRoute(id)) return List.of();   // as a load of it is refused
         Set<Capability> traits = models.traits(id, use, set, chats.readsTemplates() ? chats::templateTraits : null);
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
         if (traits.contains(Capability.RERANK) && reranker == null) return List.of();   // as checkReranker() refuses

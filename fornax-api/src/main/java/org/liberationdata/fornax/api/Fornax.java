@@ -93,7 +93,8 @@ public final class Fornax implements AutoCloseable {
 
     /**
      * {@code open(id).as(Chat.class)}, but an {@link IllegalStateException} saying which module to add, before
-     * anything else, if it would run in-process and no engine here chats.
+     * anything else, if it would run in-process and no engine here chats. Each of these refuses alike, before any
+     * request, a trait that would run on a Fornax4j Server and that no server serves.
      */
     public Chat chat(String id) { return open(id, Chat.class); }
 
@@ -118,15 +119,25 @@ public final class Fornax implements AutoCloseable {
     /** {@code open(id).as(SongMaker.class)}, refused first as {@link #chat} is. */
     public SongMaker songMaker(String id) { return open(id, SongMaker.class); }
 
-    /** {@code open(id).as(VideoMaker.class)}, refused first as {@link #chat} is. */
+    /**
+     * {@code open(id).as(VideoMaker.class)}, refused first as {@link #chat} is; and, for a model on a Fornax4j Server,
+     * with an {@link IllegalStateException} before any request, as no server makes video yet: run it in-process.
+     */
     public VideoMaker videoMaker(String id) { return open(id, VideoMaker.class); }
 
     /** {@code open(id).as(StemSeparator.class)}, refused first as {@link #chat} is. */
     public StemSeparator stemSeparator(String id) { return open(id, StemSeparator.class); }
 
+    /**
+     * {@code open(id).as(api)}, refused before anything else: in-process, where no engine here has the trait
+     * ({@link #noProvider}); on a server, where no Fornax4j Server serves it ({@link RemoteServer#serves}), without
+     * asking the server, whose answer for the model couldn't make it one.
+     */
     private <T> T open(String id, Class<T> api) {
         Capability c = Capability.of(api);
-        if (config.serverFor(id) == null && providers().stream().noneMatch(p -> p.capabilities().contains(c))) throw noProvider(c);
+        if (config.serverFor(id) != null) {
+            if (!RemoteServer.serves(api)) throw notServed(c, id);
+        } else if (providers().stream().noneMatch(p -> p.capabilities().contains(c))) throw noProvider(c);
         return open(id).as(api);
     }
 
@@ -427,6 +438,14 @@ public final class Fornax implements AutoCloseable {
             return new IllegalStateException(c + " isn't available in-process yet: set fornax.server to use a Fornax4j Server that has it");
         return new IllegalStateException("No local provider for " + c + ": add org.fornax4j:" + c.module()
                 + " (or org.fornax4j:fornax, every engine), or set fornax.server to use a Fornax4j Server");
+    }
+
+    /** For a trait whose interface no Fornax4j Server serves: where it runs instead, as {@link #noProvider} says. */
+    static IllegalStateException notServed(Capability c, String id) {
+        if (c.module() == null)
+            return new IllegalStateException(c + " isn't served by a Fornax4j Server, nor available in-process yet");
+        return new IllegalStateException(c + " isn't served by a Fornax4j Server; run it in-process with org.fornax4j:"
+                + c.module() + " (or org.fornax4j:fornax, every engine) and fornax.model." + id + ".server=local");
     }
 
     private void checkOpen() {

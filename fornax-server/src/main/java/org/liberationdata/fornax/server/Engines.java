@@ -241,7 +241,9 @@ interface Engines extends AutoCloseable {
      * too, forgetting why it failed); gives the model as {@link #models} lists it after, or, where it isn't listed (not on
      * disk), as not loaded. Nothing under way is nothing to stop: as idempotent as the route.
      *
-     * @throws ApiError a 400 for a path, which no download fetches, so that no file outside the cache is read to answer
+     * @throws ApiError a 400 for a path, which no download fetches, so that no file outside the cache is read to answer;
+     *                  and for a model no route here runs, as its download is, so that the answer never lists a model
+     *                  {@link #models} leaves out
      */
     Listed cancelDownload(String model);
 

@@ -1113,6 +1113,42 @@ class ModelPoolTest {
         }
     }
 
+    /**
+     * A lease told when it waits its turn: not for a model free when asked, once for one in use, before it waits, and
+     * a listener that throws fails the lease with nothing held, so the model stays free for the next.
+     */
+    @Test
+    void aLeaseThatWaitsItsTurnIsToldOnceBeforeItWaits() throws Exception {
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var pool = roomy(100)) {
+            AtomicInteger told = new AtomicInteger();
+            pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, null, false, told::incrementAndGet,
+                    () -> new Fake("a", log)).close();
+            assertEquals(0, told.get(), "free: not told");
+
+            var held = pool.acquire("a", 10, () -> new Fake("a", log));
+            CountDownLatch waiting = new CountDownLatch(1);
+            var second = java.util.concurrent.CompletableFuture.runAsync(() -> pool.acquire("a", 10, 1,
+                    ModelPool.Admission.ON_DEMAND, null, false, () -> { told.incrementAndGet(); waiting.countDown(); },
+                    () -> new Fake("a", log)).close());
+            assertTrue(waiting.await(10, TimeUnit.SECONDS), "told while the first holds it");
+            assertFalse(second.isDone(), "and still waiting");
+            held.close();
+            second.get(10, TimeUnit.SECONDS);
+            assertEquals(1, told.get(), "once");
+
+            var again = pool.acquire("a", 10, () -> new Fake("a", log));
+            var refused = java.util.concurrent.CompletableFuture.runAsync(() -> pool.acquire("a", 10, 1,
+                    ModelPool.Admission.ON_DEMAND, null, false, () -> { throw new IllegalStateException("no queue"); },
+                    () -> new Fake("a", log)).close());
+            var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> refused.get(10, TimeUnit.SECONDS));
+            assertEquals("no queue", e.getCause().getMessage());
+            again.close();
+            pool.acquire("a", 10, () -> new Fake("a", log)).close();   // free: the refused lease held nothing
+            assertEquals(List.of("load a"), log);
+        }
+    }
+
     /** A pin for another variant of a loaded model is refused before it pins it: the model is kept as it was, unpinned. */
     @Test
     void aPinForAnotherVariantIsRefusedBeforeItPins() {

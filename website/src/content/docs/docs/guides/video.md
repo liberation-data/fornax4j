@@ -66,15 +66,20 @@ try (Fornax fornax = Fornax.open()) {
 - **A first frame** (`withImage`, a PNG) is cropped about its centre to the clip's shape and scaled to its size, and for
   two-stage passed through one H.264 frame first, as described [below](#sing-to-a-song-audio-to-video).
 - **Without sound** (`withAudio(false)`), the same model runs as it was trained, and the track is left out of the mp4.
-- **Progress.** `videoAsync` tells you the `LOADING`, `GENERATING` and `ENCODING` phases, each step of each stage (the
-  two-stage recipe's draft is stage 1 and its refine stage 2, each counting from 1), and the `fraction()` of all the
-  steps done. Cancelling the future stops the clip between steps.
+- **Progress.** `videoAsync` tells you where the clip is as it goes: `QUEUED` while it waits its turn for the model
+  (one clip at a time; its `queuePosition()` is its place in the line where that is known, -1 where it isn't, as
+  in-process, and 0 once it runs), then `LOADING`, `GENERATING` and `ENCODING`, the step of each stage (the two-stage
+  recipe's draft is stage 1 and its refine stage 2, each counting from 1), and the `fraction()` of all the steps done.
+  Take each as where the clip is now: a step may be skipped or told twice, so don't count calls. Cancelling the future
+  stops the clip between steps.
 
 The sets are about 40 GB of weights, more than `Fornax`'s default 24 GB memory budget, and a set's size in the pool
 counts what a clip takes besides. A call still loads it when the machine has that much memory free, as any call may go
 past the budget, unloading idle models first; `Fornax.load` and `pin`, which stay within the budget, refuse it. A video
 model runs in-process only for now: a Fornax4j Server route for it is on the way
-([#554](https://github.com/liberation-data/fornax4j/issues/554)).
+([#554](https://github.com/liberation-data/fornax4j/issues/554)). Until then, `fornax.videoMaker(id)` for a model your
+config puts on a server is an `IllegalStateException` saying so, before any request: set
+`fornax.model.<id>.server=local` to run it here.
 
 The rest of this page uses `DiffusionModel` directly, for full control of the request.
 

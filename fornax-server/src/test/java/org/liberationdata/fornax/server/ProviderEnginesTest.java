@@ -941,6 +941,37 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * Every catalogue set of a kind the server has no endpoint for (video, detection, segmentation, voice activity), on
+     * disk: one rule for them all, so the listing leaves each out and every route that names it, a download's cancel
+     * among them, is the same 400 on model. A cancel answered with the model would list one {@code GET /v1/models/{id}}
+     * says isn't here.
+     */
+    @Test void everySetOfAKindWithNoRouteIsRefusedAlikeByEveryRoute() throws Exception {
+        var noRoute = ModelCatalog.all().stream().filter(m -> !ModelCatalog.hasServerEndpoint(m.kind())).toList();
+        assertEquals(Set.of(ModelSet.Kind.VIDEO, ModelSet.Kind.DETECTION, ModelSet.Kind.SEGMENTATION, ModelSet.Kind.VAD),
+                noRoute.stream().map(ModelSet::kind).collect(java.util.stream.Collectors.toSet()));
+        downloaded(noRoute.stream().map(ModelSet::id).toArray(String[]::new));
+        try (var e = engines(false)) {
+            var listed = e.models().stream().map(Engines.Listed::id).toList();
+            for (ModelSet set : noRoute) {
+                String id = set.id();
+                assertFalse(listed.contains(id), id + ": " + listed);
+                String message = id + " is a " + set.kind().name().toLowerCase(java.util.Locale.ROOT)
+                        + " model, which no route of this server runs";
+                List<org.junit.jupiter.api.function.Executable> routes = new java.util.ArrayList<>(List.of(
+                        () -> e.download(id), () -> e.cancelDownload(id), () -> e.estimate(id, List.of(4096))));
+                for (var action : LocalProvider.Action.values()) routes.add(() -> e.manage(id, action));
+                for (var route : routes) {
+                    ApiError refused = assertThrows(ApiError.class, route, id);
+                    assertEquals(400, refused.status, refused.getMessage());
+                    assertEquals("model", refused.param);
+                    assertEquals(message, refused.getMessage());
+                }
+            }
+        }
+    }
+
     /** A reference already in the cache has its file's facts before any request finds it; nothing is fetched for them. */
     @Test void aCachedReferenceHasItsFilesFacts() throws Exception {
         Path snapshot = Files.createDirectories(dir.resolve("hf/models--someone--some-embed-GGUF/snapshots/abc"));
