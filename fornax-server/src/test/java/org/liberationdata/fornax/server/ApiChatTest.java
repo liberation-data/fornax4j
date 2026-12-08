@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ChatRequest;
+import org.liberationdata.fornax.api.ContextFullException;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Image;
@@ -194,6 +195,33 @@ class ApiChatTest {
                 assertEquals("Hello!", right.chat("qwen3-4b").chat(ChatRequest.of(ASK), d -> {}).text());
             }
         }
+    }
+
+    /**
+     * A prompt longer than the context, as the engines refuse one (ProviderEngines.engineError's 400,
+     * context_length_exceeded), is the client's ContextFullException with the server's message: as an error status, not
+     * streamed and streamed, and as an error event once the stream has begun, after a load's comment or a piece.
+     */
+    @Test void aPromptLongerThanTheContextIsAContextFullException() {
+        String said = "the prompt is 9000 tokens, longer than the context of 8192";
+        engines.failure = ApiError.contextLengthExceeded(said, "messages");
+        engines.failAfter = 0;
+        Chat chat = fornax.chat("qwen3-4b");
+        assertEquals(said, assertThrows(ContextFullException.class, () -> chat.chat(ASK)).getMessage(), "not streamed");
+        assertEquals(said, assertThrows(ContextFullException.class, () -> chat.chat(ChatRequest.of(ASK), d -> {})).getMessage(),
+                "streamed, refused before it began: a status");
+
+        engines.coldLoad = Duration.ofMillis(1);
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        assertEquals(said, assertThrows(ContextFullException.class, () -> chat.chat(ChatRequest.of(ASK), deltas::add)).getMessage(),
+                "after the load's comments: an error event");
+        assertEquals(ChatDelta.Kind.LOADING, deltas.getFirst().kind());
+
+        engines.failAfter = 1;
+        deltas.clear();
+        assertEquals(said, assertThrows(ContextFullException.class, () -> chat.chat(ChatRequest.of(ASK), deltas::add)).getMessage(),
+                "after a piece: an error event");
+        assertEquals(List.of(new ChatDelta("Hel", false)), deltas);
     }
 
     /**

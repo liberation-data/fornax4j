@@ -435,6 +435,41 @@ public final class Requests {
         return voice(v);
     }
 
+    // ---- context sizes ----
+
+    /**
+     * The most context sizes one estimate asks about ({@code Fornax.estimate}, a server's
+     * {@code GET /v1/models/{id}/estimate}): a picker's few choices, not a sweep, as each is a KV cache sized.
+     */
+    public static final int MAX_CONTEXT_ESTIMATES = 16;
+
+    /**
+     * A context size asked for by a load, a pin or an estimate, checked as a server checks its {@code context_length}.
+     *
+     * @throws IllegalArgumentException for a size below 1
+     */
+    public static int contextLength(long tokens) {
+        if (tokens < 1) throw new IllegalArgumentException("context_length must be a whole number (1 or more)");
+        if (tokens > Integer.MAX_VALUE)
+            throw new IllegalArgumentException("context_length can be at most " + Integer.MAX_VALUE);
+        return (int) tokens;
+    }
+
+    /**
+     * The sizes an estimate asks about, each checked ({@link #contextLength}).
+     *
+     * @throws IllegalArgumentException for none, more than {@link #MAX_CONTEXT_ESTIMATES}, or a size below 1
+     */
+    public static List<Integer> contextLengths(List<? extends Number> tokens) {
+        if (tokens.isEmpty())
+            throw new IllegalArgumentException("context_length is required: at least one size to estimate");
+        if (tokens.size() > MAX_CONTEXT_ESTIMATES)
+            throw new IllegalArgumentException("context_length can be given at most " + MAX_CONTEXT_ESTIMATES + " times");
+        List<Integer> out = new ArrayList<>();
+        for (Number n : tokens) out.add(contextLength(n.longValue()));
+        return List.copyOf(out);
+    }
+
     private static void noNul(String text, String name) {
         if (text.indexOf('\0') >= 0) throw new IllegalArgumentException(name + " has a NUL character in it");
     }

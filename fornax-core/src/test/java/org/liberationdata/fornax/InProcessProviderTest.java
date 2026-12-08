@@ -146,10 +146,20 @@ class InProcessProviderTest {
             assertEquals(List.of(pinned), p.models());
             ModelInfo unloaded = p.manage(path, LocalProvider.Action.UNLOAD);
             long bytes = Files.size(Path.of(path));
-            assertEquals(new ModelInfo(path, Set.of(Capability.CHAT), ModelInfo.State.NOT_LOADED, 0, bytes, bytes, false),
+            assertEquals(new ModelInfo(path, Set.of(Capability.CHAT), ModelInfo.State.NOT_LOADED, 0, bytes, bytes, false,
+                    null, 8192, -1, "chat"),
                     unloaded, "unloaded, and so unpinned; its sizes as listed still");
             assertTrue(p.loaded.getFirst().closed);
             assertEquals(1, p.loaded.size(), "nothing loaded for it");
+            // a size below 0, or one with an unload or unpin, is the caller's mistake: refused before anything is done
+            assertEquals(IllegalArgumentException.class,
+                    assertThrows(IllegalArgumentException.class, () -> p.manage(path, LocalProvider.Action.LOAD, -1))
+                            .getClass());
+            for (var a : List.of(LocalProvider.Action.UNLOAD, LocalProvider.Action.UNPIN))
+                assertEquals(IllegalArgumentException.class,
+                        assertThrows(IllegalArgumentException.class, () -> p.manage(path, a, 4096), a.toString())
+                                .getClass(), a.toString());
+            assertEquals(1, p.loaded.size(), "nothing loaded for them");
         }
     }
 
@@ -194,9 +204,15 @@ class InProcessProviderTest {
         Files.write(r.resolve("snapshots/" + commit + "/" + file), new byte[] {0});
     }
 
-    /** A model listed on disk and not loaded, of {@code bytes} (its files: nothing besides them here). */
+    /**
+     * A model listed on disk and not loaded, of {@code bytes} (its files: nothing besides them here), of the kind its
+     * traits say: an embedding model, a vision model, else a chat model.
+     */
     static ModelInfo onDisk(String id, Set<Capability> traits, long bytes) {
-        return new ModelInfo(id, traits, ModelInfo.State.NOT_LOADED, 0, bytes, bytes, false);
+        String kind = traits.contains(Capability.EMBEDDING) ? "embedding" : traits.contains(Capability.VISION) ? "vision"
+                : "chat";
+        // the default context, 8192 tokens: its file (a byte) says no trained window to cap it at
+        return new ModelInfo(id, traits, ModelInfo.State.NOT_LOADED, 0, bytes, bytes, false, null, 8192, -1, kind);
     }
 
     /** A catalogue model {@link #downloaded} here, a byte a file, not loaded. */

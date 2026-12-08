@@ -8,9 +8,10 @@ import java.util.Set;
 /**
  * A model {@link Fornax#models} lists, and {@link Fornax#load}, {@link Fornax#unload}, {@link Fornax#pin} and
  * {@link Fornax#unpin} give after: its name and its traits where it would run, whether it is loaded, the bytes it holds
- * of the memory budget, what loading it would take of that budget and of the disk, and whether it is pinned. The same
- * in-process and from a Fornax4j Server, whose {@code GET /v1/models} says them as {@code state},
- * {@code resident_bytes}, {@code size_bytes}, {@code disk_bytes} and {@code pinned}.
+ * of the memory budget, what loading it would take of that budget and of the disk, whether it is pinned, and a language
+ * model's context. The same in-process and from a Fornax4j Server, whose {@code GET /v1/models} says them as
+ * {@code state}, {@code resident_bytes}, {@code size_bytes}, {@code disk_bytes}, {@code pinned},
+ * {@code context_length}, {@code max_context_length} and {@code kind}.
  *
  * <p>{@code sizeBytes} is there so that a caller choosing what to load (ordering models by size, or warning that one
  * won't fit in the memory free) needn't try a load to find out: it is the figure a load is held to, and the one a
@@ -35,9 +36,23 @@ import java.util.Set;
  *                      A server says it as {@code state.error}. Null where none failed, and for a download cancelled
  *                      ({@link Download#cancel}), which leaves the model as it was. A model whose download failed is
  *                      {@link State#NOT_LOADED}: there is no state of its own for it, as a server has none
+ * @param contextLength the context it has, in tokens, each slot's where it has several: for a model loaded or loading,
+ *                      the one it was loaded with; for one not loaded, the one a load without a size would give it now
+ *                      (a pin's remembered size, else the default, capped at {@code maxContextLength}), as
+ *                      {@code sizeBytes} is worked out for it. -1 where not known, or for a model that has no context
+ *                      (an image model)
+ * @param maxContextLength the longest context it was trained for, in tokens, as its file says: the most a load may ask
+ *                      for ({@link Fornax#load(String, int)}); -1 where the file doesn't say
+ * @param kind          what sort of model it is, as a server's listing says it: {@code chat}, {@code vision},
+ *                      {@code embedding}, {@code rerank}, {@code image}, {@code speech}, {@code transcription},
+ *                      {@code stems}, {@code song} and others to come, so a plain string to compare, not an enum; by its
+ *                      catalogue set where it has one, else by what it is used for. Unlike {@code capabilities}, which
+ *                      say what may be asked of it here, it says what the model is. Null where not known (a server from
+ *                      before kinds were listed)
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
-                        long diskBytes, boolean pinned, DownloadError downloadError) {
+                        long diskBytes, boolean pinned, DownloadError downloadError, int contextLength,
+                        int maxContextLength, String kind) {
 
     /**
      * Whether a model is loaded now, being loaded (by a call, or by {@link Fornax#load}), being downloaded
@@ -72,7 +87,13 @@ public record ModelInfo(String id, Set<Capability> capabilities, State state, lo
         capabilities = Set.copyOf(capabilities);
     }
 
-    /** A model whose last download didn't fail (or that was never downloaded here). */
+    /** A model of no context known (-1 for both), and of no kind known. */
+    public ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
+                     long diskBytes, boolean pinned, DownloadError downloadError) {
+        this(id, capabilities, state, residentBytes, sizeBytes, diskBytes, pinned, downloadError, -1, -1, null);
+    }
+
+    /** A model whose last download didn't fail (or that was never downloaded here), of no context or kind known. */
     public ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                      long diskBytes, boolean pinned) {
         this(id, capabilities, state, residentBytes, sizeBytes, diskBytes, pinned, null);

@@ -446,7 +446,7 @@ class FornaxTest {
         return List.of(
                 () -> server.open("qwen3-4b"),
                 server::models,
-                () -> server.manage("qwen3-4b", LocalProvider.Action.LOAD),
+                () -> server.manage("qwen3-4b", LocalProvider.Action.LOAD, 0),
                 () -> server.download("qwen3-4b", p -> {}),
                 () -> m.chat(hi),
                 () -> m.chat(ChatRequest.of(hi), d -> {}),   // streamed

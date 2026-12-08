@@ -45,6 +45,33 @@ class LoadProgressTest {
         }
     }
 
+    /**
+     * A reader is never left interrupted by a close as it reads: the JVM interrupts a thread it finds reading a shared
+     * arena's memory as the arena closes, and a server thread that read a load's progress (a load or a listing beside
+     * another model's load ending) would then lose its connection on its reply's write. Several readers at once, many
+     * times: the race is narrow.
+     */
+    @Test void aCloseLeavesNoReaderInterrupted() throws Exception {
+        var interrupted = new java.util.concurrent.atomic.AtomicInteger();
+        for (int i = 0; i < 10_000 && interrupted.get() == 0; i++) {
+            var p = new LoadProgress();
+            var stop = new AtomicBoolean();
+            var reading = new java.util.concurrent.CountDownLatch(4);
+            Thread[] readers = new Thread[4];
+            for (int r = 0; r < readers.length; r++)
+                readers[r] = Thread.ofPlatform().start(() -> {
+                    reading.countDown();
+                    while (!stop.get()) p.value();
+                    if (Thread.currentThread().isInterrupted()) interrupted.incrementAndGet();
+                });
+            reading.await();
+            p.close();
+            stop.set(true);
+            for (Thread r : readers) r.join();
+        }
+        assertEquals(0, interrupted.get(), "readers left interrupted by the close");
+    }
+
     /** current() is the load running on this thread, and what was before once it ends, however it ends. */
     @Test void currentOnlyDuringTheLoad() {
         var p = new LoadProgress();

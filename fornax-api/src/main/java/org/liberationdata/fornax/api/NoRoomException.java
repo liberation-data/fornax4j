@@ -30,7 +30,9 @@ public class NoRoomException extends IllegalStateException {
     }
 
     private final String model;
-    private final long needed, available;
+    private final long needed, available, budgetBytes;
+    private final int maxContextLength;
+    private final long pinCapBytes;
     /** An array, not a List, so that the exception stays serializable as an exception should. */
     private final Holder[] holders;
 
@@ -47,10 +49,33 @@ public class NoRoomException extends IllegalStateException {
     /** With the failure that said so: in-process, the pool's own, which names models by their pool keys. */
     public NoRoomException(String message, String model, long needed, long available, List<Holder> holders,
                            Throwable cause) {
+        this(message, model, needed, available, -1, -1, holders, cause);
+    }
+
+    /**
+     * @param budgetBytes      the whole memory budget it was refused within; -1 where not known
+     * @param maxContextLength the longest context the model was trained for, where a load or pin of a language model
+     *                         was refused: what a caller asking for a smaller context weighs its next size against
+     *                         ({@link Fornax#estimate}); -1 where not known, or for a model that takes none
+     */
+    public NoRoomException(String message, String model, long needed, long available, long budgetBytes,
+                           int maxContextLength, List<Holder> holders, Throwable cause) {
+        this(message, model, needed, available, budgetBytes, maxContextLength, -1, holders, cause);
+    }
+
+    /**
+     * @param pinCapBytes the pin cap, for a pin refused because the pinned models with it would be over that cap
+     *                    (then {@code available} is what is left of the cap); -1 for a refusal that isn't the pin cap's
+     */
+    public NoRoomException(String message, String model, long needed, long available, long budgetBytes,
+                           int maxContextLength, long pinCapBytes, List<Holder> holders, Throwable cause) {
         super(message, cause);
+        this.pinCapBytes = pinCapBytes;
         this.model = model;
         this.needed = needed;
         this.available = available;
+        this.budgetBytes = budgetBytes;
+        this.maxContextLength = maxContextLength;
         this.holders = holders.toArray(Holder[]::new);
     }
 
@@ -62,6 +87,23 @@ public class NoRoomException extends IllegalStateException {
 
     /** The bytes free for it (of the pin cap, for a pin refused by that): never negative. */
     public long available() { return available; }
+
+    /** The whole memory budget it was refused within, in bytes; -1 where not known (a server that didn't say). */
+    public long budgetBytes() { return budgetBytes; }
+
+    /**
+     * The longest context the model was trained for, in tokens, for a load or pin of a language model refused
+     * ({@code max_context_length} from a server); -1 where not known, or for a model that takes no context size.
+     */
+    public int maxContextLength() { return maxContextLength; }
+
+    /**
+     * The pin cap, in bytes, where this is a pin refused because the pinned models with it would be over the cap
+     * ({@code pin_cap_bytes} from a server), so that a caller can tell that refusal from one for the budget: unpinning
+     * a model, not unloading one, is what makes room for it, and {@link #available()} is what is left of the cap. -1
+     * for any other refusal, or from a server that didn't say.
+     */
+    public long pinCapBytes() { return pinCapBytes; }
 
     /** The models holding the memory, largest first, pinned ones included; none from a server that didn't say. */
     public List<Holder> holders() { return List.of(holders); }

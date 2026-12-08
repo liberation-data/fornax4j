@@ -301,6 +301,7 @@ class ModelRoutesTest {
         assertTrue(message.contains("pin cap"), message);
         assertEquals(IMAGE, get(json(r), "id"));
         assertEquals(false, get(json(r), "pinned"));
+        assertEquals(1L << 29, ((Number) get(json(r), "pin_cap_bytes")).longValue(), "the cap's refusal says the cap");
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded, "not loaded for a pin refused");
     }
 
@@ -819,9 +820,13 @@ class ModelRoutesTest {
         assertEquals(List.of("STEMS:" + demucs), fake.loaded, "the request used the pinned one");
     }
 
-    /** By default a request loads the model it names, and /health says models load on request. */
+    /**
+     * By default a request loads the model it names, and /health says models load on request; it says too that a load
+     * or pin takes a context size, which a server from before sizes doesn't say (fornax-api asks it first).
+     */
     @Test void onRequestARequestLoadsItsModel() throws Exception {
         assertEquals("on-request", get(json(send("GET", "/health")), "load"));
+        assertEquals(true, get(json(send("GET", "/health")), "context_sizes"));
         var r = chat(CHAT, false);
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
@@ -1536,5 +1541,431 @@ class ModelRoutesTest {
         assertEquals(true, get(listed(CHAT), "pinned"));
         assertEquals("loaded", get(listed(CHAT), "state", "status"));
         assertEquals(List.of(CHAT), saved());
+    }
+
+    // ---- context sizes ----
+
+    /** The trained window of the test's language models' files ({@link ProviderEnginesTest#header}). */
+    static final int WINDOW = 32768;
+    /**
+     * What a token of context takes, by the fake engines' KV cache: enough that the window's (the default here, as
+     * {@code --ctx} is 0) doesn't fit the budget beside the model's files.
+     */
+    static final long KV = 30_000;
+
+    /** A server whose language models' KV cache takes {@link #KV} bytes a token of context. */
+    private void sized() throws Exception {
+        made = f -> f.kv = (found, c) -> c.size() * KV;
+        restart(LocalRuntime.Loading.ON_REQUEST);
+    }
+
+    private HttpResponse<String> manage(String model, String action, int contextLength) throws Exception {
+        return post("/v1/models/" + model + "/" + action, "{\"context_length\": " + contextLength + "}");
+    }
+
+    /** The whole number at {@code path} in a reply's JSON, or in a listing. */
+    private static int number(Object doc, Object... path) {
+        Object json = doc instanceof HttpResponse<?> r ? org.liberationdata.fornax.Json.parse((String) r.body()) : doc;
+        return ((Number) get(json, path)).intValue();
+    }
+
+    /** The contexts the fake engines loaded the chat model with. */
+    private List<String> chatContexts() {
+        return fake.contexts.stream().filter(c -> c.startsWith("CHAT:" + CHAT + "@")).toList();
+    }
+
+    /**
+     * A load with a {@code context_length} loads the model with it, its KV cache counted, and answers with it, as
+     * {@code GET /v1/models} lists it, beside the window it was trained for; a model not loaded is listed with what a
+     * load without a size would give it, here the window ({@code --ctx 0}). The same size again, or none, loads
+     * nothing; another is a 409 that says the size it has, and the model is kept.
+     */
+    @Test void aLoadWithAContextLengthLoadsTheModelWithIt() throws Exception {
+        sized();
+        assertEquals(WINDOW, number(listed(CHAT), "context_length"), "not loaded: what a load would give it");
+        assertEquals(WINDOW, number(listed(CHAT), "max_context_length"));
+        assertNull(get(listed(IMAGE), "context_length"), "an image model has none");
+        assertNull(get(listed(IMAGE), "max_context_length"));
+
+        var r = manage(CHAT, "load", 4096);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(4096, number(r, "context_length"));
+        assertEquals(WINDOW, number(r, "max_context_length"));
+        assertTrue(((Number) get(json(r), "resident_bytes")).longValue() >= 300 * MB + 4096 * KV, r.body());
+        assertEquals(List.of("CHAT:" + CHAT + "@4096"), chatContexts());
+        assertEquals(4096, number(listed(CHAT), "context_length"));
+
+        assertEquals(200, manage(CHAT, "load", 4096).statusCode());
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode(), "no size: whatever it has");
+        assertEquals(200, post("/v1/models/" + CHAT + "/load", "{}").statusCode(), "no size: whatever it has");
+        assertEquals(1, chatContexts().size(), "loaded once");
+
+        var other = manage(CHAT, "load", 8192);
+        assertEquals(409, other.statusCode(), other.body());
+        assertEquals("context_mismatch", get(json(other), "error", "code"));
+        assertEquals(4096, number(other, "context_length"), other.body());
+        assertEquals(CHAT, get(json(other), "id"));
+        assertEquals(4096, number(listed(CHAT), "context_length"), "kept as it was");
+        assertEquals(1, chatContexts().size());
+
+        assertEquals(200, post("/v1/models/" + CHAT + "/unload").statusCode());
+        assertEquals(200, manage(CHAT, "load", 8192).statusCode(), "once unloaded, any size");
+        assertEquals(List.of("CHAT:" + CHAT + "@4096", "CHAT:" + CHAT + "@8192"), chatContexts());
+    }
+
+    /**
+     * A {@code context_length} that isn't a whole number of 1 or more, as a load's or a pin's, is a 400 on it, and
+     * nothing is loaded; so is a body that isn't JSON. An unload's or unpin's body is left alone.
+     */
+    @Test void aBadContextLengthIsA400() throws Exception {
+        for (String action : List.of("load", "pin"))
+            for (String bad : List.of("\"4096\"", "0", "-1", "1.5", "true", "null2", "2147483648", "[4096]")) {
+                var r = post("/v1/models/" + CHAT + "/" + action, "{\"context_length\": " + bad + "}");
+                assertEquals(400, r.statusCode(), action + " " + bad + ": " + r.body());
+                if (!bad.equals("null2")) assertEquals("context_length", get(json(r), "error", "param"), bad);
+                // as every answer of these routes, the model's id and its pin beside the error
+                assertEquals(CHAT, get(json(r), "id"), bad);
+                assertEquals(false, get(json(r), "pinned"), bad);
+            }
+        assertEquals(List.of(), fake.loaded);
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + CHAT + "/unload", "{\"context_length\": 4096}").statusCode());
+    }
+
+    /**
+     * A size past the model's trained window is a 400 that says the window; one for a model that takes no size (an
+     * image, speech or transcription model) a 400 that says so. Nothing is loaded.
+     */
+    @Test void aSizePastTheWindowOrForAModelThatTakesNoneIsA400() throws Exception {
+        for (String action : List.of("load", "pin")) {
+            var r = manage(CHAT, action, WINDOW + 1);
+            assertEquals(400, r.statusCode(), r.body());
+            assertEquals("context_too_large", get(json(r), "error", "code"));
+            assertEquals("context_length", get(json(r), "error", "param"));
+            assertEquals(WINDOW, number(r, "max_context_length"), r.body());
+            for (String model : List.of(IMAGE, SPEECH, TRANSCRIPTION)) {
+                r = manage(model, action, 4096);
+                assertEquals(400, r.statusCode(), model + ": " + r.body());
+                assertEquals("context_length_unsupported", get(json(r), "error", "code"), model);
+                assertEquals("context_length", get(json(r), "error", "param"), model);
+            }
+        }
+        assertEquals(List.of(), fake.loaded);
+        assertFalse(Files.exists(data.resolve(SavedPins.FILE)), "nothing pinned");
+    }
+
+    /**
+     * A size whose KV cache doesn't fit in the budget is a 409 for want of memory that says the budget it was refused
+     * within and the model's window, for the caller to ask for less; a smaller one loads.
+     */
+    @Test void aSizeThatDoesntFitIsA409WithTheBudgetAndTheWindow() throws Exception {
+        sized();
+        for (String action : List.of("load", "pin")) {
+            var r = manage(CHAT, action, WINDOW);
+            assertEquals(409, r.statusCode(), r.body());
+            assertEquals("insufficient_memory", get(json(r), "error", "code"));
+            assertEquals(1L << 30, ((Number) get(json(r), "budget_bytes")).longValue(), r.body());
+            assertEquals(WINDOW, number(r, "max_context_length"), r.body());
+            assertEquals(false, get(json(r), "pinned"));
+        }
+        assertEquals(List.of(), fake.loaded);
+        assertEquals(200, manage(CHAT, "load", 16384).statusCode());
+    }
+
+    /** The saved pins file, as JSON. */
+    private Map<String, Object> pinsFile() throws Exception {
+        return Json.object(Files.readString(data.resolve(SavedPins.FILE)));
+    }
+
+    /**
+     * A pin with a size is saved with it, and pinned again with it at start: loaded with that size, listed with it,
+     * and logged. Its unpin lets the size go with the pin; a pin without a size saves none (on a server whose KV cache
+     * for the default, the window, fits the pin cap).
+     */
+    @Test void aPinsSizeSurvivesARestart() throws Exception {
+        sized();
+        var r = manage(CHAT, "pin", 4096);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(4096, number(r, "context_length"));
+        assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
+
+        sized();
+        assertEquals(List.of("CHAT:" + CHAT + "@4096"), chatContexts());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("pinned " + CHAT + " again with a context of 4096 tokens")),
+                logged.toString());
+        assertEquals(4096, number(listed(CHAT), "context_length"));
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        var other = manage(CHAT, "pin", 8192);
+        assertEquals(409, other.statusCode(), "pinned with another size: " + other.body());
+
+        assertEquals(200, send("DELETE", "/v1/models/" + CHAT + "/pin").statusCode());
+        assertNull(pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
+        made = f -> {};
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(List.of(CHAT), saved());
+        assertNull(pinsFile().get(SavedPins.CONTEXTS), "no size asked, none saved: " + pinsFile());
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), chatContexts(), "the default");
+    }
+
+    /**
+     * A pin without a size of a model loaded with one chosen for it saves that size, as the size it is pinned with: so
+     * it is pinned again with it at start. A load without a size of it saves nothing.
+     */
+    @Test void aPinOfAModelLoadedWithASizeSavesThatSize() throws Exception {
+        sized();
+        assertEquals(200, manage(CHAT, "load", 4096).statusCode());
+        assertFalse(Files.exists(data.resolve(SavedPins.FILE)), "a load pins nothing");
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
+        sized();
+        assertEquals(List.of("CHAT:" + CHAT + "@4096"), chatContexts(), "pinned again with it");
+    }
+
+    /**
+     * A pinned model that failed, loaded again by a load with another size, is pinned with that size from then on: it
+     * is saved with it, and pinned again with it at start, not with the dead model's.
+     */
+    @Test void aSizedLoadOfAPinnedModelThatFailedSavesItsNewSize() throws Exception {
+        sized();
+        assertEquals(200, manage(CHAT, "pin", 2048).statusCode());
+        fake.engines.getLast().broken = true;
+        var r = manage(CHAT, "load", 4096);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(4096, number(r, "context_length"));
+        assertEquals(true, get(json(r), "pinned"));
+        assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
+        sized();
+        assertEquals(List.of("CHAT:" + CHAT + "@4096"), chatContexts(), "pinned again with its new size");
+    }
+
+    /**
+     * A pin with a size that is refused (over the pin cap) saves nothing of it: a pin without a size that then
+     * succeeds, of the model loaded with the default, saves none, and follows {@code --ctx}.
+     */
+    @Test void aRefusedPinWithASizeSavesNothingOfIt() throws Exception {
+        assertEquals(200, post("/v1/models/" + IMAGE + "/pin").statusCode());   // 300 MB of the 512 MB pin cap
+        assertEquals(200, post("/v1/models/" + CHAT + "/load").statusCode());
+        var refused = manage(CHAT, "pin", WINDOW);
+        assertEquals(409, refused.statusCode(), refused.body());
+        assertEquals("insufficient_memory", get(json(refused), "error", "code"));
+        assertEquals(List.of(IMAGE), saved());
+        assertEquals(200, send("DELETE", "/v1/models/" + IMAGE + "/pin").statusCode());
+        assertEquals(200, post("/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(List.of(CHAT), saved());
+        assertNull(pinsFile().get(SavedPins.CONTEXTS), "the default: no size saved: " + pinsFile());
+    }
+
+    /**
+     * A pin with a size beside a load without one under way, both giving the model the same size, saves that size: it
+     * was asked for, whatever else loads the model with it. Here the load is held while it is sized, before the pool
+     * has anything of it, so the pin loads the model.
+     */
+    @Test void aPinWithASizeBesideALoadWithoutOneSavesItsSize() throws Exception {
+        var sizing = new java.util.concurrent.CountDownLatch(1);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        var once = new java.util.concurrent.atomic.AtomicBoolean();
+        fake.extra = f -> {
+            if (f.use() == org.liberationdata.fornax.api.Capability.CHAT && once.compareAndSet(false, true)) {
+                sizing.countDown();
+                try { go.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return 300 * MB;
+        };
+        CompletableFuture<HttpResponse<String>> load = http.sendAsync(request("/v1/models/" + CHAT + "/load")
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> pinned;
+        try {
+            assertTrue(sizing.await(10, TimeUnit.SECONDS), "the load is being sized");
+            pinned = manage(CHAT, "pin", WINDOW);
+        } finally { go.countDown(); }
+        assertEquals(200, pinned.statusCode(), pinned.body());
+        assertEquals(200, load.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(Map.of(CHAT, (long) WINDOW), pinsFile().get(SavedPins.CONTEXTS), pinsFile().toString());
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), chatContexts(), "loaded once");
+    }
+
+    /**
+     * A pin saved with a size, restored by a server whose engine takes none (jitllm's), is pinned at the default, and
+     * its size is kept in the file for a start that takes it; a size asked of it now is refused.
+     */
+    @Test void aSavedSizeAnEngineTakesNoneOfIsKeptAndThePinHonouredAtTheDefault() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"], \"" + SavedPins.CONTEXTS
+                + "\": {\"" + CHAT + "\": 4096}}");
+        made = f -> f.chatTakesASize = false;
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), chatContexts(), "the default");
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("pinned " + CHAT + " again, as saved")), logged.toString());
+        assertEquals(true, get(listed(CHAT), "pinned"));
+        assertEquals(WINDOW, number(listed(CHAT), "context_length"));
+        assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), "kept");
+        var r = manage(CHAT, "load", 4096);
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("context_length_unsupported", get(json(r), "error", "code"));
+        // pinned again (a load of it is a pin), still at the default: the size is kept still
+        for (String action : List.of("pin", "load")) {
+            assertEquals(200, post("/v1/models/" + CHAT + "/" + action).statusCode(), action);
+            assertEquals(Map.of(CHAT, 4096L), pinsFile().get(SavedPins.CONTEXTS), "kept after a " + action);
+        }
+    }
+
+    /** A pins file written before pins had sizes is read as it was: each model pinned again at the default size. */
+    @Test void anOldPinsFileRestoresAtTheDefaultSize() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"]}");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), chatContexts());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("pinned " + CHAT + " again, as saved")), logged.toString());
+        assertEquals(WINDOW, number(listed(CHAT), "context_length"));
+    }
+
+    /**
+     * Saved sizes that aren't whole numbers of 1 or more by model make the file unreadable as any other bad file: it
+     * is logged, and the server starts with nothing pinned.
+     */
+    @Test void badSavedSizesAreLoggedAndTheServerStarts() throws Exception {
+        Files.createDirectories(data);
+        for (String sizes : List.of("[4096]", "{\"" + CHAT + "\": 0}", "{\"" + CHAT + "\": \"4096\"}",
+                "{\"" + CHAT + "\": 1.5}", "{\"" + CHAT + "\": 2147483648}")) {
+            Files.writeString(data.resolve(SavedPins.FILE),
+                    "{\"pinned\": [\"" + CHAT + "\"], \"" + SavedPins.CONTEXTS + "\": " + sizes + "}");
+            restart(LocalRuntime.Loading.ON_REQUEST);
+            assertEquals(200, send("GET", "/health").statusCode(), sizes);
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("can't read the saved pins")), sizes + ": " + logged);
+            assertEquals(List.of(), fake.loaded, sizes);
+        }
+    }
+
+    /**
+     * A saved pin with a size that can't be honoured at start (the machine short of memory) is listed with the size
+     * it was saved with: what its load would give it. Its size is kept in the file with it.
+     */
+    @Test void aSavedPinNotHonouredIsListedWithItsSavedSize() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"], \"" + SavedPins.CONTEXTS
+                + "\": {\"" + CHAT + "\": 16384}}");
+        free((4L << 30) + 100 * MB);
+        sized();
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning " + CHAT + " again")), logged.toString());
+        assertEquals("not_loaded", get(listed(CHAT), "state", "status"));
+        assertEquals(16384, number(listed(CHAT), "context_length"));
+        assertEquals(Map.of(CHAT, 16384L), pinsFile().get(SavedPins.CONTEXTS), "kept");
+    }
+
+    private HttpResponse<String> estimate(String model, String query) throws Exception {
+        return send("GET", "/v1/models/" + model + "/estimate" + query);
+    }
+
+    /**
+     * An estimate says, for each size asked in order, what a load with it would take, the budget, and whether it
+     * fits, with the reason where it doesn't: past the window, or short of memory. Nothing is loaded.
+     */
+    @Test void anEstimateSaysWhatEachSizeTakesAndWhetherItFits() throws Exception {
+        sized();
+        var r = estimate(CHAT, "?context_length=4096");
+        assertEquals(200, r.statusCode(), r.body());
+        List<?> one = (List<?>) json(r);
+        assertEquals(1, one.size());
+        assertEquals(4096, number(r, 0, "context_length"));
+        long bytes = ((Number) get(json(r), 0, "memory_bytes")).longValue();
+        assertTrue(bytes >= 300 * MB + 4096 * KV && bytes < 301 * MB + 4096 * KV, "its files and KV cache: " + bytes);
+        assertEquals(true, get(json(r), 0, "fits"));
+        assertEquals(1L << 30, ((Number) get(json(r), 0, "budget_bytes")).longValue());
+        assertEquals(1L << 30, ((Number) get(json(r), 0, "available_bytes")).longValue(), "nothing loaded");
+        assertNull(get(json(r), 0, "reason"));
+
+        r = estimate(CHAT, "?context_length=16384&context_length=" + WINDOW + "&other=1&context_length=" + (WINDOW + 1));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(3, ((List<?>) json(r)).size());
+        assertEquals(true, get(json(r), 0, "fits"));
+        assertEquals(false, get(json(r), 1, "fits"));
+        assertEquals("insufficient_memory", get(json(r), 1, "reason"));
+        assertTrue(((Number) get(json(r), 1, "memory_bytes")).longValue() >= 300 * MB + WINDOW * KV, r.body());
+        assertEquals(false, get(json(r), 2, "fits"));
+        assertEquals("context_too_large", get(json(r), 2, "reason"));
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+    }
+
+    /**
+     * An estimate's sizes are checked as a load's are: none, one that isn't a whole number of 1 or more, or more than
+     * {@code Requests.MAX_CONTEXT_ESTIMATES}, is a 400 on {@code context_length}; a model not on disk a 404, one that
+     * takes no size a 400; any method but GET a 405.
+     */
+    @Test void anEstimateRefusesBadSizesAndModels() throws Exception {
+        String many = "?" + String.join("&", java.util.Collections.nCopies(
+                org.liberationdata.fornax.api.internal.Requests.MAX_CONTEXT_ESTIMATES + 1, "context_length=4096"));
+        for (String query : List.of("", "?other=1", "?context_length=", "?context_length=abc", "?context_length=0",
+                "?context_length=-1", "?context_length=1.5", "?context_length=4096&context_length=x",
+                "?context_length=2147483648", many)) {
+            var r = estimate(CHAT, query);
+            assertEquals(400, r.statusCode(), query + ": " + r.body());
+            assertEquals("context_length", get(json(r), "error", "param"), query);
+        }
+        assertEquals(200, estimate(CHAT, many.substring(0, many.lastIndexOf('&'))).statusCode(), "the most it takes");
+        assertEquals(404, estimate("no-such-model", "?context_length=4096").statusCode());
+        var image = estimate(IMAGE, "?context_length=4096");
+        assertEquals(400, image.statusCode(), image.body());
+        assertEquals("context_length_unsupported", get(json(image), "error", "code"));
+        var posted = post("/v1/models/" + CHAT + "/estimate?context_length=4096");
+        assertEquals(405, posted.statusCode(), posted.body());
+        assertEquals("GET, HEAD", posted.headers().firstValue("Allow").orElseThrow());
+    }
+
+    /**
+     * An estimate says whether a pin at each size would be let in (#539), by the names {@code pin_fits},
+     * {@code pin_reason}, {@code pin_cap_bytes} and {@code pinned_bytes}: 8192 tokens load in the 1 GB budget but are
+     * over the 512 MB pin cap, and the pin is the 409 the estimate said, {@code insufficient_memory} with the cap; 4096
+     * are pinned. A refusal for the budget has no {@code pin_cap_bytes}.
+     */
+    @Test void anEstimateSaysWhetherAPinFitsAndThePinAgrees() throws Exception {
+        sized();
+        var r = estimate(CHAT, "?context_length=4096&context_length=8192&context_length=" + (WINDOW + 1));
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(true, get(json(r), 0, "pin_fits"));
+        assertNull(get(json(r), 0, "pin_reason"));
+        assertEquals(1L << 29, ((Number) get(json(r), 0, "pin_cap_bytes")).longValue());
+        assertEquals(0L, ((Number) get(json(r), 0, "pinned_bytes")).longValue());
+        assertEquals(true, get(json(r), 1, "fits"), "it would load");
+        assertEquals(false, get(json(r), 1, "pin_fits"), "but not pin");
+        assertEquals("pin_cap_exceeded", get(json(r), 1, "pin_reason"));
+        assertNull(get(json(r), 1, "reason"));
+        assertEquals("context_too_large", get(json(r), 2, "pin_reason"));
+
+        var refused = manage(CHAT, "pin", 8192);
+        assertEquals(409, refused.statusCode(), refused.body());
+        assertEquals("insufficient_memory", get(json(refused), "error", "code"), "the code clients match on");
+        assertEquals(1L << 29, ((Number) get(json(refused), "pin_cap_bytes")).longValue(), refused.body());
+        assertEquals(200, manage(CHAT, "pin", 4096).statusCode());
+
+        var pinned = estimate(CHAT, "?context_length=4096");
+        assertEquals(true, get(json(pinned), 0, "pin_fits"), "its own pin is free: " + pinned.body());
+        assertEquals(0L, ((Number) get(json(pinned), 0, "pinned_bytes")).longValue());
+
+        assertEquals(200, send("DELETE", "/v1/models/" + CHAT + "/pin").statusCode());
+        assertEquals(200, post("/v1/models/" + CHAT + "/unload").statusCode());
+        for (String m : List.of(IMAGE, SPEECH, TRANSCRIPTION)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+        var short_ = estimate(CHAT, "?context_length=1024");
+        assertEquals("insufficient_memory", get(json(short_), 0, "pin_reason"), short_.body());
+        var budget = manage(CHAT, "pin", 1024);
+        assertEquals(409, budget.statusCode(), budget.body());
+        assertNull(get(json(budget), "pin_cap_bytes"), "the budget's refusal: " + budget.body());
+    }
+
+    /** A loaded model's own memory is free for its estimate: what fits is what would fit once it is unloaded. */
+    @Test void aLoadedModelsOwnMemoryCountsAsFreeInItsEstimate() throws Exception {
+        sized();
+        for (String m : List.of(IMAGE, SPEECH)) assertEquals(200, post("/v1/models/" + m + "/load").statusCode());
+        long others = ((Number) get(listed(IMAGE), "resident_bytes")).longValue()
+                + ((Number) get(listed(SPEECH), "resident_bytes")).longValue();
+        String q = "?context_length=4096";
+        var before = estimate(CHAT, q);
+        assertEquals((1L << 30) - others, ((Number) get(json(before), 0, "available_bytes")).longValue(), before.body());
+        assertEquals(true, get(json(before), 0, "fits"), "300 MB + 117 MB beside 600 MB");
+        assertEquals(200, manage(CHAT, "load", 4096).statusCode());
+        var after = estimate(CHAT, q);
+        assertEquals(before.body(), after.body(), "its own counted as free");
     }
 }

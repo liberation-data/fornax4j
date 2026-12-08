@@ -8,6 +8,9 @@ import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.ContextEstimate;
+import org.liberationdata.fornax.api.ContextLengthException;
+import org.liberationdata.fornax.api.ContextMismatchException;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
@@ -45,11 +48,18 @@ abstract class ModelsContract {
     static final String EDIT = "qwen-image-edit";
     /** A song set, on disk too. */
     static final String SONG = "ace-step-turbo";
+    /**
+     * The context the catalogue files' headers say their models were trained for ({@link ProviderEnginesTest#header}),
+     * and so what a load without a size gives them here, where the settings' context is 0, the model's own.
+     */
+    static final int WINDOW = 32768;
 
     @TempDir Path dir;
     Fornax fornax;
     /** The side's provider, made when the side opens: what it loaded. */
     ProviderEnginesTest.Fake fake;
+    /** Where the side's "loading ..." lines go, as a load starts in the pool: nowhere unless a test says. */
+    volatile java.util.function.Consumer<String> logging = s -> {};
 
     /**
      * The side's {@code Fornax}, its models found and kept with these settings, on this machine; sets {@link #fake} to
@@ -83,7 +93,7 @@ abstract class ModelsContract {
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
         var settings = new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 0, 1, List.of(odd.toString(), reranker().toString(), separator().toString()), false,
                 LocalRuntime.Loading.ON_REQUEST, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
-                PullListener.NONE, s -> {});
+                PullListener.NONE, s -> logging.accept(s));
         fornax = open(settings, MemoryReader.linux(dir.resolve("machine")));
     }
 
@@ -152,7 +162,8 @@ abstract class ModelsContract {
     @Test void unloadFreesTheModel() {
         fornax.load(CHAT);
         ModelInfo m = fornax.unload(CHAT);
-        assertEquals(new ModelInfo(CHAT, m.capabilities(), ModelInfo.State.NOT_LOADED, 0, size(CHAT), disk(CHAT), false), m);
+        assertEquals(new ModelInfo(CHAT, m.capabilities(), ModelInfo.State.NOT_LOADED, 0, size(CHAT), disk(CHAT), false, null,
+                WINDOW, WINDOW, "chat"), m);
         assertEquals(m, listed().get(CHAT));
         assertEquals(m, fornax.unload(CHAT), "not loaded: nothing to do");
         assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
@@ -223,7 +234,7 @@ abstract class ModelsContract {
         assertEquals(said, assertThrows(ModelRefusedException.class, () -> fornax.load(CHAT)).getMessage());
         assertEquals(said, assertThrows(ModelRefusedException.class, () -> fornax.pin(CHAT)).getMessage());
         assertEquals(new ModelInfo(CHAT, listed().get(CHAT).capabilities(), ModelInfo.State.NOT_LOADED, 0, size(CHAT),
-                disk(CHAT), false), listed().get(CHAT));
+                disk(CHAT), false, null, WINDOW, WINDOW, "chat"), listed().get(CHAT));
         assertEquals(List.of(), fake.loaded);
     }
 
@@ -245,7 +256,8 @@ abstract class ModelsContract {
     @Test void aRerankerLoadsAndPinsAsItsOwnUse() {
         String id = reranker().toString();
         ModelInfo pinned = fornax.pin(id);
-        assertEquals(new ModelInfo(id, Set.of(Capability.RERANK), ModelInfo.State.LOADED, size(id), size(id), disk(id), true), pinned);
+        assertEquals(new ModelInfo(id, Set.of(Capability.RERANK), ModelInfo.State.LOADED, size(id), size(id), disk(id), true,
+                null, -1, -1, "rerank"), pinned);
         assertTrue(pinned.residentBytes() >= 300 * MB, pinned.toString());
         assertEquals(pinned, listed().get(id));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
@@ -257,17 +269,32 @@ abstract class ModelsContract {
     @Test void aStemsModelLoadsAndPinsAsItsOwnUse() {
         String id = separator().toString();
         ModelInfo pinned = fornax.pin(id);
-        assertEquals(new ModelInfo(id, Set.of(Capability.STEMS), ModelInfo.State.LOADED, size(id), size(id), disk(id), true), pinned);
+        assertEquals(new ModelInfo(id, Set.of(Capability.STEMS), ModelInfo.State.LOADED, size(id), size(id), disk(id), true,
+                null, -1, -1, "stems"), pinned);
         assertEquals(pinned, listed().get(id));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(id).state());
         assertEquals(ModelInfo.State.LOADED, fornax.load(id).state());
         assertEquals(List.of("STEMS:" + id, "STEMS:" + id), fake.loaded);
     }
 
+    /**
+     * Each model is listed with its kind, as a server's {@code GET /v1/models} says it: by its catalogue set, or by its
+     * use for a reranker or a file of no set; loaded or not (a reranker's or stems file, listed in-process once loaded).
+     */
+    @Test void eachModelIsListedWithItsKind() {
+        var kinds = Map.of(CHAT, "chat", IMAGE, "image", SPEECH, "speech", TRANSCRIPTION, "transcription", SONG, "song");
+        var listed = listed();
+        kinds.forEach((id, kind) -> assertEquals(kind, listed.get(id) == null ? null : listed.get(id).kind(), id));
+        assertEquals("chat", fornax.load(CHAT).kind(), "loaded too");
+        assertEquals("rerank", fornax.load(reranker().toString()).kind());
+        assertEquals("stems", fornax.load(separator().toString()).kind());
+    }
+
     /** A song set loads and pins as its own use, listed with {@code SONG} alone. */
     @Test void aSongSetLoadsAndPinsAsItsOwnUse() {
         ModelInfo pinned = fornax.pin(SONG);
-        assertEquals(new ModelInfo(SONG, Set.of(Capability.SONG), ModelInfo.State.LOADED, size(SONG), size(SONG), disk(SONG), true), pinned);
+        assertEquals(new ModelInfo(SONG, Set.of(Capability.SONG), ModelInfo.State.LOADED, size(SONG), size(SONG), disk(SONG), true,
+                null, -1, -1, "song"), pinned);
         assertEquals(pinned, listed().get(SONG));
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(SONG).state());
         assertEquals(ModelInfo.State.LOADED, fornax.load(SONG).state());
@@ -281,6 +308,8 @@ abstract class ModelsContract {
     @Test void aLoadThatDoesntFitNamesItsHolders() {
         for (String m : List.of(CHAT, IMAGE, SPEECH)) fornax.load(m);
         var e = assertThrows(NoRoomException.class, () -> fornax.load(TRANSCRIPTION));
+        assertEquals(1L << 30, e.budgetBytes());
+        assertEquals(-1, e.maxContextLength(), "a model that takes no context size");
         assertEquals(TRANSCRIPTION, e.model());
         assertTrue(e.needed() >= 300 * MB, e.needed() + "");
         assertTrue(e.available() < e.needed());
@@ -335,7 +364,7 @@ abstract class ModelsContract {
         assertTrue(image.residentBytes() >= 300 * MB);
         ModelInfo speech = listed.get(SPEECH);
         assertEquals(new ModelInfo(SPEECH, speech.capabilities(), ModelInfo.State.NOT_LOADED, 0, size(SPEECH), disk(SPEECH),
-                false), speech);
+                false, null, -1, -1, "speech"), speech);
         assertEquals(Set.of(Capability.SPEECH), speech.capabilities());
         assertEquals(Set.of(Capability.IMAGE, Capability.IMAGE_EDIT), image.capabilities(), "flux2-klein edits too");
     }
@@ -379,5 +408,330 @@ abstract class ModelsContract {
         assertEquals(-1, chat.sizeBytes());
         assertEquals(-1, chat.diskBytes());
         assertEquals(ModelInfo.State.NOT_LOADED, chat.state());
+    }
+
+    // ---- context sizes ----
+
+    /**
+     * A load with a context size loads the model with it, its KV cache for that size counted in what it holds, and
+     * lists it so, beside the window it was trained for; the same size again, or a load without one, leaves it as it is.
+     */
+    @Test void aLoadWithAContextSizeLoadsTheModelWithIt() {
+        fornax.models();   // the provider made, in-process on first use
+        fake.kv = (f, c) -> c.size() * 1000L;   // 1000 bytes a token
+        ModelInfo m = fornax.load(CHAT, 4096);
+        assertEquals(4096, m.contextLength());
+        assertEquals(WINDOW, m.maxContextLength());
+        assertEquals(size(CHAT) + 4096 * 1000L, m.residentBytes(), "its KV cache for that size counted");
+        assertEquals(m.residentBytes(), m.sizeBytes(), "sized as it was loaded");
+        assertEquals(m, listed().get(CHAT));
+        assertEquals(m, fornax.load(CHAT, 4096), "the same size: nothing to do");
+        assertEquals(m, fornax.load(CHAT), "without a size: as it is");
+        assertEquals(List.of("CHAT:" + CHAT + "@4096"), contextsOf(CHAT), "loaded once, with that size");
+    }
+
+    /**
+     * A model not loaded is listed with the context a load without a size would give it: the settings' (0 here, the
+     * model's own window), its KV cache for it counted, as a load without a size counts it on one slot too.
+     */
+    @Test void aModelNotLoadedIsListedWithTheContextALoadWouldGiveIt() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 1000L;
+        ModelInfo chat = listed().get(CHAT);
+        assertEquals(WINDOW, chat.contextLength());
+        assertEquals(WINDOW, chat.maxContextLength());
+        assertEquals(size(CHAT) + WINDOW * 1000L, chat.sizeBytes());
+        assertEquals(chat.sizeBytes(), fornax.load(CHAT).residentBytes(), "what the load takes");
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), contextsOf(CHAT));
+        ModelInfo image = listed().get(IMAGE);
+        assertEquals(-1, image.contextLength(), "an image model has no context");
+        assertEquals(-1, image.maxContextLength());
+    }
+
+    /** A pin with a context size pins the model loaded with it. */
+    @Test void aPinWithAContextSizePinsTheModelWithIt() {
+        ModelInfo pinned = fornax.pin(CHAT, 2048);
+        assertTrue(pinned.pinned());
+        assertEquals(2048, pinned.contextLength());
+        assertEquals(pinned, listed().get(CHAT));
+        assertEquals(List.of("CHAT:" + CHAT + "@2048"), contextsOf(CHAT));
+    }
+
+    /**
+     * Sizes are taken on both sides, so a client may offer them: in-process always, and from a server whose health says
+     * so. Whether a model takes one is the model's own, refused as below.
+     */
+    @Test void contextSizesAreTaken() {
+        assertTrue(fornax.takesContextSizes(CHAT));
+        assertTrue(fornax.takesContextSizes(IMAGE));
+    }
+
+    /** A size past the model's trained window is refused, naming the window; nothing is loaded for it. */
+    @Test void aSizePastTheWindowIsRefused() {
+        var e = assertThrows(ContextLengthException.class, () -> fornax.load(CHAT, WINDOW + 1));
+        assertEquals(WINDOW, e.maxContextLength());
+        assertEquals(ContextLengthException.Reason.CONTEXT_TOO_LARGE, e.reason());
+        assertTrue(e.getMessage().contains(String.valueOf(WINDOW)), e.getMessage());
+        assertEquals(WINDOW, assertThrows(ContextLengthException.class, () -> fornax.pin(CHAT, WINDOW + 1)).maxContextLength());
+        assertEquals(ModelInfo.State.NOT_LOADED, listed().get(CHAT).state());
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A size for a model that takes none (an image model; an embedding model's or a reranker's context is the server's,
+     * the most a text takes) is refused rather than ignored, its load and its estimate alike; nothing is loaded.
+     */
+    @Test void aSizeForAModelThatTakesNoneIsRefused() {
+        for (String id : List.of(IMAGE, reranker().toString())) {
+            var e = assertThrows(ContextLengthException.class, () -> fornax.load(id, 4096), id);
+            assertEquals(-1, e.maxContextLength());
+            assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED, e.reason(), id);
+            assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED,
+                    assertThrows(ContextLengthException.class, () -> fornax.pin(id, 4096), id).reason(), id);
+            assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED,
+                    assertThrows(ContextLengthException.class, () -> fornax.estimate(id, 4096), id).reason(), id);
+        }
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A size other than the one a model is loaded with is refused, naming the one it has, and the model is kept as it
+     * is, unpinned: other callers' calls on it go on. Once unloaded, it loads with the new size.
+     */
+    @Test void anotherSizeForALoadedModelIsRefusedAndTheModelKept() {
+        fornax.load(CHAT, 4096);
+        var e = assertThrows(ContextMismatchException.class, () -> fornax.load(CHAT, 8192));
+        assertEquals(4096, e.contextLength());
+        assertEquals(CHAT, e.model());
+        assertThrows(ContextMismatchException.class, () -> fornax.pin(CHAT, 8192));
+        ModelInfo chat = listed().get(CHAT);
+        assertEquals(ModelInfo.State.LOADED, chat.state());
+        assertEquals(4096, chat.contextLength());
+        assertFalse(chat.pinned(), "the pin refused too");
+        assertTrue(fornax.pin(CHAT).pinned(), "a pin without a size pins it as it is");
+        fornax.unload(CHAT);
+        assertEquals(8192, fornax.load(CHAT, 8192).contextLength(), "unloaded first, it loads with the new size");
+        assertEquals(List.of("CHAT:" + CHAT + "@4096", "CHAT:" + CHAT + "@8192"), contextsOf(CHAT));
+    }
+
+    /**
+     * Of two loads or pins under way at once asking for different sizes, the second is refused as it would be once the
+     * first had loaded, and the model is loaded once, with the first's size: here the first is held inside its load,
+     * the pool holding the size it loads with. A third with the first's size joins it.
+     */
+    @Test void aSecondSizeWhileTheFirstIsLoadingIsRefused() throws Exception {
+        fornax.models();
+        var inPool = new java.util.concurrent.CountDownLatch(1);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        logging = s -> {
+            if (!s.startsWith("loading " + CHAT)) return;
+            inPool.countDown();
+            try { go.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        };
+        var first = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT, 4096));
+        java.util.concurrent.CompletableFuture<ModelInfo> same;
+        try {
+            assertTrue(inPool.await(10, java.util.concurrent.TimeUnit.SECONDS), "the first is loading");
+            logging = s -> {};
+            var e = assertThrows(ContextMismatchException.class, () -> fornax.load(CHAT, 8192));
+            assertEquals(4096, e.contextLength(), "the size the first loads with");
+            assertEquals(4096, assertThrows(ContextMismatchException.class, () -> fornax.pin(CHAT, 8192)).contextLength());
+            same = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT, 4096));
+        } finally { go.countDown(); }
+        assertEquals(4096, first.get(10, java.util.concurrent.TimeUnit.SECONDS).contextLength());
+        assertEquals(4096, same.get(10, java.util.concurrent.TimeUnit.SECONDS).contextLength());
+        assertEquals(List.of("CHAT:" + CHAT + "@4096"), contextsOf(CHAT), "loaded once, with the first's size");
+        assertFalse(listed().get(CHAT).pinned(), "the pin refused");
+        fornax.unload(CHAT);
+        assertEquals(8192, fornax.load(CHAT, 8192).contextLength(), "unloaded, any size");
+    }
+
+    /**
+     * A model loaded with the default and then loaded with that same size asked for holds what it is listed as taking:
+     * its KV cache was counted from its first load, as it depends on the size alone.
+     */
+    @Test void aSameSizeLoadOfAModelLoadedWithTheDefaultListsWhatItHolds() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 1000L;
+        ModelInfo loaded = fornax.load(CHAT);
+        assertEquals(size(CHAT) + WINDOW * 1000L, loaded.residentBytes(), "the default's KV cache counted");
+        ModelInfo sized = fornax.load(CHAT, WINDOW);
+        assertEquals(sized.residentBytes(), sized.sizeBytes(), "listed as what it holds");
+        assertEquals(loaded, sized, "nothing changed");
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), contextsOf(CHAT), "loaded once");
+    }
+
+    /**
+     * A load without a size under way is one a load with another size would otherwise join, and be answered with a
+     * model it didn't ask for: it is refused as it would be once the first had loaded, and the model loaded once, with
+     * the first's size.
+     */
+    @Test void aSizeWhileALoadWithoutOneIsUnderWayIsRefused() throws Exception {
+        fornax.models();
+        var inPool = new java.util.concurrent.CountDownLatch(1);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        logging = s -> {
+            if (!s.startsWith("loading " + CHAT)) return;
+            inPool.countDown();
+            try { go.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        };
+        var first = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT));
+        java.util.concurrent.CompletableFuture<ModelInfo> sized;
+        try {
+            assertTrue(inPool.await(10, java.util.concurrent.TimeUnit.SECONDS), "the first is loading");
+            logging = s -> {};
+            sized = java.util.concurrent.CompletableFuture.supplyAsync(() -> fornax.load(CHAT, 4096));
+            Thread.sleep(200);   // for it to reach the pool, if nothing refuses it first
+        } finally { go.countDown(); }
+        assertEquals(WINDOW, first.get(10, java.util.concurrent.TimeUnit.SECONDS).contextLength());
+        var e = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> sized.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertTrue(e.getCause() instanceof ContextMismatchException, String.valueOf(e.getCause()));
+        assertEquals(WINDOW, ((ContextMismatchException) e.getCause()).contextLength());
+        assertEquals(List.of("CHAT:" + CHAT + "@" + WINDOW), contextsOf(CHAT), "loaded once, with the first's size");
+    }
+
+    /** A size whose KV cache doesn't fit in the budget is refused for want of memory, as any load that doesn't fit is. */
+    @Test void aSizeThatDoesntFitIsRefusedForWantOfMemory() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 100_000L;   // 100 kB a token: the window's 3.1 GB, past the 1 GB budget
+        var e = assertThrows(NoRoomException.class, () -> fornax.load(CHAT, WINDOW));
+        assertEquals(CHAT, e.model());
+        assertEquals(size(CHAT) + WINDOW * 100_000L, e.needed());
+        assertEquals(1L << 30, e.budgetBytes(), "the budget it was refused within");
+        assertEquals(WINDOW, e.maxContextLength(), "the window, to weigh a smaller size against");
+        var pin = assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, WINDOW));
+        assertEquals(WINDOW, pin.maxContextLength());
+        assertEquals(List.of(), fake.loaded);
+        assertEquals(2048, fornax.load(CHAT, 2048).contextLength(), "a smaller one fits");
+    }
+
+    /**
+     * An estimate says what each size asked about takes (its files and its KV cache, as the load counts them), the budget
+     * free for it, and whether it fits, with why not: past the window, or past the budget, which a load then refuses with
+     * the same figure. A model loaded beside it holds some of the budget; nothing is loaded for an estimate.
+     */
+    @Test void anEstimateSaysWhatEachSizeTakesAndWhetherItFits() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 10_000L;   // 10 kB a token
+        var e = fornax.estimate(CHAT, 4096, WINDOW, WINDOW * 2);
+        assertEquals(List.of(4096, WINDOW, WINDOW * 2), e.stream().map(ContextEstimate::contextLength).toList(), "in order");
+        assertEquals(new ContextEstimate(4096, size(CHAT) + 4096 * 10_000L, true, 1L << 30, 1L << 30, null,
+                true, null, 1L << 29, 0), e.get(0), "nothing loaded: the whole budget free");
+        assertEquals(new ContextEstimate(WINDOW, size(CHAT) + WINDOW * 10_000L, true, 1L << 30, 1L << 30, null,
+                false, ContextEstimate.Reason.PIN_CAP_EXCEEDED, 1L << 29, 0), e.get(1));
+        assertEquals(new ContextEstimate(WINDOW * 2, size(CHAT) + WINDOW * 2 * 10_000L, false, 1L << 30,
+                1L << 30, ContextEstimate.Reason.CONTEXT_TOO_LARGE, false, ContextEstimate.Reason.CONTEXT_TOO_LARGE,
+                1L << 29, 0), e.get(2));
+
+        long image = fornax.load(IMAGE).residentBytes();
+        assertEquals((1L << 30) - image, fornax.estimate(CHAT, 4096).getFirst().availableBytes(), "less what the image holds");
+        assertEquals(1L << 30, fornax.estimate(CHAT, 4096).getFirst().budgetBytes(), "the whole budget");
+
+        fake.kv = (f, c) -> c.size() * MB;   // a MB a token: 4096 tokens are 4 GB
+        ContextEstimate over = fornax.estimate(CHAT, 4096).getFirst();
+        assertFalse(over.fits());
+        assertEquals(ContextEstimate.Reason.INSUFFICIENT_MEMORY, over.reason());
+        assertEquals(over.memoryBytes(), assertThrows(NoRoomException.class, () -> fornax.load(CHAT, 4096)).needed(),
+                "the load's own figure");
+        assertEquals(List.of("IMAGE:" + IMAGE), fake.loaded, "nothing loaded for an estimate");
+    }
+
+    /**
+     * An estimate says whether a pin at each size would be let in, by the pin's own check (#539), and the pin agrees: a
+     * size within the budget but over the pin cap is refused as a pin with the cap ({@link NoRoomException#pinCapBytes})
+     * though it would load; one past the window is refused as too large; one within the cap is pinned.
+     */
+    @Test void anEstimateSaysWhetherAPinFitsAndThePinAgrees() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 10_000L;   // 10 kB a token: the window is 312.5 MB, over the 512 MB cap with the files
+        var e = fornax.estimate(CHAT, 4096, WINDOW, WINDOW * 2);
+        ContextEstimate over = e.get(1);
+        assertTrue(over.fits(), "it would load");
+        assertFalse(over.pinFits(), "but not pin");
+        assertEquals(ContextEstimate.Reason.PIN_CAP_EXCEEDED, over.pinReason());
+        assertEquals(1L << 29, over.pinCapBytes());
+        assertEquals(0, over.pinnedBytes(), "nothing pinned");
+        var refused = assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, WINDOW));
+        assertEquals(1L << 29, refused.pinCapBytes(), "the pin cap's refusal says the cap");
+        assertEquals(over.memoryBytes(), refused.needed(), "the pin's own figure");
+        assertEquals(ContextEstimate.Reason.CONTEXT_TOO_LARGE, e.get(2).pinReason());
+        assertEquals(ContextLengthException.Reason.CONTEXT_TOO_LARGE,
+                assertThrows(ContextLengthException.class, () -> fornax.pin(CHAT, WINDOW * 2)).reason());
+        assertEquals(List.of(), fake.loaded, "neither refused pin loaded it");
+
+        assertTrue(e.get(0).pinFits());
+        assertNull(e.get(0).pinReason());
+        assertTrue(fornax.pin(CHAT, 4096).pinned(), "what fits is pinned");
+    }
+
+    /**
+     * A pinned model's own pin counts as free for its estimate, as its memory does, and pinning it again is let in;
+     * another model's pin holds the cap ({@code pinnedBytes}), and a pin it leaves no room for is refused with the cap.
+     */
+    @Test void aPinnedModelsOwnPinIsFreeForItsEstimateAndAnothersIsNot() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 10_000L;
+        fornax.pin(CHAT, 4096);
+        assertEquals(new ContextEstimate(4096, size(CHAT) + 4096 * 10_000L, true, 1L << 30, 1L << 30, null, true, null,
+                1L << 29, 0), fornax.estimate(CHAT, 4096).getFirst());
+        assertTrue(fornax.pin(CHAT, 4096).pinned(), "pinned already: let in");
+
+        fornax.unload(CHAT);
+        fornax.pin(IMAGE);
+        ContextEstimate beside = fornax.estimate(CHAT, 4096).getFirst();
+        assertEquals(size(IMAGE), beside.pinnedBytes(), "the image's pin");
+        assertTrue(beside.fits());
+        assertFalse(beside.pinFits());
+        assertEquals(ContextEstimate.Reason.PIN_CAP_EXCEEDED, beside.pinReason());
+        assertEquals(1L << 29, assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, 4096)).pinCapBytes());
+    }
+
+    /**
+     * A size that doesn't fit the memory free, though within the pin cap, says so for the pin too, and the pin is
+     * refused for the budget, not the cap: its refusal has no pin cap.
+     */
+    @Test void aPinShortOfMemoryIsRefusedForTheBudgetNotTheCap() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 10_000L;
+        for (String m : List.of(IMAGE, SPEECH, TRANSCRIPTION)) fornax.load(m);   // 900 MB of the 1 GB budget
+        ContextEstimate e = fornax.estimate(CHAT, 1024).getFirst();
+        assertFalse(e.fits());
+        assertFalse(e.pinFits());
+        assertEquals(ContextEstimate.Reason.INSUFFICIENT_MEMORY, e.pinReason());
+        assertEquals(0, e.pinnedBytes());
+        var refused = assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, 1024));
+        assertEquals(-1, refused.pinCapBytes(), "the budget's refusal");
+        assertEquals(e.memoryBytes(), refused.needed());
+    }
+
+    /** A loaded model's own memory counts as free for its estimate: a client weighing another size unloads it first. */
+    @Test void aLoadedModelsOwnMemoryIsFreeForItsEstimate() {
+        fornax.load(CHAT, 4096);
+        assertEquals(1L << 30, fornax.estimate(CHAT, 8192).getFirst().availableBytes());
+    }
+
+    /**
+     * Sizes below 1, no sizes or too many are refused before anything is asked; a model not on disk is unknown, as for
+     * a load.
+     */
+    @Test void badSizesAreRefusedAndAModelNotOnDiskIsUnknown() {
+        assertThrows(IllegalArgumentException.class, () -> fornax.load(CHAT, 0));
+        assertThrows(IllegalArgumentException.class, () -> fornax.pin(CHAT, -1));
+        assertThrows(IllegalArgumentException.class, () -> fornax.estimate(CHAT));
+        assertThrows(IllegalArgumentException.class, () -> fornax.estimate(CHAT, 4096, 0));
+        int[] many = new int[org.liberationdata.fornax.api.internal.Requests.MAX_CONTEXT_ESTIMATES + 1];
+        java.util.Arrays.fill(many, 4096);
+        assertThrows(IllegalArgumentException.class, () -> fornax.estimate(CHAT, many));
+        assertThrows(UnknownModelException.class, () -> fornax.estimate("qwen3-4b", 4096));
+        assertThrows(UnknownModelException.class, () -> fornax.load("qwen3-4b", 4096));
+        assertEquals(List.of(), fake == null ? List.of() : fake.loaded);
+    }
+
+    /** The contexts the fake engines loaded {@code id} with: a remote server loads its own models at start too. */
+    private List<String> contextsOf(String id) {
+        return fake.contexts.stream().filter(c -> c.startsWith("CHAT:" + id + "@")).toList();
     }
 }

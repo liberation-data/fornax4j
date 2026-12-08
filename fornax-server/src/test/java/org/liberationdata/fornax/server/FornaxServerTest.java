@@ -610,9 +610,9 @@ class FornaxServerTest {
             List<ModelInfo> inProcess = fake[0].models();
             // each file a byte, on disk, so sized: a byte in the budget and on disk, the same on both sides
             assertTrue(inProcess.contains(new ModelInfo("qwen3-0.6b", Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
-                    ModelInfo.State.NOT_LOADED, 0, 1, 1, false)), inProcess.toString());
+                    ModelInfo.State.NOT_LOADED, 0, 1, 1, false, null, -1, -1, "chat")), inProcess.toString());
             assertTrue(inProcess.contains(new ModelInfo("qwen3-4b", Set.of(Capability.CHAT, Capability.TOOLS),
-                    ModelInfo.State.NOT_LOADED, 0, 1, 1, false)), inProcess.toString());
+                    ModelInfo.State.NOT_LOADED, 0, 1, 1, false, null, -1, -1, "chat")), inProcess.toString());
             assertEquals(inProcess, client.models());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), client.open("qwen3-4b").capabilities());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), client.open("qwen3-0.6b").capabilities());
@@ -702,7 +702,9 @@ class FornaxServerTest {
         assertEquals("loaded", get(j, "data", 0, "state", "status"));
         assertEquals("image", get(j, "data", 1, "kind"));
         assertEquals("chat", get(j, "data", 0, "capabilities", 0));
-        assertEquals(32768, ((Number) get(j, "data", 0, "context_length")).intValue());
+        assertEquals(8192, ((Number) get(j, "data", 0, "context_length")).intValue(), "the context it was loaded with");
+        assertEquals(32768, ((Number) get(j, "data", 0, "max_context_length")).intValue(), "the one it was trained for");
+        assertFalse(((Map<?, ?>) get(j, "data", 1)).containsKey("context_length"), "an image model has none");
         assertFalse(r.body().contains("\"dimensions\""), r.body());
         assertEquals(2500L, ((Number) get(j, "data", 0, "size_bytes")).longValue());
         assertEquals(2300L, ((Number) get(j, "data", 0, "disk_bytes")).longValue());
@@ -710,7 +712,7 @@ class FornaxServerTest {
         Map<?, ?> klein = (Map<?, ?>) get(j, "data", 1);
         assertFalse(klein.containsKey("size_bytes") || klein.containsKey("disk_bytes"), klein.toString());
         assertEquals(List.of("id", "object", "created", "owned_by", "kind", "loaded", "state", "resident_bytes",
-                "size_bytes", "disk_bytes", "pinned", "context_length", "capabilities"),
+                "size_bytes", "disk_bytes", "pinned", "context_length", "max_context_length", "capabilities"),
                 List.copyOf(((Map<?, ?>) get(j, "data", 0)).keySet()), "the sizes beside resident_bytes");
         assertEquals("flux2-klein", get(json(getPath("/v1/models/flux2-klein")), "id"));
         assertEquals(404, getPath("/v1/models/nope").statusCode());

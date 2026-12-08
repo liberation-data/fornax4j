@@ -40,4 +40,27 @@ public final class EngineFailure {
         int at = m.indexOf("): ");
         return at < 0 ? m : m.substring(at + 3);
     }
+
+    /**
+     * An engine's failure as the exception its request's fault is: a prompt longer than the context
+     * ({@link #CONTEXT_EXCEEDED}) as a {@link ContextFullException}, fornax-api's type of it, and the request's other
+     * faults ({@link #byRequest}) as an {@link IllegalArgumentException}, each with the engine's message without its
+     * code and the engine's failure as its cause, which keeps the code. Any other failure, the engine's or the
+     * machine's, is returned as it is.
+     * <p>
+     * A model's own calls (fornax-llama's {@code LlamaModel.chat}, say) throw the engine's {@link IllegalStateException}
+     * with its code, for a server to read; the providers give their callers the typed exceptions through this. It is
+     * public for code that runs an engine's model directly, such as Fornax4j Studio's server, so that its callers get
+     * the same types as a provider's, or a server's {@code context_length_exceeded} through fornax-api, without a copy of
+     * the codes to drift from these.
+     *
+     * @param e what the engine's call threw
+     * @return the exception to throw in its place: a new one for the request's fault, else {@code e}
+     */
+    public static RuntimeException typed(IllegalStateException e) {
+        if (!byRequest(e)) return e;
+        String message = withoutCode(e);
+        return code(e).getAsInt() == CONTEXT_EXCEEDED ? new ContextFullException(message, e)
+                : new IllegalArgumentException(message, e);
+    }
 }

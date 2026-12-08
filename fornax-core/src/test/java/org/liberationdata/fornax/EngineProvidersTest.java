@@ -59,11 +59,11 @@ class EngineProvidersTest {
 
     /**
      * A song set on disk as a provider lists it, not loaded: sized by its files, one byte a part here, as a load would
-     * claim them (this provider adds nothing besides).
+     * claim them (this provider adds nothing besides), of its catalogue kind.
      */
     static ModelInfo listed(String id) {
         long n = ModelCatalog.require(id).parts().size();
-        return new ModelInfo(id, Set.of(Capability.SONG), ModelInfo.State.NOT_LOADED, 0, n, n, false);
+        return new ModelInfo(id, Set.of(Capability.SONG), ModelInfo.State.NOT_LOADED, 0, n, n, false, null, -1, -1, "song");
     }
 
     /** The runtime in the shared state, over model folders where the ACE-Step turbo set and YuE2 are on disk. */

@@ -6,6 +6,7 @@ import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.ChatDelta;
@@ -91,8 +92,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /** With the templates read by {@code templates}: the engine's, but in tests. */
     LlamaProvider(Shared shared, ToLongBiFunction<String, Integer> kvCacheBytes, ChatTemplates templates) {
         super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK));
-        var s = runtime().settings();
-        this.chatSlots = new ChatSlots(s.contextSize(), s.parallel(), kvCacheBytes);
+        this.chatSlots = new ChatSlots(runtime().settings().parallel(), kvCacheBytes);
         this.templates = templates;
     }
 
@@ -108,14 +108,17 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
+    /** {@link #load(Found, LocalRuntime.Context)} with the context a load without a size gets. */
+    @Override protected AutoCloseable load(Found f) { return load(f, runtime().context(f, 0)); }
+
     /**
      * A chat model with its mmproj when it is a vision model, or with its slots when it has several, or an embedding
-     * model or a reranker, all with the runtime's context (each slot's; an embedding model's or a reranker's grows to it
-     * only as a text needs it), as the server loads them.
+     * model or a reranker, all with the context the runtime chose for the load (each slot's; an embedding model's or a
+     * reranker's grows to it only as a text needs it), as the server loads them.
      */
-    @Override protected AutoCloseable load(Found f) {
+    @Override protected AutoCloseable load(Found f, LocalRuntime.Context c) {
         String gguf = f.file("gguf").toString();
-        int context = runtime().settings().contextSize();
+        int context = c.size();
         int slots = slots(f);
         if (slots > 1) return new LlamaModel(gguf, -1, context, slots);
         return switch (f.use()) {
@@ -133,8 +136,23 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /** The runtime's {@code parallel} for a chat model that isn't a vision model ({@link ChatSlots#slots}), else 1. */
     @Override protected int slots(Found f) { return chatSlots.slots(f); }
 
-    /** The KV cache of a chat model's slots, as the server counts it ({@link ChatSlots#kvBytes}); 0 for one slot. */
-    @Override protected long extraBytes(Found f) { return chatSlots.kvBytes(f, slots(f)); }
+    /** {@link #extraBytes(Found, LocalRuntime.Context)} at the context a load without a size gets. */
+    @Override protected long extraBytes(Found f) { return extraBytes(f, runtime().context(f, 0)); }
+
+    /**
+     * The KV cache of a chat model's slots at that context, as the server counts it ({@link ChatSlots#kvBytes}), one
+     * slot and the default context included. An embedding model's or a reranker's isn't: it grows only as a text needs
+     * it.
+     */
+    @Override protected long extraBytes(Found f, LocalRuntime.Context context) {
+        return f.use() == Capability.CHAT ? chatSlots.kvBytes(f, slots(f), context) : 0;
+    }
+
+    /**
+     * A chat model, vision ones included, takes a context size of the caller's choosing. An embedding model's or a
+     * reranker's is the runtime's, the most a text may take, which it grows to only as one needs it.
+     */
+    @Override protected boolean takesContextSize(Found f) { return f.use() == Capability.CHAT; }
 
     // ---- JsonChat: the server's chat and embeddings ----
 
@@ -204,8 +222,8 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /**
      * On a model with slots, the request takes one ({@link #chatInSlot}), and a stop ends only it; else the model's
-     * {@code cancel()} stops it. The engine's failures are thrown as they are, not as {@link #chatError} gives them: the
-     * server reads their code.
+     * {@code cancel()} stops it. The engine's failures are thrown as they are, not as {@link EngineFailure#typed} gives
+     * them: the server reads their code.
      */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
             LoadListener loads) {
@@ -326,8 +344,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /**
      * The reply {@code engine} gives, its pieces streamed into {@code into} as it runs ({@link ChatRequests#demux}: the
      * reasoning's apart from the answer's), then the rest of it from the engine's whole reply. A failure the request
-     * caused is an {@link IllegalArgumentException}, as {@link #chatError} has it; one that the caller's callback threw is
-     * thrown as it is, rather than what the engine made of it (a slot's chat ends with the text so far). A reply
+     * caused is an {@link IllegalArgumentException} (a prompt longer than the context a {@code ContextFullException}),
+     * as {@link EngineFailure#typed} has it; one that the caller's callback threw is thrown as it is, rather than what
+     * the engine made of it (a slot's chat ends with the text so far). A reply
      * cancelled before it starts (while its model loaded) isn't started: a serial model's {@code cancel()} stops only
      * the generation under way, so the stop would be lost and the whole reply generated for nobody. Nor is one whose
      * callback threw for its model's load, which {@link ChatAssembly} kept until now.
@@ -341,19 +360,11 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         try { json = engine.apply(ChatRequests.demux(into::content, into::reasoning)); }
         catch (RuntimeException e) {
             into.rethrow();
-            throw e instanceof IllegalStateException ise ? chatError(ise) : e;
+            throw e instanceof IllegalStateException ise ? EngineFailure.typed(ise) : e;
         }
         into.rethrow();
         into.engineReply(json);
         return into.reply();
-    }
-
-    /**
-     * A failure the request caused (a prompt longer than the context, ...) as an {@link IllegalArgumentException}, as a
-     * server's 400 is to its client, with the server's message; the engine's own failures as they are.
-     */
-    static RuntimeException chatError(IllegalStateException e) {
-        return EngineFailure.byRequest(e) ? new IllegalArgumentException(EngineFailure.withoutCode(e), e) : e;
     }
 
     /**
@@ -379,7 +390,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             String request = request(messages);
             return call(id(), Capability.CHAT, (LlamaModel m) -> {
                 try { return reply(m.chatJson(withHistory(id(), request), null)); }
-                catch (IllegalStateException e) { throw chatError(e); }
+                catch (IllegalStateException e) { throw EngineFailure.typed(e); }
             });
         }
 
@@ -392,7 +403,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
                 out.whenComplete((r, e) -> { if (out.isCancelled()) engine.cancel(true); });
                 try { return reply(engine.join()); }
                 catch (CompletionException e) {
-                    if (e.getCause() instanceof IllegalStateException ise) throw chatError(ise);
+                    if (e.getCause() instanceof IllegalStateException ise) throw EngineFailure.typed(ise);
                     if (e.getCause() instanceof RuntimeException re) throw re;
                     throw e;
                 }

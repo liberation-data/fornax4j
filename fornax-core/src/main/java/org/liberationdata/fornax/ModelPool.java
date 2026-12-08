@@ -108,10 +108,19 @@ public final class ModelPool implements AutoCloseable {
     /**
      * A snapshot of one pooled model. {@code loading} while its loader runs, with {@code loadFraction} from 0 to 1 where
      * the engine reports how far it has got ({@link LoadProgress}), else NaN. {@code pinned} when {@link #pin} keeps it
-     * loaded: it is never unloaded to make room or for being idle.
+     * loaded: it is never unloaded to make room or for being idle. {@code variant} is what its owner loaded it as, or is
+     * loading it as ({@link #acquire(String, long, int, Admission, Object, boolean, Supplier)}), or, pinned, what it was
+     * loaded as before it failed (a pin outlasts that, so its owner can load it again as it was); null while it is none
+     * of these, or for none: the pool compares it and nothing more.
      */
     public record Entry(String key, long sizeBytes, boolean loaded, boolean inUse, Instant lastUsed, boolean loading,
-                        double loadFraction, boolean pinned) {}
+                        double loadFraction, boolean pinned, Object variant) {
+        /** An entry of no variant. */
+        public Entry(String key, long sizeBytes, boolean loaded, boolean inUse, Instant lastUsed, boolean loading,
+                     double loadFraction, boolean pinned) {
+            this(key, sizeBytes, loaded, inUse, lastUsed, loading, loadFraction, pinned, null);
+        }
+    }
 
     private final class Slot {
         final String key;
@@ -137,6 +146,12 @@ public final class ModelPool implements AutoCloseable {
          * pin cap and makeRoom see it at one with the model. A model that fails keeps it, and is pinned once reloaded.
          */
         volatile boolean pinned;
+        /**
+         * What the model was loaded as, or is loading as: set under budgetLock with {@link #reserved} before its loader
+         * runs, so that a lease asking for another sees it from then on; cleared when that load fails, but for a model
+         * pinned, which keeps the one it was pinned as, to be loaded again as it was.
+         */
+        volatile Object variant;
 
         Slot(String key, int concurrency) {
             this.key = key;
@@ -254,7 +269,25 @@ public final class ModelPool implements AutoCloseable {
      */
     public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
                                                       Supplier<M> loader) {
-        return lease(key, sizeBytes, concurrency, admission, false, loader, new boolean[1]);
+        return acquire(key, sizeBytes, concurrency, admission, null, false, loader);
+    }
+
+    /**
+     * {@link #acquire(String, long, int, Admission, Supplier)}, loading it as {@code variant} if this loads it (a
+     * language model's context, to its owner; compared with {@code equals} and nothing more here; null for none, which
+     * with {@code mustMatch} matches only a model loaded as none). With {@code mustMatch}, a model loaded as another
+     * variant isn't lent, and is kept as it is: the caller asked for that variant, and would otherwise be given a model
+     * it didn't ask for. Without, it is lent whatever it was loaded as. The variant is the slot's from before the loader
+     * runs, so of two leases at once, the second is checked against the first's.
+     *
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     * @throws IllegalArgumentException for a concurrency below 1, or other than the key's
+     * @throws NoRoomException if {@code admission} won't let it load for want of memory
+     * @throws NotLoadedException for {@link Admission#EXISTING}, if it isn't loaded
+     */
+    public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
+                                                      Object variant, boolean mustMatch, Supplier<M> loader) {
+        return lease(key, sizeBytes, concurrency, admission, false, loader, new boolean[1], variant, mustMatch);
     }
 
     /**
@@ -273,6 +306,22 @@ public final class ModelPool implements AutoCloseable {
      * @throws IllegalArgumentException for a concurrency below 1, or other than the key's
      */
     public <M extends AutoCloseable> boolean pin(String key, long sizeBytes, int concurrency, Supplier<M> loader) {
+        return pin(key, sizeBytes, concurrency, null, false, loader);
+    }
+
+    /**
+     * {@link #pin(String, long, int, Supplier)}, loading it as {@code variant} if this loads it, and with
+     * {@code mustMatch} not pinning a model loaded as another variant, as
+     * {@link #acquire(String, long, int, Admission, Object, boolean, Supplier)} doesn't lend one: refused before it is
+     * pinned, so a pin asking for another variant leaves the model as it was.
+     *
+     * @return false if it was pinned already
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     * @throws IllegalArgumentException for a concurrency below 1, or other than the key's
+     * @throws NoRoomException if it doesn't fit as things stand, or the pinned models with it would be over the pin cap
+     */
+    public <M extends AutoCloseable> boolean pin(String key, long sizeBytes, int concurrency, Object variant,
+                                                 boolean mustMatch, Supplier<M> loader) {
         Slot slot = slot(key, concurrency);
         // Loaded and well: only the flag, without waiting for its users. Under its loading lock, so that a load under
         // way is waited for, and under budgetLock, so that an unload or eviction either has it gone or sees it pinned.
@@ -281,6 +330,7 @@ public final class ModelPool implements AutoCloseable {
             synchronized (budgetLock) {
                 AutoCloseable m = slot.model;
                 if (m != null && !(m instanceof FailableModel f && f.failed())) {
+                    mustMatch(slot, variant, mustMatch);
                     if (slot.pinned) return false;
                     checkPinCap(key, slot.size, slot);
                     slot.pinned = true;
@@ -289,7 +339,7 @@ public final class ModelPool implements AutoCloseable {
             }
         } finally { slot.loading.unlock(); }
         boolean[] pinned = new boolean[1];
-        lease(key, sizeBytes, concurrency, Admission.STRICT, true, loader, pinned).close();
+        lease(key, sizeBytes, concurrency, Admission.STRICT, true, loader, pinned, variant, mustMatch).close();
         return pinned[0];
     }
 
@@ -297,13 +347,38 @@ public final class ModelPool implements AutoCloseable {
      * Whether the model under {@code key} is loaded and well, its idle time restarted if it is: an explicit load of a
      * loaded model ({@link LocalRuntime#load}), which needn't wait for its users, as a lease would, to find it there.
      */
-    boolean touchIfLoaded(String key) {
+    boolean touchIfLoaded(String key) { return touchIfLoaded(key, null, false); }
+
+    /**
+     * {@link #touchIfLoaded(String)}, with {@code mustMatch} refusing a model loaded as another variant than
+     * {@code variant}, as a lease asking for it would be refused.
+     *
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     */
+    boolean touchIfLoaded(String key, Object variant, boolean mustMatch) {
         Slot slot;
         synchronized (slots) { slot = slots.get(key); }
         AutoCloseable m = slot == null ? null : slot.model;
         if (m == null || m instanceof FailableModel f && f.failed()) return false;
+        mustMatch(slot, variant, mustMatch);
         slot.lastUsed = Instant.now();
         return true;
+    }
+
+    /**
+     * Whether the model under {@code key} is held but has failed: a lease drops it and loads it anew, as whatever it
+     * asks for, so what it was loaded as holds nothing.
+     */
+    boolean failed(String key) {
+        Slot slot;
+        synchronized (slots) { slot = slots.get(key); }
+        return slot != null && slot.model instanceof FailableModel f && f.failed();
+    }
+
+    /** Refuses, with {@code mustMatch}, a slot holding or loading another variant than {@code variant}. */
+    private static void mustMatch(Slot slot, Object variant, boolean mustMatch) {
+        Object held = slot.variant;
+        if (mustMatch && !Objects.equals(held, variant)) throw new VariantMismatchException(slot.key, held);
     }
 
     /**
@@ -343,7 +418,8 @@ public final class ModelPool implements AutoCloseable {
      */
     @SuppressWarnings("unchecked")
     private <M extends AutoCloseable> Lease<M> lease(String key, long sizeBytes, int concurrency, Admission admission,
-                                                     boolean pin, Supplier<M> loader, boolean[] pinnedNow) {
+                                                     boolean pin, Supplier<M> loader, boolean[] pinnedNow,
+                                                     Object variant, boolean mustMatch) {
         Slot slot = slot(key, concurrency);
         slot.use.acquireUninterruptibly();
         AutoCloseable lent;   // read under the lock: another key's load retires a model that has failed, whoever holds it
@@ -357,6 +433,7 @@ public final class ModelPool implements AutoCloseable {
                 try { retire(slot, all); } finally { if (all) slot.use.release(slot.concurrency - 1); }
                 lent = slot.model;
                 if (lent == null && admission == Admission.EXISTING) throw new NotLoadedException(key, sizeBytes);
+                if (lent != null) mustMatch(slot, variant, mustMatch);   // before a pin: one refused pins nothing
                 if (lent != null && pin) {
                     synchronized (budgetLock) {
                         if (!slot.pinned) {
@@ -366,12 +443,17 @@ public final class ModelPool implements AutoCloseable {
                     }
                 }
                 if (lent == null) {
+                    // a pinned model's, from before it failed: what it is loaded again as if this load fails too
+                    Object before = slot.variant;
                     synchronized (budgetLock) {
                         refuse(key, sizeBytes, slot);   // before anything is unloaded for a load that won't be
-                        if (pin && !slot.pinned) checkPinCap(key, sizeBytes, slot);
+                        // pinned already too: one that failed keeps its pin, and may load again larger than it was
+                        if (pin || slot.pinned) checkPinCap(key, sizeBytes, slot);
                         if (admission == Admission.STRICT) admitStrictly(key, sizeBytes, slot);
                         else makeRoomOrRefuse(key, sizeBytes, slot);   // each holds kept memory to the budget
                         slot.reserved = sizeBytes;
+                        // what it loads as, from its reservation on: a lease asking for another is refused meanwhile
+                        slot.variant = variant;
                         // pinned from its reservation on, so that a pin or a load meanwhile counts it as pinned
                         if (pin && !slot.pinned) slot.pinned = pinnedNow[0] = true;
                     }
@@ -393,6 +475,8 @@ public final class ModelPool implements AutoCloseable {
                             slot.model = loaded;
                             slot.reserved = 0;   // loaded (now counted by its size) or failed (given back)
                             if (loaded == null && pinnedNow[0]) slot.pinned = false;   // a pin's load failed: nothing kept
+                            // nor what it was loading as; still pinned, it keeps the variant its pin was loaded as
+                            if (loaded == null) slot.variant = slot.pinned ? before : null;
                         }
                         slot.progress = null;
                         progress.close();
@@ -476,10 +560,18 @@ public final class ModelPool implements AutoCloseable {
         return out;
     }
 
+    /**
+     * Its snapshot. The variant only while it is loaded or loading (reserved, its loader about to run), or pinned: one
+     * left from a model since unloaded says nothing, but a pinned one's is what it held before it failed (an unload
+     * unpins, and a pin's failed load clears it).
+     */
     private static Entry entry(Slot s) {
         LoadProgress p = s.progress;
-        return new Entry(s.key, s.size, s.model != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
-                p != null, p == null ? Double.NaN : p.value(), s.pinned);
+        AutoCloseable m = s.model;
+        Object variant = s.variant;
+        boolean loading = p != null || m == null && s.reserved > 0;
+        return new Entry(s.key, s.size, m != null, s.use.availablePermits() < s.concurrency, s.lastUsed,
+                p != null, p == null ? Double.NaN : p.value(), s.pinned, m != null || loading || s.pinned ? variant : null);
     }
 
     /** Estimated bytes held by loaded models. */
@@ -677,38 +769,104 @@ public final class ModelPool implements AutoCloseable {
     }
 
     /**
+     * What an explicit load or a pin ({@link Admission#STRICT}) of {@code neededBytes} would find now, as the load's own
+     * check finds it, without loading anything: the budget free for it, and whether it would be let in (within that, the
+     * machine's floor kept); and for a pin, the pin cap and whether it would be let in within that too, as
+     * {@link #pin}'s own check finds it. The model under {@code key}, if it is loaded, counts as unloaded, its size free,
+     * and if it is pinned, its pin as unpinned, as a refusal of its pin counts only the other pinned models: what a
+     * client weighing another size for it (an estimate) needs, as it would unload it first.
+     *
+     * @param budgetBytes the pool's whole budget
+     * @param freeBytes   the budget free for it, never negative
+     * @param fits        whether it would be let in: within {@code freeBytes}, and leaving the machine its floor
+     * @param pinCapBytes the most the pinned models may take together
+     * @param pinnedBytes what the other pinned models hold of the pin cap
+     * @param inPinCap    whether a pin of it would be within the pin cap, beside {@code pinnedBytes}
+     */
+    public record Room(long budgetBytes, long freeBytes, boolean fits, long pinCapBytes, long pinnedBytes,
+                       boolean inPinCap) {
+        /** Whether a pin of it would be let in now: a strict load that fits, and within the pin cap. */
+        public boolean pinFits() { return fits && inPinCap; }
+    }
+
+    /** {@link Room}: what a strict load, or a pin, of {@code neededBytes} under {@code key} would find now. */
+    public Room room(String key, long neededBytes) {
+        Slot own;
+        synchronized (slots) { own = slots.get(key); }
+        synchronized (budgetLock) {
+            Strictly w = strictly(neededBytes, own != null && own.model != null ? own.size : 0);
+            Pinning p = pinning(neededBytes, own);
+            return new Room(budget, w.free(), w.inBudget() && w.keepsFloor(), pinCap, p.pinned(), p.fits());
+        }
+    }
+
+    /**
+     * How a strict load of {@code needed} bytes weighs now: the budget free for it, and the machine's memory it would
+     * leave free (empty where that can't be read), with {@code freed} bytes counted as unloaded first.
+     */
+    private record Strictly(long needed, long free, OptionalLong left, long floor) {
+        boolean inBudget() { return needed <= free; }
+
+        /** Where free memory can't be read, the budget alone decides ({@link #admitStrictly}). */
+        boolean keepsFloor() { return left.isEmpty() || left.getAsLong() >= floor; }
+    }
+
+    /** {@link Strictly}, for {@link #admitStrictly} and {@link #room} alike. Holds budgetLock. */
+    private Strictly strictly(long needed, long freed) {
+        return new Strictly(needed, Math.max(0, budget - heldBytes() + freed), leftAfter(needed, freed), floor);
+    }
+
+    /**
      * An explicit load or a pin ({@link Admission#STRICT}): it fits in the budget as things are, and leaves the floor.
      * Where free memory can't be read, the budget alone decides: the floor is a check on top of it, not a budget of its
      * own, and refusing every strict load on a machine whose memory can't be read would leave it unable to load at all.
-     * Holds budgetLock.
+     * {@link #room} weighs a load the same way, without one. Holds budgetLock.
      */
     private void admitStrictly(String key, long needed, Slot requester) {
-        long free = Math.max(0, budget - heldBytes());
-        if (needed > free)
-            throw noRoomFor(key, needed, free, ". Nothing is unloaded to make room for an explicit load or a pin:"
+        Strictly w = strictly(needed, 0);
+        if (!w.inBudget())
+            throw noRoomFor(key, needed, w.free(), ". Nothing is unloaded to make room for an explicit load or a pin:"
                     + " unload or unpin a model first, or raise the budget", requester);
-        OptionalLong left = leftAfter(needed, 0);
-        if (left.isPresent() && left.getAsLong() < floor)
-            throw noRoomFor(key, needed, free, ". It fits in the budget, but loading it would leave "
-                    + NoRoomException.gb(Math.max(0, left.getAsLong())) + " of the machine's memory free, under the "
+        if (!w.keepsFloor())
+            throw noRoomFor(key, needed, w.free(), ". It fits in the budget, but loading it would leave "
+                    + NoRoomException.gb(Math.max(0, w.left().getAsLong())) + " of the machine's memory free, under the "
                     + NoRoomException.gb(floor) + " kept for the rest of it", requester);
     }
 
     /**
-     * Refuses a pin that would take the pinned models over the pin cap. A pinned model that failed, and isn't loaded
-     * again yet, counts by its size: it keeps its pin, and is pinned again once a request loads it. Holds budgetLock.
+     * How a pin of {@code size} bytes weighs against the pin cap now: what the pinned models besides {@code requester}
+     * hold of it. A pinned model that failed, and isn't loaded again yet, counts by its size: it keeps its pin, and is
+     * pinned again once a request loads it.
      */
-    private void checkPinCap(String key, long size, Slot requester) {
+    private record Pinning(long size, long pinned, long cap) {
+        /** Without the sum, which a size near {@code Long.MAX_VALUE} would overflow into a fit. */
+        boolean fits() { return size <= cap - pinned; }
+
+        /** What is left of the pin cap beside the other pinned models, never negative. */
+        long left() { return Math.max(0, cap - pinned); }
+    }
+
+    /** {@link Pinning}, for {@link #checkPinCap} and {@link #room} alike. Holds budgetLock. */
+    private Pinning pinning(long size, Slot requester) {
         long pinned = 0;
         for (Slot s : snapshot())
             if (s != requester && s.pinned) pinned += s.model != null ? s.size : s.reserved > 0 ? s.reserved : s.size;
-        if (pinned + size <= pinCap) return;
-        long left = Math.max(0, pinCap - pinned);
+        return new Pinning(size, pinned, pinCap);
+    }
+
+    /**
+     * Refuses a pin that would take the pinned models over the pin cap ({@link Pinning}), saying the pin cap
+     * ({@link NoRoomException#pinCapBytes}) so a caller can tell it from a refusal for the budget. {@link #room} weighs a
+     * pin the same way, without one. Holds budgetLock.
+     */
+    private void checkPinCap(String key, long size, Slot requester) {
+        Pinning p = pinning(size, requester);
+        if (p.fits()) return;
         List<NoRoomException.Holder> holders = holders(requester);
         throw new NoRoomException(key + " can't be pinned: it needs " + NoRoomException.gb(size) + ", and "
-                + NoRoomException.gb(left) + " of the " + NoRoomException.gb(pinCap) + " pin cap is free"
+                + NoRoomException.gb(p.left()) + " of the " + NoRoomException.gb(pinCap) + " pin cap is free"
                 + NoRoomException.held(holders.stream().filter(NoRoomException.Holder::pinned).toList())
-                + ". Unpin a model first, or raise the pin cap", key, size, left, budget, floor, holders);
+                + ". Unpin a model first, or raise the pin cap", key, size, p.left(), budget, floor, pinCap, holders);
     }
 
     /** The refusal of a request's load that would go over the budget without the floor holding. */

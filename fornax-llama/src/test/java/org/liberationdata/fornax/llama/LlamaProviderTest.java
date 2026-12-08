@@ -3,6 +3,7 @@ package org.liberationdata.fornax.llama;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
@@ -257,14 +258,24 @@ class LlamaProviderTest {
         assertEquals(new Reply("", "length", 0, 0), LlamaProvider.reply("{\"message\": {\"content\": null}, \"finish_reason\": \"length\"}"));
     }
 
+    /**
+     * A chat's failure the request caused, as the provider throws it (EngineFailure.typed), is an
+     * IllegalArgumentException with the server's message; a prompt longer than the context is fornax-api's
+     * ContextFullException (fornax-core's, the engine's failure its cause), as a server's context_length_exceeded is to
+     * fornax-api's client, and nothing else is.
+     */
     @Test
     void aFailureTheRequestCausedIsABadRequest() {
-        var tooLong = LlamaProvider.chatError(new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192"));
-        assertInstanceOf(IllegalArgumentException.class, tooLong);
+        var engineFailure = new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192");
+        var tooLong = EngineFailure.typed(engineFailure);
+        assertInstanceOf(org.liberationdata.fornax.api.ContextFullException.class, tooLong);
+        assertInstanceOf(org.liberationdata.fornax.ContextFullException.class, tooLong);
         assertEquals("prompt (9000 tokens) exceeds context 8192", tooLong.getMessage());
-        assertInstanceOf(IllegalArgumentException.class, LlamaProvider.chatError(new IllegalStateException("llama chat failed (rc=6): bad schema")));
+        assertSame(engineFailure, tooLong.getCause());
+        var schema = EngineFailure.typed(new IllegalStateException("llama chat failed (rc=6): bad schema"));
+        assertEquals(IllegalArgumentException.class, schema.getClass(), "a bad schema isn't a context too small");
         var engine = new IllegalStateException("llama chat failed (rc=1): out of memory");
-        assertSame(engine, LlamaProvider.chatError(engine));
+        assertSame(engine, EngineFailure.typed(engine));
     }
 
     /** An embedding's failure is the request's, with the message a server's 400 gives: without the engine's code. */
@@ -281,7 +292,7 @@ class LlamaProviderTest {
     void aModelThatFailedIsNotABadRequest() {
         var failed = new org.liberationdata.fornax.ModelFailedException("llama embed failed (rc=-3): the GPU stopped answering");
         assertSame(failed, LlamaProvider.pooledError(failed));
-        assertSame(failed, LlamaProvider.chatError(failed));
+        assertSame(failed, EngineFailure.typed(failed));
     }
 
     /** The embedding models every runtime knows by name are fornax-llama's own weights: the two can't drift apart. */
@@ -357,7 +368,9 @@ class LlamaProviderTest {
 
     /**
      * With the runtime's parallel, a chat model has that many slots and their KV cache counted (each slot the
-     * runtime's context), as the server counts them; a vision model and an embedding model one slot and nothing extra.
+     * runtime's context), as the server counts them; a vision model one slot (its KV cache counted as any chat
+     * model's, {@link #theKvCacheIsCountedOnOneSlotAndOnlyAChatModelTakesASize}), and an embedding model one slot and
+     * nothing extra.
      */
     @Test
     void aChatModelsSlotsAndKvCacheAreTheRuntimes() throws Exception {
@@ -372,7 +385,6 @@ class LlamaProviderTest {
             assertEquals(List.of(chat + "@" + 2048 * 4), asked, "read from its header once");
             var vision = models.find("qwen3-vl-4b", Capability.CHAT, false);
             assertEquals(1, p.slots(vision), "a model with slots takes no images");
-            assertEquals(0, p.extraBytes(vision));
             String embedding = gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
             var e = models.find(embedding, Capability.EMBEDDING, false);
             assertEquals(1, p.slots(e));
@@ -381,17 +393,91 @@ class LlamaProviderTest {
         }
     }
 
-    /** Fornax.open()'s runtime has one slot: nothing extra, and the engine isn't asked. */
+    /**
+     * A context past the model's trained window, the runtime's or a saved pin's, is capped at the window: the load is
+     * given the window, and its slots' KV cache is counted for the window, not the larger size. A saved pin's size
+     * within the window is its own.
+     */
     @Test
-    void byDefaultAChatModelHasOneSlotAndNothingExtra() throws Exception {
+    void aContextPastTheWindowIsCappedAtIt() throws Exception {
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        try (var p = provider(65536, 4, asked)) {
+            var runtime = LocalRuntime.in(shared);
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "qwen3.context_length", 32768);
+            var f = runtime.models().find(chat, Capability.CHAT, false);
+            assertEquals(new LocalRuntime.Context(32768), runtime.context(f, 0), "the runtime's, capped");
+            assertEquals(1000L * 32768 * 4, p.extraBytes(f), "counted for the window");
+            runtime.savedPins(id -> true, id -> 100_000);
+            assertEquals(new LocalRuntime.Context(32768), runtime.context(f, 0), "a saved pin's, capped");
+            runtime.savedPins(id -> true, id -> 4096);
+            assertEquals(new LocalRuntime.Context(4096), runtime.context(f, 0), "a saved pin's within it");
+            assertEquals(new LocalRuntime.Context(32768), runtime.defaultContext(f), "the default, saved pins aside");
+            assertEquals(1000L * 4096 * 4, p.extraBytes(f));
+            assertEquals(new LocalRuntime.Contexts(4096, 32768), runtime.contexts(chat, Capability.CHAT), "as listed");
+        }
+    }
+
+    /**
+     * Fornax.open()'s runtime has one slot, whose KV cache for the default context (8192 tokens, the header giving no
+     * window) is counted as a size asked for would be: what a model takes depends on its size alone.
+     */
+    @Test
+    void byDefaultAChatModelHasOneSlotWithItsKvCacheCounted() throws Exception {
         var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
         shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(
                 FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build())));
-        try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf); return 1; })) {
-            var f = LocalRuntime.in(shared).models().find(gguf("chat.gguf", "general.architecture", "qwen3"), Capability.CHAT, false);
+        try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf + "@" + tokens); return 1; })) {
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            var f = LocalRuntime.in(shared).models().find(chat, Capability.CHAT, false);
             assertEquals(1, p.slots(f));
-            assertEquals(0, p.extraBytes(f));
-            assertEquals(List.of(), asked);
+            assertEquals(1, p.extraBytes(f));
+            assertEquals(List.of(chat + "@" + LocalRuntime.Settings.DEFAULT_CONTEXT), asked);
+        }
+    }
+
+    /**
+     * A chat model takes a context size, and its KV cache is counted on one slot for whatever size it has, the default
+     * or one asked for alike; an embedding model takes none, and has nothing extra.
+     */
+    @Test
+    void theKvCacheIsCountedOnOneSlotAndOnlyAChatModelTakesASize() throws Exception {
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        runtime();
+        try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf + "@" + tokens); return 1000L * tokens; })) {
+            var models = LocalRuntime.in(shared).models();
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            var f = models.find(chat, Capability.CHAT, false);
+            assertTrue(p.takesContextSize(f));
+            assertEquals(1000L * 4096, p.extraBytes(f, new LocalRuntime.Context(4096)));
+            assertEquals(1000L * 8192, p.extraBytes(f, new LocalRuntime.Context(8192)));
+            assertEquals(List.of(chat + "@4096", chat + "@8192"), asked);
+            String embedding = gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+            var e = models.find(embedding, Capability.EMBEDDING, false);
+            assertFalse(p.takesContextSize(e));
+            assertEquals(0, p.extraBytes(e, new LocalRuntime.Context(4096)));
+        }
+    }
+
+    /**
+     * An estimate of a size past the window, so large that its slots together hold more tokens than an engine takes, says
+     * it is too large, for a load and a pin alike, as a load of it is refused, rather than refusing the model as one that
+     * can't be sized.
+     */
+    @Test
+    void anEstimateOfASizeTooLargeToSizeSaysItIsTooLarge() throws Exception {
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        try (var p = provider(2048, 4, asked)) {
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "qwen3.context_length", 32768);
+            var e = p.estimate(chat, List.of(4096, Integer.MAX_VALUE));
+            assertEquals(new org.liberationdata.fornax.api.ContextEstimate(Integer.MAX_VALUE, -1, false,
+                    e.get(1).budgetBytes(), e.get(1).availableBytes(),
+                    org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE, false,
+                    org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE, e.get(1).pinCapBytes(),
+                    e.get(1).pinnedBytes()), e.get(1));
+            assertTrue(e.get(0).fits(), e.toString());
+            assertEquals(32768, assertThrows(org.liberationdata.fornax.api.ContextLengthException.class,
+                    () -> p.manage(chat, org.liberationdata.fornax.api.spi.LocalProvider.Action.LOAD, Integer.MAX_VALUE))
+                    .maxContextLength(), "as a load of it is refused");
         }
     }
 

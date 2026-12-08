@@ -43,9 +43,12 @@ import java.util.function.UnaryOperator;
  * A Fornax4j Server, through its OpenAI-compatible routes: the remote side of each capability interface, and of
  * {@link Fornax#load} and the other model routes. Its errors become the local side's exceptions, by their status and
  * code, never by their words: a 404 {@code model_not_found} is {@link UnknownModelException}, a 400 on {@code model}
- * {@link ModelRefusedException}, any other 400 or 404 {@link IllegalArgumentException}, a 409
- * {@code insufficient_memory} {@link NoRoomException} and a 409 {@code model_not_loaded} {@link NotLoadedException}, a
- * 401 or 403 {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
+ * {@link ModelRefusedException}, a 400 {@code context_too_large} or {@code context_length_unsupported}
+ * {@link ContextLengthException}, a 400 {@code context_length_exceeded} (a request longer than the model's context;
+ * from a streamed chat, an error event with that code too) {@link ContextFullException}, any other 400 or 404
+ * {@link IllegalArgumentException}, a 409 {@code insufficient_memory} {@link NoRoomException}, a 409
+ * {@code model_not_loaded} {@link NotLoadedException} and a 409 {@code context_mismatch}
+ * {@link ContextMismatchException}, a 401 or 403 {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
  * or an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is
  * the in-process one, and an error event of type {@code invalid_request_error} {@link IllegalArgumentException}. Any
  * other error of the server's (another status, a 404 {@code download_route_off}, another error event) is
@@ -53,8 +56,11 @@ import java.util.function.UnaryOperator;
  * JSON, not a model, a chat completion, embeddings or a transcription, not the images or the speech asked for)
  * {@link UnexpectedReplyException}, in this client's words;
  * and a server that can't be reached, or is lost during a call, {@link ServerUnreachableException} (an
- * {@link UncheckedIOException}). Each names the server as {@link #shown} has it. Once the {@link Fornax} is closed, its
- * models' calls, and calls it cut off, are a plain {@link IllegalStateException}.
+ * {@link UncheckedIOException}). Each names the server as {@link #shown} has it. The fields beside an error are read
+ * where they are there, and are -1, 0 or null where they aren't: the code alone picks the exception. A load, pin or
+ * estimate with a context size is asked only of a server whose {@code /health} says it takes one
+ * ({@link #takesContextSizes}), else it is {@link UnsupportedByServerException} with nothing sent. Once the
+ * {@link Fornax} is closed, its models' calls, and calls it cut off, are a plain {@link IllegalStateException}.
  * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process. An async
  * image isn't (OpenAI's images route has no stream), so cancelling it hangs up but leaves the server drawing.
  */
@@ -70,6 +76,26 @@ final class RemoteServer {
     private static final String MODEL_NOT_FOUND = "model_not_found", INSUFFICIENT_MEMORY = "insufficient_memory",
             MODEL_NOT_LOADED = "model_not_loaded", DOWNLOAD_ROUTE_OFF = "download_route_off";
 
+    /**
+     * The error code of a context size other than the one the model is loaded with (a 409). Those of a size the model
+     * can't have (a 400) are {@link ContextLengthException.Reason}'s.
+     */
+    private static final String CONTEXT_MISMATCH = "context_mismatch";
+
+    /**
+     * The error code of a request longer than the context its model was loaded with (OpenAI's, for a prompt too long):
+     * {@link ContextFullException}, from a 400 or from an error event in a streamed chat, by the code alone, whatever
+     * {@code param} says (a chat's is {@code messages}, a song's none).
+     */
+    private static final String CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded";
+
+    /**
+     * {@code /health}'s flag for a server that takes a context size with a load or pin ({@code {"context_length": N}})
+     * and answers an estimate: {@code "context_sizes": true}. A server from before sizes doesn't say it, and would load
+     * the model at its {@code --ctx} and answer 200 to a sized load, the size silently dropped.
+     */
+    static final String CONTEXT_SIZES = "context_sizes";
+
     /** How often a download under way is asked after ({@code GET /v1/models/{id}}). */
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
 
@@ -78,6 +104,12 @@ final class RemoteServer {
     private final String shown;
     private final String apiKey;
     private final HttpClient http;
+    /**
+     * Whether the server takes context sizes, as its {@code /health} said ({@link #takesContextSizes}); null until it
+     * has answered. Asked once, not before each sized call: what a server takes is fixed for as long as it runs, and a
+     * client that offers a size asks before each offer. Only an answer is kept, never a failure to ask.
+     */
+    private volatile Boolean contextSizes;
     private volatile boolean closed;
 
     RemoteServer(URI server, String apiKey) {
@@ -119,19 +151,89 @@ final class RemoteServer {
     /**
      * {@code action} on the model, through the server's model routes ({@code POST /v1/models/{id}/load}, {@code /unload}
      * and {@code /pin}, and {@code DELETE /v1/models/{id}/pin}), with this server's key: the model as the route's 200
-     * gives it, which is as {@code GET /v1/models} lists it.
+     * gives it, which is as {@code GET /v1/models} lists it. A load or pin with a context size sends it as the body's
+     * {@code context_length}, to a server that says it takes one ({@link #needContextSizes}); without one, no body, as
+     * a server from before sizes takes it.
      */
-    ModelInfo manage(String id, LocalProvider.Action action) {
+    ModelInfo manage(String id, LocalProvider.Action action, int contextLength) {
+        if (contextLength > 0) needContextSizes();
         String path = modelPath(id) + switch (action) {
             case LOAD -> "/load";
             case UNLOAD -> "/unload";
             case PIN, UNPIN -> "/pin";
         };
-        var req = request(path).method(action == LocalProvider.Action.UNPIN ? "DELETE" : "POST",
-                HttpRequest.BodyPublishers.noBody()).build();
+        var req = contextLength > 0 ? post(path, Json.obj("context_length", contextLength))
+                : request(path).method(action == LocalProvider.Action.UNPIN ? "DELETE" : "POST",
+                        HttpRequest.BodyPublishers.noBody()).build();
         ModelInfo m = info(Json.map(json(req)));
         if (m == null) throw notA("a model");
         return m;
+    }
+
+    /**
+     * What the server says loading the model with each size would take ({@code GET /v1/models/{id}/estimate}, each size
+     * a {@code context_length} parameter), in the order asked, of a server that says it takes sizes
+     * ({@link #needContextSizes}). An answer that isn't one estimate a size, in order, each saying whether a load and a
+     * pin fit, is the server's fault.
+     */
+    List<ContextEstimate> estimate(String id, List<Integer> contextLengths) {
+        needContextSizes();
+        StringBuilder query = new StringBuilder();
+        for (int n : contextLengths) query.append(query.isEmpty() ? "?" : "&").append("context_length=").append(n);
+        List<Object> answer = Json.list(json(get(modelPath(id) + "/estimate" + query)));
+        if (answer == null || answer.size() != contextLengths.size())
+            throw notA("an estimate for each size");
+        List<ContextEstimate> out = new ArrayList<>();
+        for (int i = 0; i < answer.size(); i++) {
+            Map<String, Object> e = Json.map(answer.get(i));
+            if (e == null || !(e.get("context_length") instanceof Number n) || n.intValue() != contextLengths.get(i)
+                    || !(e.get("fits") instanceof Boolean fits) || !(e.get("pin_fits") instanceof Boolean pinFits))
+                throw notA("an estimate for each size");
+            out.add(new ContextEstimate(n.intValue(), size(e.get("memory_bytes")), fits, bytes(e.get("budget_bytes")),
+                    bytes(e.get("available_bytes")), fits ? null : reason(e.get("reason")), pinFits,
+                    pinFits ? null : reason(e.get("pin_reason")), bytes(e.get("pin_cap_bytes")),
+                    bytes(e.get("pinned_bytes"))));
+        }
+        return List.copyOf(out);
+    }
+
+    /** An estimate's reason by the code a server gave, or null for one this client doesn't know (or none). */
+    private static ContextEstimate.Reason reason(Object code) {
+        return code instanceof String c ? ContextEstimate.Reason.of(c) : null;
+    }
+
+    /**
+     * Whether the server takes a context size with a load or pin, and answers an estimate: its {@code GET /health}
+     * says {@code "context_sizes": true}. Asked with this server's key the first time, and its answer kept
+     * ({@link #contextSizes}). A server without the flag, or without a health route (a 404), is older than sizes.
+     *
+     * @throws ServerRefusedException for a health refused for the key
+     * @throws UncheckedIOException   for a server that can't be reached; nothing is kept, so the next call asks again
+     */
+    boolean takesContextSizes() {
+        Boolean known = contextSizes;
+        if (known != null) return known;
+        HttpResponse<String> res = send(request(health()).timeout(Duration.ofMinutes(1)).GET().build());
+        boolean takes = res.statusCode() != 404 && Boolean.TRUE.equals(Json.get(reply(res), CONTEXT_SIZES));
+        contextSizes = takes;
+        return takes;
+    }
+
+    /** The server's {@code /health}: beside {@link #base}'s {@code /v1}, under the same path. */
+    private URI health() {
+        String b = base.toString();
+        return URI.create(b.substring(0, b.length() - "/v1".length()) + "/health");
+    }
+
+    /**
+     * Refuses a call with a context size, before anything is sent, on a server that doesn't say it takes one
+     * ({@link #takesContextSizes}): it would drop the size and load the model at its own, and say nothing.
+     */
+    private void needContextSizes() {
+        if (!takesContextSizes())
+            throw new UnsupportedByServerException(shown + " takes no context size with a load, pin or estimate: its "
+                    + "/health doesn't say \"" + CONTEXT_SIZES + "\": true, as a Fornax4j Server from before sizes "
+                    + "doesn't. Load or pin without a size, or upgrade the server", shown, CONTEXT_SIZES);
     }
 
     /**
@@ -247,7 +349,8 @@ final class RemoteServer {
     /**
      * A model as the server lists it, or null for something that isn't one (no id): its traits, its state
      * ({@code state.status}, else the older {@code loaded}), its {@code resident_bytes}, {@code size_bytes} and
-     * {@code disk_bytes}, whether it is {@code pinned}, and why its last download failed ({@code state.error}). What a server doesn't say is the not-loaded model's: an older
+     * {@code disk_bytes}, whether it is {@code pinned}, why its last download failed ({@code state.error}), and its
+     * {@code context_length} and {@code max_context_length}. What a server doesn't say is the not-loaded model's: an older
      * server, without the model routes, holds nothing it can say; a size it leaves out (a model not wholly on disk, or a
      * server from before sizes were listed) is -1, not known.
      */
@@ -261,7 +364,14 @@ final class RemoteServer {
             default -> Boolean.TRUE.equals(m.get("loaded")) ? ModelInfo.State.LOADED : ModelInfo.State.NOT_LOADED;
         };
         return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), size(m.get("size_bytes")),
-                size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), downloadError(m, id));
+                size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), downloadError(m, id),
+                tokens(m.get("context_length")), tokens(m.get("max_context_length")),
+                m.get("kind") instanceof String kind && !kind.isBlank() ? kind : null);
+    }
+
+    /** A count of tokens the server gave, or -1, not known, for none (or for something that isn't one). */
+    private static int tokens(Object n) {
+        return n instanceof Number t && t.longValue() > 0 && t.longValue() <= Integer.MAX_VALUE ? t.intValue() : -1;
     }
 
     /** A count of bytes the server gave, or 0 for none (or for something that isn't one). */
@@ -282,8 +392,11 @@ final class RemoteServer {
 
     // ---- requests ----
 
-    private HttpRequest.Builder request(String path) {
-        var b = HttpRequest.newBuilder(URI.create(base + "/" + path)).timeout(Duration.ofHours(1));
+    private HttpRequest.Builder request(String path) { return request(URI.create(base + "/" + path)); }
+
+    /** A request to {@code uri} with this server's key. */
+    private HttpRequest.Builder request(URI uri) {
+        var b = HttpRequest.newBuilder(uri).timeout(Duration.ofHours(1));
         if (apiKey != null) b.header("Authorization", "Bearer " + apiKey);
         return b;
     }
@@ -296,16 +409,17 @@ final class RemoteServer {
     }
 
     /** The reply's JSON, or the exception its error status stands for. */
-    private Object json(HttpRequest req) {
+    private Object json(HttpRequest req) { return reply(send(req)); }
+
+    /** The reply, whatever its status. */
+    private HttpResponse<String> send(HttpRequest req) {
         checkOpen();
-        HttpResponse<String> res;
-        try { res = http.send(req, HttpResponse.BodyHandlers.ofString()); }
+        try { return http.send(req, HttpResponse.BodyHandlers.ofString()); }
         catch (IOException e) { throw unreachable(e); }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new CancellationException("interrupted while waiting for " + shown);
         }
-        return reply(res);
     }
 
     /** The reply's bytes (a WAV, from the speech route), or the exception its error status stands for. */
@@ -389,7 +503,8 @@ final class RemoteServer {
      * server-sent events do; it ends at a blank line. A Fornax4j Server's load comments ({@link ChatAssembly#comment})
      * are the load's deltas; other lines (other comments, keep-alives among them, and other fields) are
      * passed over, as other clients pass these over. An error
-     * event is the exception its type stands for, as an error status is; data that isn't JSON is the server's fault;
+     * event is the exception its code stands for ({@code model_failed}, {@code context_length_exceeded}), else its
+     * type, as an error status is; data that isn't JSON is the server's fault;
      * and a stream that ends before {@code [DONE]} lost its connection, rather than being an answer.
      */
     Reply events(InputStream in, ChatAssembly into) throws IOException {
@@ -416,7 +531,9 @@ final class RemoteServer {
             if (chunk.get("error") instanceof Map<?, ?> error) {
                 String said = error.get("message") instanceof String m ? m : null;
                 String message = said != null ? said : "an error mid-stream";
+                // by its code first, as an error status is read; then by its type
                 if (MODEL_FAILED.equals(error.get("code"))) throw new ModelFailedException(message);
+                if (CONTEXT_LENGTH_EXCEEDED.equals(error.get("code"))) throw new ContextFullException(message);
                 if ("invalid_request_error".equals(error.get("type"))) throw new IllegalArgumentException(message);
                 throw new ServerFailedException(shown, ServerFailedException.IN_STREAM,
                         error.get("code") instanceof String c ? c : null, said);
@@ -485,7 +602,16 @@ final class RemoteServer {
         Object code = error == null ? null : error.get("code");
         if (status == 503 && MODEL_FAILED.equals(code)) throw new ModelFailedException(message);
         if (status == 404 && MODEL_NOT_FOUND.equals(code)) throw new UnknownModelException(message);
+        // by the code alone, before the param: the window beside it may be missing (a model whose header gives none, a
+        // proxy that drops fields), and is then -1, not a model that takes no size
+        var sizeRefused = code instanceof String c ? ContextLengthException.Reason.of(c) : null;
+        if (status == 400 && sizeRefused != null)
+            throw new ContextLengthException(message, sizeRefused, tokens(reply.get("max_context_length")));
+        if (status == 400 && CONTEXT_LENGTH_EXCEEDED.equals(code)) throw new ContextFullException(message);
         if (status == 400 && error != null && "model".equals(error.get("param"))) throw new ModelRefusedException(message);
+        if (status == 409 && CONTEXT_MISMATCH.equals(code))
+            throw new ContextMismatchException(message, reply.get("id") instanceof String id ? id : null,
+                    tokens(reply.get("context_length")));
         if (status == 409 && INSUFFICIENT_MEMORY.equals(code)) throw noRoom(message, reply);
         if (status == 409 && MODEL_NOT_LOADED.equals(code))
             throw new NotLoadedException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("size_bytes")));
@@ -502,7 +628,9 @@ final class RemoteServer {
 
     /**
      * A 409 {@code insufficient_memory} as {@link NoRoomException}: the model ({@code id}), what it needs and what is
-     * free ({@code needed_bytes}, {@code available_bytes}) and the models holding the memory ({@code holders}, each
+     * free ({@code needed_bytes}, {@code available_bytes}), the budget ({@code budget_bytes}), the model's trained
+     * window for a language model's load ({@code max_context_length}), the pin cap for a pin refused by it
+     * ({@code pin_cap_bytes}), and the models holding the memory ({@code holders}, each
      * with its {@code id}, {@code resident_bytes}, {@code pinned} and {@code in_use}) from the body beside the error,
      * where the server gives them; never read from the message.
      */
@@ -516,7 +644,8 @@ final class RemoteServer {
                         Boolean.TRUE.equals(h.get("in_use"))));
         }
         return new NoRoomException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("needed_bytes")),
-                bytes(reply.get("available_bytes")), holders);
+                bytes(reply.get("available_bytes")), reply.get("budget_bytes") instanceof Number b ? b.longValue() : -1,
+                tokens(reply.get("max_context_length")), size(reply.get("pin_cap_bytes")), holders, null);
     }
 
     // ---- the capabilities ----

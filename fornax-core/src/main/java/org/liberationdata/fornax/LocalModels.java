@@ -652,6 +652,19 @@ public final class LocalModels {
     }
 
     /**
+     * A model's kind, as a Fornax4j Server's {@code GET /v1/models} says it and fornax-api's {@code ModelInfo.kind}
+     * gives it: {@code embedding} or {@code rerank} by its use, else its catalogue set's kind ({@code chat},
+     * {@code vision}, {@code image}, {@code song}, ...), else its use's name, lowercase. One mapping, so a model has the
+     * same kind in-process as on a server.
+     */
+    public static String kind(String name, Capability use) {
+        if (use == Capability.EMBEDDING) return "embedding";
+        if (use == Capability.RERANK) return "rerank";
+        return ModelCatalog.byName(name).map(s -> s.kind().name().toLowerCase(Locale.ROOT))
+                .orElse(use.name().toLowerCase(Locale.ROOT));
+    }
+
+    /**
      * {@link #traits(Capability, ModelSet, Set, boolean)} for an engine that reads chat templates, as llama.cpp does.
      */
     public static Set<Capability> traits(Capability use, ModelSet set, Set<Capability> template) {
@@ -758,8 +771,21 @@ public final class LocalModels {
      */
     public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                               ModelPool.Admission admission, Function<Found, M> loader) {
+        return lease(f, extraBytes, slots, admission, null, false, loader);
+    }
+
+    /**
+     * {@link #lease(Found, long, int, ModelPool.Admission, Function)}, loaded as {@code variant} if this loads it, and
+     * with {@code mustMatch} refused for a model loaded, or loading, as another
+     * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Supplier)}).
+     *
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     */
+    <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
+                                                       ModelPool.Admission admission, Object variant, boolean mustMatch,
+                                                       Function<Found, M> loader) {
         long size = sizeBytes(f, extraBytes);
-        try { return pool.acquire(f.key(), size, slots, admission, logged(f, loader)); }
+        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 
@@ -771,8 +797,20 @@ public final class LocalModels {
      *                         pinned models over the pin cap
      */
     public <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Function<Found, M> loader) {
+        pin(f, extraBytes, slots, null, false, loader);
+    }
+
+    /**
+     * {@link #pin(Found, long, int, Function)}, loaded as {@code variant} if this loads it, and with {@code mustMatch}
+     * not pinning a model loaded, or loading, as another ({@link ModelPool#pin(String, long, int, Object, boolean,
+     * Supplier)}).
+     *
+     * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
+     */
+    <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
+                                       Function<Found, M> loader) {
         long size = sizeBytes(f, extraBytes);
-        try { pool.pin(f.key(), size, slots, logged(f, loader)); }
+        try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 

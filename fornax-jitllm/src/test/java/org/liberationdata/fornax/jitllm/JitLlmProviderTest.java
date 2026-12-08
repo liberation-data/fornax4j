@@ -123,6 +123,31 @@ class JitLlmProviderTest {
     }
 
     /**
+     * No model takes a context size here: jitllm's KV cache can't be sized from a header, so a size couldn't be held to
+     * the budget. A load, pin or estimate with one is refused before anything loads, as for a model that takes none
+     * ({@code maxContextLength} -1); a saved pin's size isn't honoured, the model loading with the runtime's context,
+     * which it is listed with.
+     */
+    @Test void aContextSizeIsRefusedAndASavedOneNotHonoured() throws Exception {
+        try (var p = provider(1)) {
+            var runtime = LocalRuntime.in(shared);
+            String chat = Files.write(Files.createDirectories(dir.resolve("models")).resolve("chat.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3",
+                    "qwen3.context_length", 32768)).toString();
+            for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {
+                var refused = assertThrows(org.liberationdata.fornax.api.ContextLengthException.class,
+                        () -> p.manage(chat, action, 4096), action.toString());
+                assertEquals(-1, refused.maxContextLength());
+            }
+            assertThrows(org.liberationdata.fornax.api.ContextLengthException.class,
+                    () -> p.estimate(chat, List.of(4096)));
+            runtime.savedPins(id -> true, id -> 4096);
+            var found = runtime.models().find(chat, Capability.CHAT, false);
+            assertEquals(new LocalRuntime.Context(2048), runtime.context(found, 0), "the runtime's, not the pin's");
+            assertEquals(new LocalRuntime.Contexts(2048, 32768), runtime.contexts(chat, Capability.CHAT), "as listed");
+        }
+    }
+
+    /**
      * A BERT embedding model downloaded since check() is refused when it would load, as the lookup refuses a model,
      * and not with jitllm's own refusal of the file, which blames vision.
      */
