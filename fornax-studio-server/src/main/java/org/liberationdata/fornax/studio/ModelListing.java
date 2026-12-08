@@ -15,7 +15,8 @@ interface ModelListing {
      * The models and the memory: {@code models} (each with {@code id}, {@code kind}, {@code name}, {@code engine},
      * {@code available}, {@code sizeBytes}, {@code parts}, {@code defaults}, {@code loaded}, {@code inUse},
      * {@code loading}, {@code lastUsed}, {@code loadSeconds}, {@code stub}, {@code license}, {@code pinned}; on a
-     * server's side also {@code download}: null, {@code {state: downloading, progress}} or {@code {state: failed, code,
+     * server's side also {@code residentBytes}, what it holds of the server's memory while loading or loaded, KV cache
+     * included (0 when it holds nothing, and from a server that doesn't say), and {@code download}: null, {@code {state: downloading, progress}} or {@code {state: failed, code,
      * message, failure}}, failure in a download's error event's shape), with this computer's {@code budgetBytes},
      * {@code loadedBytes}, {@code gpu} and {@code stubs};
      * {@code cacheRoot} for this computer's side; {@code server} for a server's, with {@code problem} when it couldn't

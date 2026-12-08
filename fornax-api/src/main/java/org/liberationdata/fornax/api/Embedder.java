@@ -14,6 +14,10 @@ public interface Embedder extends Model {
      *         be sent again as it is; the same message in-process and from a server. The next call loads the model
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
      * @throws ServerRefusedException from a Fornax4j Server that refuses the key (a 401 or 403): not tried again
+     * @throws ServerFailedException from a Fornax4j Server that fails the request otherwise, its words its own
+     * @throws UnexpectedReplyException from a Fornax4j Server that answers with something that isn't an embedding for
+     *         each text
+     * @throws ServerUnreachableException for a Fornax4j Server that can't be reached, or is lost during the call
      */
     Embeddings embed(List<String> texts);
 }

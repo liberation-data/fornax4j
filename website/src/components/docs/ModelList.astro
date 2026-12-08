@@ -9,20 +9,20 @@
 import catalogData from '../../data/catalog.json';
 import TraitControl from '../TraitControl.astro';
 import {
-    SIZE_BANDS, declaredTraits, facets, formatBytes, formatMemory, guideFor, licenseLabel, shownSegments, traitLabel,
+    ALL, SIZE_BANDS, declaredTraits, facets, formatBytes, formatMemory, guideFor, licenseLabel, traitLabel, traitSegments,
     type Catalog,
 } from '../../lib/catalog';
 import { engineAnchor } from '../../lib/engines';
 
 const catalog = catalogData as unknown as Catalog;
-const segments = [{ id: 'all', label: 'All' }, ...shownSegments(catalog)];
+const segments = traitSegments(catalog);
 const traits = declaredTraits(catalog);
 const licenses = [...new Set(catalog.models.map((m) => m.license.name ?? 'none'))];
 const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : rev);
 ---
 <div class="model-list not-content">
     <form class="filters" role="search" aria-label="Models" data-filters hidden>
-        <TraitControl segments={segments} selected="all" label="Models by trait" />
+        <TraitControl segments={segments} selected={ALL} label="Models by trait" />
         <label class="search">
             <span>Search</span>
             <input type="search" name="q" placeholder="Name, trait, engine or repo" autocomplete="off" />
@@ -126,7 +126,7 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
 </style>
 
 <script>
-    import { filterFromUrl, matches, type Facets } from '../../lib/catalog';
+    import { ALL, filterFromUrl, matches, type Facets } from '../../lib/catalog';
     import { enableCopy } from '../../lib/copy';
 
     const list = document.querySelector<HTMLElement>('.model-list');
@@ -163,7 +163,7 @@ const short = (rev: string) => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 8) : r
             }, 300);
             none.hidden = shown > 0;
             const url = new URL(location.href);
-            if (segment === 'all') url.searchParams.delete('trait'); else url.searchParams.set('trait', segment);
+            if (segment === ALL) url.searchParams.delete('trait'); else url.searchParams.set('trait', segment);
             if (search.value) url.searchParams.set('q', search.value); else url.searchParams.delete('q');
             history.replaceState(null, '', url);
         };

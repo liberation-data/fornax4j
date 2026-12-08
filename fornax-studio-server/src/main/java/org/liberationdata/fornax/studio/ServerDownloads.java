@@ -21,7 +21,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.regex.Pattern;
 
 /**
  * Getting models with a Fornax4j Server: they download to the server's disk, through its download route
@@ -286,11 +285,10 @@ final class ServerDownloads implements ModelDownloads {
             case IllegalArgumentException e -> "INVALID";
             default -> "SERVER";
         };
-        String said = t.getMessage() != null ? t.getMessage() : t.toString();
+        // whose words they are by fornax-api's type (a server's failure its own words, not fornax-api's naming of it),
+        // said once, under the server's name, which is added whatever the words are
+        String said = serversText ? placement.said(t) : t.getMessage() != null ? t.getMessage() : t.toString();
         String server = placement.server();
-        // fornax-api names the server, or its API base, before some of its words ("<server>/v1: ..."): said once,
-        // under the prefix, which is added whatever the words are
-        if (serversText && server != null) said = said.replaceFirst("^" + Pattern.quote(server) + "(/[^\\s:]*)?: ", "");
         String message = server == null || !serversText && said.contains(server) ? said : "The server (" + server + "): " + said;
         return Json.obj("id", id, "message", message, "reason", reason, "server", server);
     }
