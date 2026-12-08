@@ -44,6 +44,7 @@ class ChatTemplatesIT {
         assertEquals(ChatTemplates.TOOLS_NATIVE | ChatTemplates.THINKING, r.bits(), String.valueOf(r.error()));
         assertEquals(Set.of(Capability.TOOLS, Capability.THINKING), new ChatTemplates(ChatTemplates::classify).traits(gguf));
         new ChatTemplates(ChatTemplates::classify).checkTools("qwen3-0.6b", gguf);
+        assertEquals(Set.of(Capability.TOOLS, Capability.THINKING), LlamaModel.templateTraits(gguf), "as Studio's server reads it");
     }
 
     /** Under fornax.isolation=process the helper process reads them, and reads them the same. */
@@ -69,6 +70,7 @@ class ChatTemplatesIT {
         assertEquals(ChatTemplates.NO_TOOL_FORMAT, r.bits(), String.valueOf(r.error()));
         assertEquals(Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS), ChatTemplates.SHARED.traits(gguf));
         assertTrue(ChatTemplates.SHARED.generic(gguf));
+        assertEquals(Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS), LlamaModel.templateTraits(gguf));
         ChatTemplates.SHARED.checkTools("tinyllama", gguf);
     }
 }

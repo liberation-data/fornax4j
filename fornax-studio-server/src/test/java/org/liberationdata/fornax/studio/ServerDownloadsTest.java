@@ -228,6 +228,9 @@ class ServerDownloadsTest {
         assertEquals(true, downloading.get("downloading"));
         assertEquals(remote.url(), downloading.get("server"));
         assertNull(catalogued("flux2-klein"), "an image set isn't offered: nothing here runs it on the server");
+        assertEquals(List.of("chat", "tools"), downloading.get("capabilities"),
+                "as the catalogue declares it, downloaded or not, as this computer's catalogue lists it (fornax4j#540)");
+        assertEquals(List.of("chat", "vision", "tools"), catalogued("qwen3-vl-4b").get("capabilities"));
     }
 
     /** A download goes to the server, says how far it has got from the server's listing, and downloads nothing here. */
