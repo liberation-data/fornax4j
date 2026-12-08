@@ -1179,8 +1179,8 @@ public final class StudioServer {
      * <p>With a server it is transcribed there ({@code /v1/audio/transcriptions}, through fornax-api's
      * {@code Transcriber}), on the model it serves for transcription, the audio sent mixed down to mono at its own rate.
      * What a server run gives differently: no {@code progress} and no load status, so {@code seconds} counts the server's
-     * load and any wait for its turn there; {@code words} is null even when asked for, as fornax-api's transcription
-     * carries no word times; {@code cutShort} is null, as the server doesn't say; {@code stub} is false. A page that
+     * load and any wait for its turn there; {@code words}, when asked for, are the server's ({@code verbose_json}'s
+     * words), with a null {@code probability} as it gives none, and null where it timed none (Qwen3-ASR); {@code cutShort} is null, as the server doesn't say; {@code stub} is false. A page that
      * leaves hangs up, but the server goes on to the end.
      */
     private void transcribe(HttpExchange ex) throws IOException {
@@ -1201,7 +1201,7 @@ public final class StudioServer {
         String spoken = language;
         if (remote) {
             boolean silent = !timed && SpeechRecognition.tooShort(audio);
-            transcribeOnServer(ex, place(m, Capability.TRANSCRIPTION), audio, spoken, silent);
+            transcribeOnServer(ex, place(m, Capability.TRANSCRIPTION), audio, spoken, words, silent);
             return;
         }
 
@@ -1238,9 +1238,10 @@ public final class StudioServer {
 
     /**
      * {@link #transcribe} on the server ({@code where}): {@code silent} audio, too short to hear anything in, is the
-     * empty text without asking it, as here.
+     * empty text without asking it, as here. {@code words} asks for the times of the words it heard.
      */
-    private void transcribeOnServer(HttpExchange ex, Placement.Where where, Audio audio, String language, boolean silent)
+    private void transcribeOnServer(HttpExchange ex, Placement.Where where, Audio audio, String language, boolean words,
+            boolean silent)
             throws IOException {
         float[] mono = audio.mono();
         Requests.audio(mono, audio.sampleRate());   // as the server checks it: a 400 here, not an error in the stream
@@ -1256,13 +1257,25 @@ public final class StudioServer {
                     seconds = (System.nanoTime() - t0) / 1e9;
                 }
                 sse.send("done", Json.obj("text", heard == null ? "" : heard.text(),
-                        "language", heard == null ? null : heard.language(), "words", null, "seconds", seconds, "audioSeconds", audio.seconds(),
+                        "language", heard == null ? null : heard.language(), "words", words ? timings(heard) : null, "seconds", seconds, "audioSeconds", audio.seconds(),
                         "realtime", seconds > 0 ? audio.seconds() / seconds : null, "cutShort", heard == null ? false : null,
                         "stub", false, "ranOn", where.ranOn()));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
         }
+    }
+
+    /**
+     * A server's word times as the page takes them: null where it timed none (Qwen3-ASR, or nothing heard), and a null
+     * {@code probability}, which a server doesn't give.
+     */
+    private static List<Object> timings(Transcription heard) {
+        if (heard == null || heard.words().isEmpty()) return null;
+        List<Object> timings = new ArrayList<>();
+        for (var w : heard.words())
+            timings.add(Json.obj("start", w.start(), "end", w.end(), "text", w.text(), "probability", null));
+        return timings;
     }
 
     /**
