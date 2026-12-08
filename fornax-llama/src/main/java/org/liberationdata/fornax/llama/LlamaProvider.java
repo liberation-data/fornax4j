@@ -1,7 +1,6 @@
 package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.Isolation;
-import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.InProcessProvider;
@@ -223,8 +222,8 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /**
      * On a model with slots, the request takes one ({@link #chatInSlot}), and a stop ends only it; else the model's
-     * {@code cancel()} stops it. The engine's failures are thrown as they are, not as {@link #chatError} gives them: the
-     * server reads their code.
+     * {@code cancel()} stops it. The engine's failures are thrown as they are, not as {@link EngineFailure#typed} gives
+     * them: the server reads their code.
      */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
             LoadListener loads) {
@@ -345,8 +344,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /**
      * The reply {@code engine} gives, its pieces streamed into {@code into} as it runs ({@link ChatRequests#demux}: the
      * reasoning's apart from the answer's), then the rest of it from the engine's whole reply. A failure the request
-     * caused is an {@link IllegalArgumentException}, as {@link #chatError} has it; one that the caller's callback threw is
-     * thrown as it is, rather than what the engine made of it (a slot's chat ends with the text so far). A reply
+     * caused is an {@link IllegalArgumentException} (a prompt longer than the context a {@code ContextFullException}),
+     * as {@link EngineFailure#typed} has it; one that the caller's callback threw is thrown as it is, rather than what
+     * the engine made of it (a slot's chat ends with the text so far). A reply
      * cancelled before it starts (while its model loaded) isn't started: a serial model's {@code cancel()} stops only
      * the generation under way, so the stop would be lost and the whole reply generated for nobody. Nor is one whose
      * callback threw for its model's load, which {@link ChatAssembly} kept until now.
@@ -360,24 +360,11 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         try { json = engine.apply(ChatRequests.demux(into::content, into::reasoning)); }
         catch (RuntimeException e) {
             into.rethrow();
-            throw e instanceof IllegalStateException ise ? chatError(ise) : e;
+            throw e instanceof IllegalStateException ise ? EngineFailure.typed(ise) : e;
         }
         into.rethrow();
         into.engineReply(json);
         return into.reply();
-    }
-
-    /**
-     * A failure the request caused as an {@link IllegalArgumentException}, as a server's 400 is to its client, with the
-     * server's message: a prompt longer than the context ({@link EngineFailure#CONTEXT_EXCEEDED}) as a
-     * {@link ContextFullException}, as the server's {@code context_length_exceeded} is to fornax-api's client, so that
-     * a caller can offer a shorter conversation or a larger context either way. The engine's own failures as they are.
-     */
-    static RuntimeException chatError(IllegalStateException e) {
-        if (!EngineFailure.byRequest(e)) return e;
-        String message = EngineFailure.withoutCode(e);
-        return EngineFailure.code(e).getAsInt() == EngineFailure.CONTEXT_EXCEEDED ? new ContextFullException(message, e)
-                : new IllegalArgumentException(message, e);
     }
 
     /**
@@ -403,7 +390,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             String request = request(messages);
             return call(id(), Capability.CHAT, (LlamaModel m) -> {
                 try { return reply(m.chatJson(withHistory(id(), request), null)); }
-                catch (IllegalStateException e) { throw chatError(e); }
+                catch (IllegalStateException e) { throw EngineFailure.typed(e); }
             });
         }
 
@@ -416,7 +403,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
                 out.whenComplete((r, e) -> { if (out.isCancelled()) engine.cancel(true); });
                 try { return reply(engine.join()); }
                 catch (CompletionException e) {
-                    if (e.getCause() instanceof IllegalStateException ise) throw chatError(ise);
+                    if (e.getCause() instanceof IllegalStateException ise) throw EngineFailure.typed(ise);
                     if (e.getCause() instanceof RuntimeException re) throw re;
                     throw e;
                 }

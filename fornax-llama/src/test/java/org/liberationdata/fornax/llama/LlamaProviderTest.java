@@ -3,6 +3,7 @@ package org.liberationdata.fornax.llama;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
@@ -258,22 +259,23 @@ class LlamaProviderTest {
     }
 
     /**
-     * A failure the request caused is an IllegalArgumentException with the server's message; a prompt longer than the
-     * context is fornax-api's ContextFullException (fornax-core's, the engine's failure its cause), as a server's
-     * context_length_exceeded is to fornax-api's client, and nothing else is.
+     * A chat's failure the request caused, as the provider throws it (EngineFailure.typed), is an
+     * IllegalArgumentException with the server's message; a prompt longer than the context is fornax-api's
+     * ContextFullException (fornax-core's, the engine's failure its cause), as a server's context_length_exceeded is to
+     * fornax-api's client, and nothing else is.
      */
     @Test
     void aFailureTheRequestCausedIsABadRequest() {
         var engineFailure = new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192");
-        var tooLong = LlamaProvider.chatError(engineFailure);
+        var tooLong = EngineFailure.typed(engineFailure);
         assertInstanceOf(org.liberationdata.fornax.api.ContextFullException.class, tooLong);
         assertInstanceOf(org.liberationdata.fornax.ContextFullException.class, tooLong);
         assertEquals("prompt (9000 tokens) exceeds context 8192", tooLong.getMessage());
         assertSame(engineFailure, tooLong.getCause());
-        var schema = LlamaProvider.chatError(new IllegalStateException("llama chat failed (rc=6): bad schema"));
+        var schema = EngineFailure.typed(new IllegalStateException("llama chat failed (rc=6): bad schema"));
         assertEquals(IllegalArgumentException.class, schema.getClass(), "a bad schema isn't a context too small");
         var engine = new IllegalStateException("llama chat failed (rc=1): out of memory");
-        assertSame(engine, LlamaProvider.chatError(engine));
+        assertSame(engine, EngineFailure.typed(engine));
     }
 
     /** An embedding's failure is the request's, with the message a server's 400 gives: without the engine's code. */
@@ -290,7 +292,7 @@ class LlamaProviderTest {
     void aModelThatFailedIsNotABadRequest() {
         var failed = new org.liberationdata.fornax.ModelFailedException("llama embed failed (rc=-3): the GPU stopped answering");
         assertSame(failed, LlamaProvider.pooledError(failed));
-        assertSame(failed, LlamaProvider.chatError(failed));
+        assertSame(failed, EngineFailure.typed(failed));
     }
 
     /** The embedding models every runtime knows by name are fornax-llama's own weights: the two can't drift apart. */
