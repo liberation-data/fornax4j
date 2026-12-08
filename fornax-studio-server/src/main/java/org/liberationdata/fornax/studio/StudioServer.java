@@ -115,8 +115,9 @@ import java.util.regex.Pattern;
  * {@code FORNAX_STUDIO_HOME} (~/.fornax-studio, where outputs are kept), {@code FORNAX_STUDIO_IDLE_MINUTES} (15),
  * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
  * or request under way before it exits anyway, naming the model; 10),
- * {@code FORNAX_STUDIO_PARENT_PID}: the app that started it, whose exit ends the server too, so a model never stays on
- * the GPU after the app has gone, and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
+ * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
+ * gone already), so a model never stays on the GPU after the app has gone; blank is none, and another value fails the
+ * start, and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
  * core dumps are off, unless {@code FORNAX_CORE_DUMPS=on} ({@link CoreDumps#offForThisServer}).
  *
  * <p>Who may call it. Listening on loopback alone doesn't keep out the web pages open in the user's browser: a page can
