@@ -110,7 +110,8 @@ public final class Devices {
      * The devices, in ggml's order, read where {@code fornax.isolation} says engines run: in this JVM, or with
      * {@code process} in the helper process that reads GGUF headers ({@link HeaderReader}), so that this JVM doesn't
      * start a GPU runtime. Either way it starts ggml's backends, a GPU's runtime among them, as loading a model would,
-     * but loads no model and allocates nothing on a device. The memory is read again on each call; ggml lists the CPU
+     * but loads no model and allocates no buffer on a device (a CUDA or HIP build does make each GPU's context, to read
+     * its free memory). The memory is read again on each call; ggml lists the CPU
      * whatever the build, so the list is never empty.
      *
      * @throws IllegalStateException if the engine library can't be loaded, or ggml can't list its devices, saying why

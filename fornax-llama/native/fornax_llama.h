@@ -188,7 +188,8 @@ int fornax_llama_chat_traits(const char * model_path);
 // in the Vulkan build, a Vulkan device's VkPhysicalDeviceDriverProperties, read from an instance of the shim's own and
 // matched to ggml's device by its name and PCI bus id; absent, never guessed, when no physical device or more than one
 // matches. Starts llama.cpp's backends, a GPU's runtime among them (fornax_llama_backend_started is 1 after it), but
-// allocates nothing on a device. 0, or 7 with fornax_llama_last_error saying why.
+// allocates no buffer on a device (a CUDA or HIP build does make each GPU's context, to read its free memory). 0, or 7
+// with fornax_llama_last_error saying why.
 int fornax_llama_devices(char ** out_json);
 
 // 1 once a model has been loaded in this process, or the devices listed (fornax_llama_devices), which starts llama.cpp's

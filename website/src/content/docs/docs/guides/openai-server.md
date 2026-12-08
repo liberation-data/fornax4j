@@ -146,8 +146,9 @@ before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which ne
 `backend` is `Vulkan`, `Metal`, `HIP`, `CUDA` or `CPU` (or another ggml names, such as `BLAS`); `type` is `gpu`,
 `integrated_gpu`, `cpu`, `accelerator` or `other`; `driver` is `null` where the backend can't say (only Vulkan's is
 read, and only when it can be told which physical device ggml took); memory is in bytes, the free memory read on each
-request (ggml counts all of the CPU's as free, but on Windows). The list is in ggml's order, and empty only when the engine
-library can't be loaded: ggml always lists the CPU. Listing them starts the GPU's runtime in the server, or with
+request (ggml counts all of the CPU's as free, but on Windows). The list is in ggml's order, and empty only when they
+can't be listed (the engine library can't be loaded, or the helper process failed): ggml always lists the CPU. Like
+every route, `/health` needs the server's key when it has [keys](#api-keys). Listing them starts the GPU's runtime in the server, or with
 `fornax.isolation=process` in the [helper process](/docs/guides/isolation/#how-it-works), but loads no model. A
 server from before each field leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work

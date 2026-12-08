@@ -362,7 +362,8 @@ public final class FornaxServer implements AutoCloseable {
      * backend, type ({@code gpu}, {@code integrated_gpu}, {@code cpu}, {@code accelerator}, {@code other}), driver
      * ({@code {"name", "info"}}, or null where the backend can't say), memory in bytes ({@code memory_total},
      * {@code memory_free}, read again on each request) and a one-line {@code label}. Empty when they can't be listed
-     * (the engine library can't be loaded): ggml always lists the CPU otherwise.
+     * (the engine library can't be loaded, or under {@code fornax.isolation=process} the helper failed): ggml always
+     * lists the CPU otherwise.
      */
     static List<Map<String, Object>> deviceList(Engines engines) {
         List<Devices.Device> devices;
