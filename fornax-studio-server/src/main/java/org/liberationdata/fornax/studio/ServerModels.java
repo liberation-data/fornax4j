@@ -188,9 +188,9 @@ final class ServerModels implements ModelListing {
      * The server's model {@code served} as a model of {@code kind}: one of this computer's presets of the kind, by its
      * id, name, engine, defaults and licence, when it is one (a vision preset's settings are made for Inspect, an image
      * preset's say whether it takes reference images, a transcription preset's whether it times words); else the
-     * catalogue set's title, engine and licence, or its name alone, with the kind's defaults (none but a chat or vision
-     * model's: nothing here generates with an embedder, and nothing has defaults for the rest). It has no parts: its
-     * files are the server's.
+     * catalogue set's title, engine and licence, or its name alone (an embedder's made readable: {@link ServedTitle}),
+     * with the kind's defaults (none but a chat or vision model's: nothing here generates with an embedder, and nothing
+     * has defaults for the rest). It has no parts: its files are the server's.
      */
     private Catalog.Model model(String served, Catalog.Kind kind) {
         for (Catalog.Model p : presets(kind))
@@ -199,7 +199,9 @@ final class ServerModels implements ModelListing {
         ModelSet set = ModelCatalog.byName(served).orElse(null);
         // a catalogue set by its id, whatever the server's spelling of it, as the page's presets and choices name it
         String id = kind.name() + ":" + (set != null ? set.id() : served);
-        return new Catalog.Model(id, kind, set != null ? set.title() : served, set != null ? set.engine() : engine(kind),
+        // an embedder outside the catalogue by a title made of its id, which the server gives none (fornax-studio#107)
+        String name = set != null ? set.title() : kind == Catalog.Kind.embedding ? ServedTitle.of(served) : served;
+        return new Catalog.Model(id, kind, name, set != null ? set.engine() : engine(kind),
                 List.of(), switch (kind) {
                     case chat -> Catalog.chatDefaults();
                     case vision -> Catalog.visionDefaults();

@@ -123,6 +123,15 @@ class ServerModelsTest {
         assertEquals(0.0, ((Number) ((Map<String, Object>) vision.get("defaults")).get("temperature")).doubleValue());
     }
 
+    @Test void anEmbedderOutsideTheCatalogueIsListedByATitleMadeOfItsId() throws Exception {
+        String bge = "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf";
+        remote.served = Map.of(bge, List.of("embedding"), "Qwen3-0.6B", List.of("chat"), SERVER_ONLY, List.of("chat"));
+        var embedder = listed("embedding:" + bge);
+        assertEquals("bge-m3-q8_0", embedder.get("name"), "its file's stem, not the server's id (fornax-studio#107)");
+        assertEquals("Qwen3 0.6B", listed("chat:qwen3-0.6b").get("name"), "a catalogue set still by its title");
+        assertEquals(SERVER_ONLY, listed("chat:" + SERVER_ONLY).get("name"), "a chat reference still by its name");
+    }
+
     @Test void aLoadedModelIsListedWithWhatItHoldsOfTheServersMemory() throws Exception {
         remote.resident.put("Qwen3-0.6B", 1_580_000_000L);
         assertEquals(0L, ((Number) listed("chat:qwen3-0.6b").get("residentBytes")).longValue(), "nothing held until it is loaded");
