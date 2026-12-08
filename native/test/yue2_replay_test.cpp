@@ -35,6 +35,22 @@ static std::string refusal(const std::string & list, size_t max_frames) {   // w
     fclose(f);
     return std::string(text, n);
 }
+// What yue2_generate's check throws for these prefixes, a budget and a context (0030): it throws before the LM is touched
+static std::string too_long(size_t prefix, size_t negative, int budget, int context) {
+    Qw3lmKvCache kv{};
+    kv.cfg.max_seq_len = context;
+    Yue2Sampling s{};
+    s.max_tokens = budget;
+    std::vector<std::vector<int>> prefixes{std::vector<int>(prefix, 1)}, negatives{std::vector<int>(negative, 1)};
+    std::vector<Yue2Generation> out;
+    try {
+        yue2_generate(nullptr, &kv, prefixes, negatives, negative ? 3.0f : 1.0f, s, 1, Yue2Phase{}, &out);
+    } catch (const lm_context_full & e) {
+        return e.what();
+    }
+    return "";
+}
+
 int main() {
     // The replay and continuation size check: at most max_frames values, refused as the next is parsed
     std::vector<int> v;
@@ -119,6 +135,11 @@ int main() {
     CHECK(!vae_tile_span(1200000, 1200512, 1199984, 1200000LL * 1920 - 64, &span));
     CHECK(vae_tile_span(1200000, 1200512, 1199984, 1200512LL * 1920 - 64, &span) && span.out_start == 2304000000LL
           && span.core_len == 512 * 1920 - 64 && span.crop == 16 * 1920);
+    // 0030: a prompt that leaves no room for its stage's budget and the end token is context-full, not a plain failure
+    CHECK(too_long(5, 0, 5, 10).find("longer than the language model's context") != std::string::npos);   // 5 + 5 + 1 > 10
+    CHECK(too_long(10, 0, 0, 10) != "");                                                                   // the end token
+    CHECK(too_long(2, 10, 0, 10) != "");   // guided, the unconditional prefix is the longer one: 10 + 0 + 1 > 10
+    CHECK(too_long(1, 0, 1 << 30, 1 << 30) != "");   // a budget as large as the context, in int64_t
     printf("ok\n");
     return 0;
 }
