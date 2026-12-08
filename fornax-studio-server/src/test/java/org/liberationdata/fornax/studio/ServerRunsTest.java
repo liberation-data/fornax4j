@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -320,12 +321,34 @@ class ServerRunsTest {
         var done = event(s, "done");
         assertEquals("Hello there.", done.get("text"));
         assertEquals("en", done.get("language"));
-        assertNull(done.get("words"), "fornax-api's transcription carries no word times");
+        var word = new HashMap<String, Object>();
+        word.put("start", 0.0); word.put("end", 0.5); word.put("text", "Hello"); word.put("probability", null);
+        assertEquals(List.of(word), done.get("words"), "the server's word times, with no probability: it gives none");
         assertNull(done.get("cutShort"));
         assertEquals(2.0, done.get("audioSeconds"));
         assertEquals(false, done.get("stub"));
         assertEquals(remote.url(), done.get("ranOn"));
         assertTrue(events(s, "progress").isEmpty());
+    }
+
+    @Test void aServerTranscriptionGivesNoWordTimesUnlessAsked() throws Exception {
+        var done = event(post("/api/transcribe", Json.obj("model", "transcription:whisper-base.en", "audio", wav(2))).body(), "done");
+        assertEquals("Hello there.", done.get("text"));
+        assertNull(done.get("words"));
+    }
+
+    /**
+     * A model the server serves under a name of its own has no preset here to say it gives text alone, so words are asked
+     * for; the server, timing none, gives none, and the words are null rather than an empty list.
+     */
+    @Test void wordsFromAServerThatTimesNoneAreNull() throws Exception {
+        remote.served = Map.of("acme/hearer", List.of("transcription"));
+        remote.timesWords = false;
+        var done = event(post("/api/transcribe", Json.obj("model", "transcription:acme/hearer", "audio", wav(2), "words", true))
+                .body(), "done");
+        assertEquals("Hello there.", done.get("text"));
+        assertTrue(done.containsKey("words"), done.toString());
+        assertNull(done.get("words"));
     }
 
     /** Qwen3-ASR's preset still says what it takes, and audio too short to hear is the empty text, the server unasked. */

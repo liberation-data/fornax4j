@@ -595,8 +595,9 @@ through fornax-api, and write their results to Studio's outputs as a run here do
 (speech, stems, rerank) it loads, unloads and pins there for the server's other clients. A run on a server streams no
 `progress` and no load status (its replies aren't streamed), its `seconds` count the server's load and any wait there,
 and its `done` leaves out what the server doesn't say: an image's `steps` and `cfg` where the server chose them, a
-song's `request` and `score`, and a transcription's `words` and `cutShort` (null). A song there is made from its
-caption, lyrics, duration, seed and steps alone (no BPM, key, guidance, shift or language, and no engine request). A
+song's `request` and `score`, a transcription's `cutShort` (null), and its `words` where the server timed none (null;
+a word's `probability` is null). A song there is made from its caption, lyrics, duration, seed and steps alone (no BPM,
+key, guidance, shift or language, and no engine request). A
 refusal there (`insufficient_memory`, `model_not_loaded`, a failure) ends the stream with an `error` event in the
 server's words, under its name, as a chat's does. Each model,
 here or on a server, and each set in

@@ -377,7 +377,8 @@ the fast one, or 1.7B, for text alone, long audio cut at pauses as above
 WAV in base64 (8 minutes of 48 kHz stereo); 16 kHz mono is what the models hear. A longer one is refused (413). Its
 `done` event's `cutShort` is true when a piece of Qwen3-ASR's transcript may be cut short, where `fornax transcribe`
 warns; it is always false from Whisper. Connected to a Fornax4j Server, Studio transcribes there instead, with no
-`progress` events, no word times and a null `cutShort`, as the server says neither.
+`progress` events and a null `cutShort`, as the server doesn't say; word times, when asked for, are the server's, with a
+null `probability`.
 
 Fornax4j Server's `/v1/audio/transcriptions` takes both as well ([The OpenAI-compatible server](/docs/guides/openai-server/#speech-and-transcription)):
 Qwen3-ASR answers `json`, `text` and `verbose_json` with the text alone (no `segments` or `words`, and `language` null),
