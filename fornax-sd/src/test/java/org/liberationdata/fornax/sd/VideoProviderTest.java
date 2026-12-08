@@ -194,7 +194,7 @@ class VideoProviderTest {
         try (var p = provider(() -> "/no/ffmpeg/needed/to/refuse")) {
             VideoMaker m = p.open(DISTILLED).as(VideoMaker.class);
             assertEquals("prompt is required", assertThrows(IllegalArgumentException.class, () -> m.video(" ")).getMessage());
-            assertEquals("frames are 8n + 1, from 9 up", assertThrows(IllegalArgumentException.class,
+            assertEquals("frames are 8n + 1, from 9 to 313", assertThrows(IllegalArgumentException.class,
                     () -> m.videoAsync(VideoRequest.of("a").withFrames(10), x -> {})).getMessage());
             assertEquals("width and height are multiples of 16, from 128 to 1536", assertThrows(IllegalArgumentException.class,
                     () -> m.video(VideoRequest.of("a").withSize(100, 128))).getMessage());

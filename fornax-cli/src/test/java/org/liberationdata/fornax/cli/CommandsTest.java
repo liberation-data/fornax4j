@@ -285,7 +285,8 @@ class CommandsTest {
         assertEquals("Try it: fornax image flux2-klein \"a brick kiln at dusk\"", Pull.tryIt(ModelCatalog.require("flux2-klein")));
         assertTrue(Pull.tryIt(ModelCatalog.require("qwen-image-edit")).contains("--ref"));   // it refuses to run without one
         assertEquals("Try it: fornax song yue2 \"acoustic folk, warm male vocal\"", Pull.tryIt(ModelCatalog.require("yue2")));
-        assertTrue(Pull.tryIt(ModelCatalog.require("ltx-2.5-distilled")).contains("doesn't make video yet"));
+        assertTrue(Pull.tryIt(ModelCatalog.require("ltx-2.5-distilled"))
+                .startsWith("Try it: fornax server -m ltx-2.5-distilled --budget-gb 64, then POST /v1/videos"));   // #554
         assertEquals("Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.",
                 Pull.tryIt(ModelCatalog.require("grounding-dino-tiny")));
         assertTrue(Pull.tryIt(ModelCatalog.require("sam2.1-tiny")).contains("fornax-onnx"));
@@ -453,11 +454,9 @@ class CommandsTest {
         assertTrue(out.toString().contains("--shutdown-seconds N how long stopping"), out.toString());
         assertEquals(2, run("server", "-m"));
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
-        assertEquals(1, run("server", "-m", "ltx-2.5-distilled", "--port", "0"));   // refused before anything is downloaded
-        assertTrue(err.toString().contains("ltx-2.5-distilled is a video model; fornax server serves"), err.toString());
-        assertTrue(err.toString().contains("stem-separation and song models"), err.toString());
-        assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));
+        assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));   // refused before anything is downloaded
         assertTrue(err.toString().contains("sam2.1-tiny is a segmentation model; fornax server serves"), err.toString());
+        assertTrue(err.toString().contains("stem-separation, song and video models"), err.toString());
         assertEquals(1, run("server", "-m", "grounding-dino-tiny", "--port", "0"));
         assertTrue(err.toString().contains("grounding-dino-tiny is an object detector; fornax server serves"), err.toString());
         assertEquals(1, run("server", "--host", "no-such-host.invalid", "--port", "0"));
@@ -477,8 +476,8 @@ class CommandsTest {
             assertTrue(e.getMessage().startsWith("can't listen on 127.0.0.1:" + taken.getLocalPort()), e.getMessage());
         }
         e = assertThrows(Main.Failure.class, () -> Server.run(args(Set.of("model", "port"), "--model", "qwen3-4b", "--model",
-                "ltx-2.5-distilled", "--port", "0"), hub, System.out, System.err));
-        assertTrue(e.getMessage().contains("ltx-2.5-distilled is a video model"), e.getMessage());
+                "sam2.1-tiny", "--port", "0"), hub, System.out, System.err));
+        assertTrue(e.getMessage().contains("sam2.1-tiny is a segmentation model"), e.getMessage());
         // jitllm doesn't run vision models: one is refused before it is downloaded (here offline: a fetch would fail)
         Path sdk = Files.createDirectories(tmp.resolve("sdk"));
         Files.writeString(sdk.resolve("tornado-argfile"), "-server\n");

@@ -73,7 +73,7 @@ public enum Capability {
     IMAGE_EDIT(ImageEditor.class, "fornax-sd"),
     /**
      * Makes a clip, with sound, from a prompt and, if given, a first frame: {@link VideoMaker}. A catalogue video set
-     * (LTX-2.5), in-process; needs ffmpeg for the mp4.
+     * (LTX-2.5), in-process or on a Fornax4j Server ({@code POST /v1/videos}); needs ffmpeg, where it runs, for the mp4.
      */
     VIDEO(VideoMaker.class, "fornax-sd"),
     /** Makes a song from a style and lyrics: {@link SongMaker}. */

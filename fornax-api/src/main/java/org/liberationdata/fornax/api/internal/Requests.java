@@ -579,6 +579,19 @@ public final class Requests {
     public static final int MIN_VIDEO_SIDE = 128, MAX_VIDEO_SIDE = 1536;
     /** The fewest frames a clip has: LTX's latent is the first frame and then packs of 8, so 8n + 1 of them. */
     public static final int MIN_VIDEO_FRAMES = 9;
+    /**
+     * The most frames a clip has: Endless Country's 13 s clips (313 frames at 24 fps), the longest Fornax4j has rendered
+     * and checked. LTX itself sets no limit; past this, how a clip turns out is untried.
+     */
+    public static final int MAX_VIDEO_FRAMES = 313;
+    /**
+     * The most a clip's draft may take as width x height x frames: the largest draft at Studio's default length,
+     * 1536x1536 at 49 frames (672x448 reaches {@link #MAX_VIDEO_FRAMES} under it). Every frame is held whole, at the
+     * clip's size (twice the draft's for two-stage), before the mp4 is made, and the engine's work grows with it too,
+     * while a set's memory in the pool's budget is measured at the default clip: this keeps a request from taking far
+     * more than that.
+     */
+    public static final long MAX_VIDEO_VOLUME = 1536L * 1536 * 49;
     /** The highest frame rate a clip may ask for. */
     public static final int MAX_VIDEO_FPS = 60;
     /** A first frame's shortest side: below it a picture has too little in it for a clip. */
@@ -601,6 +614,7 @@ public final class Requests {
         imagePrompt(r.prompt());
         videoSize(r.width(), r.height());
         videoFrames(r.frames());
+        videoVolume(r.width(), r.height(), r.frames());
         videoFps(r.fps());
         if (r.steps() != null) steps(r.steps());
         if (r.cfgScale() != null) cfgScale(r.cfgScale());
@@ -626,10 +640,18 @@ public final class Requests {
                     + MAX_VIDEO_SIDE);
     }
 
-    /** @throws IllegalArgumentException for frames that aren't 8n + 1, from 9 up */
+    /** @throws IllegalArgumentException for frames that aren't 8n + 1, from 9 to {@link #MAX_VIDEO_FRAMES} */
     public static void videoFrames(int frames) {
-        if (frames < MIN_VIDEO_FRAMES || frames % 8 != 1)
-            throw new IllegalArgumentException("frames are 8n + 1, from " + MIN_VIDEO_FRAMES + " up");
+        if (frames < MIN_VIDEO_FRAMES || frames > MAX_VIDEO_FRAMES || frames % 8 != 1)
+            throw new IllegalArgumentException("frames are 8n + 1, from " + MIN_VIDEO_FRAMES + " to " + MAX_VIDEO_FRAMES);
+    }
+
+    /** @throws IllegalArgumentException for a draft whose width x height x frames is past {@link #MAX_VIDEO_VOLUME} */
+    public static void videoVolume(int width, int height, int frames) {
+        if ((long) width * height * frames > MAX_VIDEO_VOLUME)
+            throw new IllegalArgumentException("a clip of " + width + "x" + height + " and " + frames + " frames is too "
+                    + "large: width x height x frames is at most " + MAX_VIDEO_VOLUME + " (" + MAX_VIDEO_SIDE + "x"
+                    + MAX_VIDEO_SIDE + " at 49 frames). Make it smaller or shorter");
     }
 
     /** @throws IllegalArgumentException for a rate outside 1 to {@link #MAX_VIDEO_FPS} */

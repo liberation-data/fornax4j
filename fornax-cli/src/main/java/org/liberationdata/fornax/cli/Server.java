@@ -45,6 +45,9 @@ final class Server {
                                            each a base64 WAV; at most 15 minutes)
               POST /v1/audio/songs         (a song from a style and lyrics by a catalogue song set, ACE-Step or
                                            YuE2, as a base64 WAV)
+              POST /v1/videos              (a clip with sound by a catalogue video set, LTX-2.5, as a job: poll
+                                           GET /v1/videos/ID, then GET /v1/videos/ID/content for its mp4; needs
+                                           ffmpeg, and about 45 GB of --budget-gb)
 
             The -m models are downloaded if need be, and loaded, before it starts; the first chat one answers
             requests that name no model. A request may also name a catalogue model already downloaded, which is
@@ -69,7 +72,9 @@ final class Server {
                                    it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                                    client quietly loads a large one (the -m models still load at start)
               --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
-                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else %s)
+                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else %s);
+                                   its videos folder keeps the video jobs' mp4s, a folder per server, deleted
+                                   when it stops (or at a later start, if it didn't stop cleanly)
               --idle-minutes N     unload a model unused this long (default 15; 0 = never)
               --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                                    jitllm's embedding models: at most 2048)
@@ -206,7 +211,7 @@ final class Server {
             var set = ModelCatalog.byName(spec);
             if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
                 throw new Main.Failure(set.get().id() + " is " + set.get().kind().aNoun() + "; fornax server serves chat, "
-                        + "vision-language, embedding, reranker, image, speech, speech-to-text, stem-separation and song models");
+                        + "vision-language, embedding, reranker, image, speech, speech-to-text, stem-separation, song and video models");
             // else it would be downloaded first, and only then refused as the server warms it
             if (set.isPresent() && set.get().kind() == Kind.VISION && engine == FornaxServer.LanguageEngine.JITLLM)
                 throw new Main.Failure(set.get().id() + " is " + Kind.VISION.aNoun() + ", which --engine jitllm doesn't run; vision-language "

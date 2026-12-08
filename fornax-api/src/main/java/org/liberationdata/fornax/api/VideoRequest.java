@@ -18,7 +18,8 @@ import java.util.Objects;
  * @param width    the draft's width: a multiple of 16, from 128 to 1536. LTX's sides are multiples of 32, so one that
  *                 isn't is rounded to one, halves up (144 is drafted at 160)
  * @param height   the draft's height: a multiple of 16, from 128 to 1536, rounded as the width is
- * @param frames   how many frames: 8n + 1, from 9 up (LTX's latent packs 8 frames after the first)
+ * @param frames   how many frames: 8n + 1, from 9 to 313 (LTX's latent packs 8 frames after the first), and width x
+ *                 height x frames at most 1536 x 1536 x 49
  * @param fps      frames a second, from 1 to 60
  * @param steps    the sampling steps, from 1 to 100, or null for the set's own: dev's 20. The distilled set's two-stage
  *                 recipe has fixed sigmas, 8 steps to the draft and 3 to the refine, whatever this says
@@ -50,7 +51,7 @@ public record VideoRequest(String prompt, int width, int height, int frames, int
         return new VideoRequest(prompt, width, height, frames, fps, steps, cfgScale, seed, image, audio);
     }
 
-    /** 8n + 1 frames, from 9 up. */
+    /** 8n + 1 frames, from 9 to 313 (fewer at a large size: width x height x frames is at most 1536 x 1536 x 49). */
     public VideoRequest withFrames(int frames) {
         return new VideoRequest(prompt, width, height, frames, fps, steps, cfgScale, seed, image, audio);
     }

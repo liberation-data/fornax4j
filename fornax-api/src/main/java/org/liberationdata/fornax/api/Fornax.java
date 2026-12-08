@@ -120,8 +120,8 @@ public final class Fornax implements AutoCloseable {
     public SongMaker songMaker(String id) { return open(id, SongMaker.class); }
 
     /**
-     * {@code open(id).as(VideoMaker.class)}, refused first as {@link #chat} is; and, for a model on a Fornax4j Server,
-     * with an {@link IllegalStateException} before any request, as no server makes video yet: run it in-process.
+     * {@code open(id).as(VideoMaker.class)}, refused first as {@link #chat} is. On a Fornax4j Server, a clip is a job
+     * there ({@code POST /v1/videos}), polled until it is done.
      */
     public VideoMaker videoMaker(String id) { return open(id, VideoMaker.class); }
 

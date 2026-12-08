@@ -20,6 +20,10 @@ import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speaker;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.Video;
+import org.liberationdata.fornax.api.VideoMaker;
+import org.liberationdata.fornax.api.VideoProgress;
+import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
@@ -37,6 +41,7 @@ import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.LlamaProvider;
+import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.internal.Transcripts;
 
@@ -901,10 +906,10 @@ class ProviderEnginesTest {
     }
 
     @Test void aModelOfAKindNoEndpointTakesHasNoCapabilities() {
-        var video = ModelCatalog.all().stream().filter(m -> m.kind() == ModelSet.Kind.VIDEO).findFirst().orElseThrow();
-        try (var e = engines(false, video.id())) {
-            var listed = e.models().stream().filter(m -> m.id().equals(video.id())).findFirst().orElseThrow();
-            assertEquals("video", listed.kind());
+        var masks = ModelCatalog.all().stream().filter(m -> m.kind() == ModelSet.Kind.SEGMENTATION).findFirst().orElseThrow();
+        try (var e = engines(false, masks.id())) {
+            var listed = e.models().stream().filter(m -> m.id().equals(masks.id())).findFirst().orElseThrow();
+            assertEquals("segmentation", listed.kind());
             assertEquals(List.of(), listed.capabilities());
             assertEquals(ModelFacts.NONE, listed.facts());
             // started with one, the server refuses it as a load does, not as a use no engine module here runs
@@ -915,41 +920,57 @@ class ProviderEnginesTest {
     }
 
     /**
-     * A video set on disk, which fornax-api runs in-process ({@code VideoMaker}), isn't listed here, and its load is a 400
-     * on model before anything loads: no route here runs video yet (#554).
+     * A video set on disk is listed with {@code video}, through fornax-sd's provider (#554); a clip asked of it is checked
+     * as the route queues it, with nothing loaded ({@link ProviderEngines#checkVideo}): the clip's size by the set's
+     * recipe (the distilled set's twice the draft, each side rounded to LTX's 32 first), its stages, a seed picked
+     * where none is asked for; a cfg scale the distilled set doesn't take, a model of another kind and one that names
+     * nothing refused; and no ffmpeg a 400 that says so, as {@code makesVideo} says too.
      */
-    @Test void aVideoSetOnDiskIsNeitherListedNorLoadedHere() throws Exception {
-        String video = ModelCatalog.of(ModelSet.Kind.VIDEO).getFirst().id();
-        downloaded(video);
+    @Test void aVideoSetOnDiskIsListedAndAClipOfItCheckedBeforeItIsQueued() throws Exception {
+        String distilled = "ltx-2.5-distilled", dev = "ltx-2.5-dev";
+        downloaded(distilled, dev, "qwen3-0.6b");
         try (var e = engines(false)) {
-            assertTrue(e.models().stream().noneMatch(m -> m.id().equals(video)), e.models().toString());
-            for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {
-                ApiError refused = assertThrows(ApiError.class, () -> e.manage(video, action), action.toString());
-                assertEquals(400, refused.status);
-                assertEquals("model", refused.param);
-                assertTrue(refused.getMessage().contains("no route of this server runs"), refused.getMessage());
+            e.ffmpeg(() -> "ffmpeg");
+            assertTrue(e.makesVideo());
+            for (String id : List.of(distilled, dev)) {
+                var listed = e.models().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow();
+                assertEquals("video", listed.kind());
+                assertEquals(List.of("video"), listed.capabilities());
             }
-            // one not downloaded is refused alike, rather than sent to download what the server won't download
-            String other = ModelCatalog.of(ModelSet.Kind.VIDEO).getLast().id();
-            for (var action : LocalProvider.Action.values()) {
-                ApiError refused = assertThrows(ApiError.class, () -> e.manage(other, action), action.toString());
-                assertEquals(400, refused.status, action + ": " + refused.getMessage());
-                assertTrue(refused.getMessage().contains("no route of this server runs"), refused.getMessage());
-            }
-            ApiError estimate = assertThrows(ApiError.class, () -> e.estimate(other, List.of(4096)));
-            assertEquals(400, estimate.status, estimate.getMessage());
+            var job = e.checkVideo(distilled, VideoRequest.of("a kiln").withSeed(7));
+            assertEquals(new Engines.VideoJob(distilled, VideoRequest.of("a kiln").withSeed(7), 1344, 896, 2), job);
+            var odd = e.checkVideo(distilled, VideoRequest.of("a kiln").withSize(144, 128));
+            assertEquals(List.of(320, 256), List.of(odd.width(), odd.height()), "drafted at 160x128, refined at twice");
+            assertNotNull(odd.request().seed(), "a seed picked, to say in the job");
+            var one = e.checkVideo(dev, VideoRequest.of("a kiln").withCfgScale(3));
+            assertEquals(List.of(672, 448, 1), List.of(one.width(), one.height(), one.stages()));
+
+            ApiError cfg = assertThrows(ApiError.class, () -> e.checkVideo(distilled, VideoRequest.of("a kiln").withCfgScale(3)));
+            assertEquals("cfg_scale", cfg.param);
+            ApiError chat = assertThrows(ApiError.class, () -> e.checkVideo("qwen3-0.6b", VideoRequest.of("a kiln")));
+            assertEquals(400, chat.status);
+            assertEquals("model", chat.param);
+            assertEquals(404, assertThrows(ApiError.class, () -> e.checkVideo("no-such-model", VideoRequest.of("a"))).status);
+
+            e.ffmpeg(() -> null);
+            assertFalse(e.makesVideo());
+            ApiError none = assertThrows(ApiError.class, () -> e.checkVideo(distilled, VideoRequest.of("a kiln")));
+            assertEquals(400, none.status);
+            assertEquals("ffmpeg_not_found", none.code);
+            assertTrue(none.getMessage().contains("ffmpeg"), none.getMessage());
+            assertEquals(List.of(), e.runtime().pool().entries(), "nothing loaded");
         }
     }
 
     /**
-     * Every catalogue set of a kind the server has no endpoint for (video, detection, segmentation, voice activity), on
+     * Every catalogue set of a kind the server has no endpoint for (detection, segmentation, voice activity), on
      * disk: one rule for them all, so the listing leaves each out and every route that names it, a download's cancel
      * among them, is the same 400 on model. A cancel answered with the model would list one {@code GET /v1/models/{id}}
      * says isn't here.
      */
     @Test void everySetOfAKindWithNoRouteIsRefusedAlikeByEveryRoute() throws Exception {
         var noRoute = ModelCatalog.all().stream().filter(m -> !ModelCatalog.hasServerEndpoint(m.kind())).toList();
-        assertEquals(Set.of(ModelSet.Kind.VIDEO, ModelSet.Kind.DETECTION, ModelSet.Kind.SEGMENTATION, ModelSet.Kind.VAD),
+        assertEquals(Set.of(ModelSet.Kind.DETECTION, ModelSet.Kind.SEGMENTATION, ModelSet.Kind.VAD),
                 noRoute.stream().map(ModelSet::kind).collect(java.util.stream.Collectors.toSet()));
         downloaded(noRoute.stream().map(ModelSet::id).toArray(String[]::new));
         try (var e = engines(false)) {
@@ -1055,7 +1076,7 @@ class ProviderEnginesTest {
         /** What it runs unless a test says: every use a route here runs. */
         static final Set<Capability> CAPABILITIES = Set.copyOf(EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
                 Capability.RERANK, Capability.IMAGE, Capability.IMAGE_EDIT, Capability.SPEECH, Capability.TRANSCRIPTION,
-                Capability.STEMS, Capability.SONG));
+                Capability.STEMS, Capability.SONG, Capability.VIDEO));
 
         Fake(Shared shared) { this(shared, CAPABILITIES); }
 
@@ -1150,6 +1171,65 @@ class ProviderEnginesTest {
             });
         }
 
+        /** The video requests a clip was made for, as the engine is given them, in order. */
+        final List<VideoRequest> filmed = new CopyOnWriteArrayList<>();
+        /** How many clips were asked of a handle's {@code videoAsync}, before any is filmed. */
+        final java.util.concurrent.atomic.AtomicInteger videoAsked = new java.util.concurrent.atomic.AtomicInteger();
+        /**
+         * Where set, a clip waits after its first step until this counts down, or it is stopped: for a test to catch it
+         * mid-run. Counted down by nothing here.
+         */
+        volatile CountDownLatch videoHold;
+        /** Counted down at each clip's first step. */
+        volatile CountDownLatch videoStepped = new CountDownLatch(1);
+        /** Counted down when a clip finds itself stopped (cancelled, or its engine stopped) between steps. */
+        final CountDownLatch videoStopped = new CountDownLatch(1);
+        /** Thrown by a clip after its first step, or null. */
+        volatile RuntimeException videoFailure;
+
+        /** An mp4's first box, {@code ftyp}, as fornax-api's client checks a clip for one: then the clip's seed. */
+        static byte[] mp4(long seed) {
+            var b = java.nio.ByteBuffer.allocate(20).putInt(12).put("ftypisom".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            return b.putLong(seed).array();
+        }
+
+        /**
+         * A stand-in for fornax-sd's clip: two steps a stage, in the set's recipe's stages (two for the distilled set),
+         * told as {@code progress}, stopping between steps when {@code out} is cancelled or the engine stopped; then the
+         * clip at the recipe's size ({@link VideoGeneration#clipSide}), its mp4 {@link #mp4} of its seed.
+         */
+        Video film(String model, Engine e, VideoRequest r, java.util.function.Consumer<VideoProgress> progress,
+                   CompletableFuture<Video> out) {
+            filmed.add(r);
+            boolean twoStage = VideoGeneration.defaults(ModelCatalog.require(model)).twoStage();
+            int stages = twoStage ? 2 : 1, steps = 2;
+            for (int stage = 1; stage <= stages; stage++)
+                for (int step = 1; step <= steps; step++) {
+                    stopped(e, out);
+                    progress.accept(new VideoProgress(VideoProgress.Phase.GENERATING, 0, step, steps, stage, stages,
+                            ((stage - 1) * steps + step) / (double) (stages * steps)));
+                    videoStepped.countDown();
+                    if (videoFailure != null) throw videoFailure;
+                    CountDownLatch hold = videoHold;
+                    while (hold != null && hold.getCount() > 0) {
+                        stopped(e, out);
+                        LockSupport.parkNanos(1_000_000);
+                    }
+                }
+            stopped(e, out);
+            progress.accept(new VideoProgress(VideoProgress.Phase.ENCODING, 0, steps, steps, stages, stages, 1));
+            long seed = r.seed() != null ? r.seed() : 0;
+            return new Video(mp4(seed), VideoGeneration.clipSide(r.width(), twoStage),
+                    VideoGeneration.clipSide(r.height(), twoStage), r.frames(), r.fps(), r.seconds(), seed, r.audio());
+        }
+
+        private void stopped(Engine e, CompletableFuture<Video> out) {
+            if (e.stopped || out != null && out.isCancelled()) {
+                videoStopped.countDown();
+                throw new java.util.concurrent.CancellationException("the clip was stopped");
+            }
+        }
+
         /** What edit was asked: "model|the number of images|their sizes". */
         final List<String> edited = new CopyOnWriteArrayList<>();
         /** The requests edit was given, as the engine is: the size, n, steps, guidance and seed asked for. */
@@ -1223,8 +1303,26 @@ class ProviderEnginesTest {
         final class Handle extends InProcessProvider.Handle implements ImageMaker, Speaker,
                 org.liberationdata.fornax.api.Reranker, org.liberationdata.fornax.api.ImageEditor,
                 org.liberationdata.fornax.api.SongMaker, org.liberationdata.fornax.api.StemSeparator,
-                org.liberationdata.fornax.api.Transcriber {
+                org.liberationdata.fornax.api.Transcriber, VideoMaker {
             Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+            @Override public Video video(VideoRequest request) {
+                need(Capability.VIDEO);
+                Requests.video(request);
+                return call(id(), Capability.VIDEO, (Engine e) -> film(id(), e, request, p -> {}, null));
+            }
+
+            /** As fornax-sd's: checked first, then the clip off the caller's thread, its load told as LOADING. */
+            @Override public CompletableFuture<Video> videoAsync(VideoRequest request,
+                    java.util.function.Consumer<VideoProgress> progress) {
+                need(Capability.VIDEO);
+                Requests.video(request);
+                videoAsked.incrementAndGet();
+                LoadListener loads = LoadListener.of(() -> progress.accept(new VideoProgress(VideoProgress.Phase.LOADING,
+                        0, 0, 0, 1, 1, 0)), took -> {});
+                return callAsync(id(), Capability.VIDEO, loads,
+                        (Engine e, CompletableFuture<Video> out) -> film(id(), e, request, progress, out));
+            }
 
             /**
              * A Qwen3-ASR set's "Hi.", in the language asked for (null if none), as fornax-llama's handle is called: what
@@ -1288,6 +1386,24 @@ class ProviderEnginesTest {
                     return run(e, new Speech(new float[1], 24000));
                 });
             }
+        }
+    }
+
+    /**
+     * A clip whose job was deleted (or the server closed) while its set was found, which may be a download of 40 GB, is
+     * never asked of the provider: else the set would be loaded, and held, for a clip no one waits for, and the next
+     * clip would wait for it to be given back.
+     */
+    @Test void aClipStoppedBeforeItsSetIsOpenedIsNeverAskedOfTheProvider() throws Exception {
+        downloaded("ltx-2.5-distilled");
+        try (var e = faked(List.of(), s -> {})) {
+            e.ffmpeg(() -> "ffmpeg");
+            var job = e.checkVideo("ltx-2.5-distilled", VideoRequest.of("a kiln").withFrames(9).withSeed(1));
+            var stop = new Stopper();
+            stop.stop();
+            assertThrows(java.util.concurrent.CancellationException.class, () -> e.video(job, p -> {}, stop));
+            assertEquals(0, fake.videoAsked.get(), "the provider wasn't asked");
+            assertEquals(List.of(), fake.filmed);
         }
     }
 
@@ -1377,7 +1493,8 @@ class ProviderEnginesTest {
                     .collect(java.util.stream.Collectors.toSet()));
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b") && m.loaded()), "listed from that pool");
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
-                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG), e.runtime().leasable(), "every use leases from a provider");
+                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG, Capability.VIDEO),
+                    e.runtime().leasable(), "every use leases from a provider");
         }
     }
 
@@ -2135,7 +2252,7 @@ class ProviderEnginesTest {
             assertSame(pulls, s.pulls());
             assertSame(log, s.log());
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE, Capability.SPEECH,
-                    Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG), r.leasable());
+                    Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG, Capability.VIDEO), r.leasable());
         }
     }
 
@@ -2271,8 +2388,8 @@ class ProviderEnginesTest {
             var none = assertThrows(ApiError.class, () -> e.download("nothing-by-this-name"));
             assertEquals(404, none.status, "as GET /v1/models/{id} and the load route answer");
             assertEquals("model_not_found", none.code);
-            String video = ModelCatalog.of(ModelSet.Kind.VIDEO).getFirst().id();
-            var noRoute = assertThrows(ApiError.class, () -> e.download(video));
+            String masks = ModelCatalog.of(ModelSet.Kind.SEGMENTATION).getFirst().id();
+            var noRoute = assertThrows(ApiError.class, () -> e.download(masks));
             assertEquals(400, noRoute.status, "no route here runs it");
             assertEquals("model", noRoute.param);
             var edit = assertThrows(ApiError.class, () -> e.download("qwen-image-edit"));

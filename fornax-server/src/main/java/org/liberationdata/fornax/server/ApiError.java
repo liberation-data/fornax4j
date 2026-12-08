@@ -30,16 +30,18 @@ final class ApiError extends RuntimeException {
     final Long sizeBytes;
     /** What else its body has beside the error, in order ({@link #insufficientMemory}'s figures); else null. */
     final transient Map<String, Object> extra;
+    /** For a 429 ({@link #busy}), the seconds its {@code Retry-After} says to wait; else null. */
+    final Long retryAfter;
 
     /** The longest message an error carries: one that quotes what was sent (a model's name, a bad number) is cut short. */
     static final int MAX_MESSAGE = 1000;
 
     ApiError(int status, String type, String message, String param, String code) {
-        this(status, type, message, param, code, null, null, null, null);
+        this(status, type, message, param, code, null, null, null, null, null);
     }
 
     private ApiError(int status, String type, String message, String param, String code, String model, Boolean pinned,
-                     Long sizeBytes, Map<String, Object> extra) {
+                     Long sizeBytes, Map<String, Object> extra, Long retryAfter) {
         super(shorten(message));
         this.status = status;
         this.type = type;
@@ -49,6 +51,7 @@ final class ApiError extends RuntimeException {
         this.pinned = pinned;
         this.sizeBytes = sizeBytes;
         this.extra = extra;
+        this.retryAfter = retryAfter;
     }
 
     /**
@@ -57,7 +60,7 @@ final class ApiError extends RuntimeException {
      * whether the model is pinned whatever the answer.
      */
     ApiError about(String id, boolean pinned) {
-        ApiError e = new ApiError(status, type, getMessage(), param, code, id, pinned, sizeBytes, extra);
+        ApiError e = new ApiError(status, type, getMessage(), param, code, id, pinned, sizeBytes, extra, retryAfter);
         e.setStackTrace(getStackTrace());
         return e;
     }
@@ -90,7 +93,7 @@ final class ApiError extends RuntimeException {
      */
     static ApiError contextLength(ContextLengthException e) {
         return new ApiError(400, "invalid_request_error", e.getMessage(), "context_length", e.reason().code(), null,
-                null, null, e.maxContextLength() > 0 ? Json.obj("max_context_length", e.maxContextLength()) : null);
+                null, null, e.maxContextLength() > 0 ? Json.obj("max_context_length", e.maxContextLength()) : null, null);
     }
 
     /**
@@ -100,7 +103,7 @@ final class ApiError extends RuntimeException {
      */
     static ApiError contextMismatch(ContextMismatchException e) {
         return new ApiError(409, "invalid_request_error", e.getMessage(), "context_length", "context_mismatch", null,
-                null, null, Json.obj("context_length", e.contextLength()));
+                null, null, Json.obj("context_length", e.contextLength()), null);
     }
 
     static ApiError noSuchModel(String message) {
@@ -139,7 +142,8 @@ final class ApiError extends RuntimeException {
                 "budget_bytes", e.budget(), "holders", holders);
         if (e.maxContextLength() > 0) extra.put("max_context_length", e.maxContextLength());
         if (e.pinCapBytes() >= 0) extra.put("pin_cap_bytes", e.pinCapBytes());
-        return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra);
+        return new ApiError(409, "invalid_request_error", message, "model", "insufficient_memory", null, null, null, extra,
+                null);
     }
 
     /**
@@ -154,7 +158,17 @@ final class ApiError extends RuntimeException {
         String key = e.key(), id = key.substring(key.indexOf(':') + 1);
         String message = e.getMessage().replace(key, withoutPaths(id))
                 + ". This server loads a model only when told to: POST /v1/models/{id}/load or /pin";
-        return new ApiError(409, "invalid_request_error", message, "model", "model_not_loaded", id, false, e.sizeBytes(), null);
+        return new ApiError(409, "invalid_request_error", message, "model", "model_not_loaded", id, false, e.sizeBytes(), null,
+                null);
+    }
+
+    /**
+     * A 429: the server has no room for the work now, though the request is fine, with a {@code Retry-After} of
+     * {@code seconds} (at least 1): {@code code} says what is full ({@code video_queue_full},
+     * {@code video_storage_full}, {@code video_jobs_full}). fornax-api's client reads it as {@code ServerBusyException}, its wait with it.
+     */
+    static ApiError busy(String message, String code, long seconds) {
+        return new ApiError(429, "rate_limit_error", message, null, code, null, null, null, null, Math.max(1, seconds));
     }
 
     /**

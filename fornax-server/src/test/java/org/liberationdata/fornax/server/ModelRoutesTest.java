@@ -44,7 +44,7 @@ class ModelRoutesTest {
     static final String KEY = "the-key";
     static final long MB = 1L << 20;
     static final String CHAT = "qwen3-0.6b", IMAGE = "flux2-klein", SPEECH = "kokoro", TRANSCRIPTION = "whisper-base.en",
-            SONG = "ace-step-turbo";
+            SONG = "ace-step-turbo", VIDEO = "ltx-2.5-distilled";
 
     @TempDir Path dir;
     private ProviderEnginesTest.Fake fake;
@@ -56,6 +56,11 @@ class ModelRoutesTest {
     private Path data;
     /** The Hub the server downloads from, a test's own on loopback; null for an offline one. */
     private URI hubEndpoint;
+    /** The clock video jobs expire by: moved by a test, never by itself. */
+    private final java.util.concurrent.atomic.AtomicReference<java.time.Instant> now =
+            new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.parse("2026-12-09T00:00:00Z"));
+    /** The most the server's kept clips may take. */
+    private long videoStorage = 1L << 30;
     /** Told of each provider made, before its server starts: for a test to set it up. */
     private java.util.function.Consumer<ProviderEnginesTest.Fake> made = f -> {};
 
@@ -99,8 +104,9 @@ class ModelRoutesTest {
                 ProviderEngines.wording(loading), d.pulls(), d.log());
         engines = new ProviderEngines(settings, FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory),
                 MemoryReader.linux(dir.resolve("machine")));
+        engines.ffmpeg(() -> "ffmpeg");   // the stand-in engine writes no mp4: an ffmpeg to say there is one
         server = FornaxServer.builder().port(0).engines(engines).loading(loading).apiKey(KEY).dataDir(data).log(logged::add)
-                .build().start();
+                .clock(now::get).videoStorageBytes(videoStorage).build().start();
     }
 
     /** {@link #start(LocalRuntime.Loading, List, boolean)} with models loaded only when told to, and no models of its own. */
@@ -1980,31 +1986,329 @@ class ModelRoutesTest {
         assertEquals("GET, HEAD", posted.headers().firstValue("Allow").orElseThrow());
     }
 
-    /**
-     * A video set on disk, which only fornax-api runs (in-process), is one the routes agree isn't here: left out of
-     * {@code /v1/models}, a 404 to {@code GET /v1/models/{id}}, and a 400 on model to its download, the download's
-     * cancel, a load, an unload, a pin, an unpin and an estimate, before anything is looked for.
-     */
-    @Test void everyRouteAgreesAVideoSetIsntServedHere() throws Exception {
-        String video = ModelCatalog.of(org.liberationdata.fornax.hub.ModelSet.Kind.VIDEO).getFirst().id();
-        for (var p : ModelCatalog.require(video).parts()) {
+    // ---- /v1/videos (#554) ----
+
+    /** The video set's files, "downloaded". */
+    private void videoOnDisk() throws Exception {
+        for (var p : ModelCatalog.require(VIDEO).parts()) {
             Path f = dir.resolve("models").resolve(p.primary().file());
             Files.createDirectories(f.getParent());
             Files.write(f, ProviderEnginesTest.header(1024));
         }
-        var all = send("GET", "/v1/models");
-        assertEquals(200, all.statusCode(), all.body());
-        assertFalse(all.body().contains(video), all.body());
-        assertEquals(404, send("GET", "/v1/models/" + video).statusCode());
-        for (var mp : List.of(List.of("POST", "download"), List.of("DELETE", "download"), List.of("POST", "load"),
-                List.of("POST", "unload"), List.of("POST", "pin"), List.of("DELETE", "pin"),
-                List.of("GET", "estimate?context_length=4096"))) {
-            var r = send(mp.get(0), "/v1/models/" + video + "/" + mp.get(1));
-            assertEquals(400, r.statusCode(), mp + ": " + r.body());
-            assertEquals("model", get(json(r), "error", "param"), mp.toString());
-            assertEquals(video + " is a video model, which no route of this server runs", get(json(r), "error", "message"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(HttpResponse<String> r) { return (Map<String, Object>) json(r); }
+
+    /** {@code POST /v1/videos} of the distilled set, with these JSON fields besides ({@code , "seed": 7}). */
+    private HttpResponse<String> video(String fields) throws Exception {
+        return post("/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln at dusk\", \"frames\": 9" + fields + "}");
+    }
+
+    /** A video job asked for, as its POST answered it. */
+    private Map<String, Object> asked(String fields) throws Exception {
+        var r = video(fields);
+        assertEquals(200, r.statusCode(), r.body());
+        return map(r);
+    }
+
+    /** Where the job's mp4 is kept: in this server's own folder in the data directory's {@code videos}. */
+    private Path keptClip(String id) throws java.io.IOException {
+        try (var runs = Files.newDirectoryStream(data.resolve("videos"), VideoJobs.RUN + "*")) {
+            var dirs = new java.util.ArrayList<Path>();
+            runs.forEach(dirs::add);
+            assertEquals(1, dirs.size(), "one folder, this server's: " + dirs);
+            return dirs.getFirst().resolve(id + ".mp4");
         }
-        assertEquals(List.of(), fake.loaded, "nothing loaded");
+    }
+
+    /** The job, as {@code GET /v1/videos/{id}} has it, once {@code until} holds (within 30 s). */
+    private Map<String, Object> job(String id, java.util.function.Predicate<Map<String, Object>> until) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (true) {
+            var r = send("GET", "/v1/videos/" + id);
+            assertEquals(200, r.statusCode(), r.body());
+            var job = map(r);
+            if (until.test(job)) return job;
+            assertTrue(System.nanoTime() < deadline, "still " + job);
+            Thread.sleep(5);
+        }
+    }
+
+    private static java.util.function.Predicate<Map<String, Object>> status(String s) { return j -> s.equals(j.get("status")); }
+
+    /**
+     * A video set on disk is served (#554): listed with {@code ["video"]} as a video model, and loaded and pinned as its
+     * own use, its routes those of any model.
+     */
+    @Test void aVideoSetIsListedWithVideoAndLoadsAsItsOwnUse() throws Exception {
+        videoOnDisk();
+        var one = send("GET", "/v1/models/" + VIDEO);
+        assertEquals(200, one.statusCode(), one.body());
+        assertEquals(List.of("video"), get(json(one), "capabilities"));
+        assertEquals("video", get(json(one), "kind"));
+        assertTrue(send("GET", "/v1/models").body().contains(VIDEO));
+        assertEquals(200, post("/v1/models/" + VIDEO + "/pin").statusCode());
+        assertEquals(List.of("VIDEO:" + VIDEO), fake.loaded);
+    }
+
+    /**
+     * A clip's life as a job (#554): queued or already in progress when asked for; in progress while it samples, with its
+     * phase, step and stage; completed with the clip's size (twice the draft, for the distilled set's two stages) and its
+     * draft's, the seed picked for it, and its mp4 at {@code /content}, kept in the data directory; listed; then, an hour
+     * after it was done, gone, with its file. Asked before it is done, its content is a 409.
+     */
+    @Test void aVideoJobIsQueuedMadeKeptAndExpires() throws Exception {
+        videoOnDisk();
+        var hold = new java.util.concurrent.CountDownLatch(1);
+        fake.videoHold = hold;
+        var asked = asked("");
+        String id = (String) asked.get("id");
+        assertTrue(id.matches("video_[0-9a-f]{24}"), id);
+        assertEquals("video", asked.get("object"));
+        assertEquals(VIDEO, asked.get("model"));
+        assertTrue(List.of("queued", "in_progress").contains(asked.get("status")), asked.toString());
+        assertEquals("1344x896", asked.get("size"));
+        assertEquals("672x448", asked.get("draft_size"));
+        assertEquals(2, ((Number) asked.get("stages")).intValue());
+        assertInstanceOf(Number.class, asked.get("seed"), "a seed picked, to say");
+        assertEquals(now.get().getEpochSecond(), ((Number) asked.get("created_at")).longValue());
+        assertNull(asked.get("expires_at"));
+
+        var sampling = job(id, j -> "generating".equals(j.get("phase")));
+        assertEquals("in_progress", sampling.get("status"));
+        assertEquals(List.of(1L, 2L, 1L, 2L, 0L), List.of(sampling.get("step"), sampling.get("steps"), sampling.get("stage"),
+                sampling.get("stages"), sampling.get("queue_position")));
+        assertEquals(25, ((Number) sampling.get("progress")).intValue(), "a step of four");
+        var early = send("GET", "/v1/videos/" + id + "/content");
+        assertEquals(409, early.statusCode(), early.body());
+        assertEquals("video_not_ready", get(json(early), "error", "code"));
+
+        hold.countDown();
+        var done = job(id, status("completed"));
+        assertEquals(100, ((Number) done.get("progress")).intValue());
+        assertNull(done.get("phase"));
+        assertNull(done.get("error"));
+        assertEquals("1344x896", done.get("size"));
+        assertEquals(List.of(9L, 24L, true), List.of(done.get("frames"), done.get("fps"), done.get("audio")));
+        assertEquals(now.get().plus(VideoJobs.KEPT).getEpochSecond(), ((Number) done.get("expires_at")).longValue());
+        long seed = ((Number) asked.get("seed")).longValue();
+        assertEquals(seed, ((Number) done.get("seed")).longValue());
+        assertEquals(seed, fake.filmed.getFirst().seed(), "the seed said is the seed made with");
+
+        var mp4 = http.send(request("/v1/videos/" + id + "/content").GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, mp4.statusCode());
+        assertEquals("video/mp4", mp4.headers().firstValue("Content-Type").orElseThrow());
+        assertArrayEquals(ProviderEnginesTest.Fake.mp4(seed), mp4.body());
+        assertTrue(Files.exists(keptClip(id)), "kept in the data directory");
+        var variant = send("GET", "/v1/videos/" + id + "/content?variant=thumbnail");
+        assertEquals(400, variant.statusCode(), variant.body());
+        assertEquals("variant", get(json(variant), "error", "param"));
+
+        var list = send("GET", "/v1/videos");
+        assertEquals("list", get(json(list), "object"));
+        assertEquals(List.of(id), ((List<?>) get(json(list), "data")).stream().map(j -> ((Map<?, ?>) j).get("id")).toList());
+
+        now.set(now.get().plus(VideoJobs.KEPT).minusSeconds(1));
+        assertEquals(200, send("GET", "/v1/videos/" + id).statusCode(), "kept for the hour");
+        now.set(now.get().plusSeconds(1));
+        var gone = send("GET", "/v1/videos/" + id);
+        assertEquals(404, gone.statusCode(), gone.body());
+        assertEquals("video_not_found", get(json(gone), "error", "code"));
+        assertEquals(404, send("GET", "/v1/videos/" + id + "/content").statusCode());
+        assertFalse(Files.exists(keptClip(id)), "its file deleted");
+        assertEquals(List.of(), get(json(send("GET", "/v1/videos")), "data"));
+    }
+
+    /**
+     * {@code DELETE} of a job being made stops its engine between steps, and the job is gone at once; the next clip is
+     * made after it. One queued is taken out of the line.
+     */
+    @Test void deletingAVideoJobStopsItMidRun() throws Exception {
+        videoOnDisk();
+        fake.videoHold = new java.util.concurrent.CountDownLatch(1);   // held until stopped
+        String running = (String) asked("").get("id");
+        job(running, j -> "generating".equals(j.get("phase")));
+        String waiting = (String) asked("").get("id");
+        assertEquals(1, ((Number) job(waiting, status("queued")).get("queue_position")).intValue());
+        var deleted = send("DELETE", "/v1/videos/" + waiting);
+        assertEquals(200, deleted.statusCode(), deleted.body());
+
+        deleted = send("DELETE", "/v1/videos/" + running);
+        assertEquals(200, deleted.statusCode(), deleted.body());
+        assertEquals(Map.of("id", running, "object", "video.deleted", "deleted", true), map(deleted));
+        assertTrue(fake.videoStopped.await(30, TimeUnit.SECONDS), "the engine stopped between steps");
+        assertEquals(404, send("GET", "/v1/videos/" + running).statusCode());
+        assertEquals(404, send("DELETE", "/v1/videos/" + running).statusCode());
+
+        fake.videoHold = null;
+        String next = (String) asked("").get("id");
+        job(next, status("completed"));
+        assertEquals(2, fake.filmed.size(), "the deleted waiter was never made");
+    }
+
+    /**
+     * A clip the engine ends as cancelled, though no one deleted the job (the provider stopping it), fails rather than
+     * staying in progress for ever, which its client would poll without end; the next clip is made after it.
+     */
+    @Test void aClipCancelledByNoOneFailsTheJob() throws Exception {
+        videoOnDisk();
+        fake.videoFailure = new java.util.concurrent.CancellationException("the clip was stopped");
+        var failed = job((String) asked("").get("id"), status("failed"));
+        assertEquals("server_error", get(failed, "error", "code"), failed.toString());
+        assertNotNull(failed.get("expires_at"), "kept for the hour, as any failed job");
+        fake.videoFailure = null;
+        job((String) asked("").get("id"), status("completed"));
+    }
+
+    /**
+     * One clip is made at a time, and four more may wait, each told its place; a fifth waiting is a 429
+     * {@code video_queue_full} with a {@code Retry-After}, before anything is queued.
+     */
+    @Test void aFullVideoQueueIsA429WithRetryAfter() throws Exception {
+        videoOnDisk();
+        var hold = new java.util.concurrent.CountDownLatch(1);
+        fake.videoHold = hold;
+        String running = (String) asked("").get("id");
+        job(running, status("in_progress"));
+        for (int place = 1; place <= VideoJobs.MAX_WAITING; place++)
+            assertEquals(place, ((Number) asked("").get("queue_position")).intValue());
+        var full = video("");
+        assertEquals(429, full.statusCode(), full.body());
+        assertEquals("video_queue_full", get(json(full), "error", "code"));
+        assertEquals(String.valueOf(VideoJobs.QUEUE_RETRY_SECONDS), full.headers().firstValue("Retry-After").orElseThrow());
+        assertEquals(1 + VideoJobs.MAX_WAITING, ((List<?>) get(json(send("GET", "/v1/videos")), "data")).size());
+        hold.countDown();
+    }
+
+    /**
+     * While the clips kept take the most the server keeps, a new job is a 429 {@code video_storage_full}, its
+     * {@code Retry-After} when the first expires; deleting one makes room.
+     */
+    @Test void fullVideoStorageIsA429UntilAClipGoes() throws Exception {
+        videoStorage = 16;   // less than one stand-in mp4
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        videoOnDisk();
+        String kept = (String) asked("").get("id");
+        job(kept, status("completed"));
+        var full = video("");
+        assertEquals(429, full.statusCode(), full.body());
+        assertEquals("video_storage_full", get(json(full), "error", "code"));
+        assertEquals("3600", full.headers().firstValue("Retry-After").orElseThrow());
+        now.set(now.get().plusSeconds(1800));
+        assertEquals("1800", video("").headers().firstValue("Retry-After").orElseThrow());
+        assertEquals(200, send("DELETE", "/v1/videos/" + kept).statusCode());
+        assertEquals(200, video("").statusCode());
+    }
+
+    /**
+     * Without ffmpeg a clip is a 400 that says so before anything is queued or loaded, and {@code /health} says video
+     * isn't made here; with it, both say it is.
+     */
+    @Test void withoutFfmpegAVideoIsRefusedAndHealthSaysSo() throws Exception {
+        videoOnDisk();
+        assertEquals(true, get(json(send("GET", "/health")), "video"));
+        engines.ffmpeg(() -> null);
+        assertEquals(false, get(json(send("GET", "/health")), "video"));
+        var refused = video("");
+        assertEquals(400, refused.statusCode(), refused.body());
+        assertEquals("ffmpeg_not_found", get(json(refused), "error", "code"));
+        assertTrue(((String) get(json(refused), "error", "message")).contains("ffmpeg"), refused.body());
+        assertEquals(List.of(), get(json(send("GET", "/v1/videos")), "data"));
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** Where models load only when told to, a clip of a set not loaded is a 409 before it is queued; loaded, it is made. */
+    @Test void aVideoOfASetNotLoadedIsA409WhereModelsLoadWhenTold() throws Exception {
+        explicit();
+        videoOnDisk();
+        var refused = video("");
+        assertEquals(409, refused.statusCode(), refused.body());
+        assertEquals("model_not_loaded", get(json(refused), "error", "code"));
+        assertEquals(List.of(), get(json(send("GET", "/v1/videos")), "data"));
+        assertEquals(200, post("/v1/models/" + VIDEO + "/load").statusCode());
+        job((String) asked("").get("id"), status("completed"));
+        assertEquals(List.of("VIDEO:" + VIDEO), fake.loaded, "made with the set loaded, not loaded again");
+    }
+
+    /**
+     * What a clip asks for is checked before anything is queued, each a 400 on its own parameter; a first frame may be
+     * base64 or a data: URL, and reaches the engine as sent.
+     */
+    @Test void aVideoRequestIsCheckedBeforeItIsQueued() throws Exception {
+        videoOnDisk();
+        for (var bad : List.of(List.of(", \"size\": \"672\"", "size"), List.of(", \"size\": \"670x448\"", "size"),
+                List.of(", \"frames\": 10", "frames"), List.of(", \"frames\": 321", "frames"),
+                List.of(", \"size\": \"1536x1536\", \"frames\": 57", "frames"), List.of(", \"fps\": 61", "fps"), List.of(", \"audio\": \"no\"", "audio"),
+                List.of(", \"cfg_scale\": 3", "cfg_scale"), List.of(", \"input_reference\": \"not a png\"", "input_reference"),
+                List.of(", \"input_reference\": \"data:image/jpeg;base64,AAAA\"", "input_reference"))) {
+            var r = video(bad.get(0));
+            assertEquals(400, r.statusCode(), bad + ": " + r.body());
+            assertEquals(bad.get(1), get(json(r), "error", "param"), r.body());
+        }
+        var model = post("/v1/videos", "{\"model\": \"" + CHAT + "\", \"prompt\": \"a kiln\"}");
+        assertEquals(400, model.statusCode(), model.body());
+        assertEquals("model", get(json(model), "error", "param"));
+        assertEquals(404, post("/v1/videos", "{\"model\": \"no-such-model\", \"prompt\": \"a kiln\"}").statusCode());
+        assertEquals(List.of(), get(json(send("GET", "/v1/videos")), "data"), "nothing queued");
+
+        byte[] png = FornaxServerTest.picture("png", 672, 448);
+        String b64 = java.util.Base64.getEncoder().encodeToString(png);
+        job((String) asked(", \"input_reference\": \"" + b64 + "\", \"audio\": false, \"seed\": 3").get("id"), status("completed"));
+        job((String) asked(", \"input_reference\": \"data:image/png;base64," + b64 + "\"").get("id"), status("completed"));
+        for (var r : fake.filmed) assertArrayEquals(png, r.image().png());
+        assertEquals(List.of(false, 3L), List.of(fake.filmed.getFirst().audio(), fake.filmed.getFirst().seed()));
+    }
+
+    /**
+     * A client that hangs up once its clip is under way doesn't stop it: the job is made while no one is connected, and
+     * kept for whoever asks after it. A job is any key's, so a client that comes back finds it in the list.
+     */
+    @Test void aVideoJobOutlivesTheClientThatAskedForIt() throws Exception {
+        videoOnDisk();
+        var hold = new java.util.concurrent.CountDownLatch(1);
+        fake.videoHold = hold;
+        String body = "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}";
+        try (var socket = new java.net.Socket("127.0.0.1", server.port())) {
+            socket.getOutputStream().write(("POST /v1/videos HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\nAuthorization: Bearer " + KEY
+                    + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length() + "\r\n\r\n" + body)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            socket.getOutputStream().flush();
+            String status = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(),
+                    java.nio.charset.StandardCharsets.UTF_8)).readLine();
+            assertEquals("HTTP/1.1 200 OK", status);
+            assertTrue(fake.videoStepped.await(30, TimeUnit.SECONDS), "under way");
+        }   // hung up mid-run, the rest of its reply unread
+        hold.countDown();
+        List<?> data = (List<?>) get(json(send("GET", "/v1/videos")), "data");
+        assertEquals(1, data.size(), data.toString());
+        var done = job((String) ((Map<?, ?>) data.getFirst()).get("id"), status("completed"));
+        assertEquals(1, fake.videoStopped.getCount(), "never stopped");
+        assertEquals("1344x896", done.get("size"));
+    }
+
+    /**
+     * Closing the server with a clip being made and more waiting ends promptly: the clip is stopped between its steps,
+     * the waiting are never made, and the kept clips' directory goes with the jobs.
+     */
+    @Test void closingTheServerStopsTheClipAndDropsTheLine() throws Exception {
+        videoOnDisk();
+        String kept = (String) asked("").get("id");
+        job(kept, status("completed"));
+        fake.videoHold = new java.util.concurrent.CountDownLatch(1);   // held until stopped
+        String running = (String) asked("").get("id");
+        job(running, j -> "generating".equals(j.get("phase")));
+        asked("");
+        asked("");
+        long t0 = System.nanoTime();
+        server.close();
+        assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(10), "closed promptly");
+        assertTrue(fake.videoStopped.await(30, TimeUnit.SECONDS), "the clip stopped between steps");
+        try (var runs = Files.list(data.resolve("videos"))) {
+            assertEquals(List.of(), runs.toList(), "the kept clips deleted with their jobs, and the server's folder");
+        }
+        Thread.sleep(200);   // a waiting job the maker started late would be filmed by now
+        assertEquals(2, fake.filmed.size(), "the waiting were never made");
     }
 
     /**
