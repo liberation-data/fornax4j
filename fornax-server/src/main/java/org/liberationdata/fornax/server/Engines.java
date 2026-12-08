@@ -163,8 +163,8 @@ interface Engines extends AutoCloseable {
     Transcript transcribe(String model, Audio audio, String language, String prompt);
 
     /**
-     * Whether the transcription model gives text alone, with no times, and detects the language itself (Qwen3-ASR,
-     * through llama.cpp), rather than Whisper's segments and words: found as {@link #transcribe} finds it, with nothing
+     * Whether the transcription model gives text alone, with no times (Qwen3-ASR and LFM3-Audio, through
+     * llama.cpp; the server takes no language for either), rather than Whisper's segments and words: found as {@link #transcribe} finds it, with nothing
      * downloaded or loaded, and refused as it refuses it.
      */
     boolean textOnly(String model);

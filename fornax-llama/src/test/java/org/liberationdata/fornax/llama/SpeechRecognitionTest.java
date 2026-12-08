@@ -129,6 +129,9 @@ class SpeechRecognitionTest {
         assertTrue(e.getMessage().contains("detects the language itself"), e.getMessage());
         assertThrows(IllegalArgumentException.class, () ->
                 SpeechRecognition.transcribe(null, Recogniser.DEFAULT, Audio.ofMono(new float[10], 16000), "de", null));
+        // "auto" is no language, as ask() reads it
+        assertEquals(new SpeechRecognition.Transcript("", 0),
+                SpeechRecognition.transcribe(null, Recogniser.DEFAULT, Audio.ofMono(new float[10], 16000), "auto", null));
         assertEquals(new SpeechRecognition.Transcript("", 0),
                 SpeechRecognition.transcribe(null, Recogniser.LFM3, Audio.ofMono(new float[10], 16000), "de", null));
     }

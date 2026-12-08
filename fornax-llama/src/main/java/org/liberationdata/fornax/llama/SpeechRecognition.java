@@ -81,7 +81,7 @@ public final class SpeechRecognition {
 
         /** Refuses a language, from a recogniser that doesn't {@link #takesLanguage}. */
         void check(String language) {
-            if (language != null && !takesLanguage)
+            if (language != null && !"auto".equalsIgnoreCase(language) && !takesLanguage)
                 throw new IllegalArgumentException("this model detects the language itself and takes none, not " + language);
         }
 
