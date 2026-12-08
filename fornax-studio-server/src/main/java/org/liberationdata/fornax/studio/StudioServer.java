@@ -95,7 +95,7 @@ import java.util.regex.Pattern;
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 502 for another answer from the Hub
- * POST /api/models/lookup  {name, token?}   a Hugging Face reference's files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
+ * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
  * POST /api/models/pull  {id, token?}   downloads it (id: a set's, or a Hugging Face reference, org/name[@revision][:TAG]) (start, progress, done | cancelled | error), or watches its download
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
@@ -271,9 +271,9 @@ public final class StudioServer {
                     case NOT_FOUND -> 404;
                     default -> 502;
                 };
-                json(ex, status, hubFailure(Pulls.reference(name).toString(), e));
+                json(ex, status, hubFailure(Lookups.reference(name).toString(), e));
             } catch (Lookups.TokenRefused e) {
-                json(ex, 403, tokenRefused(Pulls.reference(name).toString(), e));
+                json(ex, 403, tokenRefused(Lookups.reference(name).toString(), e));
             } catch (Lookups.Refused e) {
                 json(ex, 422, Json.obj("error", e.getMessage(), "reason", e.reason));
             }

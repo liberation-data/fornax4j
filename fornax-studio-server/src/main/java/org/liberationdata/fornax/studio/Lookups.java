@@ -148,10 +148,7 @@ final class Lookups {
      *                                  says it is an encoder for another model to use ({@link #ENCODER})
      */
     Map<String, Object> lookup(String name, String token) throws IOException {
-        // an embedding model a server knows by a short name (ServerDownloads#embedding) is looked up as its pinned
-        // reference, which the sheet then gets, so its licence and kind are checked as any reference's are (#598)
-        String embedding = ServerDownloads.embedding(name);
-        ModelRef ref = Pulls.reference(embedding == null ? name : LocalRuntime.EMBEDDINGS.get(embedding));
+        ModelRef ref = reference(name);
         if (endpoint == null) throw new IllegalArgumentException("the Hub's address (HF_ENDPOINT) isn't usable");
         RepoIndex index = indexes.apply(endpoint, token);
         RepoIndex.RepoInfo info;
@@ -202,6 +199,18 @@ final class Lookups {
                 "kind", header == null ? null : LocalModels.kind(ref.toString(), LocalModels.use(ref.toString(), header)),
                 "poolingType", header == null ? null : GgufHeader.poolingType(header).orElse(null),
                 "cardUnreadable", read.unreadable());
+    }
+
+    /**
+     * The reference a lookup of {@code name} reads, which its answer and its refusals name: {@code name}'s, or for an
+     * embedding model a server knows by a short name ({@link ServerDownloads#embedding}), its pinned one, which the
+     * sheet then gets, so its licence and kind are checked as any reference's are (#598).
+     *
+     * @throws IllegalArgumentException for a name that is neither
+     */
+    static ModelRef reference(String name) {
+        String embedding = ServerDownloads.embedding(name);
+        return Pulls.reference(embedding == null ? name : LocalRuntime.EMBEDDINGS.get(embedding));
     }
 
     /**

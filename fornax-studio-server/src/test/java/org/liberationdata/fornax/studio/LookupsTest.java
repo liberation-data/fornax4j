@@ -275,6 +275,11 @@ class LookupsTest {
         assertEquals(ref.repo(), b.get("repo"));
         assertEquals("embedding", b.get("kind"), r.body());
         assertEquals(400, lookup("bge-m4").statusCode(), "a name no server knows is still no reference");
+        repos.remove(ref.repo());
+        var missing = lookup("bge-m3");
+        assertEquals(404, missing.statusCode(), "a refusal names the pinned reference, not the short name as no reference: "
+                + missing.body());
+        assertEquals(pinned, Json.object(missing.body()).get("id"), missing.body());
     }
 
     /**
