@@ -6,8 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-    activePage, declaredTraits, dotStates, facets, featuredIn, filterFromUrl, formatBytes, formatMemory, guideFor, hasWords, licenseLabel, matches,
-    pageCount, rankedIn, searchText, showcase, shownSegments, sizeBand, type Catalog,
+    ALL, activePage, declaredTraits, dotStates, facets, featuredIn, filterFromUrl, formatBytes, formatMemory, guideFor, hasWords, licenseLabel, matches,
+    pageCount, rankedIn, searchText, seeAll, showcase, shownSegments, sizeBand, traitSegments, type Catalog,
 } from './catalog.ts';
 import { ENGINES, engineAnchor } from './engines.ts';
 
@@ -151,4 +151,53 @@ test("the Models page takes its trait and search from the URL, together or alone
     // what the landing page's search sends finds what it showed
     const { segment, query } = filterFromUrl(`?${new URLSearchParams({ trait: 'vision', q: 'paddleocr' })}`, traits);
     assert.deepEqual(catalog.models.filter((m) => matches(facets(m), { segment, query })).map((m) => m.id), ['paddleocr-vl']);
+});
+
+test('All comes first among the segments, and counts every model', () => {
+    const segments = traitSegments(catalog);
+    assert.deepEqual(segments[0], { id: ALL, label: 'All', count: catalog.models.length });
+    assert.deepEqual(segments.slice(1), shownSegments(catalog));
+});
+
+test("All's cards take each segment's next featured model in turn, then the rest", () => {
+    const all = rankedIn(catalog, ALL);
+    assert.equal(all.length, catalog.models.length, 'every model, once');
+    assert.equal(new Set(all).size, all.length);
+    // without a search, its six cards span the kinds instead of being the first six chat models
+    const six = showcase(all.map((m) => ({ featured: m.featured, text: searchText(m) })), '').shown.map((i) => all[i]);
+    for (const kind of ['chat', 'vision', 'image', 'video', 'audio']) assert.ok(six.some((m) => m.segments.includes(kind)), kind);
+    const featured = all.filter((m) => m.featured);
+    assert.deepEqual(all.slice(0, featured.length), featured, 'featured first');
+    // a fixture: two segments take turns, a model in both is taken once
+    const base = model('qwen3-4b');
+    const c: Catalog = {
+        segments: [{ id: 'chat', label: 'Chat', count: 3 }, { id: 'image', label: 'Image', count: 2 }],
+        featured: ['c1', 'c2', 'both', 'i1'],
+        models: [
+            { ...base, id: 'c1', segments: ['chat'], featured: true }, { ...base, id: 'c2', segments: ['chat'], featured: true },
+            { ...base, id: 'both', segments: ['chat', 'image'], featured: true }, { ...base, id: 'i1', segments: ['image'], featured: true },
+            { ...base, id: 'rest', segments: ['chat'], featured: false },
+        ],
+    };
+    assert.deepEqual(rankedIn(c, ALL).map((m) => m.id), ['c1', 'both', 'c2', 'i1', 'rest']);
+});
+
+test('a search spans every kind under All, and each segment counts its own matches', () => {
+    const count = (segment: string, q: string) =>
+        showcase(rankedIn(catalog, segment).map((m) => ({ featured: m.featured, text: searchText(m) })), q).matched;
+    const all = count(ALL, 'qwe');
+    assert.equal(all, catalog.models.filter((m) => hasWords(searchText(m), 'qwe')).length);
+    assert.ok(count('chat', 'qwe') > 0 && count('audio', 'qwe') > 0, 'qwe finds Qwen chat and Qwen3-ASR models');
+    assert.ok(count('chat', 'qwe') < all && count('audio', 'qwe') < all, 'a segment narrows');
+    assert.equal(count(ALL, ''), catalog.models.length);
+});
+
+test('"See all" links to the Models page with the segment (none for All) and the search', () => {
+    assert.deepEqual(seeAll(ALL, '', 45, ''), { href: '/docs/models/', text: 'See all 45 models' });
+    assert.deepEqual(seeAll(ALL, '', 14, ' qwe '), { href: '/docs/models/?q=qwe', text: 'See all 14 models matching “qwe”' });
+    assert.deepEqual(seeAll('audio', 'audio', 13, ''), { href: '/docs/models/?trait=audio', text: 'See all 13 audio models' });
+    assert.deepEqual(seeAll('audio', 'audio', 1, 'qwen asr'), { href: '/docs/models/?trait=audio&q=qwen+asr', text: 'See all 1 audio model matching “qwen asr”' });
+    // what it sends finds what the panel counted
+    const { segment, query } = filterFromUrl(new URL(`http://x${seeAll(ALL, '', 0, 'qwe').href}`).search, ['all', 'chat']);
+    assert.deepEqual({ segment, query }, { segment: ALL, query: 'qwe' });
 });
