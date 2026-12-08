@@ -31,10 +31,10 @@ import java.util.stream.Collectors;
  *
  * Where each model runs is {@link FornaxConfig}'s. In-process models come from the engine modules on the classpath
  * ({@link LocalProvider}): {@code org.fornax4j:fornax} for every engine, or an engine's own module, such as
- * {@code org.fornax4j:fornax-llama} (chat, embeddings and reranking), {@code org.fornax4j:fornax-whisper}
- * (transcription), {@code org.fornax4j:fornax-sd} (images and their edits), {@code org.fornax4j:fornax-tts} (speech),
- * {@code org.fornax4j:fornax-acestep} or {@code org.fornax4j:fornax-yue2} (songs) or {@code org.fornax4j:fornax-demucs}
- * (stems), for an app that carries only what it uses. Its engines share one memory budget for the models they load
+ * {@code org.fornax4j:fornax-llama} (chat, embeddings, reranking and Qwen3-ASR's transcription),
+ * {@code org.fornax4j:fornax-whisper} (Whisper's transcription), {@code org.fornax4j:fornax-sd} (images and their
+ * edits), {@code org.fornax4j:fornax-tts} (speech), {@code org.fornax4j:fornax-acestep} or
+ * {@code org.fornax4j:fornax-yue2} (songs) or {@code org.fornax4j:fornax-demucs} (stems), for an app that carries only what it uses. Its engines share one memory budget for the models they load
  * ({@link LocalProvider.Shared}); another {@code Fornax} has its own.
  *
  * <p>A model loads on its first call, and may be unloaded to make room or once idle. {@link #load} loads one ahead of

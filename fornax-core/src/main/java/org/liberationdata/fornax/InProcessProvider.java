@@ -249,6 +249,8 @@ public abstract class InProcessProvider implements LocalProvider {
      * @throws IllegalArgumentException for a model of its kind that the lookup refuses ({@link LocalModels#find})
      * @throws UnknownModelException    for a model of its kind its runtime doesn't serve (one not downloaded, when the
      *                                  runtime allows no downloads), with the runtime's wording of what to do about it
+     * @throws IllegalStateException    for a model of its use that another engine's module runs, when no provider here
+     *                                  does: naming that module, as {@code Fornax} names one for a use none here has
      */
     @Override public final Model open(String id) {
         Capability use = ownUse(id);
@@ -338,7 +340,7 @@ public abstract class InProcessProvider implements LocalProvider {
         checkOpen();
         Capability use = models.use(id);
         if (!uses.contains(use)) return null;
-        if (!runs(ModelCatalog.byName(id).orElse(null))) return null;   // another engine's set, for the provider that runs it
+        if (!runs(ModelCatalog.byName(id).orElse(null), use, id)) return null;   // another engine's, for the provider that runs it
         Downloads.Download d;
         try { d = runtime.download(id); }
         catch (java.io.IOException e) { throw Downloads.error(e).failure(runtime.downloadId(id)); }
@@ -403,8 +405,27 @@ public abstract class InProcessProvider implements LocalProvider {
         if (ModelReferences.isPath(id) && models.onDisk(id).isEmpty()) return null;   // no file there: names nothing
         Capability use = models.use(id);
         if (!uses.contains(use)) return null;
-        if (!runs(ModelCatalog.byName(id).orElse(null))) return null;   // another engine's set, for the provider that runs it
+        if (!runs(ModelCatalog.byName(id).orElse(null), use, id)) return null;   // another engine's, for the provider that runs it
         return use;
+    }
+
+    /**
+     * {@link #runs(ModelSet)} for a model of one of its uses, false when another provider here runs it instead; but for
+     * transcription, which fornax-whisper's and fornax-llama's providers split by engine (#553), when none here does
+     * (fornax-llama on the classpath without fornax-whisper, asked for a Whisper model), the module to add, as
+     * {@code Fornax} said it before the split for a use no engine here has, rather than "no model here". Songs, split
+     * between fornax-acestep and fornax-yue2, leave another engine's set to the next provider as they did.
+     *
+     * @throws IllegalStateException naming the module that runs it, when no provider here does
+     */
+    private boolean runs(ModelSet set, Capability use, String id) {
+        if (runs(set)) return true;
+        String engine = set == null ? null : set.engine();
+        if (use != Capability.TRANSCRIPTION || runtime.runs(use, engine)) return false;
+        String module = "llama.cpp".equals(engine) ? "fornax-llama" : use.module();   // else Whisper's: fornax-whisper
+        throw new IllegalStateException("No local provider for " + use + (engine == null ? " of a model named by "
+                + "reference or path" : " on " + engine) + " (" + id + "): add org.fornax4j:" + module
+                + " (or org.fornax4j:fornax, every engine), or set fornax.server to use a Fornax4j Server");
     }
 
     /**

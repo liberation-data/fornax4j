@@ -393,6 +393,15 @@ public final class LocalRuntime implements AutoCloseable {
         leases.computeIfAbsent(use, u -> new CopyOnWriteArrayList<>()).add(new Registered(Set.copyOf(engines), files, lease));
     }
 
+    /**
+     * Whether some provider here has registered to lease {@code use}'s models of this catalogue engine ({@link #leases}),
+     * or, for a null engine, a model named by reference or path: so that a provider that doesn't run a model can tell
+     * whether one here does, whichever was made first.
+     */
+    public boolean runs(Capability use, String engine) {
+        return leases.getOrDefault(use, List.of()).stream().anyMatch(r -> r.runs(engine));
+    }
+
     /** The uses some provider has registered a way to lease models for ({@link #leases}): the ones {@link #warm} loads. */
     public Set<Capability> leasable() {
         Set<Capability> out = EnumSet.noneOf(Capability.class);

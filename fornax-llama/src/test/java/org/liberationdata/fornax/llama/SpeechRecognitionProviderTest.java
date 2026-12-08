@@ -3,8 +3,11 @@ package org.liberationdata.fornax.llama;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.InProcessProvider;
+import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -14,6 +17,7 @@ import org.liberationdata.fornax.hub.ModelFolders;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.ServiceLoader;
 import java.util.Set;
@@ -62,10 +66,24 @@ class SpeechRecognitionProviderTest {
                 .anyMatch(p -> p.type() == SpeechRecognitionProvider.Factory.class));
     }
 
+    /**
+     * A stand-in for fornax-whisper's provider, as Fornax makes it from its factory over the same shared state: for
+     * whisper.cpp's sets and models named by reference or path. Made after this module's, as ServiceLoader may.
+     */
+    InProcessProvider whisper() {
+        return new InProcessProvider(shared, EnumSet.of(Capability.TRANSCRIPTION), Set.of("whisper.cpp")) {
+            @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits) {}; }
+
+            @Override protected AutoCloseable load(Found f) { throw new AssertionError("nothing loads"); }
+
+            @Override protected void stop(AutoCloseable model) {}
+        };
+    }
+
     /** Only the catalogue's Qwen3-ASR sets: Whisper's, and any model named by reference or path, are fornax-whisper's. */
     @Test
     void opensQwen3AsrAlone() throws Exception {
-        try (var p = provider()) {
+        try (var p = provider(); var w = whisper()) {
             assertEquals(Set.of(Capability.TRANSCRIPTION), p.capabilities());
             for (String id : List.of("qwen3-asr-0.6b", "qwen3-asr-1.7b", "transcription:qwen3-asr-0.6b"))
                 assertEquals(Set.of(Capability.TRANSCRIPTION), p.open(id).as(Transcriber.class).capabilities(), id);
@@ -74,6 +92,28 @@ class SpeechRecognitionProviderTest {
             assertNull(p.open(Files.writeString(dir.resolve("ggml-whisper-tiny.bin"), "x").toString()));
             assertNull(p.open("qwen3-4b"));
             assertNull(p.download("whisper-base.en", d -> {}), "the provider for Whisper downloads it");
+        }
+    }
+
+    /**
+     * Without fornax-whisper, a Whisper model (a set, a reference or a file) isn't "no model here" but the module to add,
+     * as Fornax says for a use no engine here has; nothing is downloaded or loaded.
+     */
+    @Test
+    void withoutFornaxWhisperSaysToAddIt() throws Exception {
+        String file = Files.writeString(dir.resolve("ggml-whisper-tiny.bin"), "x").toString();
+        try (var p = provider()) {
+            var set = assertThrows(IllegalStateException.class, () -> p.open("whisper-base.en"));
+            assertEquals("No local provider for TRANSCRIPTION on whisper.cpp (whisper-base.en): add org.fornax4j:fornax-whisper "
+                    + "(or org.fornax4j:fornax, every engine), or set fornax.server to use a Fornax4j Server", set.getMessage());
+            for (String id : List.of("ggerganov/whisper.cpp:ggml-base.en.bin", file)) {
+                var named = assertThrows(IllegalStateException.class, () -> p.open(id));
+                assertTrue(named.getMessage().startsWith("No local provider for TRANSCRIPTION of a model named by reference "
+                        + "or path (" + id + "): add org.fornax4j:fornax-whisper "), named.getMessage());
+            }
+            assertThrows(IllegalStateException.class, () -> p.download("whisper-base.en", d -> {}));
+            assertThrows(IllegalStateException.class, () -> p.manage("whisper-base.en", LocalProvider.Action.LOAD));
+            assertEquals(List.of(), runtime.pool().entries(), "nothing loaded");
         }
     }
 

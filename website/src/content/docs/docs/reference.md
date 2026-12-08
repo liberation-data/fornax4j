@@ -265,7 +265,7 @@ Package `org.liberationdata.fornax.api`, JDK only: ask for a capability rather t
 ([#324](https://github.com/liberation-data/fornax4j/issues/324)).
 
 Where a model runs is the configuration's: on a Fornax4j Server (`fornax.server`), or in-process, by the engine modules
-on the classpath. `fornax-llama` runs chat (a vision model's too) and embeddings, `fornax-whisper` transcription,
+on the classpath. `fornax-llama` runs chat (a vision model's too), embeddings and Qwen3-ASR's transcription, `fornax-whisper` Whisper's,
 `fornax-sd` images and `fornax-tts` speech, and `org.fornax4j:fornax` brings every engine at once. A model is named as
 the server names it: a catalogue alias (`qwen3-4b`, `whisper-base.en`, `flux2-klein`, `kokoro`), an embedding model
 known by name (`qwen3-embedding-0.6b`, `bge-m3`), an `org/name:TAG` reference or a path (images and speech take an alias: they load a set of files). In-process, a model
