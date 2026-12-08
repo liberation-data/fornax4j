@@ -140,9 +140,8 @@ Its LM's context (`Yue2Model.LM_CONTEXT`) holds a song's style and lyrics, the s
 the song's frames, 25 a second (at most 9000: yue2.cpp's default stops there, at 360 seconds), which leaves the style
 and lyrics, in its template, about 11,500 tokens for a song of 360 seconds or more, and more for a shorter one. How many
 characters YuE2's tokenizer makes a token hasn't been measured, so how much of the 8192 characters the server takes
-fits isn't known. A style and lyrics too long for it fail with an
-`IllegalStateException` (`pipeline_generate failed`) from yue2.cpp's own check before it runs, which doesn't yet say
-why; one the LM finds too long as it runs throws a `ContextFullException`.
+fits isn't known. A style and lyrics too long for it throw a `ContextFullException` naming the limit, whether yue2.cpp's
+own check finds them too long before it runs or the LM does as it runs.
 
 Replays of a resolved request match each other sample for sample on the same machine and backend. They are close to
 the first render but not bit for bit (about 34 dB of signal to difference on Vulkan): the first render fills the

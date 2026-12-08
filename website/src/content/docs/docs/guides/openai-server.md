@@ -440,8 +440,7 @@ A set with a language model runs the prompt, the lyrics, what it writes from the
 that one context. ACE-Step's lyric LM (`ace-step`, `ace-step-xl`) has 8192 tokens: the prompt and lyrics, the plan it
 writes (the song's caption as it reads it, its tempo, key and the like) and up to 5 audio codes a second of song and 100
 more, 3100 for 600 seconds. YuE2's has 24,576: the style and lyrics, the score it writes (up to 4096 tokens) and 25
-frames a second, at most 9000; yue2.cpp's own check finds a request too long for it before it runs, and that is still
-a 500 with its plain `pipeline_generate failed`, until yue2.cpp says why. The sets without one (`ace-step-turbo`,
+frames a second, at most 9000. The sets without one (`ace-step-turbo`,
 `ace-step-xl-turbo`) have no such limit. English lyrics within the bounds
 above fit at any `duration`: ACE-Step's LM reads about 3 to 4 characters of English as a token, so 8192 characters are
 about 2,500 tokens. Chinese, Japanese and Korean take about 0.5 to 0.65 tokens a character, and rare characters up to 3,
