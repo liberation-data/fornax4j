@@ -398,9 +398,9 @@ fornax transcribe talk.wav --model qwen3-asr-0.6b              # text only: --wo
 fornax transcribe talk.wav --model lfm3-audio-asr --language en # text only: --words and --vad are refused
 ```
 
-Fornax4j Studio's backend transcribes with the same four models and the same limits (`POST /api/transcribe`, a WAV in):
+Fornax4j Studio's backend transcribes with the same five models and the same limits (`POST /api/transcribe`, a WAV in):
 Whisper large-v3-turbo by default, with each word's times when asked, Whisper base.en, and Qwen3-ASR 0.6B, marked as
-the fast one, or 1.7B, for text alone, long audio cut at pauses as above
+the fast one, 1.7B or LFM3-Audio, for text alone (and without a language), long audio cut at pauses as above
 ([Fornax4j Studio](/docs/getting-started/#fornax4j-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
 WAV in base64 (8 minutes of 48 kHz stereo); 16 kHz mono is what the models hear. A longer one is refused (413). Its
 `done` event's `cutShort` is true when a piece of Qwen3-ASR's transcript may be cut short, where `fornax transcribe`

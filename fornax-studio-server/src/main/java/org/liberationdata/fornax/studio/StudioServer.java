@@ -25,6 +25,7 @@ import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.internal.ExifOrientation;
 import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.llama.Devices;
@@ -1251,8 +1252,9 @@ public final class StudioServer {
         if (language.isEmpty() || language.equalsIgnoreCase("auto")) language = null;
         if (words && !timed)
             throw new IllegalArgumentException(m.name() + " gives text only, with no word times: choose a Whisper model for them");
-        if (language != null && !timed)
-            throw new IllegalArgumentException(m.name() + " detects the language itself: a language is for a Whisper model");
+        if (language != null && !timed)   // LFM3-Audio's prompt takes one, in-process and in fornax transcribe, not here
+            throw new IllegalArgumentException(m.name() + (SpeechRecognition.Recogniser.of(ModelCatalog.byName(id).orElse(null))
+                    .takesLanguage() ? " takes no language here" : " detects the language itself") + ": a language is for a Whisper model");
         Audio audio = audio(Json.str(req, "audio", ""));
         req.remove("audio");   // not held while it is transcribed
         if (audio == null) throw new IllegalArgumentException("no audio");

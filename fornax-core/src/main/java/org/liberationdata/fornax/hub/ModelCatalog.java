@@ -41,8 +41,8 @@ public final class ModelCatalog {
             + "that competes with LlamaParse or LlamaCloud";
 
     /**
-     * LFM3-Audio's license, the LFM Open License v1.0 (section 5): Apache-2.0's terms, but no commercial use by an
-     * organisation with US$10M or more in annual revenue.
+     * LFM3-Audio's license, the LFM Open License v1.0: terms modelled on Apache-2.0's, but (section 5) no commercial use
+     * by an organisation with US$10M or more in annual revenue.
      */
     public static final String LFM3_LICENSE = "LFM Open License v1.0 (not open source): no commercial use by an organisation "
             + "with US$10M or more in annual revenue";

@@ -2726,6 +2726,7 @@ class ModelRoutesTest {
      */
     @Test void whatNeedsTimesOrAWhisperOptionIsRefusedForQwen3Asr() throws Exception {
         onDisk(ASR);
+        onDisk("lfm3-audio-asr");
         start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
         Map<String, List<FornaxServerTest.FormPart>> refused = new java.util.LinkedHashMap<>();
         refused.put("response_format", List.of(FornaxServerTest.FormPart.field("response_format", "srt")));
@@ -2751,6 +2752,13 @@ class ModelRoutesTest {
             assertEquals(q.getKey().strip(), get(json(r), "error", "param"), r.body());
             assertTrue(((String) get(json(r), "error", "message")).startsWith(why.get(q.getKey())), r.body());
         }
+        // LFM3-Audio's prompt can take a language, but not here: the refusal says so, rather than that it takes none
+        var lfm3 = transcribe(List.of(FornaxServerTest.FormPart.field("model", "lfm3-audio-asr"),
+                FornaxServerTest.FormPart.field("language", "de")));
+        assertEquals(400, lfm3.statusCode(), lfm3.body());
+        assertEquals("language", get(json(lfm3), "error", "param"), lfm3.body());
+        assertTrue(((String) get(json(lfm3), "error", "message")).startsWith("lfm3-audio-asr takes no language on this server: "
+                + "language is for " + whisper), lfm3.body());
         assertEquals(List.of(), fake.heard, "nothing transcribed");
         assertEquals(List.of(), fake.loaded, "nothing loaded");
 

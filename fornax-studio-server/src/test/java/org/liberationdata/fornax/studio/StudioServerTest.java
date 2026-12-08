@@ -1097,6 +1097,13 @@ class StudioServerTest {
         var language = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio + ", \"language\": \"de\"}");
         assertEquals(400, language.statusCode());
         assertTrue(language.body().contains("detects the language itself"), language.body());
+        // LFM3-Audio's prompt can take a language, but Studio doesn't send one: the refusal says so
+        put(dir.resolve("hub"), LlamaModel.Weights.LFM3_AUDIO.repo, LlamaModel.Weights.LFM3_AUDIO.modelFile);
+        put(dir.resolve("hub"), LlamaModel.Weights.LFM3_AUDIO.repo, LlamaModel.Weights.LFM3_AUDIO.mmprojFile);
+        var lfm3 = call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio + ", \"language\": \"de\"}");
+        assertEquals(400, lfm3.statusCode(), lfm3.body());
+        assertTrue(lfm3.body().contains("LFM3-Audio 2B (speech to text) takes no language here: a language is for a Whisper model"),
+                lfm3.body());
         assertEquals(false, model("transcription:qwen3-asr-0.6b").get("loaded"));   // refused before it loads
         var done = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio
                 + ", \"language\": \"auto\", \"words\": false}").body(), "done");

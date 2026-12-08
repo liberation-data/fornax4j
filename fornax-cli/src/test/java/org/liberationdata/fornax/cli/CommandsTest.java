@@ -379,6 +379,10 @@ class CommandsTest {
             assertTrue(err.toString().contains("of audio: too short to hear anything in"), err.toString());
             assertFalse(err.toString().contains("downloading") || err.toString().contains("loading"), err.toString());
         }
+        // LFM3-Audio takes --language: not refused, as Qwen3-ASR's is
+        Path wav = tmp.resolve("0.wav");
+        assertEquals(0, run("transcribe", wav.toString(), "--model", "lfm3-audio-asr", "--language", "de"), err.toString());
+        assertEquals("\n", out.toString());
     }
 
     @Test
