@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelFolders;
 
@@ -69,6 +70,8 @@ class LookupsTest {
     private volatile String cardRaw;
     /** Whether the Hub drops the connection partway through each card's body. */
     private volatile boolean cardCut;
+    /** Each GET of a file, as its path and the {@code Range} it asked for ("null" for none). */
+    private final List<String> fileGets = new CopyOnWriteArrayList<>();
 
     @BeforeEach void start() throws Exception {
         repos.put("acme/tiny-GGUF", Map.of("tiny-Q4_K_M.gguf", PullsTest.bytes(40_000, 1), "tiny-Q8_0.gguf", PullsTest.bytes(70_000, 2),
@@ -117,6 +120,7 @@ class LookupsTest {
             var m = Pattern.compile("/(.+?/.+?)/resolve/[^/]+/(.+)").matcher(path);
             byte[] content = m.matches() && repos.containsKey(m.group(1)) ? repos.get(m.group(1)).get(m.group(2)) : null;
             if (content == null) { ex.sendResponseHeaders(404, -1); ex.close(); return; }
+            if (ex.getRequestMethod().equals("GET")) fileGets.add(path + " " + ex.getRequestHeaders().getFirst("Range"));
             ex.getResponseHeaders().set("X-Repo-Commit", COMMIT);
             ex.getResponseHeaders().set("ETag", "\"" + PullsTest.sha256(content) + "\"");
             if (ex.getRequestMethod().equals("HEAD")) {
@@ -208,6 +212,79 @@ class LookupsTest {
         assertEquals("llama", b.get("architecture"));
         assertEquals("http://127.0.0.1:" + hub.getAddress().getPort() + "/acme/tiny-GGUF", b.get("cardUrl"));
         assertFalse(Files.exists(dir.resolve("hub").resolve("models--acme--tiny-GGUF")), "a lookup downloads nothing");
+    }
+
+    /** A repo of one GGUF model, {@code file}, whose header is {@code header}, and a card naming its architecture. */
+    private void repo(String repo, String file, byte[] header, String architecture) {
+        byte[] content = java.util.Arrays.copyOf(header, header.length + 4096);   // the tensors' data, which isn't read
+        repos.put(repo, Map.of(file, content));
+        cards.put(repo, Map.of("gated", false, "gguf", Map.of("architecture", architecture)));
+    }
+
+    /**
+     * The lookup says what the GGUF's header says (fornax4j#541): its pooling type, and the kind the listing will give
+     * the model once downloaded (LocalModels.kind, by the same code), read from the start of the file with a range
+     * request, without downloading it.
+     */
+    @Test void aLookupSaysTheKindAndPoolingTypeItsGgufsHeaderGives() throws Exception {
+        record Case(String arch, Object pooling, String poolingType, String kind) {}
+        var cases = List.of(new Case("qwen3", 3L, "last", "embedding"), new Case("gemma-embedding2", 1L, "mean", "embedding"),
+                new Case("bert", 2, "cls", "embedding"), new Case("qwen3", 4L, "rank", "rerank"),
+                new Case("qwen3", 0L, "none", "chat"), new Case("qwen3", null, null, "chat"));
+        for (Case c : cases) {
+            byte[] header = c.pooling() == null
+                    ? GgufHeaderTest.gguf("general.architecture", c.arch(), c.arch() + ".context_length", 32768L,
+                            "tokenizer.ggml.tokens", new String[] {"a", "b"})
+                    : GgufHeaderTest.gguf("general.architecture", c.arch(), c.arch() + ".pooling_type", c.pooling(),
+                            "tokenizer.ggml.tokens", new String[] {"a", "b"});
+            repo("acme/model-GGUF", "model-Q8_0.gguf", header, c.arch());
+            fileGets.clear();
+            var r = lookup("acme/model-GGUF:Q8_0");
+            assertEquals(200, r.statusCode(), r.body());
+            var b = Json.object(r.body());
+            assertEquals(c.poolingType(), b.get("poolingType"), c + ": " + r.body());
+            assertEquals(c.kind(), b.get("kind"), c + ": " + r.body());
+            assertTrue(b.containsKey("poolingType") && b.containsKey("kind"), "both always said, null or not: " + r.body());
+            assertEquals(List.of("/acme/model-GGUF/resolve/" + COMMIT + "/model-Q8_0.gguf bytes=0-262143"), fileGets,
+                    "the start of the file alone is asked for");
+        }
+        assertFalse(Files.exists(dir.resolve("hub").resolve("models--acme--model-GGUF")), "a lookup downloads nothing");
+    }
+
+    /**
+     * Without a pooling type, the kind is the listing's for a GGUF that says none: chat, unless the model's name says
+     * it embeds. A model in parts is read from its first part.
+     */
+    @Test void theKindIsTheListingsWorkedOutTheSameWay() throws Exception {
+        repo("acme/nomic-embed-GGUF", "nomic-embed-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "nomic-bert"), "nomic-bert");
+        var b = Json.object(lookup("acme/nomic-embed-GGUF:Q8_0").body());
+        assertEquals("embedding", b.get("kind"), b.toString());
+        assertNull(b.get("poolingType"), b.toString());
+
+        byte[] first = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 1L);
+        repos.put("acme/big-GGUF", Map.of("Q8_0/big-Q8_0-00001-of-00002.gguf", java.util.Arrays.copyOf(first, first.length + 100),
+                "Q8_0/big-Q8_0-00002-of-00002.gguf", PullsTest.bytes(500, 4)));
+        cards.put("acme/big-GGUF", Map.of("gguf", Map.of("architecture", "qwen3")));
+        fileGets.clear();
+        b = Json.object(lookup("acme/big-GGUF:Q8_0").body());
+        assertEquals("mean", b.get("poolingType"), b.toString());
+        assertEquals("embedding", b.get("kind"), b.toString());
+        assertEquals(1, fileGets.size(), fileGets.toString());
+        assertTrue(fileGets.get(0).contains("-00001-of-00002.gguf"), fileGets.toString());
+    }
+
+    /**
+     * A header that can't be read (the file isn't a GGUF, or the Hub won't give it) leaves the kind and pooling type
+     * null, never guessed, and the lookup answers all the same.
+     */
+    @Test void aHeaderThatCantBeReadSaysNoKind() throws Exception {
+        var r = lookup("acme/tiny-GGUF:Q4_K_M");   // its files are made-up bytes, not a GGUF's
+        assertEquals(200, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertTrue(b.containsKey("kind") && b.containsKey("poolingType"), r.body());
+        assertNull(b.get("kind"), r.body());
+        assertNull(b.get("poolingType"), r.body());
+        assertEquals("llama", b.get("architecture"));
     }
 
     @Test void aLicenceTheCardDoesntStateIsNullNeverGuessed() throws Exception {
