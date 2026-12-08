@@ -196,8 +196,8 @@ class AceStepProviderTest {
      */
     @Test void theContextLimitNamesTheLmsContextAndTheSongsCodes() {
         assertEquals("ACE-Step's lyric LM has a context of 8192 tokens, shared by the prompt and lyrics, the plan it writes "
-                + "and the song's audio codes, 5 a second (3000 for 600 seconds): shorten the lyrics or the prompt, or ask "
-                + "for a shorter song", AceStepProvider.contextLimit(600));
-        assertTrue(AceStepProvider.contextLimit(30).contains("(150 for 30 seconds)"), AceStepProvider.contextLimit(30));
+                + "and the song's audio codes, up to 5 a second and 100 more (3100 for 600 seconds): shorten the lyrics or the "
+                + "prompt, or ask for a shorter song", AceStepProvider.contextLimit(600));
+        assertTrue(AceStepProvider.contextLimit(30).contains("(250 for 30 seconds)"), AceStepProvider.contextLimit(30));
     }
 }

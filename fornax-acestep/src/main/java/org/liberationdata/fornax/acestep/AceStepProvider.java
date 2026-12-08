@@ -92,9 +92,10 @@ public final class AceStepProvider extends SongProvider<AceStepModel> {
      */
     static String contextLimit(int seconds) {
         return "ACE-Step's lyric LM has a context of " + AceStepModel.LM_CONTEXT + " tokens, shared by the prompt and "
-                + "lyrics, the plan it writes and the song's audio codes, " + AceStepModel.CODES_PER_SECOND + " a second ("
-                + seconds * AceStepModel.CODES_PER_SECOND + " for " + seconds + " seconds): shorten the lyrics or the "
-                + "prompt, or ask for a shorter song";
+                + "lyrics, the plan it writes and the song's audio codes, up to " + AceStepModel.CODES_PER_SECOND
+                + " a second and " + AceStepModel.CODES_MARGIN + " more (" + (seconds * AceStepModel.CODES_PER_SECOND
+                + AceStepModel.CODES_MARGIN) + " for " + seconds + " seconds): shorten the lyrics or the prompt, or ask "
+                + "for a shorter song";
     }
 
     /**

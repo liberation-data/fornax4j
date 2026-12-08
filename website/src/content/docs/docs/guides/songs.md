@@ -66,7 +66,7 @@ load; send the request it returns.
 
 The lyric LM has a context of 8192 tokens (`AceStepModel.LM_CONTEXT`), whichever LM the set has, and one song's LM work
 shares it: the caption and lyrics, the plan it writes from them (the caption as it reads it, the tempo, the key and the
-like) and the song's audio codes, 5 a second (3000 for 600 seconds). A request that doesn't fit throws a
+like) and the song's audio codes, up to 5 a second and 100 more (3100 for 600 seconds). A request that doesn't fit throws a
 `ContextFullException`, and through `Fornax.open()`'s `SongMaker` its message says that limit and what the song's
 length takes of it. English lyrics within the bounds above always fit: about 3 to 4 characters make a token. Chinese,
 Japanese and Korean take about 0.5 to 0.65 tokens a character, and rare characters up to 3, so long lyrics in those
@@ -137,8 +137,10 @@ for a float (1e39), with the engine's own messages. A model loaded with a smalle
 same way. Every stream YuE2 writes is within them.
 
 Its LM's context (`Yue2Model.LM_CONTEXT`) holds a song's style and lyrics, the score it writes (up to 4096 tokens) and
-the song's frames, 25 a second (at most 9000: yue2.cpp's default stops there, at 360 seconds). Lyrics within the 8192
-characters the server takes fit unless they are mostly rare characters. A style and lyrics too long for it fail with an
+the song's frames, 25 a second (at most 9000: yue2.cpp's default stops there, at 360 seconds), which leaves the style
+and lyrics, in its template, about 11,500 tokens for a song of 360 seconds or more, and more for a shorter one. How many
+characters YuE2's tokenizer makes a token hasn't been measured, so how much of the 8192 characters the server takes
+fits isn't known. A style and lyrics too long for it fail with an
 `IllegalStateException` (`pipeline_generate failed`) from yue2.cpp's own check before it runs, which doesn't yet say
 why; one the LM finds too long as it runs throws a `ContextFullException`.
 

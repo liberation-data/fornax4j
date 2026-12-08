@@ -484,8 +484,8 @@ abstract class ModelsContract {
                     assertThrows(ContextLengthException.class, () -> fornax.load(id, 8192), id).reason(), id);
         }
         String said = "the song fills the language model's context: ACE-Step's lyric LM has a context of 8192 tokens, "
-                + "shared by the prompt and lyrics, the plan it writes and the song's audio codes, 5 a second (150 for 30 "
-                + "seconds): shorten the lyrics or the prompt, or ask for a shorter song";
+                + "shared by the prompt and lyrics, the plan it writes and the song's audio codes, up to 5 a second and 100 "
+                + "more (250 for 30 seconds): shorten the lyrics or the prompt, or ask for a shorter song";
         fake.failure = new org.liberationdata.fornax.ContextFullException(said);
         for (String id : List.of("ace-step", "yue2")) {
             var full = assertThrows(org.liberationdata.fornax.api.ContextFullException.class,

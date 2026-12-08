@@ -55,10 +55,14 @@ public final class AceStepModel implements FailableModel {
     /**
      * The lyric LM's context, in tokens: acestep.cpp's KV cache for it, whichever LM a set has (4B, 1.7B or 0.6B), which
      * no request or load changes. One song's LM work shares it: the prompt it reads (the caption and lyrics, in the LM's
-     * own tokens, in its template), the plan it writes from them, then the song's audio codes, 5 a second. A call that
-     * doesn't fit throws a {@link ContextFullException}. A set without the LM has no context.
+     * own tokens, in its template), the plan it writes from them, then the song's audio codes, up to 5 a second and
+     * {@link #CODES_MARGIN} more. A call that doesn't fit throws a {@link ContextFullException}. A set without the LM has
+     * no context.
      */
     public static final int LM_CONTEXT = 8192;
+
+    /** The audio codes past 5 a second acestep.cpp lets its LM write for a song, before it must have ended it. */
+    static final int CODES_MARGIN = 100;
 
     private final SingleModelEngine engine;
 

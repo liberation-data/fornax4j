@@ -49,7 +49,7 @@ class AceStepBindingsTest {
     /**
      * AceStepModel.LM_CONTEXT is the KV cache acestep.cpp gives its LM, in the checkout native/build.sh fetched when
      * there is one: the default ace_lm_default_params sets, which the shim doesn't change. And the LM writes the song's
-     * codes at AceStepModel.CODES_PER_SECOND a second, as the refusal says (#557).
+     * codes at AceStepModel.CODES_PER_SECOND a second and AceStepModel.CODES_MARGIN more, as the refusal says (#557).
      */
     @Test
     void theLmsContextIsAcestepCpps() throws IOException {
@@ -59,7 +59,8 @@ class AceStepBindingsTest {
         var maxSeq = Pattern.compile("p->max_seq\\s*=\\s*(\\d+);").matcher(lm);
         assertTrue(maxSeq.find(), "ace_lm_default_params' max_seq");
         assertEquals(AceStepModel.LM_CONTEXT, Integer.parseInt(maxSeq.group(1)));
-        assertTrue(lm.contains("(int) (a.duration * " + AceStepModel.CODES_PER_SECOND + ")"), "the codes' budget, a second's");
+        assertTrue(lm.contains("(int) (a.duration * " + AceStepModel.CODES_PER_SECOND + ") + " + AceStepModel.CODES_MARGIN + ";"),
+                "the codes' budget");
         assertFalse(Files.readString(Path.of("native/fornax_acestep.cpp")).contains("max_seq"), "the shim keeps the default");
     }
 }
