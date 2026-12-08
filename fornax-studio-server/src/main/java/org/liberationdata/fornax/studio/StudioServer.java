@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.TreeSet;
 import java.util.Set;
 import java.util.UUID;
@@ -116,8 +117,8 @@ import java.util.regex.Pattern;
  * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
  * or request under way before it exits anyway, naming the model; 10),
  * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
- * gone already), so a model never stays on the GPU after the app has gone; blank is none, and another value fails the
- * start, and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
+ * gone already), so a model never stays on the GPU after the app has gone; blank is none, and a value that isn't a pid
+ * fails the start, with a line saying so ({@link #parentPid}), and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
  * core dumps are off, unless {@code FORNAX_CORE_DUMPS=on} ({@link CoreDumps#offForThisServer}).
  *
  * <p>Who may call it. Listening on loopback alone doesn't keep out the web pages open in the user's browser: a page can
@@ -293,6 +294,13 @@ public final class StudioServer {
         // Before any engine loads: an abort() would leave a core holding the prompts, the models and the secret. The
         // hard limit is inherited by what this starts (ffmpeg), which is intended: it handles the same frames and sound.
         CoreDumps.offForThisServer("Fornax Studio's server");
+        OptionalLong parent;
+        try { parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID")); }
+        catch (IllegalArgumentException e) {
+            System.err.println("[fornax-studio] " + e.getMessage());   // the app shows its backend's last line
+            System.exit(1);
+            return;
+        }
         int port = Integer.parseInt(setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191"));
         long budget = (long) (Double.parseDouble(setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "24")) * (1L << 30));
         Set<Catalog.Kind> stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
@@ -304,9 +312,8 @@ public final class StudioServer {
         Duration shutdown = Duration.ofSeconds(Long.parseLong(setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10")));
         Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown(server, studio, shutdown, System.err),
                 "fornax-studio-shutdown"));
-        String parent = System.getenv("FORNAX_STUDIO_PARENT_PID");
-        if (parent != null && !parent.isBlank()) {
-            ProcessHandle.of(Long.parseLong(parent.trim())).ifPresentOrElse(
+        if (parent.isPresent()) {
+            ProcessHandle.of(parent.getAsLong()).ifPresentOrElse(
                     p -> p.onExit().thenRun(() -> System.exit(0)),
                     () -> System.exit(0));
         }
@@ -317,6 +324,22 @@ public final class StudioServer {
                 + (server.placement.server() == null ? "" : ", server " + server.placement.server())
                 + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
                 + ")");
+    }
+
+    /**
+     * {@code FORNAX_STUDIO_PARENT_PID}'s process id: none when it is unset or blank. Checked before anything starts.
+     *
+     * @throws IllegalArgumentException for a value that isn't a process id (a whole number above 0), its message one
+     *                                  line naming the variable and the value
+     */
+    static OptionalLong parentPid(String value) {
+        if (value == null || value.isBlank()) return OptionalLong.empty();
+        long pid;
+        try { pid = Long.parseLong(value.strip()); }
+        catch (NumberFormatException e) { pid = 0; }
+        if (pid > 0) return OptionalLong.of(pid);
+        throw new IllegalArgumentException("FORNAX_STUDIO_PARENT_PID is \"" + value.strip().replaceAll("\\p{Cntrl}", "?")
+                + "\", not a process id; leave it unset to run without a parent");
     }
 
     /**
