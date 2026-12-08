@@ -1,0 +1,18 @@
+---
+/**
+ * The Benchmarks page's backend comparison: the machine and driver each backend's figures come from, from
+ * src/data/backends.json. A component rather than JSX in the page, so the docs' Markdown (src/lib/docs-components.ts)
+ * renders the same list.
+ */
+import data from '../../data/backends.json';
+
+const NAMES: Record<string, string> = { vulkan: 'Vulkan', hip: 'HIP (ROCm)', metal: 'Metal', cuda: 'CUDA' };
+---
+<ul>
+{Object.entries(data.backends as Record<string, any>).map(([id, b]) => (
+    <li><strong>{NAMES[id] ?? id}</strong> ({b.date.slice(0, 10)}):
+    {' '}{b.machine.cpu}, {Math.round(b.machine.memoryBytes / 2 ** 30)} GB; {b.machine.os}
+    {b.machine.vulkanDriver ? `; ${b.machine.vulkanDriver}` : ''}{b.machine.rocm ? `; ${b.machine.rocm}` : ''}.
+    Peak memory: {b.memoryMethod}.</li>
+))}
+</ul>

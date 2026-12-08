@@ -13,7 +13,7 @@ messages until the release that has them is on Maven Central and its advisory is
 | 2 | **Test** it: the full suites on Vulkan, HIP and Metal, and the model-free build | the raw logs are read, the skips counted against the last release's, and the libraries' hashes are of this commit | |
 | 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` (add `-f version=<version>` if `gradle.properties` doesn't say `<version>-SNAPSHOT`) | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't, and checks `jbang-catalog.json` against the version | |
 | 4 | **Tag and publish** `v<version>` on GitHub, from that commit | the release workflow waits for approval | maintainer |
-| 5 | **Upload** to Maven Central | `verify-central` passes: the sample builds from repo1.maven.org; and `release-assets`: install.sh's downloads are on the release | maintainer, in `release` |
+| 5 | **Upload** to Maven Central | `verify-central` passes: the sample builds from repo1.maven.org; and `release-assets`: install.sh's downloads and the docs zip are on the release | maintainer, in `release` |
 | 6 | **JBang catalog:** pull `fornax4j/jbang-catalog`, then copy the tag's `jbang-catalog.json` | its `check-drift.sh` passes, and `jbang fornax@fornax4j --version` says the version (GitHub caches the file for 5 minutes) | |
 | 7 | **Studio:** `fornax.ref` is the tag's commit, `package.json` has its version, `npm test`, and the install checks for rpm and deb | the packaging jobs pass on the pull request and, by hand, the signed Mac build on main | maintainer, to merge |
 | 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
@@ -33,3 +33,38 @@ written.
 **When a step fails after approval,** fix it on main and release the next patch version; a version on Maven Central
 can't be replaced. A run that failed on a download (Maven Central answers 429 to GitHub's runners now and then) can be
 run again on the same tag.
+
+## The docs zip
+
+Each release attaches `fornax4j-docs-<version>.zip`: the docs pages of fornax4j.org (`website/src/content/docs/docs/`)
+at that tag, as plain Markdown. Its sha256 is in the release's `SHA256SUMS` and in `fornax4j-docs-<version>.zip.sha256`
+(`sha256sum`'s line, which `sha256sum -c` checks). The release workflow's `docs` job builds it with
+`website/scripts/docs-markdown.ts`, the generator that makes the site's `/llms.txt` and `/llms-full.txt`; the Website
+workflow builds it on every pull request that touches `website/`, and fails on a page it can't flatten.
+
+**The format is stable.** Apps pin a Fornax4j version and ingest that version's zip, so a reader written for one
+release reads the next. Any change to the format is called out in the changelog, and a change that could break a
+reader raises `format`. Format 1:
+
+- **Pages** are at the zip's root, in a tree that mirrors their URLs on fornax4j.org: the page at
+  `https://fornax4j.org/docs/guides/cli/` is `docs/guides/cli.md`, and `https://fornax4j.org/docs/` is
+  `docs/index.md`. Each is UTF-8 Markdown that starts with `# <title>`.
+- **Flattened:** no front matter, MDX import, component or `{expression}` is left. Asides are block quotes under a bold
+  `Note:`, `Tip:`, `Caution:` or `Danger:` and their title; tabs are a bold label over each tab's content; cards are a
+  list of links; the site's data components (benchmark and model tables, the model list) are Markdown tables and lists
+  of the same data. Code blocks are as on the site.
+- **Links** are absolute, to `https://fornax4j.org/...` (anchors included), never relative. Images the site serves
+  are linked absolutely; an image beside a page is dropped for its alt text. Audio is a `[Listen](...)` link.
+- **`index.md`** lists every page by the site's sidebar sections, in its order, in the llms.txt convention: a line
+  each, `- [<title>](<path>) (<url>): <description>`, under `## <section>`.
+- **`index.json`**, for programs:
+
+  ```json
+  {"format": 1, "version": "0.3.9", "commit": "<the tag's commit, 40 hex>",
+   "pages": [{"path": "docs/guides/cli.md", "title": "The fornax command", "url": "https://fornax4j.org/docs/guides/cli/"}]}
+  ```
+
+  `pages` is every page in the zip, in `index.md`'s order. `url` is the page's canonical address, exactly as the site
+  serves it, trailing slash included. Readers should ignore keys they don't know: adding one doesn't raise `format`.
+- **The bytes:** entries are deflated in `index.md`'s order and dated 1980-01-01, so the same tree built with the same
+  Node makes the same zip.

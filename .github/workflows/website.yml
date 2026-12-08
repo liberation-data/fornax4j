@@ -1,5 +1,5 @@
-# Builds the website (website/) and publishes it to GitHub Pages at fornax4j.org. A pull request that touches the site
-# builds it without publishing it.
+# Builds the website (website/) and publishes it to GitHub Pages at fornax4j.org, with /llms.txt and /llms-full.txt (the
+# docs as Markdown). A pull request that touches the site builds it, and the release's docs zip, without publishing it.
 name: Website
 
 on:
@@ -36,6 +36,15 @@ jobs:
               working-directory: website
             - run: npm test
               working-directory: website
+            # The docs zip each release attaches (RELEASING.md), as the release builds it: it fails, naming the page,
+            # on any page it can't flatten to Markdown, such as one with a component it doesn't know.
+            - name: Build the docs zip
+              working-directory: website
+              run: |
+                  set -euo pipefail
+                  version=$(sed -n 's/^version=//p' ../gradle.properties)
+                  node scripts/docs-markdown.ts zip --version "$version" --out "$RUNNER_TEMP/docs"
+                  unzip -l "$RUNNER_TEMP/docs/fornax4j-docs-$version.zip"
             - run: npm run build
               working-directory: website
               env:
