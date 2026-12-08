@@ -462,6 +462,21 @@ class ServerDownloadsTest {
     }
 
     /**
+     * An embedding model the server knows by a short name goes to the server's download route by that name, in its own
+     * case, as the server's route takes it, not as a reference the Hub would refuse (#572).
+     */
+    @Test void anEmbeddingModelGoesToTheServerByItsShortName() throws Exception {
+        var stream = pullAsync(" BGE-M3 ");
+        await(() -> !remote.downloads.isEmpty(), "the download route");
+        assertEquals(List.of("bge-m3"), Json.object(call("GET", "/api/catalogue", null).body()).get("following"));
+        remote.finish("bge-m3", null, null);
+        event(stream.get(10, TimeUnit.SECONDS), "done");
+        assertEquals(List.of("POST bge-m3"), remote.downloads);
+        assertEquals("qwen3-embedding-0.6b", ServerDownloads.embedding("Qwen3-Embedding-0.6B"));
+        assertNull(ServerDownloads.embedding("bge-m4"));
+    }
+
+    /**
      * A set no server serves, so not offered there, isn't got there either: video (#554), detection, segmentation and
      * a voice activity detector.
      */
