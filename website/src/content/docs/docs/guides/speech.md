@@ -10,7 +10,7 @@ audio decoder and the model's built-in voices. The class is `TtsModel`.
 ## Speak a line
 
 ```sh
-hf download ggml-org/Kokoro-82M-GGUF Kokoro-82M-F32.gguf mmproj-Kokoro-82M-F16.gguf
+fornax pull kokoro    # the model and its audio decoder, by the name in Fornax4j's catalogue
 ```
 
 <!-- snippet: Speech#speak -->
@@ -40,8 +40,8 @@ lists them.
 
 `TtsModel.Weights` names the models Fornax4j has been tried with, with their Hugging Face repository and files.
 `new TtsModel(Weights)` finds both files in the Hugging Face cache; if they aren't there, it fails with the
-command that fetches them: `fornax pull <name>` for a catalogue model, else `hf download`. `Weights.named("zonos3")` finds one by name, and `downloaded()` says whether
-its files are there.
+command that fetches them: `fornax pull <name>` for a catalogue model, else `hf download`. `Weights.named("zonos3")`
+finds one by name, and `downloaded()` says whether its files are there.
 
 | `Weights` | Voices | Licence | Notes |
 |---|---|---|---|

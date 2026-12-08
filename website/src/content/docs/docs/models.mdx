@@ -7,13 +7,13 @@ tableOfContents: false
 import FitsTable from '../../../components/docs/FitsTable.astro';
 import ModelList from '../../../components/docs/ModelList.astro';
 
-Every model in Fornax4j's catalogue: `fornax pull <id>` fetches one, and the Java API and Fornax Studio take the
+Every model in Fornax4j's catalogue: `fornax pull <id>` fetches one, and the Java API and Fornax4j Studio take the
 same ids. Each pulls the files listed at the commit shown, checked against their SHA-256. Memory is measured where
 it has been, and otherwise estimated from the download. Other models load by Hugging Face reference or path
 ([Downloading models](/docs/guides/models/)). The list is written from the catalogue's code by `./gradlew syncCatalog`.
 
 Models not in the catalogue, such as Meta's Llama, run by reference: `fornax pull <org>/<repo>:<quant>`. Their licence
-is yours to accept.
+is yours to accept. [Bring any model](/docs/guides/bring-any-model/) shows how, gated repos included.
 
 ## What fits your machine
 

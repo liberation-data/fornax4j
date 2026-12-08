@@ -31,7 +31,7 @@ way: they are the [`fornax` command](https://fornax4j.org/docs/guides/cli/), run
 > - **Maven:** `org.kiln4j:kiln-*` is now `org.fornax4j:fornax-*`.
 > - **Packages:** `org.liberationdata.kiln` is now `org.liberationdata.fornax`.
 > - **Settings:** `kiln.*` properties are now `fornax.*`, and `KILN_*` environment variables are now `FORNAX_*`.
-> - **Studio:** Fornax Studio keeps using an existing `~/.kiln-studio`.
+> - **Studio:** Fornax4j Studio keeps using an existing `~/.kiln-studio`.
 
 <!-- snippet: Readme#chat -->
 ```java
@@ -148,7 +148,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.3.7</version>
+            <version>0.3.8</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -176,7 +176,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.7"))
+    implementation(platform("org.fornax4j:fornax-bom:0.3.8"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -214,9 +214,9 @@ native/build.sh vulkan            # or hip | cuda | metal | cpu (see Building)
 ```
 
 The first run downloads the three models into the Hugging Face cache, logging each file; later runs need no network.
-To fetch them ahead of time, run `fornax pull qwen3-4b`, `fornax pull ace-step-turbo` and `fornax pull flux2-klein`,
-or `hf download` (the files are listed under [Models](#models)).
-To try models without writing code, use [Fornax Studio](https://github.com/liberation-data/fornax-studio).
+To fetch them ahead of time, run `fornax pull qwen3-4b`, `fornax pull ace-step-turbo` and `fornax pull flux2-klein`
+([Models](#models) says how to get the `fornax` command).
+To try models without writing code, use [Fornax4j Studio](https://github.com/liberation-data/fornax-studio).
 
 ## Status
 
@@ -363,8 +363,8 @@ compute timeout and lose the device. Fornax decodes ACE-Step audio in 512-frame 
 
 ## Models
 
-Fetch a model with `fornax pull <alias>`. To get the `fornax` command, install Fornax Studio and choose
-**Install fornax command** from its menu (coming in the next Fornax Studio release), run
+Fetch a model with `fornax pull <alias>`. To get the `fornax` command, install Fornax4j Studio and choose
+**Install fornax command** from its menu (coming in the next Fornax4j Studio release), run
 `jbang fornax@fornax4j` or [install.sh](https://fornax4j.org/install.sh), or build it from source (see
 [The fornax command](#the-fornax-command)).
 
@@ -389,7 +389,7 @@ page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
 
 Files go to the Hugging Face cache (`HF_HUB_CACHE`, `HF_HOME/hub` or `~/.cache/huggingface/hub`), in the layout
-`hf download` uses. There is one cache: `fornax`, `hf`, Fornax Studio and your own app all see the same files, and nothing
+`hf download` uses. There is one cache: `fornax`, `hf`, Fornax4j Studio and your own app all see the same files, and nothing
 is downloaded twice. Fornax also finds weights in a ComfyUI models folder (`FORNAX_MODEL_DIRS`).
 
 From Java, the same thing is `FornaxHub`, in `fornax-core`: `FornaxHub.standard().pull(ModelCatalog.require("flux2-klein"),
@@ -397,26 +397,18 @@ listener)` fetches a model's missing files with resume, SHA-256 checks, progress
 reports what is on disk and evicts a model's files. Or pass file paths directly. See
 [Downloading models](https://fornax4j.org/docs/guides/models/).
 
-Or fetch the files with the Hugging Face CLI:
+A model that isn't in the catalogue has no alias: fetch it by repo and file name with `fornax pull` (above), or, as
+a fallback, with the Hugging Face CLI. The embedder, reranker and stem splitter the examples use are such models:
 
 ```sh
-hf download unsloth/Qwen3-4B-Instruct-2507-GGUF Qwen3-4B-Instruct-2507-Q4_K_M.gguf
-hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf
-hf download PaddlePaddle/PaddleOCR-VL-1.6-GGUF PaddleOCR-VL-1.6-GGUF.gguf PaddleOCR-VL-1.6-GGUF-mmproj.gguf
 hf download Qwen/Qwen3-Embedding-0.6B-GGUF Qwen3-Embedding-0.6B-Q8_0.gguf
 hf download ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF qwen3-reranker-0.6b-q8_0.gguf
-hf download Serveurperso/ACE-Step-1.5-GGUF acestep-5Hz-lm-4B-Q8_0.gguf Qwen3-Embedding-0.6B-Q8_0.gguf \
-    acestep-v15-turbo-Q8_0.gguf vae-BF16.gguf
-hf download Serveurperso/YuE2-GGUF YuE2-3B-Q8_0.gguf YuE2-Vae-F32.gguf
-hf download ggerganov/whisper.cpp ggml-large-v3-turbo-q5_0.bin ggml-base.en.bin
 hf download thepatch/htdemucs-GGUF htdemucs-42M-v1.0-F32.gguf
-hf download black-forest-labs/FLUX.2-klein-base-4b-fp8 flux-2-klein-base-4b-fp8.safetensors
-hf download Comfy-Org/flux2-dev split_files/vae/flux2-vae.safetensors
-hf download Comfy-Org/z_image_turbo split_files/text_encoders/qwen_3_4b.safetensors
 ```
 
-Fornax loads a catalogue model's file at the commit the catalogue pins. `hf download` fetches `main`: if the repo has
-changed the file since, add the `--revision` that `HfCache.require`'s error names, or use `fornax pull`.
+For a catalogue model, use `fornax pull <alias>`: Fornax4j loads a catalogue model's files at the commit the catalogue
+pins, and `hf download` fetches `main`. If the repo has changed a file since, `hf download` needs the `--revision` that
+`HfCache.require`'s error names.
 
 ## The fornax command
 
@@ -451,8 +443,8 @@ Before a command loads a model it checks the model's size against free memory: a
 fit is refused (`--force` loads it anyway), and one that may not fit loads with a notice; see
 [When a model may not fit](https://fornax4j.org/docs/guides/cli/#when-a-model-may-not-fit).
 
-**Installing it.** Fornax Studio installs `fornax` onto your `PATH` from its menu, **Install fornax command**, using
-Studio's own Java and engines (coming in the next Fornax Studio release). On a machine without a desktop, such as a
+**Installing it.** Fornax4j Studio installs `fornax` onto your `PATH` from its menu, **Install fornax command**, using
+Studio's own Java and engines (coming in the next Fornax4j Studio release). On a machine without a desktop, such as a
 server, `curl -fsSL https://fornax4j.org/install.sh | sh` (or read it first with `curl -fsSLO` and `less`, where `q` quits)
 installs the release's `fornax-cli` zip for Linux x86_64 or an Apple-silicon Mac into `~/.local`, checked against its
 `SHA256SUMS`, on a Java 22 or newer you already have; see [The fornax command](https://fornax4j.org/docs/guides/cli/).
@@ -460,13 +452,13 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.7, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.8, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.3.7` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
+`-Pfornax.cli.nativesVersion=0.3.8` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
 at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
@@ -548,9 +540,11 @@ The song examples use the requests in `fornax-examples/src/main/resources/reques
 second argument. The request formats are the engines' own (see
 [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) and [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp)).
 
-## Fornax Studio
+<a id="fornax-studio"></a>
 
-`fornax-studio-server` is the backend of [Fornax Studio](https://github.com/liberation-data/fornax-studio), a desktop app for
+## Fornax4j Studio
+
+`fornax-studio-server` is the backend of [Fornax4j Studio](https://github.com/liberation-data/fornax-studio), a desktop app for
 trying models: a JDK-only HTTP server on localhost (`com.sun.net.httpserver`, replies streamed as server-sent events)
 that lists what in the Hugging Face cache Fornax can run, downloads Fornax's model sets into it (`FornaxHub`), keeps
 models in a `ModelPool`, and serves chat (with a tool-calling demo through `chatJson`), images, songs (ACE-Step and

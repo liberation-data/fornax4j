@@ -16,10 +16,10 @@ this folder out of the repository and build it anywhere.
 mvn -q compile exec:java                       # or: mvn -q compile exec:java -Dexec.args='"Name a country song about a robot"'
 ```
 
-The first run downloads the model (Qwen3 4B, 2.5 GB) into the Hugging Face cache, shared with `hf`, Fornax Studio and
+The first run downloads the model (Qwen3 4B, 2.5 GB) into the Hugging Face cache, shared with `hf`, Fornax4j Studio and
 the `fornax` command, and the natives jar (about 130 MB on Linux), whose engine Fornax extracts to its cache. To
-fetch the model ahead of time: `fornax pull qwen3-4b`, or `hf download unsloth/Qwen3-4B-Instruct-2507-GGUF
-Qwen3-4B-Instruct-2507-Q4_K_M.gguf`.
+fetch the model ahead of time: `fornax pull qwen3-4b` (to get the `fornax` command, see
+[Installing it](https://fornax4j.org/docs/guides/cli/#installing-it)).
 
 ## Building against another Fornax
 
@@ -27,8 +27,8 @@ The version is `fornaxVersion` in `gradle.properties` and `fornax.version` in `p
 yourself, run `./gradlew publishToMavenLocal` in the Fornax repository, then:
 
 ```sh
-./gradlew run -PfornaxLocal=true -PfornaxVersion=0.3.8-SNAPSHOT  # -PfornaxLocal adds ~/.m2 to the repositories
-mvn -q compile exec:java -Dfornax.version=0.3.8-SNAPSHOT       # Maven always looks in ~/.m2 first
+./gradlew run -PfornaxLocal=true -PfornaxVersion=0.3.9-SNAPSHOT  # -PfornaxLocal adds ~/.m2 to the repositories
+mvn -q compile exec:java -Dfornax.version=0.3.9-SNAPSHOT       # Maven always looks in ~/.m2 first
 ```
 
 ## Did it work?

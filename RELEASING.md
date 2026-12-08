@@ -1,6 +1,6 @@
 # Releasing Fornax
 
-A Fornax release includes Fornax Studio. It isn't done until Studio is out on that version, and the JBang catalog, the
+A Fornax release includes Fornax4j Studio. It isn't done until Studio is out on that version, and the JBang catalog, the
 skills plugin, the site and the docs name it.
 
 Each upload waits in the `release` environment for a maintainer's approval. Nobody else approves it, and an approval is

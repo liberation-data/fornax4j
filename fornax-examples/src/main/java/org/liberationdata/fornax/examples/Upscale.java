@@ -11,7 +11,8 @@ import java.nio.file.Path;
 /**
  * Upscale an image with an ESRGAN model through stable-diffusion.cpp.
  * Usage: Upscale <in.png> <out.png> [-Dfactor=4] [-Dtile=128] [-Dmodel=path/to/model.safetensors]
- * The model defaults to RealESRGAN_x4plus (BSD-3-Clause) from the Hugging Face cache:
+ * The model defaults to RealESRGAN_x4plus (BSD-3-Clause) from the Hugging Face cache. It isn't in Fornax4j's catalogue,
+ * so fetch it by repo and file, with fornax pull or the Hugging Face CLI:
  *   hf download Comfy-Org/Real-ESRGAN RealESRGAN_x4plus.safetensors
  */
 public class Upscale {

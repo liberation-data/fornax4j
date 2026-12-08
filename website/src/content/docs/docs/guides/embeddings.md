@@ -14,6 +14,10 @@ Both are a `LlamaModel` loaded in another `Mode`. They run through llama.cpp's p
 
 ## Embed
 
+The embedding and reranking models on this page aren't in Fornax4j's [catalogue](/docs/guides/models/#the-catalogue),
+so they have no `fornax pull` name. Fetch each by repo and file name: with `fornax pull` and the same two arguments, or
+with the Hugging Face CLI, as below. Both use the same Hugging Face cache.
+
 ```sh
 hf download Qwen/Qwen3-Embedding-0.6B-GGUF Qwen3-Embedding-0.6B-Q8_0.gguf
 ```

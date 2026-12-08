@@ -10,7 +10,7 @@ The class is `WhisperModel`.
 ## Transcribe a file
 
 ```sh
-hf download ggerganov/whisper.cpp ggml-large-v3-turbo-q5_0.bin
+fornax pull whisper-large-v3-turbo    # by the name in Fornax4j's catalogue
 ```
 
 <!-- snippet: SpeechToText#transcribe -->
@@ -91,7 +91,7 @@ speed: about 50% longer than without DTW in the test above.
 
 `WhisperModel.Weights` names the files from whisper.cpp's own repository on Hugging Face (`ggerganov/whisper.cpp`).
 `new WhisperModel(Weights)` finds the file in the Hugging Face cache; if it isn't there, it fails with the
-`hf download` command that fetches it. `Weights.named("base.en")` finds one by name.
+command that fetches it. `Weights.named("base.en")` finds one by name.
 
 The path can also be a [model reference](/docs/guides/models/#by-reference) or a catalogue alias, downloaded on first
 use. One that names a `Weights` file gets that entry's alignment:
@@ -160,7 +160,7 @@ only its own timestamps. The VAD model is under 1 MB and runs on the CPU. It is 
 `fornax transcribe --vad` uses it, pulling it first if need be:
 
 ```sh
-fornax pull silero-vad      # or: hf download ggml-org/whisper-vad ggml-silero-v6.2.0.bin
+fornax pull silero-vad
 fornax transcribe interview.wav --vad
 ```
 
@@ -232,7 +232,7 @@ language model with an audio encoder in its mmproj. `LlamaModel` loads it like a
 carries `Audio` instead of an image. It gives text only: no word timings, segments or subtitles.
 
 ```sh
-hf download ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf
+fornax pull qwen3-asr-0.6b    # the model and its mmproj, the audio encoder
 ```
 
 <!-- snippet: SpeechToText#qwen3asr -->
@@ -268,7 +268,7 @@ for (Audio piece : talk.splitAtPauses(240))     // at most 4 minutes each, cut w
     text.append(asr.chat(List.of(Message.user("Transcribe audio to text", piece)), greedy).text().strip()).append(' ');
 ```
 
-That is what `fornax transcribe` and Fornax Studio do with Qwen3-ASR, through `SpeechRecognition` in `fornax-llama`,
+That is what `fornax transcribe` and Fornax4j Studio do with Qwen3-ASR, through `SpeechRecognition` in `fornax-llama`,
 which your code can call too: `SpeechRecognition.transcribe(asr, talk, null).text()`, with the model loaded at
 `SpeechRecognition.CONTEXT`. On the explainer's seven narration clips joined
 twice over (4.4 minutes, two pieces), Qwen3-ASR 0.6B's word error rate was 8.3%, against 9.2% for the clips one at a
@@ -321,7 +321,7 @@ on the `PATH` and the models downloaded:
 ```sh
 native/build.sh vulkan llama whisper
 ./gradlew :fornax-api:jar :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
-V=0.3.8-SNAPSHOT
+V=0.3.9-SNAPSHOT
 CP=fornax-api/build/libs/fornax-api-$V.jar:fornax-core/build/libs/fornax-core-$V.jar:fornax-llama/build/libs/fornax-llama-$V.jar:fornax-whisper/build/libs/fornax-whisper-$V.jar
 J="java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan -cp $CP scripts/AsrEval.java"
 $J whisper large-v3-turbo        # beam 5; add 1 for greedy
@@ -370,10 +370,10 @@ fornax transcribe talk.wav --model whisper-large-v3-turbo --words
 fornax transcribe talk.wav --model qwen3-asr-0.6b              # text only: --words, --language and --vad are refused
 ```
 
-Fornax Studio's backend transcribes with the same four models and the same limits (`POST /api/transcribe`, a WAV in):
+Fornax4j Studio's backend transcribes with the same four models and the same limits (`POST /api/transcribe`, a WAV in):
 Whisper large-v3-turbo by default, with each word's times when asked, Whisper base.en, and Qwen3-ASR 0.6B, marked as
 the fast one, or 1.7B, for text alone, long audio cut at pauses as above
-([Fornax Studio](/docs/getting-started/#fornax-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
+([Fornax4j Studio](/docs/getting-started/#fornax4j-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
 WAV in base64 (8 minutes of 48 kHz stereo); 16 kHz mono is what the models hear. A longer one is refused (413). Its
 `done` event's `cutShort` is true when a piece of Qwen3-ASR's transcript may be cut short, where `fornax transcribe`
 warns; it is always false from Whisper. Connected to a Fornax4j Server, Studio transcribes there instead, with no

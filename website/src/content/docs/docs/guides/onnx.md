@@ -26,7 +26,7 @@ val onnxRuntime =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64" else "linux-x86_64"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.7"))
+    implementation(platform("org.fornax4j:fornax-bom:0.3.8"))
     implementation("org.fornax4j:fornax-onnx")
     runtimeOnly("org.fornax4j:fornax-onnxruntime-$onnxRuntime")
 }
@@ -86,7 +86,8 @@ try (var encoder = OnnxModel.open(source, OrtSession.Options.defaults())) {
 }
 ```
 
-`HfCache.require` finds a file in the Hugging Face cache, or fails with the command that fetches it (`fornax pull <name>` for a catalogue model).
+`HfCache.require` finds a file in the Hugging Face cache, or fails with the command that fetches it: `fornax pull <name>`
+for a catalogue model, else `hf download`.
 Opening a model never downloads anything.
 
 What `open` does, in order:

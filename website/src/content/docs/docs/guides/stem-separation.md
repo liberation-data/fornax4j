@@ -9,6 +9,9 @@ timing; the backing is a karaoke track or a bed for a new vocal. The class is `D
 
 ## Split a song
 
+HTDemucs isn't in Fornax4j's [catalogue](/docs/guides/models/#the-catalogue), so it has no `fornax pull` name: fetch it
+by repo and file name with the Hugging Face CLI (or `fornax pull` with the same two arguments).
+
 ```sh
 hf download thepatch/htdemucs-GGUF htdemucs-42M-v1.0-F32.gguf
 ```
@@ -51,7 +54,7 @@ published weights match PyTorch demucs sample for sample.
 
 `DemucsModel.Weights` names stems.cpp's conversions of Meta's checkpoints, in `thepatch/htdemucs-GGUF` on Hugging
 Face. `new DemucsModel(Weights)` finds the file in the Hugging Face cache; if it isn't there, it fails with the
-`hf download` command that fetches it.
+command that fetches it.
 
 | `Weights` | File | Size | Stems |
 |---|---|---|---|

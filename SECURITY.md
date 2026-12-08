@@ -29,7 +29,7 @@ memory corruption here. In scope:
   traversal out of the cache, a token sent to a host other than the Hub, a checksum that isn't checked, or a cache
   entry another model can overwrite.
 - **The isolated worker.** The child process, its socket and its shared memory (`fornax.isolation=process`).
-- **Fornax Studio's local server** (`fornax-studio-server`) and any future Fornax server: anything reachable from
+- **Fornax4j Studio's local server** (`fornax-studio-server`) and any future Fornax server: anything reachable from
   outside the machine, or from a web page in the user's browser.
 
 Out of scope: bugs in an upstream engine that Fornax's use doesn't reach (report those upstream, though we'd like to

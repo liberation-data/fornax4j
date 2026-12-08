@@ -32,9 +32,9 @@ npm test          # src/lib's tests (node:test)
   `src/lib/engines.ts` lists (`npm test` fails while a module in catalog.json has no tile).
 - `src/assets/splash.jpg` and `src/assets/logo.png` were generated with OpenAI's image API (gpt-image-2.6-sunburst).
   The favicons in `public/` are the logo, resized. Alternates live in `art-candidates/` (not committed).
-- `src/lib/github.ts` reads Fornax Studio's latest release and the repos' stars from GitHub's API while the site builds
-  (with `GITHUB_TOKEN` if it's set), so a visitor's browser never calls GitHub. Without a release, or without GitHub,
-  the page says the downloads are on their way. `.github/workflows/website.yml` rebuilds the site daily so a new
+- `src/lib/github.ts` reads Fornax4j Studio's latest release and the repos' stars from GitHub's API while the site
+  builds (with `GITHUB_TOKEN` if it's set), so a visitor's browser never calls GitHub. Without a release, or without
+  GitHub, the page says the downloads are on their way. `.github/workflows/website.yml` rebuilds the site daily so a new
   release shows up; `npm test` runs `src/lib/github.test.ts` (node:test) against each answer GitHub can give.
 - `scripts/video.sh` makes the explainer's web copy, HLS segments, poster, end frame and captions in `public/video/`
   from the video build's mp4; the page reads its length from the playlist, and serves the poster as AVIF, WebP and

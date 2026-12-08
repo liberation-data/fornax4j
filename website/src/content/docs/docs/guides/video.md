@@ -15,17 +15,15 @@ even at small sizes. Start small (see [Render small first](#render-small-first))
 Fornax4j's example uses ComfyUI's int8 build of LTX-2.5 from `Lightricks/LTX-2.5`:
 
 ```sh
-hf download Lightricks/LTX-2.5 \
-    diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors \
-    text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors \
-    vae/ltx-2.5-video-vae-conv-bf16.safetensors \
-    vae/ltx-2.5-audio-vae-bf16.safetensors \
-    latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors
+fornax pull ltx-2.5-distilled
 ```
+
+That fetches all five files: the distilled transformer, the text encoder (Gemma 4 12B), the video and audio VAEs and
+the latent upscaler.
 
 The upscaler is only for the [two-stage recipe](#the-two-stage-recipe). Start with the distilled model: it is made
 to finish in few steps. The undistilled `dev` is the same size, takes about 20 steps at CFG 3 in one pass, and is for
-experiments: in our few comparisons it wasn't the better one, and its sound was less reliable. For it, swap `distilled` for `dev` in the first file name.
+experiments: in our few comparisons it wasn't the better one, and its sound was less reliable. For it, `fornax pull ltx-2.5-dev`.
 
 ## A clip with sound
 
@@ -136,7 +134,7 @@ at full size. This is ComfyUI's "Image to Video (LTX-2.5)" workflow, step for st
 | Tiled VAE decode | `vae_tiling.enabled` |
 
 The recipe is for the distilled model: its sigmas are fixed. In our comparisons `dev` on them was
-soft, and once its faces dissolved, in ComfyUI too. Render `dev` in one pass. The example refuses `dev` in two-stage, and so does Fornax Studio's backend.
+soft, and once its faces dissolved, in ComfyUI too. Render `dev` in one pass. The example refuses `dev` in two-stage, and so does Fornax4j Studio's backend.
 
 In Java, that is a request with more options, at the draft size:
 

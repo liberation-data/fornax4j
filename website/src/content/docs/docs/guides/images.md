@@ -26,12 +26,10 @@ try (var images = new DiffusionModel(DiffusionModel.Config.builder().model("flux
 }
 ```
 
-Or file by file, after fetching them:
+Or file by file, after fetching them with the [`fornax` command](/docs/guides/cli/):
 
 ```sh
-hf download black-forest-labs/FLUX.2-klein-base-4b-fp8 flux-2-klein-base-4b-fp8.safetensors
-hf download Comfy-Org/flux2-dev split_files/vae/flux2-vae.safetensors
-hf download Comfy-Org/z_image_turbo split_files/text_encoders/qwen_3_4b.safetensors
+fornax pull flux2-klein     # the diffusion model, the VAE and the text encoder, from three repos
 ```
 
 <!-- snippet: Images#flux -->
@@ -67,8 +65,7 @@ The text encoder here is Qwen3 4B, from Z-Image Turbo's repository: FLUX.2 [klei
 Qwen-Image 2512 is a much larger model, and slower. Its text encoder is Qwen2.5-VL 7B.
 
 ```sh
-hf download Comfy-Org/Qwen-Image_ComfyUI split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors \
-    split_files/vae/qwen_image_vae.safetensors split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors
+fornax pull qwen-image      # the diffusion model, the VAE and the text encoder
 ```
 
 <!-- snippet: Images#qwen-image -->
@@ -93,7 +90,7 @@ Fornax4j's examples use 20 steps at CFG 2.5. At 1024×1024 that took about 13 mi
 Qwen-Image-Edit 2511 takes a reference image and an instruction. It uses Qwen-Image's VAE and text encoder:
 
 ```sh
-hf download Comfy-Org/Qwen-Image-Edit_ComfyUI split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors
+fornax pull qwen-image-edit     # its diffusion model, and Qwen-Image's VAE and text encoder if they aren't there yet
 ```
 
 <!-- snippet: Images#edit -->
@@ -203,6 +200,9 @@ stable-diffusion.cpp silently ignores some settings that don't fit together. For
 A LoRA is a small adapter that teaches a model a style, a subject or a faster schedule. Give a request a list of
 `Lora(file, weight)`; weight 1 is full strength.
 
+LoRAs aren't in Fornax4j's [catalogue](/docs/guides/models/#the-catalogue), so fetch one by repo and file name, with
+the Hugging Face CLI (or `fornax pull` with the same two arguments):
+
 ```sh
 hf download adirik/pixel-art-lora-flux.2-klein-4B pixelart_lora.safetensors     # Apache 2.0
 ```
@@ -234,7 +234,7 @@ program as sd-cli for this recipe, but hasn't rendered it on the Radeon 8060S: t
 its text encoder take about 51 GB of the 64 GB the Vulkan driver lets the GPU use, which leaves too little to
 compute with (see [engine notes](https://github.com/liberation-data/fornax4j/blob/main/docs/engine-notes.md)). A
 smaller (fp8 or GGUF) file should fit. These are the
-settings ComfyUI's Qwen-Image-Edit 2511 workflow uses:
+settings ComfyUI's Qwen-Image-Edit 2511 workflow uses (a LoRA, so not in the catalogue):
 
 ```sh
 hf download lightx2v/Qwen-Image-Edit-2511-Lightning Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors
@@ -254,7 +254,7 @@ var request = new DiffusionModel.Request("make the sign say FORNAX", w, h, 4, 1.
 ## Upscaling
 
 `Upscaler` runs an ESRGAN-family model, such as RealESRGAN_x4plus (BSD-3-Clause), over an image. It loads the
-model once and keeps it loaded:
+model once and keeps it loaded. It isn't in the catalogue either:
 
 ```sh
 hf download Comfy-Org/Real-ESRGAN RealESRGAN_x4plus.safetensors
@@ -284,8 +284,7 @@ Z-Image Turbo is a distilled model: it needs only a few steps, at CFG 1. It shar
 uses the FLUX.1 VAE.
 
 ```sh
-hf download Comfy-Org/z_image_turbo split_files/diffusion_models/z_image_turbo_bf16.safetensors \
-    split_files/vae/ae.safetensors split_files/text_encoders/qwen_3_4b.safetensors
+fornax pull z-image-turbo   # the diffusion model, the FLUX.1 VAE and Qwen3 4B
 ```
 
 <!-- snippet: Images#z-image -->
@@ -304,7 +303,7 @@ try (var images = new DiffusionModel(config)) {
 ```
 
 The catalogue knows it as `z-image-turbo`, so `fornax image z-image-turbo "..."`, the OpenAI-compatible server and
-Fornax Studio use these settings (8 steps, CFG 1.0) unless told otherwise.
+Fornax4j Studio use these settings (8 steps, CFG 1.0) unless told otherwise.
 
 ## ERNIE-Image-Turbo
 
@@ -312,8 +311,7 @@ Baidu's ERNIE-Image-Turbo (Apache-2.0) is distilled like Z-Image Turbo: 8 steps 
 that klein uses and a Ministral 3 3B text encoder, here both as GGUFs:
 
 ```sh
-fornax pull ernie-image-turbo     # or: hf download unsloth/ERNIE-Image-Turbo-GGUF ernie-image-turbo-Q8_0.gguf, and
-                                  #     unsloth/Ministral-3-3B-Instruct-2512-GGUF Ministral-3-3B-Instruct-2512-Q8_0.gguf
+fornax pull ernie-image-turbo     # the diffusion model, the FLUX.2 VAE and Ministral 3 3B, from three repos
 fornax image ernie-image-turbo "a brick kiln at dusk in the Australian outback, warm light, photograph"
 ```
 
