@@ -564,7 +564,8 @@ public final class LocalModels {
 
     /**
      * Serves a model downloaded here because a caller asked for it ({@link #downloadable}), as if it had been started
-     * with it: requests may name it and it is listed, though downloads aren't allowed. For the life of this, not saved.
+     * with it: requests may name it and it is listed, though downloads aren't allowed. For the life of this: a host
+     * that keeps it for its next start is told through {@link LocalRuntime#requested}.
      */
     public void requested(String name) { requested.add(name.strip()); }
 

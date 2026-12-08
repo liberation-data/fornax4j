@@ -1968,4 +1968,244 @@ class ModelRoutesTest {
         var after = estimate(CHAT, q);
         assertEquals(before.body(), after.body(), "its own counted as free");
     }
+
+    // ---- models downloaded by reference, across a restart ----
+
+    /** A reranker and a stems model named by Hub reference, as a client adds them. */
+    static final String RANK_REF = "someone/tiny-reranker-GGUF:reranker-Q8_0.gguf",
+            STEMS_REF = "someone/demucs-GGUF:htdemucs.gguf";
+
+    /**
+     * The Hub the test downloads from, on loopback, answering for each repo's one file (the file itself, as
+     * huggingface.co does for a small one), by the file's name: {@code repo -> gguf}.
+     */
+    private com.sun.net.httpserver.HttpServer hub(Map<String, byte[]> files) throws Exception {
+        String commit = "c".repeat(40);
+        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            try (x) {
+                String path = x.getRequestURI().getPath();
+                boolean info = path.startsWith("/api/models/");
+                String[] parts = path.substring(info ? "/api/models/".length() : 1).split("/");
+                var file = files.entrySet().stream().filter(e -> e.getKey().startsWith(parts[0] + "/" + parts[1] + ":"))
+                        .findFirst().orElse(null);
+                if (file == null) { x.sendResponseHeaders(404, -1); return; }
+                byte[] gguf = file.getValue();
+                String name = file.getKey().substring(file.getKey().indexOf(':') + 1);
+                var blob = new java.io.ByteArrayOutputStream();
+                blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                blob.write(gguf);
+                String etag;
+                try {
+                    etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
+                } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+                byte[] body = info ? ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"" + name + "\",\"size\":"
+                        + gguf.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8) : gguf;
+                x.getResponseHeaders().set("X-Repo-Commit", commit);
+                x.getResponseHeaders().set("ETag", "\"" + etag + "\"");
+                if (x.getRequestMethod().equals("HEAD")) {
+                    x.getResponseHeaders().set("Content-Length", String.valueOf(body.length));
+                    x.sendResponseHeaders(200, -1);
+                } else {
+                    x.sendResponseHeaders(200, body.length);
+                    x.getResponseBody().write(body);
+                }
+            }
+        });
+        api.start();
+        return api;
+    }
+
+    /** The reranker's and the stems model's GGUFs, by reference: headers that say what each is. */
+    private static Map<String, byte[]> rankAndStems() {
+        return Map.of(
+                RANK_REF, org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L),
+                STEMS_REF, org.liberationdata.fornax.hub.GgufHeaderTest.gguf(
+                        "general.architecture", "htdemucs", "stems.model", "htdemucs", "stems.samplerate", 44100));
+    }
+
+    /** Downloads the model through the route, and waits until it is on disk: not_loaded, no longer downloading. */
+    private void download(String ref) throws Exception {
+        var r = post("/v1/models/" + ref + "/download");
+        assertTrue(r.statusCode() == 202 || r.statusCode() == 200, r.body());
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (!"not_loaded".equals(get(listed(ref), "state", "status"))) {
+            assertTrue(System.nanoTime() < until, "still " + get(listed(ref), "state"));
+            Thread.sleep(20);
+        }
+        assertNull(get(listed(ref), "state", "error"), "downloaded");
+    }
+
+    /**
+     * Downloads the reranker and the stems model through the route of a server on a Hub of the test's own, then stops
+     * that Hub: the servers after it are offline, so whatever they serve comes from the disk.
+     */
+    private void downloadRankAndStems() throws Exception {
+        var api = hub(rankAndStems());
+        try {
+            hubEndpoint = URI.create("http://127.0.0.1:" + api.getAddress().getPort());
+            start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+            download(RANK_REF);
+            download(STEMS_REF);
+        } finally {
+            server.close();
+            api.stop(0);
+            hubEndpoint = null;
+        }
+    }
+
+    private List<String> savedRequested() throws Exception { return SavedRequested.read(data.resolve(SavedRequested.FILE)); }
+
+    private HttpResponse<String> rerank(String model) throws Exception {
+        return post("/v1/rerank", "{\"model\": " + org.liberationdata.fornax.Json.quote(model)
+                + ", \"query\": \"a kiln\", \"documents\": [\"a furnace\", \"a tax return\"]}");
+    }
+
+    /** Whether /v1/models lists the model. */
+    private boolean isListed(String id) throws Exception {
+        return ((List<?>) get(json(send("GET", "/v1/models")), "data")).stream().anyMatch(m -> id.equals(get(m, "id")));
+    }
+
+    /**
+     * A reranker and a stems model downloaded by reference through the route are saved once on disk, and a new server
+     * on the same data directory, offline, without --allow-downloads and loading only when told to, lists both as not
+     * loaded, loads them through the routes, and serves them: for their own uses, read from their headers (#552).
+     */
+    @Test void modelsDownloadedByReferenceSurviveARestart() throws Exception {
+        downloadRankAndStems();
+        assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested());
+
+        logged.clear();
+        explicit();
+        for (String ref : List.of(RANK_REF, STEMS_REF)) {
+            assertTrue(isListed(ref), ref + " listed");
+            assertEquals("not_loaded", get(listed(ref), "state", "status"));
+        }
+        assertEquals("rerank", get(listed(RANK_REF), "kind"));
+        assertEquals("stems", get(listed(STEMS_REF), "kind"));
+        assertEquals(409, rerank(RANK_REF).statusCode(), "not loaded: --load explicit refuses it");
+
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + STEMS_REF + "/load").statusCode());
+        assertEquals(List.of("RERANK:" + RANK_REF, "STEMS:" + STEMS_REF), fake.loaded);
+        var ranked = rerank(RANK_REF);
+        assertEquals(200, ranked.statusCode(), ranked.body());
+        var split = stems(STEMS_REF);
+        assertEquals(200, split.statusCode(), split.body());
+        assertEquals(List.of("RERANK:" + RANK_REF, "STEMS:" + STEMS_REF), fake.loaded, "served by the loaded ones");
+
+        // an unload removes nothing: still on disk, still served, after the next restart too
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/unload").statusCode());
+        assertTrue(isListed(RANK_REF), "listed once unloaded");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested());
+        assertEquals(200, rerank(RANK_REF).statusCode(), "loaded by its request");
+    }
+
+    /**
+     * A saved pin of a model downloaded by reference is honoured at the next start, without --allow-downloads: the
+     * model is served again before the pins are restored.
+     */
+    @Test void aPinOfAModelDownloadedByReferenceSurvivesARestart() throws Exception {
+        downloadRankAndStems();
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/pin").statusCode());
+        assertEquals(List.of(RANK_REF), saved());
+
+        restart(LocalRuntime.Loading.EXPLICIT);
+        assertEquals(List.of("RERANK:" + RANK_REF), fake.loaded, "pinned again at start");
+        assertEquals(true, get(listed(RANK_REF), "pinned"));
+        assertEquals(200, rerank(RANK_REF).statusCode());
+    }
+
+    /**
+     * A model named by reference that a model route loads (here with --allow-downloads, which lets any one on disk be)
+     * is saved once loaded, and served after a restart without --allow-downloads; one the server was started with
+     * isn't saved by its load, as -m serves it whenever it is given. A refused load saves nothing.
+     */
+    @Test void aModelLoadedByReferenceIsSavedOnceLoaded() throws Exception {
+        Path keep = data;
+        data = null;   // downloaded without saving anything
+        downloadRankAndStems();
+        data = keep;
+
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(STEMS_REF), true);
+        assertFalse(Files.exists(data.resolve(SavedRequested.FILE)), "nothing saved by a download not through this one");
+        assertEquals(400, post("/v1/chat/completions", "{\"model\": \"" + RANK_REF
+                + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}").statusCode());
+        made = f -> f.loadFailure = new IllegalStateException("no room in the engine");
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        assertNotEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertFalse(Files.exists(data.resolve(SavedRequested.FILE)), "a load that failed saves nothing");
+
+        made = f -> {};
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(STEMS_REF), true);
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + STEMS_REF + "/load").statusCode());
+        assertEquals(List.of(RANK_REF), savedRequested(), "the -m model isn't saved");
+
+        restart(LocalRuntime.Loading.EXPLICIT);
+        assertTrue(isListed(RANK_REF));
+        assertFalse(isListed(STEMS_REF), "not started with it now, nor saved");
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(200, rerank(RANK_REF).statusCode());
+        assertEquals(404, post("/v1/models/" + STEMS_REF + "/load").statusCode(), "not served without -m");
+    }
+
+    /**
+     * A saved model whose files are gone from the cache when the server starts isn't listed or served, as a catalogue
+     * set not on disk isn't: it is dropped from the file, and the start says so. A download adds it again.
+     */
+    @Test void aSavedModelWhoseFilesAreGoneIsDropped() throws Exception {
+        downloadRankAndStems();
+        try (var files = Files.walk(dir.resolve("hf/models--someone--tiny-reranker-GGUF"))) {
+            for (Path p : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);
+        }
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertFalse(isListed(RANK_REF));
+        assertTrue(isListed(STEMS_REF));
+        assertEquals(404, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(404, rerank(RANK_REF).statusCode(), "not downloaded for a request either");
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not serving " + RANK_REF + " again, as saved in "
+                + data.resolve(SavedRequested.FILE) + ": its files aren't in the model cache now")), logged.toString());
+        assertEquals(List.of(STEMS_REF), savedRequested(), "dropped");
+    }
+
+    /**
+     * A file of these that can't be read, or isn't one, is logged, and the server starts serving none of them; it is
+     * left alone until the next model added replaces it.
+     */
+    @Test void aCorruptFileOfModelsDownloadedByReferenceIsLoggedAndTheServerStarts() throws Exception {
+        downloadRankAndStems();
+        Path file = data.resolve(SavedRequested.FILE);
+        for (String content : List.of("not json", "{\"requested\": \"" + RANK_REF + "\"}", "{\"requested\": [1]}", "[]")) {
+            Files.writeString(file, content);
+            restart(LocalRuntime.Loading.ON_REQUEST);
+            assertEquals(200, send("GET", "/health").statusCode(), content);
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("can't read the models downloaded by reference in " + file)),
+                    content + ": " + logged);
+            assertFalse(isListed(RANK_REF), content);
+            assertFalse(isListed(STEMS_REF), content);
+            assertEquals(content, Files.readString(file), "left alone");
+        }
+        download(RANK_REF);   // on disk: served at once, and saved
+        assertEquals(List.of(RANK_REF), savedRequested(), "replaced by the next save");
+        assertEquals("{\"requested\":[\"" + RANK_REF + "\"]}\n", Files.readString(file));
+    }
+
+    /** A save that fails is logged, and the model is served all the same; the next one added saves the whole set. */
+    @Test void aSaveOfModelsDownloadedByReferenceThatFailsIsLogged() throws Exception {
+        downloadRankAndStems();
+        data = dir.resolve("other-data");
+        Files.writeString(data, "a file where the data directory should be");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        download(RANK_REF);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("warning: couldn't save the models downloaded by reference in "
+                + data.resolve(SavedRequested.FILE))), logged.toString());
+        assertTrue(isListed(RANK_REF), "served all the same");
+
+        Files.delete(data);
+        download(STEMS_REF);
+        assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested(), "the whole set");
+    }
 }

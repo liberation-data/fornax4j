@@ -686,11 +686,17 @@ final class ProviderEngines implements Engines {
      * a model loads as a request's load does (its provider's loader, size and slots, its "loading" state and log lines),
      * but strictly, nothing unloaded to make room, and only if it is on disk and a route here runs it
      * ({@link #runnable}). What the lookup or the load refuses is a 404 or a 400, as for a request ({@link #apiError}).
+     * A model named by Hub reference that loads or pins, and that the server wasn't started with, is served from then on
+     * as one downloaded by the route is ({@link LocalRuntime#requested}): listed once unloaded, and kept for the next
+     * start where there is a data directory ({@link SavedRequested}).
      */
     @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
         Found f;
         try { f = runtime.manage(model, action, contextLength, this::runnable); }
         catch (IllegalArgumentException | ContextMismatchException e) { throw apiError(e); }
+        if ((action == LocalProvider.Action.LOAD || action == LocalProvider.Action.PIN) && SavedRequested.keeps(f.id())
+                && configured.stream().noneMatch(n -> models.canonical(n, f.use()).equals(f.id())))
+            runtime.requested(f.id());
         return listed(f.id(), f.use(), pooled());
     }
 
