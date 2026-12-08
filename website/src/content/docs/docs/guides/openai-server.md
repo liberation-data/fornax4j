@@ -58,7 +58,7 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 
 Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `stems`, `song`). A reranker is
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `stems`, `song`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `max_context_length`, the
@@ -115,10 +115,15 @@ check, so the server's own JVM doesn't load the library to list models ([isolati
 `capabilities` are empty for a model this server lists but can't run a
 request on: a vision model with `--engine jitllm`. An image set that edits has `image_edit` (`/v1/images/edits`):
 `flux2-klein` with `image`, as it draws from a prompt alone too, and `qwen-image-edit` alone, as it needs a picture.
+A transcription model that times each word lists `word_times` beside `transcription`: Whisper's sets and any
+whisper.cpp file, whose `verbose_json` has `words`, but not Qwen3-ASR's, which give text alone and refuse a request for
+times ([below](#speech-and-transcription)). A server from before `word_times` lists it for no model, so a client should
+read its absence as "no, or not known", not "no".
 
 Fornax4j Studio lists these same `capabilities` for each model it shows from a server (its `GET /api/models`), and the
 same traits, worked out the same way, for the models on its own computer and the catalogue's sets, so its Tools segment
-holds the chat models that list `tools`.
+holds the chat models that list `tools`, and its Word times option is offered for the transcription models that list
+`word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
 "idle_minutes": 15}`: `load` is
@@ -315,7 +320,7 @@ resample to whisper's 16 kHz a 400 naming `file`, as fornax-api's in-process tra
 
 `qwen3-asr-0.6b` and `qwen3-asr-1.7b` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
 faster, but with no times, and the language detected but not said. They are listed with `kind: transcription` and
-`capabilities: ["transcription"]`, and load, pin and count against the memory budget as any model does (their GGUF,
+`capabilities: ["transcription"]`, where Whisper's sets list `["transcription", "word_times"]`, and load, pin and count against the memory budget as any model does (their GGUF,
 their audio mmproj and an 8192-token KV cache). For them `json` and `text` are as Whisper's, and `verbose_json` is
 OpenAI's shape without its optional `segments` and `words`, which a model with no times can't fill, and with
 `language: null`:

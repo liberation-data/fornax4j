@@ -10,7 +10,11 @@ import java.util.stream.Collectors;
  * reranker never is.
  *
  * <p>Each trait that you call through an interface names it ({@link #api()}); {@code TOOLS}, {@code GENERIC_TOOLS} and
- * {@code THINKING} change how you chat with a model rather than add a way to call it, so they have none.
+ * {@code THINKING} change how you chat with a model, and {@code WORD_TIMES} what a transcription gives, rather than add
+ * a way to call it, so they have none.
+ *
+ * <p>A Fornax4j Server older than a trait doesn't list it, so a trait's absence means "no, or not known" rather than
+ * "no".
  */
 public enum Capability {
     /** Reads text and answers in text: {@link Chat}. */
@@ -49,6 +53,14 @@ public enum Capability {
     RERANK(Reranker.class, "fornax-llama"),
     /** Writes down speech: {@link Transcriber}. */
     TRANSCRIPTION(Transcriber.class, "fornax-whisper"),
+    /**
+     * Times each word it writes down ({@link Transcription#words()}), as well as each segment: a whisper.cpp model (a
+     * catalogue Whisper set, or a whisper.cpp file by reference or path), listed with {@link #TRANSCRIPTION}. A model
+     * without it, Qwen3-ASR, gives text alone, and a Fornax4j Server refuses it a request for word times. A server
+     * older than this trait lists it for none of its models, so its absence means "no, or not known": with such a
+     * server only a transcription's words say, and no words is also what a clip with no speech gives.
+     */
+    WORD_TIMES(null, "fornax-whisper"),
     /** Speaks text: {@link Speaker}. */
     SPEECH(Speaker.class, "fornax-tts"),
     /** Draws an image from a prompt: {@link ImageMaker}. */

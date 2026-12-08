@@ -523,6 +523,21 @@ class LocalModelsTest {
         assertTrue(LocalModels.ids(ModelSet.Kind.CHAT).contains("qwen3-vl-4b"), "chat's with vision's");
     }
 
+    /**
+     * A transcription model whisper.cpp runs times its words (#582): each catalogue transcription set's traits are what
+     * the catalogue declares for it, {@code WORD_TIMES} for Whisper's and not for Qwen3-ASR's, and a whisper.cpp file
+     * (no set) has it too; a chat set named for transcription still has nothing.
+     */
+    @Test void aTranscriptionModelWhisperRunsTimesItsWords() {
+        for (ModelSet s : ModelCatalog.of(ModelSet.Kind.TRANSCRIPTION))
+            assertEquals(ModelCatalog.declared(s), LocalModels.traits(Capability.TRANSCRIPTION, s), s.id());
+        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES),
+                LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("whisper-base.en")));
+        assertEquals(Set.of(Capability.TRANSCRIPTION), LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("qwen3-asr-0.6b")));
+        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES), LocalModels.traits(Capability.TRANSCRIPTION, null));
+        assertEquals(Set.of(), LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("qwen3-4b")));
+    }
+
     /** The Hub not having a reference is an unknown model; the Hub failing otherwise is an I/O failure. */
     @Test void aFailureOfTheHubIsUnknownOrIo() throws Exception {
         var answer = new AtomicInteger(404);

@@ -407,9 +407,10 @@ final class Catalog {
     /**
      * The speech-to-text models: the catalogue's sets, in its order, Whisper large-v3-turbo first (the default), each by
      * its {@code transcription:} alias, so the studio's downloads find it. Their {@code words} default says whether the
-     * model times each word (Whisper does; Qwen3-ASR gives text alone, and refuses a request for word times or a
-     * language), and {@code fast} marks Qwen3-ASR 0.6B, about twice large-v3-turbo's speed (0.59 s a clip against
-     * 1.2 s, at a word error rate of 9.2% against 8.0%, in the speech-to-text guide's comparison).
+     * model times each word, as its {@code word_times} trait does (Whisper does; Qwen3-ASR gives text alone, and refuses
+     * a request for word times or a language), and {@code fast} marks Qwen3-ASR 0.6B, about twice large-v3-turbo's
+     * speed (0.59 s a clip against 1.2 s, at a word error rate of 9.2% against 8.0%, in the speech-to-text guide's
+     * comparison).
      */
     List<Model> transcriptionPresets() {
         List<Model> out = new ArrayList<>();
@@ -417,7 +418,8 @@ final class Catalog {
             String id = s.aliases().stream().filter(a -> a.startsWith("transcription:")).findFirst()
                     .orElseThrow(() -> new IllegalStateException(s.id() + " has no transcription: alias"));
             out.add(new Model(id, Kind.transcription, s.title(), s.engine(), parts(s),
-                    Json.obj("words", s.engine().equals("whisper.cpp"), "fast", s.id().equals(FAST_TRANSCRIPTION)), s.license()));
+                    Json.obj("words", ModelCatalog.declared(s).contains(Capability.WORD_TIMES),
+                            "fast", s.id().equals(FAST_TRANSCRIPTION)), s.license()));
         }
         return out;
     }

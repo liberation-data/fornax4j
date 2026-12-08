@@ -772,9 +772,11 @@ class ProviderEnginesTest {
             assertEquals(List.of("chat", "vision", "tools"), byId.get("qwen3-vl-4b").get("capabilities"));
             assertEquals(List.of("image", "image_edit"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
-            // Qwen3-ASR's too, each listed once, by fornax-llama's transcription provider (#553)
+            // Qwen3-ASR's too, each listed once, by fornax-llama's transcription provider (#553); only Whisper's
+            // times its words (#582)
             for (String id : List.of("whisper-base.en", "qwen3-asr-0.6b", "qwen3-asr-1.7b")) {
-                assertEquals(List.of("transcription"), byId.get(id).get("capabilities"), id);
+                assertEquals(id.startsWith("whisper") ? List.of("transcription", "word_times") : List.of("transcription"),
+                        byId.get(id).get("capabilities"), id);
                 assertEquals("transcription", byId.get(id).get("kind"), id);
                 assertEquals(1, data.stream().filter(m -> id.equals(((java.util.Map<?, ?>) m).get("id"))).count(), id);
             }

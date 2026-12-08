@@ -301,6 +301,26 @@ class ServerModelsTest {
         assertEquals(List.of("embedding"), listed("embedding:some-embedder").get("capabilities"));
     }
 
+    /**
+     * A transcription model lists the server's {@code word_times} where the server says it times its words (#582), so
+     * Studio's Word times option knows before a run: Whisper's, not Qwen3-ASR's; and a server from before the trait,
+     * which lists it for none, gives none, which a client takes for "no, or not known".
+     */
+    @Test void aTranscriptionModelListsWhetherTheServerSaysItTimesItsWords() throws Exception {
+        remote.listBody = Json.write(Json.obj("object", "list", "data", List.of(
+                Json.obj("id", "whisper-base.en", "object", "model", "capabilities", List.of("transcription", "word_times"),
+                        "state", Json.obj("status", "not_loaded")),
+                Json.obj("id", "qwen3-asr-0.6b", "object", "model", "capabilities", List.of("transcription"),
+                        "state", Json.obj("status", "not_loaded")))));
+        assertEquals(List.of("transcription", "word_times"), listed("transcription:whisper-base.en").get("capabilities"));
+        assertEquals(List.of("transcription"), listed("transcription:qwen3-asr-0.6b").get("capabilities"));
+        remote.listBody = Json.write(Json.obj("object", "list", "data", List.of(
+                Json.obj("id", "whisper-base.en", "object", "model", "capabilities", List.of("transcription"),
+                        "state", Json.obj("status", "not_loaded")))));
+        assertEquals(List.of("transcription"), listed("transcription:whisper-base.en").get("capabilities"),
+                "an older server's: what it lists, nothing added");
+    }
+
     /** A server set in Settings that can't be used lists nothing, saying why and where to change it, and isn't asked. */
     @Test void aSettingsServerThatCantBeUsedListsNothingWithWhy() throws Exception {
         Map<String, String> env = Map.of("FORNAX_SERVER", remote.url() + "/?k=fxk_secret", Placement.MARKER, "settings");
@@ -349,7 +369,7 @@ class ServerModelsTest {
                 {"flux2-klein", "image", List.of("image", "image_edit")},
                 {"ace-step-turbo", "song", List.of("song")},
                 {"kokoro", "speech", List.of("speech")},
-                {"whisper-base.en", "transcription", List.of("transcription")},
+                {"whisper-base.en", "transcription", List.of("transcription", "word_times")},
                 {STEMS, "stems", List.of("stems")},
                 {RERANKER, "rerank", List.of("rerank")},
                 {"ltx-2.5-distilled", "video", List.of("video")},
@@ -395,7 +415,8 @@ class ServerModelsTest {
                 {"image:flux2-klein", "image", List.of("image", "image_edit"), "FLUX.2 [klein] base 4B", "stable-diffusion.cpp"},
                 {"song:acestep-turbo", "song", List.of("song"), "ACE-Step 1.5 turbo", "acestep.cpp"},
                 {"speech:kokoro", "speech", List.of("speech"), "Kokoro 82M", "llama.cpp"},
-                {"transcription:whisper-base.en", "transcription", List.of("transcription"), "Whisper base.en", "whisper.cpp"},
+                {"transcription:whisper-base.en", "transcription", List.of("transcription", "word_times"), "Whisper base.en",
+                        "whisper.cpp"},
                 {"stems:" + STEMS, "stems", List.of("stems"), STEMS, "stems.cpp"},
                 {"rerank:" + RERANKER, "rerank", List.of("rerank"), RERANKER, "llama.cpp"},
         };

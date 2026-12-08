@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
     ALL, activePage, declaredTraits, dotStates, facets, featuredIn, filterFromUrl, formatBytes, formatMemory, guideFor, hasWords, licenseLabel, matches,
-    pageCount, rankedIn, searchText, seeAll, showcase, shownSegments, sizeBand, traitSegments, type Catalog,
+    pageCount, rankedIn, searchText, seeAll, showcase, shownSegments, sizeBand, traitLabel, traitSegments, type Catalog,
 } from './catalog.ts';
 import { ENGINES, engineAnchor } from './engines.ts';
 
@@ -74,6 +74,11 @@ test('a model that declares no capabilities shows no trait chips', () => {
     assert.ok(catalog.models.every((m) => Array.isArray(m.capabilities)));
     const declared = declaredTraits(catalog);
     assert.deepEqual(declared, [...new Set(catalog.models.flatMap((m) => m.capabilities))]);
+});
+
+test('every trait a model declares has a name for people', () => {
+    for (const t of declaredTraits(catalog)) assert.notEqual(traitLabel(t), t, t);
+    assert.equal(traitLabel('word_times'), 'Word times');
 });
 
 test('one dot per screenful, in three states', () => {
