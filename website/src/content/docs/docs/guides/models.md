@@ -20,10 +20,11 @@ fornax list                 # what of each model is on disk
 fornax rm flux2-klein       # evict it again (--dry-run to see what would go)
 ```
 
-To get `fornax`, choose **Install fornax command** from Fornax Studio's menu (coming in the next Fornax Studio release), or
-build it from source with `./gradlew :fornax-cli:installDist`. The Hugging Face CLI is the alternative:
-`hf download black-forest-labs/FLUX.2-klein-base-4b-fp8 flux-2-klein-base-4b-fp8.safetensors` and so on, one command
-per file, into the same cache. The rest of this page is the Java API.
+[Installing it](/docs/guides/cli/#installing-it) shows the ways to get `fornax`: JBang, install.sh, Fornax Studio's
+menu (coming in the next Fornax Studio release), or a build from source. For a model that isn't in
+[the catalogue](#the-catalogue), `fornax pull` takes a repo and file names instead, and the Hugging Face CLI
+(`hf download <repo> <file>...`) is the fallback. Both use the same Hugging Face cache, so each sees the other's files.
+The rest of this page is the Java API.
 
 ## By reference
 

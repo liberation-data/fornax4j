@@ -7,7 +7,7 @@ import java.io.File;
 /**
  * Speaks text to a WAV. Usage: Speak out.wav "text" [voice] [-Dmodel=kokoro|zonos3|lfm3-audio|tiny-voca|chatterbox-turbo]
  * (or -Dmodel=/path/model.gguf -Dmmproj=/path/mmproj.gguf). With no voice, lists the model's voices and uses its default.
- * Default model: {@code fornax pull kokoro} (or the {@code hf download} command {@link org.liberationdata.fornax.HfCache#require} names when it's missing, at the commit the catalogue pins)
+ * Default model: {@code fornax pull kokoro} (when it's missing, {@link org.liberationdata.fornax.HfCache#require}'s error names the command that fetches it)
  */
 public class Speak {
     public static void main(String[] args) throws Exception {

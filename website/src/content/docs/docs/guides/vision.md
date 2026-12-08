@@ -18,7 +18,7 @@ metres), use an object detector and a segmentation model instead: see
 ## Ask about an image
 
 ```sh
-hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf
+fornax pull qwen3-vl-4b     # the model and its mmproj, by the name in Fornax4j's catalogue
 ```
 
 <!-- snippet: Vision#chat -->
@@ -64,8 +64,8 @@ Image c = Image.of(bufferedImage);                  // any Java2D image
 ## The models Fornax4j knows by name
 
 `LlamaModel.Weights` names the models Fornax4j has been tried with. `new LlamaModel(Weights)` loads the model and, for a
-vision model, its mmproj, from the Hugging Face cache. If they're missing it fails with the `hf download` command,
-which `downloadCommand()` also gives you.
+vision model, its mmproj, from the Hugging Face cache. If they're missing it fails with the command that fetches
+them, which `downloadCommand()` also gives you.
 
 | `Weights` | What it's for | Licence |
 |---|---|---|
@@ -158,11 +158,12 @@ use it in a service that does OCR or document extraction in competition with Lla
 :::
 
 LlamaIndex's OCRia-1 (4B, built on Qwen3.5) reads a document page to markdown, with tables as HTML. Run it as its
-model card says: its own system prompt, the page image with no text, thinking off and greedy. Fetch the prompt with
-the weights:
+model card says: its own system prompt, the page image with no text, thinking off and greedy. Fetch the weights by
+their catalogue name, and the prompt, which the catalogue doesn't hold, from the same repo:
 
 ```sh
-hf download llamaindex/OCRia-1-GGUF OCRia-1-Q8_0.gguf mmproj-OCRia-1-f16.gguf prompt.txt
+fornax pull ocria-1
+hf download llamaindex/OCRia-1-GGUF prompt.txt      # not in the catalogue: the model's system prompt
 ```
 
 Turn thinking off with `Options.withThinking(false)`: with it on, the model writes the page inside its think block
@@ -213,7 +214,7 @@ From trying them on synthetic documents and parts:
 ## Try it
 
 ```sh
-hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf
+fornax pull qwen3-vl-4b
 ./gradlew see --args='photo.jpg "What is in this picture?"'           # -Pmodel=qwen3-vl-4b|paddleocr-vl|medgemma-4b|qwen3.5-4b
 ./gradlew see --args='form.png "Fill in the fields."' -Pschema=schema.json
 ./gradlew invoice     # draws a made-up invoice and reads it into JSON; -Pmodel=paddleocr-vl reads it with OCR first

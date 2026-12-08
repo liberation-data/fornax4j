@@ -10,7 +10,7 @@ The class is `WhisperModel`.
 ## Transcribe a file
 
 ```sh
-hf download ggerganov/whisper.cpp ggml-large-v3-turbo-q5_0.bin
+fornax pull whisper-large-v3-turbo    # by the name in Fornax4j's catalogue
 ```
 
 <!-- snippet: SpeechToText#transcribe -->
@@ -91,7 +91,7 @@ speed: about 50% longer than without DTW in the test above.
 
 `WhisperModel.Weights` names the files from whisper.cpp's own repository on Hugging Face (`ggerganov/whisper.cpp`).
 `new WhisperModel(Weights)` finds the file in the Hugging Face cache; if it isn't there, it fails with the
-`hf download` command that fetches it. `Weights.named("base.en")` finds one by name.
+command that fetches it. `Weights.named("base.en")` finds one by name.
 
 The path can also be a [model reference](/docs/guides/models/#by-reference) or a catalogue alias, downloaded on first
 use. One that names a `Weights` file gets that entry's alignment:
@@ -160,7 +160,7 @@ only its own timestamps. The VAD model is under 1 MB and runs on the CPU. It is 
 `fornax transcribe --vad` uses it, pulling it first if need be:
 
 ```sh
-fornax pull silero-vad      # or: hf download ggml-org/whisper-vad ggml-silero-v6.2.0.bin
+fornax pull silero-vad
 fornax transcribe interview.wav --vad
 ```
 
@@ -232,7 +232,7 @@ language model with an audio encoder in its mmproj. `LlamaModel` loads it like a
 carries `Audio` instead of an image. It gives text only: no word timings, segments or subtitles.
 
 ```sh
-hf download ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf
+fornax pull qwen3-asr-0.6b    # the model and its mmproj, the audio encoder
 ```
 
 <!-- snippet: SpeechToText#qwen3asr -->

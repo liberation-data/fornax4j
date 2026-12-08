@@ -33,8 +33,9 @@ The first argument is a path to a `.gguf` file, or a model by name:
 The first time, Fornax4j downloads the model into the Hugging Face cache, logging its progress (through
 `System.Logger` `org.liberationdata.fornax.hub`). After that, the model loads from the cache with no network, under
 `HF_HUB_OFFLINE` too. A path that names an existing file is always a path, and a URL is refused with the reference to
-use instead. To download ahead of time, run `fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M` or
-`hf download unsloth/Qwen3-4B-Instruct-2507-GGUF Qwen3-4B-Instruct-2507-Q4_K_M.gguf`; both use the same cache.
+use instead. To download ahead of time, run `fornax pull qwen3-4b`, the same file by its catalogue name, or
+`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, the reference the code names. Both put it in the same
+cache.
 
 The constructor loads the weights onto the GPU, and they stay there until `close()`. Load once and reuse the model
 for many calls; [ModelPool](/docs/guides/model-pool/) helps when an app has several models to juggle.

@@ -1,6 +1,6 @@
 ---
 title: Getting started
-description: Build Fornax4j's native libraries, run the all-in-one demo (it downloads its models, or fetch them first with fornax pull or the Hugging Face CLI), and use Fornax4j from your own app.
+description: Build Fornax4j's native libraries, run the all-in-one demo (it downloads its models, or fetch them first with fornax pull), and use Fornax4j from your own app.
 ---
 
 import { Steps } from '@astrojs/starlight/components';
@@ -45,8 +45,10 @@ and fetches Java if you have none: `jbang fornax@fornax4j`. [Installing it](/doc
   [Choosing a GPU backend](/docs/guides/gpu-backends/) lists what HIP, CUDA and Metal need.
 - **A GPU driver.** On Linux, your GPU's Vulkan driver: desktop Fedora and Ubuntu have it already. If not, follow
   [Installing GPU drivers](/docs/gpu-drivers/). Macs need nothing.
-- **A way to download weights:** the [`fornax` command](/docs/guides/cli/) (built in step 3 below, or installed by
-  [install.sh](/docs/guides/cli/#installing-it)), or the Hugging Face CLI (`hf`). Both use the Hugging Face cache.
+- **A way to download weights:** the [`fornax` command](/docs/guides/cli/) (built in step 3 below, or installed as in
+  [Installing it](/docs/guides/cli/#installing-it)), which fetches a model by its catalogue name: `fornax pull qwen3-4b`.
+  For a model that isn't in the catalogue, the Hugging Face CLI (`hf download`) is the fallback. Both use the same
+  Hugging Face cache, so each sees the other's files.
 
 ## Build and run
 
@@ -86,19 +88,11 @@ and fetches Java if you have none: `jbang fornax@fornax4j`. [Installing it](/doc
    fornax pull flux2-klein                # FLUX.2 [klein]: three files, from three repos
    ```
 
-   If you've already installed `fornax`, skip the first two lines. Or fetch the same files with the Hugging
-   Face CLI:
-
-   ```sh
-   hf download unsloth/Qwen3-4B-Instruct-2507-GGUF Qwen3-4B-Instruct-2507-Q4_K_M.gguf
-   hf download Serveurperso/ACE-Step-1.5-GGUF Qwen3-Embedding-0.6B-Q8_0.gguf acestep-v15-turbo-Q8_0.gguf vae-BF16.gguf
-   hf download black-forest-labs/FLUX.2-klein-base-4b-fp8 flux-2-klein-base-4b-fp8.safetensors
-   hf download Comfy-Org/flux2-dev split_files/vae/flux2-vae.safetensors
-   hf download Comfy-Org/z_image_turbo split_files/text_encoders/qwen_3_4b.safetensors
-   ```
-
-   Both put the files in the Hugging Face cache, so either can fetch what the other started, and nothing is stored
-   twice. See [Finding weights](#finding-weights) for where Fornax4j looks.
+   If you've already installed `fornax` (with JBang, `jbang app install fornax@fornax4j`, or install.sh: see
+   [Installing it](/docs/guides/cli/#installing-it)), skip the first two lines. Each name is from Fornax4j's
+   [catalogue](/docs/guides/models/#the-catalogue), which pins every file to a tested commit. The files go into the
+   Hugging Face cache, the one `hf download` uses, so either tool can fetch what the other started, and nothing is
+   stored twice. See [Finding weights](#finding-weights) for where Fornax4j looks.
 
 4. **Run the demo.**
 
@@ -146,7 +140,7 @@ import java.util.Optional;
 // The file in a downloaded snapshot, if there is one: a catalogue model's at the version Fornax pins.
 Optional<Path> maybe = HfCache.find("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
 
-// The same, or an IllegalStateException that names the hf download command to run.
+// The same, or an IllegalStateException that names the command that fetches it.
 Path gguf = HfCache.require("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
 
 // The first of several (repository, path) pairs that is present.
@@ -194,6 +188,6 @@ and watch the tokens per second, watch it call tools, make an image or a song, a
 memory it holds. It runs Fornax4j in a JVM of its own, with its own Java, and finds models in your Hugging Face cache.
 Models aren't included. From Studio's next release, choose **Install fornax command** from its menu to put [`fornax`](/docs/guides/cli/) on your
 `PATH` (coming in the next Fornax Studio release), then fetch them with `fornax pull <alias>`, such as
-`fornax pull qwen3-4b`. Or use `hf download` as above: Studio, `fornax` and `hf` share the one cache.
+`fornax pull qwen3-4b`. Studio, `fornax` and `hf` share the one Hugging Face cache.
 
 <StudioDownloads />

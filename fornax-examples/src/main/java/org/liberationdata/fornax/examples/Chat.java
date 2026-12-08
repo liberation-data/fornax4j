@@ -9,7 +9,7 @@ import java.util.List;
 
 /**
  * Streams a chat reply from a GGUF model. Usage: Chat ["prompt"] [-Dmodel=/path/to/model.gguf]
- * Default model: {@code fornax pull qwen3-4b} (or the {@code hf download} command {@link org.liberationdata.fornax.HfCache#require} names when it's missing, at the commit the catalogue pins)
+ * Default model: {@code fornax pull qwen3-4b} (when it's missing, {@link org.liberationdata.fornax.HfCache#require}'s error names the command that fetches it)
  */
 public class Chat {
     public static void main(String[] args) {
