@@ -28,6 +28,8 @@ class StartSettingsTest {
                     v -> StudioServer.within(v, 0, 65535)));
             assertEquals("FORNAX_STUDIO_PORT is \"" + bad.strip() + "\", not a port, from 0 to 65535", e.getMessage());
         }
+        var nul = assertThrows(IllegalArgumentException.class, () -> StudioServer.checked("FORNAX_STUDIO_HOME", "a\0b", "a folder", Path::of));
+        assertEquals("FORNAX_STUDIO_HOME is \"a?b\", not a folder", nul.getMessage(), "a path the system refuses is a refusal too");
         var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.checked("X", "1\n2", "one", Long::parseLong));
         assertEquals("X is \"1?2\", not one", e.getMessage(), "one line, whatever the value holds");
         assertThrows(IllegalArgumentException.class, () -> StudioServer.checked("X", "9999999999999999", "minutes",
