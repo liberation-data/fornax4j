@@ -77,6 +77,8 @@ final class StubFornaxServer implements AutoCloseable {
     /** The models loaded, and those pinned, as the listing gives them; the model routes change them. */
     final java.util.Set<String> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
     final java.util.Set<String> pinned = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** What a model holds of the server's memory while loaded, listed as {@code resident_bytes}; none listed for one absent. */
+    final Map<String, Long> resident = new java.util.concurrent.ConcurrentHashMap<>();
     /** The model routes' refusal in place of the action: its status, and {@link #manageBody}; 0 for none. */
     volatile int manageStatus;
     volatile String manageBody;
@@ -174,8 +176,10 @@ final class StubFornaxServer implements AutoCloseable {
                 ? Json.obj("status", "downloading", "progress", d[1] > 0 ? (double) d[0] / d[1] : 0.0, "downloaded_bytes", d[0], "total_bytes", d[1])
                 : downloadErrors.containsKey(id) ? Json.obj("status", "not_loaded", "error", downloadErrors.get(id))
                 : Json.obj("status", loaded.contains(id) ? "loaded" : "not_loaded");
-        return Json.obj("id", id, "object", "model", "capabilities", served.getOrDefault(id, List.of("chat")), "state", state,
+        Map<String, Object> model = Json.obj("id", id, "object", "model", "capabilities", served.getOrDefault(id, List.of("chat")), "state", state,
                 "pinned", pinned.contains(id));
+        if (resident.containsKey(id)) model.put("resident_bytes", loaded.contains(id) ? resident.get(id) : 0L);
+        return model;
     }
 
     /** The model route a request is, or null: "load", "unload", "pin" (POST) or "unpin" (DELETE .../pin). */
