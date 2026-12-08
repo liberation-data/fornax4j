@@ -3,7 +3,8 @@ yue2.cpp: a prompt too long for its stage's budget is context-full.
 yue2_generate checks, before it runs, that each prompt, the stage's max_tokens and the end token fit the LM's context.
 It returned false where it didn't, which the caller can't tell from a failure of any other kind, so a request whose
 lyrics and style were too long failed as a plain pipeline_generate error. It throws lm_context_full now (0005), as the
-LM's own checks do, and the caller refuses the request as too long for the context (#586).
+LM's own checks do, and the caller refuses the request as too long for the context (#586). Tested by
+native/test/yue2_replay.sh.
 
 diff --git a/src/generate.h b/src/generate.h
 --- a/src/generate.h
