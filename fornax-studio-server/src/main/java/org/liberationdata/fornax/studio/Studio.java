@@ -129,6 +129,8 @@ final class Studio implements AutoCloseable, ModelListing {
                         : Engines.vision(m, (int) Json.num(m.defaults(), "contextSize", 8192));
                 case transcription -> stubbed(m.kind()) ? Engines.stubScribe(Json.bool(m.defaults(), "words", true))
                         : m.engine().equals("whisper.cpp") ? Engines.whisper(m) : Engines.qwen3Asr(m);
+                // no catalogue model here is one (known finds none): an embedder is a server's, for its other clients
+                case embedding -> throw new IllegalArgumentException(m.id() + " is a server's embedding model: Studio runs none here");
             };
             loadSeconds.put(m.id(), (System.nanoTime() - t0) / 1e9);
             return model;

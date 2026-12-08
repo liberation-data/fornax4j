@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.3.8 (2026-12-08)
+
+Fornax4j Server edits images (`POST /v1/images/edits`), in OpenAI's shape. fornax-api tells a server that refuses its
+key apart by type. Fornax4j Studio, with a Fornax4j Server, lists, loads, unloads and pins the server's embedding
+models.
+
+### Behaviour changes
+
+- **fornax-api's refused key is a `ServerRefusedException`** (still an `IllegalStateException`), and its message no
+  longer repeats the server's own words for the refusal, only the status. See fornax-api below.
+  ([#387](https://github.com/liberation-data/fornax4j/issues/387))
+- **A multipart form has at most 100 parts**, at `/v1/audio/transcriptions` and the other audio routes as at the new
+  edits route; a form with more is refused. See Fornax4j Server.
+- **A `chat:` id in Fornax4j Studio's backend no longer reaches a model the server serves only to embed**, and an
+  unload or unpin by the wrong kind is a 409 `model_not_served`. See Fornax4j Studio's backend.
+  ([fornax-studio#102](https://github.com/liberation-data/fornax-studio/issues/102))
+
+### fornax-api (preview)
+
+- fornax-api has `ServerRefusedException` for a Fornax4j Server that refuses the key (a 401 or 403)
+  ([#387](https://github.com/liberation-data/fornax4j/issues/387)), from every call on it, a streamed chat's included,
+  so that a client tells a refused key apart by its type rather than by its message. It carries the server, as
+  messages show it, and the status (`server()`, `status()`), never the key, and is the `IllegalStateException` a
+  refused key was before. Its message no longer repeats the server's own words for the refusal (an error message, or a
+  proxy's page), only the status. Fornax Studio's backend tells a refused key apart by the type, and says so in its
+  fixed words for a key revoked while a download on the server is followed, too.
+
+### Fornax4j Server
+
+- Fornax4j Server edits images: `POST /v1/images/edits`
+  ([#444](https://github.com/liberation-data/fornax4j/issues/444)), in OpenAI's multipart shape, so its clients'
+  `images.edit` works unchanged. It takes `image` (one, or as many as the model takes, each sent as `image` again or as
+  `image[]`: `qwen-image-edit` up to 3, `flux2-klein` up to 4), each a PNG or JPEG of at most 50 MB (OpenAI's own limit)
+  and 16 megapixels (read from its header before it is decoded), a JPEG with an EXIF orientation (a phone's photo)
+  turned upright first, and `prompt`, `model`, `n`, `size` (by default the first image's, within the size limits),
+  `seed`, `steps` and `cfg_scale` as `/v1/images/generations` takes them (a prompt of at most 4000 characters, checked
+  before any image is read or model looked up); the reply is that route's, `b64_json` PNGs. A file of another type (WebP
+  among them, which the JDK can't read yet), too large, or more images than the model takes is a 400 on `image`; a model
+  that edits nothing a 400 on `model`; and a `mask` a 400 on `mask`, as none of the catalogue's edit sets takes one:
+  each before the request waits for another edit to finish. A multipart form, here and at the audio routes, has at most
+  100 parts. It loads, pins and is refused as every route is (`model_not_loaded` under `--load explicit`,
+  `insufficient_memory`), on the image model's own load, so one `flux2-klein` loaded draws and edits alike.
+  `/v1/models/{id}/load`, `/pin` and `/download` take `qwen-image-edit` again, and `GET /v1/models` lists the edit sets
+  with `image_edit` (`Capability.IMAGE_EDIT`, which fornax-api's in-process listing now gives too): `qwen-image-edit`
+  with it alone, `flux2-klein` beside `image`. fornax-core has `ModelCatalog.maxRefImages`.
+
+### Fornax4j Studio's backend
+
+- Fornax4j Studio, with a Fornax4j Server, lists the server's embedding models (`embedding:<name>`) and loads, unloads
+  and pins them there from its Models window, for the server's other clients, such as a Desk host's apps
+  ([fornax-studio#102](https://github.com/liberation-data/fornax-studio/issues/102)). A load of an embedding model was
+  refused before. A `chat:` id no longer reaches a model the server serves only to embed, and an unload or
+  unpin by the wrong kind is a 409 `model_not_served`.
+
 ## 0.3.7 (2026-12-08)
 
 Fornax4j Server reranks (`POST /v1/rerank`), splits songs into stems (`/v1/audio/stems`), makes songs
@@ -292,26 +346,26 @@ requests are bounded before any work.
 
 ### Security
 
-These bound what a request can ask of an engine, before the engine runs. Their advisories are published after this
-release and will be named here then.
+These bound what a request can ask of an engine, before the engine runs. They close the findings in the advisories
+published with this release; each line names its advisory.
 
 - Image and video models (`DiffusionModel`) hold a prompt and a negative prompt to 4000 characters
   (`Requests.MAX_IMAGE_PROMPT`, the limit `fornax server` already had), in a request and in its options, and refuse a
   longer one with an `IllegalArgumentException` before the engine runs. `fornax image` refuses one before it loads the
   model, and Fornax Studio's server answers one 400 on `/api/image` and `/api/video`. (fornax-sd, fornax-api,
-  fornax-cli, fornax-studio-server)
+  fornax-cli, fornax-studio-server) (GHSA-25fw-m7q4-hfrm)
 - YuE2 (`Yue2Model.checked`) holds a request to what its engine takes (prompt, lyrics and length: #497, above), before
   the engine runs: a replayed stream to 24576 frames (`Yue2Model.MAX_FRAMES`), `max_tokens` to 1 through 24576, and a
   duration, `cfg_scale`, `source_start` and `source_end` to finite numbers, the duration at most 1000000 seconds. Every
   caller checks first: `fornax server` before the song waits its turn or its model downloads, Fornax Studio's server,
   `fornax song`, the examples and the bench. The engine checks a replayed stream's length against its context itself
-  too. (fornax-yue2, fornax-core, fornax-server, fornax-studio-server, fornax-cli)
+  too. (fornax-yue2, fornax-core, fornax-server, fornax-studio-server, fornax-cli) (GHSA-cvjm-qxv6-mcrr)
 - ACE-Step (`AceStepModel.checked`) holds a request to what its engine takes, before the engine runs: a caption to 2048
   characters (the server's since #494), lyrics to 8192, `audio_codes` to 3000 codes (600 seconds at 5 a second), a
   duration to 0.04 through 600 seconds (0 leaves it to the engine), and its other numbers to finite ones, in the
   engine's own order and words. Every caller checks first, as for YuE2. The engine sizes its text masks and its audio
   lengths for any request it takes, and refuses a code list or a length it can't hold. (fornax-acestep, fornax-core,
-  fornax-server, fornax-studio-server, fornax-cli)
+  fornax-server, fornax-studio-server, fornax-cli) (GHSA-r4xv-2h72-fm73)
 
 ## 0.3.6 (2026-12-07)
 

@@ -19,11 +19,13 @@ import java.util.concurrent.FutureTask;
  * downloaded to the server is listed, picked and run without being here (fornax-studio#90). The other side of
  * {@link ModelListing} from {@link Studio}.
  *
- * <p>Only what Studio runs on a server is listed: each model the server serves for chat, as a chat model, and those that
- * also see, as vision models too, each by an id of its kind and its name: a catalogue set's or vision preset's own id,
+ * <p>Only what Studio runs or manages on a server is listed: each model the server serves for chat, as a chat model, and
+ * those that also see, as vision models too; and each it serves for embeddings, as an embedding model
+ * (fornax-studio#102), which Studio runs nothing with but loads, unloads and pins there for the server's other clients
+ * (a Desk host's apps). Each is listed by an id of its kind and its name: a catalogue set's or vision preset's own id,
  * whatever the server's spelling of it ({@code chat:qwen3-4b}, {@code vision:qwen3-vl-4b}, as this computer's are),
- * else the server's name ({@code chat:org/name:Q4_K_M}). The list is asked with a short wait ({@link Placement#checkTimeout}):
- * the page polls it. A model's state is the server's: loaded, loading, downloading
+ * else the server's name ({@code chat:org/name:Q4_K_M}, {@code embedding:qwen3-embedding-0.6b}). The list is asked
+ * with a short wait ({@link Placement#checkTimeout}): the page polls it. A model's state is the server's: loaded, loading, downloading
  * (with its progress while this studio follows the download: {@link ServerDownloads#progress}), or failed, with the
  * server's code and words; one downloading or failed isn't {@code available}, so no picker offers it. A server that
  * can't be asked lists nothing, with its {@code problem} in words, rather than failing the status.
@@ -66,9 +68,12 @@ final class ServerModels implements ModelListing {
         // Placement.place runs the ready copy
         Map<String, Map<String, Object>> models = new LinkedHashMap<>();
         for (ModelInfo m : served == null ? List.<ModelInfo>of() : served) {
-            if (!m.capabilities().contains(Capability.CHAT)) continue;   // nothing else runs on a server from Studio
-            add(models, entry(m, Catalog.Kind.chat));
-            if (m.capabilities().contains(Capability.VISION)) add(models, entry(m, Catalog.Kind.vision));
+            // nothing else runs on a server from Studio, nor is loaded there for others: no images, speech or songs
+            if (m.capabilities().contains(Capability.CHAT)) {
+                add(models, entry(m, Catalog.Kind.chat));
+                if (m.capabilities().contains(Capability.VISION)) add(models, entry(m, Catalog.Kind.vision));
+            }
+            if (m.capabilities().contains(Capability.EMBEDDING)) add(models, entry(m, Catalog.Kind.embedding));
         }
         status.put("models", List.copyOf(models.values()));
         return status;
@@ -94,20 +99,32 @@ final class ServerModels implements ModelListing {
     }
 
     /**
-     * The model {@code id} names ({@code chat:} or {@code vision:} and the server's name), to run on the server; or one of
+     * The model {@code id} names ({@code chat:}, {@code vision:} or {@code embedding:} and the server's name), on the
+     * server; or one of
      * this computer's catalogue, by its id, which the server runs by its own name for it ({@link Placement#serverName}), as
      * before the server's models were listed. Whether the server serves it, and has it ready, is {@link Placement#place}'s
      * to say, as for any model.
      */
     @Override public Catalog.Model known(String id, Catalog.Kind kind) {
-        if (kind != Catalog.Kind.chat && kind != Catalog.Kind.vision)
-            throw new IllegalArgumentException(id + " isn't run on a server: Studio runs only chat and vision models there");
+        if (!SERVER_KINDS.contains(kind))
+            throw new IllegalArgumentException(id + " isn't run on a server: Studio runs only chat and vision models there,"
+                    + " and loads embedding models");
         var here = id == null ? null : studio.catalog().find(id).filter(m -> m.kind() == kind).orElse(null);
         if (here != null) return here;
         String prefix = kind.name() + ":";
         if (id == null || !id.startsWith(prefix) || id.length() == prefix.length())
             throw new IllegalArgumentException("no " + kind + " model " + id + " on " + placement.server());
         return model(id.substring(prefix.length()), kind);
+    }
+
+    /** The kinds of model Studio lists on a server, and loads there. */
+    private static final Set<Catalog.Kind> SERVER_KINDS = Set.of(Catalog.Kind.chat, Catalog.Kind.vision, Catalog.Kind.embedding);
+
+    /** The kind a listed id names by its prefix: {@code vision:} or {@code embedding:}, else chat (a catalogue id too). */
+    static Catalog.Kind kind(String id) {
+        if (id != null && id.startsWith("vision:")) return Catalog.Kind.vision;
+        if (id != null && id.startsWith("embedding:")) return Catalog.Kind.embedding;
+        return Catalog.Kind.chat;
     }
 
     /** One of the server's models as a model of {@code kind}, in the status's shape, with its download's state. */
@@ -131,7 +148,7 @@ final class ServerModels implements ModelListing {
     /**
      * The server's model {@code served} as a model of {@code kind}: a vision preset's name, defaults and licence when it
      * is one (Inspect's settings are made for them), else the catalogue set's title and licence, or its name alone, with
-     * the kind's defaults. It has no parts: its files are the server's.
+     * the kind's defaults (none for an embedder: nothing here generates with it). It has no parts: its files are the server's.
      */
     private Catalog.Model model(String served, Catalog.Kind kind) {
         if (kind == Catalog.Kind.vision) {
@@ -143,7 +160,11 @@ final class ServerModels implements ModelListing {
         // a catalogue set by its id, whatever the server's spelling of it, as the page's presets and choices name it
         String id = kind.name() + ":" + (set != null ? set.id() : served);
         return new Catalog.Model(id, kind, set != null ? set.title() : served, "llama.cpp", List.of(),
-                kind == Catalog.Kind.vision ? Catalog.visionDefaults() : Catalog.chatDefaults(), set == null ? null : set.license());
+                switch (kind) {
+                    case vision -> Catalog.visionDefaults();
+                    case embedding -> Json.obj();
+                    default -> Catalog.chatDefaults();
+                }, set == null ? null : set.license());
     }
 
     /** Loads the model on the server ({@code POST /v1/models/{id}/load}): one downloading or failed is refused here. */
@@ -182,22 +203,31 @@ final class ServerModels implements ModelListing {
     }
 
     /**
-     * The server's name for the model {@code id} lists ({@code chat:} or {@code vision:} and its name, or one of this
-     * computer's catalogue that the server runs by its own name), the ready copy first, as a chat would run it (a
-     * vision model's, one that sees). A load
+     * The server's name for the model {@code id} lists ({@code chat:}, {@code vision:} or {@code embedding:} and its name,
+     * or one of this computer's catalogue that the server runs by its own name), the ready copy first, as a chat would
+     * run it (a vision model's, one that sees; an embedding model's, one that embeds). A load
      * or pin of one the server doesn't list, or lists downloading or failed, is refused here in Studio's words, as
      * nothing could load; an unload or unpin of one not listed goes to the server by the id's own name, as it may hold
-     * a pin of a model no longer on its disk.
+     * a pin of a model no longer on its disk, but not one it lists as another kind only, which the id doesn't name.
      *
-     * @throws IllegalArgumentException for an id that isn't a chat or vision model's ({@link #known})
-     * @throws Placement.InvalidServer  for a load or pin of a model the server doesn't have ready
+     * @throws IllegalArgumentException for an id that isn't a chat, vision or embedding model's ({@link #known})
+     * @throws Placement.InvalidServer  for a load or pin of a model the server doesn't have ready, or any action on one
+     *                                  it lists as another kind only
      */
     private String serverName(String id, Placement.Manage action, List<ModelInfo> served) {
-        Catalog.Kind kind = id != null && id.startsWith("vision:") ? Catalog.Kind.vision : Catalog.Kind.chat;
+        Catalog.Kind kind = kind(id);
         Catalog.Model m = known(id, kind);
-        List<ModelInfo> all = served == null ? List.of() : served;
-        // a vision model by one the server serves seeing, as Inspect would run it
-        Set<Capability> needs = kind == Catalog.Kind.vision ? Set.of(Capability.VISION) : Set.of();
+        // a chat id names no model the server serves only to embed, as the listing gives none as a chat model
+        List<ModelInfo> all = (served == null ? List.<ModelInfo>of() : served).stream()
+                .filter(i -> kind != Catalog.Kind.chat || i.capabilities().contains(Capability.CHAT)
+                        || !i.capabilities().contains(Capability.EMBEDDING))
+                .toList();
+        // a vision model by one the server serves seeing, as Inspect would run it; an embedder by one that embeds
+        Set<Capability> needs = switch (kind) {
+            case vision -> Set.of(Capability.VISION);
+            case embedding -> Set.of(Capability.EMBEDDING);
+            default -> Set.of();
+        };
         boolean loads = action == Placement.Manage.LOAD || action == Placement.Manage.PIN;
         // an unload or unpin goes to the copy that is loaded (or pinned), should the server list the model by two names
         String held = loads ? null : Placement.serverName(m, all.stream()
@@ -206,8 +236,15 @@ final class ServerModels implements ModelListing {
         String ready = Placement.serverName(m, all.stream().filter(Placement::ready).toList(), needs);
         if (ready != null) return ready;
         String listed = Placement.serverName(m, all, needs);
-        if (!loads) return listed != null ? listed : m.id().substring(m.id().indexOf(':') + 1);
         String server = placement.server();
+        if (!loads) {
+            if (listed != null) return listed;
+            // one the server lists, but not as a model of this kind (an embedder by a chat id), isn't reached by its name
+            if (Placement.serverName(m, served == null ? List.<ModelInfo>of() : served, Set.of()) != null)
+                throw new Placement.InvalidServer(m.name() + " is not served by " + server + " as a " + kind + " model",
+                        Placement.MODEL_NOT_SERVED);
+            return m.id().substring(m.id().indexOf(':') + 1);
+        }
         if (listed == null)
             throw new Placement.InvalidServer(m.name() + " is not served by " + server + ", so it can't be loaded there",
                     Placement.MODEL_NOT_SERVED);
