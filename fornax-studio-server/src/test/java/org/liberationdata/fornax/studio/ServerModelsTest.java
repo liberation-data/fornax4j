@@ -481,6 +481,30 @@ class ServerModelsTest {
         }
     }
 
+    /**
+     * A model the server serves for several kinds is listed once as each, only the chat one taking a context size, and
+     * an id of any of them reaches the one server model.
+     */
+    @Test void aModelOfSeveralKindsIsListedAsEachAndManagedByAnyOfItsIds() throws Exception {
+        String dual = "acme/dual-GGUF:Q8_0";
+        remote.served = Map.of(dual, List.of("chat", "embedding", "rerank"));
+        remote.downloading.clear();
+        remote.downloadErrors.clear();
+        for (String kind : List.of("chat", "embedding", "rerank")) {
+            var m = listed(kind + ":" + dual);
+            assertEquals(kind, m.get("kind"), m.toString());
+            assertEquals(List.of("chat", "embedding", "rerank"), m.get("capabilities"), m.toString());
+            assertEquals(kind.equals("chat"), m.get("takesContext"), "the server lists a context for it: " + m);
+        }
+        for (String kind : List.of("chat", "embedding", "rerank")) {
+            remote.manages.clear();
+            String id = kind + ":" + dual;
+            assertEquals(200, call("POST", "/api/models/load", Json.write(Json.obj("id", id))).statusCode(), id);
+            assertEquals(200, call("POST", "/api/models/unload", Json.write(Json.obj("id", id))).statusCode(), id);
+            assertEquals(List.of("load " + dual, "unload " + dual), remote.manages, id);
+        }
+    }
+
     /** A model listed as one kind isn't reached by an id of another; video, which no server serves yet, isn't an id. */
     @Test void aModelIsManagedOnlyAsTheKindItIsListedAs() throws Exception {
         serveEveryKind();
