@@ -346,8 +346,18 @@ class ProviderEnginesTest {
         var schema = (ApiError) ProviderEngines.engineError(new IllegalStateException("llama chat failed (rc=6): bad schema"));
         assertEquals(400, schema.status);
         assertNull(schema.code);
-        var other = new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1");
-        assertSame(other, ProviderEngines.engineError(other));
+        assertNull(schema.param);
+        assertEquals("bad schema", schema.getMessage());
+        var input = (ApiError) ProviderEngines.engineError(new IllegalStateException("llama chat failed (rc=7): bad input"));
+        assertEquals(400, input.status);
+        assertNull(input.code);
+        assertNull(input.param);
+        assertEquals("bad input", input.getMessage());
+        for (var other : List.of(new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1"),
+                new IllegalStateException("llama chat failed (rc=0): ok"), new IllegalStateException("llama chat failed (rc=99): ?"),
+                new IllegalStateException("this Fornax is closed"), new IllegalStateException(),
+                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost")))
+            assertSame(other, ProviderEngines.engineError(other), String.valueOf(other.getMessage()));
     }
 
     @Test void qwen3AsrIsRefusedForTranscriptionsWithTheWhisperModelsAndNotListed() throws Exception {
