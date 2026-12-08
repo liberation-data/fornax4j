@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
@@ -125,7 +126,9 @@ final class Lookups {
     }
 
     /**
-     * The reference's files, size, licence, gated and architecture: {@code id} (the reference as written), {@code repo},
+     * The reference's files, size, licence, gated and architecture, or those of the pinned reference of an embedding
+     * model a server knows by a short name ({@code bge-m3}, {@link ServerDownloads#embedding}, #598): {@code id} (the
+     * reference as written, that pinned one for a short name), {@code repo},
      * {@code revision}, {@code commit}, {@code files} ({@code path}, {@code size}), {@code bytesTotal} (-1 when the Hub
      * didn't give a size), {@code cardUrl}, {@code license} (the card's {@code license}, or for {@code other} its
      * {@code license_name}; null when the card doesn't state one), {@code licenseLink} ({@link #licenseLink}), {@code gated} and
@@ -145,7 +148,10 @@ final class Lookups {
      *                                  says it is an encoder for another model to use ({@link #ENCODER})
      */
     Map<String, Object> lookup(String name, String token) throws IOException {
-        ModelRef ref = Pulls.reference(name);
+        // an embedding model a server knows by a short name (ServerDownloads#embedding) is looked up as its pinned
+        // reference, which the sheet then gets, so its licence and kind are checked as any reference's are (#598)
+        String embedding = ServerDownloads.embedding(name);
+        ModelRef ref = Pulls.reference(embedding == null ? name : LocalRuntime.EMBEDDINGS.get(embedding));
         if (endpoint == null) throw new IllegalArgumentException("the Hub's address (HF_ENDPOINT) isn't usable");
         RepoIndex index = indexes.apply(endpoint, token);
         RepoIndex.RepoInfo info;

@@ -260,6 +260,24 @@ class LookupsTest {
     }
 
     /**
+     * An embedding model a server knows by a short name is looked up as its pinned reference, in any case: the sheet
+     * gets that reference, with its licence and kind said as for any other (#598).
+     */
+    @Test void anEmbeddingModelsShortNameIsLookedUpAsItsPinnedReference() throws Exception {
+        String pinned = org.liberationdata.fornax.LocalRuntime.EMBEDDINGS.get("bge-m3");
+        var ref = org.liberationdata.fornax.hub.ModelRef.parse(pinned);
+        repo(ref.repo(), ref.tag(), GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2,
+                "tokenizer.ggml.tokens", new String[] {"a", "b"}), "bert");
+        var r = lookup(" BGE-M3 ");
+        assertEquals(200, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertEquals(pinned, b.get("id"));
+        assertEquals(ref.repo(), b.get("repo"));
+        assertEquals("embedding", b.get("kind"), r.body());
+        assertEquals(400, lookup("bge-m4").statusCode(), "a name no server knows is still no reference");
+    }
+
+    /**
      * Without a pooling type, the kind is the listing's for a GGUF that says none: chat, unless the model's name says
      * it embeds. A model in parts is read from its first part.
      */
