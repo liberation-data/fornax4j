@@ -204,6 +204,8 @@ public final class LocalRuntime implements AutoCloseable {
     private volatile java.util.function.Predicate<String> savedPinned = id -> false;
     /** The context each model its host keeps pinned was pinned with ({@link #savedPins}), by id; 0 for none. */
     private volatile java.util.function.ToIntFunction<String> savedContext = id -> 0;
+    /** Told of each model served as requested ({@link #requested}): nothing unless its host says. */
+    private volatile Consumer<String> onRequested = id -> {};
     /**
      * Each GGUF's facts ({@link ModelFacts}), by use, file and {@link LocalModels#stamp}: a file is read again only once
      * it changes.
@@ -921,10 +923,27 @@ public final class LocalRuntime implements AutoCloseable {
     public Downloads.Download download(String name) throws IOException {
         ModelSet set = models.downloadable(name);
         // served once on disk, before the download ends: a client following it never finds the model gone in between
-        Downloads.Download d = downloads.start(set, settings.hub(), s -> models.requested(s.id()));
-        if (d == null) models.requested(set.id());
+        Downloads.Download d = downloads.start(set, settings.hub(), s -> requested(s.id()));
+        if (d == null) requested(set.id());
         return d;
     }
+
+    /**
+     * Serves a model on disk as one downloaded here when asked ({@link LocalModels#requested}): requests may name it,
+     * and it is listed, downloads allowed or not; then tells its host ({@link #onRequested}), which may keep it for its
+     * next start, as Fornax4j Server keeps a model named by reference in its data directory. What {@link #download}
+     * does once its model is on disk, and what a host does for a model it kept, or one loaded by its own route.
+     */
+    public void requested(String id) {
+        models.requested(id);
+        onRequested.accept(id.strip());
+    }
+
+    /**
+     * Who is told of each model served as requested ({@link #requested}), after it is: from a download's thread for one
+     * that just finished, so it must not throw or block for long. One listener, the last set; none unless set (in-process).
+     */
+    public void onRequested(Consumer<String> listener) { this.onRequested = Objects.requireNonNull(listener, "listener"); }
 
     /**
      * The id a download of this name goes by ({@link #download}'s set's), without asking the Hub: a catalogue alias's

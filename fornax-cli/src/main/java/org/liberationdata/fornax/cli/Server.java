@@ -68,8 +68,8 @@ final class Server {
               --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
                                    it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                                    client quietly loads a large one (the -m models still load at start)
-              --data-dir DIR       where the pinned models are saved, to be pinned again at the next start (default
-                                   FORNAX_DATA_DIR, if set, else %s)
+              --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
+                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else %s)
               --idle-minutes N     unload a model unused this long (default 15; 0 = never)
               --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                                    jitllm's embedding models: at most 2048)
