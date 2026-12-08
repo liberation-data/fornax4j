@@ -26,6 +26,9 @@ public interface Chat extends Model {
      * @throws IllegalArgumentException for no messages, before anything is sent or loaded; and for a conversation longer
      *         than the model's context, the request's fault in-process as on a server; and for images refused as
      *         {@link #chat(ChatRequest, Consumer)} refuses them
+     * @throws ContextFullException for a conversation longer than the context the model was loaded with: an
+     *         {@link IllegalArgumentException}, which a caller can tell from the request's other faults and answer with a
+     *         shorter conversation or a larger context ({@link Fornax#load(String, int)})
      * @throws UnsupportedCapabilityException before anything is sent or loaded, for images to a model without
      *         {@link Capability#VISION}
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
@@ -58,6 +61,9 @@ public interface Chat extends Model {
      *         tools to a model whose chat template can't be read, which would drop them, or tools with a response schema
      *         to one that calls them through the generic format ({@link Capability#GENERIC_TOOLS}); and, once it has
      *         replied, for a reply there cut off by max tokens before its tool call or answer is complete
+     * @throws ContextFullException for a conversation longer than the context the model was loaded with: an
+     *         {@link IllegalArgumentException}, which a caller can tell from the request's other faults and answer with a
+     *         shorter conversation or a larger context ({@link Fornax#load(String, int)})
      * @throws UnsupportedCapabilityException before anything is sent or loaded, for images to a model without
      *         {@link Capability#VISION}
      * @throws ModelFailedException as {@link #chat(List)} does
