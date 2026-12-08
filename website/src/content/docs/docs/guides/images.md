@@ -303,7 +303,7 @@ try (var images = new DiffusionModel(config)) {
 ```
 
 The catalogue knows it as `z-image-turbo`, so `fornax image z-image-turbo "..."`, the OpenAI-compatible server and
-Fornax Studio use these settings (8 steps, CFG 1.0) unless told otherwise.
+Fornax4j Studio use these settings (8 steps, CFG 1.0) unless told otherwise.
 
 ## ERNIE-Image-Turbo
 

@@ -232,12 +232,12 @@ main() {
     mkdir -p "$home" "$bin"
     home=$(cd "$home" && pwd -P)
 
-    # Refuse before downloading anything to replace a fornax this script didn't put there (Fornax Studio's launcher,
+    # Refuse before downloading anything to replace a fornax this script didn't put there (Fornax4j Studio's launcher,
     # say). Its own link points at $home/current/bin/fornax.
     link=$bin/fornax
     if [ -e "$link" ] || [ -L "$link" ]; then
         if [ ! -L "$link" ] || [ "$(readlink "$link")" != "$home/current/bin/fornax" ]; then
-            die "$link is already there and isn't this script's link (it may be Fornax Studio's fornax). Remove it, or set FORNAX_BIN_DIR to another folder."
+            die "$link is already there and isn't this script's link (it may be Fornax4j Studio's fornax). Remove it, or set FORNAX_BIN_DIR to another folder."
         fi
     fi
     if [ -e "$home/current" ] && [ ! -L "$home/current" ]; then

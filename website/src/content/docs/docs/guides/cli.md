@@ -52,7 +52,7 @@ fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the 
   (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`). To uninstall, delete those two:
   `~/.local/share/fornax` and `~/.local/bin/fornax` (on macOS, also `~/Library/Application Support/fornax`, where
   `fornax server` saves its pins).
-- **With Fornax Studio** (coming in the next Fornax Studio release): choose **Install fornax command** from Studio's menu.
+- **With Fornax4j Studio** (coming in the next Fornax4j Studio release): choose **Install fornax command** from Studio's menu.
   Studio writes a `fornax` launcher into a folder on your `PATH` (`~/.local/bin` on Linux; `/usr/local/bin`, or
   `~/.local/bin`, on macOS). That `fornax` runs on Studio's own Java and engines, so it needs nothing else installed.
 - **From source**, for a machine without a desktop, such as a server. It needs JDK 25 to build and Java 22 or newer to
@@ -113,8 +113,8 @@ your code names can be fetched ahead of time with `fornax pull` and the same str
 
 An alias is a model set from [the catalogue](/docs/guides/models/#the-catalogue); `fornax` with no arguments lists
 them. `fornax pull` downloads with [`FornaxHub`](/docs/guides/models/): into the Hugging Face cache, in the layout
-`hf download` uses, so `fornax`, `hf`, Fornax Studio and your own app share one copy of each file. Files already in the
-cache, or in a [model folder](/docs/guides/models/#model-folders), are used as they are. An interrupted download
+`hf download` uses, so `fornax`, `hf`, Fornax4j Studio and your own app share one copy of each file. Files already in
+the cache, or in a [model folder](/docs/guides/models/#model-folders), are used as they are. An interrupted download
 resumes; each file is checked against its hash (for an alias, the one the catalogue pins it to). The progress line
 shows each file's bytes, the download rate and the time left.
 
@@ -272,6 +272,6 @@ an environment variable, else from a value written into the launcher, else from 
 
 `FORNAX_OPTS` and `JAVA_OPTS` add JVM options; the launcher always passes `--enable-native-access=ALL-UNNAMED`.
 
-An installer such as Fornax Studio renders the launcher by replacing each placeholder with an absolute path (or
+An installer such as Fornax4j Studio renders the launcher by replacing each placeholder with an absolute path (or
 leaving it, for the default) and writes the result, executable, into a folder on `PATH`. Studio's `fornax` points at
 Studio's bundled Java, its jars and its engines, and uses the same Hugging Face cache as everything else.

@@ -15,7 +15,7 @@ steps for each platform, including ROCm and CUDA. This page builds Fornax4j from
 :::
 
 :::tip[Just want to try the models?]
-[Fornax Studio](#fornax-studio) is a desktop app around Fornax4j. It needs no build and no code, and its next release can
+[Fornax4j Studio](#fornax4j-studio) is a desktop app around Fornax4j. It needs no build and no code, and its next release can
 install the [`fornax` command](/docs/guides/cli/) for fetching models.
 
 For the command on its own, on Linux x86_64 or an Apple silicon Mac with Java 22 or newer:
@@ -180,13 +180,15 @@ Fornax4j is on Maven Central as `org.fornax4j`, with a natives jar per platform,
 build. See [Maven and Gradle](/docs/maven-and-gradle/).
 :::
 
-## Fornax Studio
+<a id="fornax-studio"></a>
 
-[Fornax Studio](https://github.com/liberation-data/fornax-studio) is a desktop app around Fornax4j: chat with a GGUF model
+## Fornax4j Studio
+
+[Fornax4j Studio](https://github.com/liberation-data/fornax-studio) is a desktop app around Fornax4j: chat with a GGUF model
 and watch the tokens per second, watch it call tools, make an image or a song, and see what is loaded and how much
 memory it holds. It runs Fornax4j in a JVM of its own, with its own Java, and finds models in your Hugging Face cache.
 Models aren't included. From Studio's next release, choose **Install fornax command** from its menu to put [`fornax`](/docs/guides/cli/) on your
-`PATH` (coming in the next Fornax Studio release), then fetch them with `fornax pull <alias>`, such as
+`PATH` (coming in the next Fornax4j Studio release), then fetch them with `fornax pull <alias>`, such as
 `fornax pull qwen3-4b`. Studio, `fornax` and `hf` share the one Hugging Face cache.
 
 <StudioDownloads />

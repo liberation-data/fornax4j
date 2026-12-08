@@ -16,7 +16,7 @@ this folder out of the repository and build it anywhere.
 mvn -q compile exec:java                       # or: mvn -q compile exec:java -Dexec.args='"Name a country song about a robot"'
 ```
 
-The first run downloads the model (Qwen3 4B, 2.5 GB) into the Hugging Face cache, shared with `hf`, Fornax Studio and
+The first run downloads the model (Qwen3 4B, 2.5 GB) into the Hugging Face cache, shared with `hf`, Fornax4j Studio and
 the `fornax` command, and the natives jar (about 130 MB on Linux), whose engine Fornax extracts to its cache. To
 fetch the model ahead of time: `fornax pull qwen3-4b` (to get the `fornax` command, see
 [Installing it](https://fornax4j.org/docs/guides/cli/#installing-it)).

@@ -134,7 +134,7 @@ at full size. This is ComfyUI's "Image to Video (LTX-2.5)" workflow, step for st
 | Tiled VAE decode | `vae_tiling.enabled` |
 
 The recipe is for the distilled model: its sigmas are fixed. In our comparisons `dev` on them was
-soft, and once its faces dissolved, in ComfyUI too. Render `dev` in one pass. The example refuses `dev` in two-stage, and so does Fornax Studio's backend.
+soft, and once its faces dissolved, in ComfyUI too. Render `dev` in one pass. The example refuses `dev` in two-stage, and so does Fornax4j Studio's backend.
 
 In Java, that is a request with more options, at the draft size:
 

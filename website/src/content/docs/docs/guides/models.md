@@ -20,8 +20,8 @@ fornax list                 # what of each model is on disk
 fornax rm flux2-klein       # evict it again (--dry-run to see what would go)
 ```
 
-[Installing it](/docs/guides/cli/#installing-it) shows the ways to get `fornax`: JBang, install.sh, Fornax Studio's
-menu (coming in the next Fornax Studio release), or a build from source. For a model that isn't in
+[Installing it](/docs/guides/cli/#installing-it) shows the ways to get `fornax`: JBang, install.sh, Fornax4j Studio's
+menu (coming in the next Fornax4j Studio release), or a build from source. For a model that isn't in
 [the catalogue](#the-catalogue), `fornax pull` takes a repo and file names instead, and the Hugging Face CLI
 (`hf download <repo> <file>...`) is the fallback. Both use the same Hugging Face cache, so each sees the other's files.
 The rest of this page is the Java API.
@@ -171,7 +171,7 @@ source when none of them is on disk.
 ### Model folders
 
 A machine that has run ComfyUI already has many of these weights in `ComfyUI/models/`. List such folders in the system
-property `fornax.modelDirs` or the environment variable `FORNAX_MODEL_DIRS`, separated by `:` (`;` on Windows). Fornax
+property `fornax.modelDirs` or the environment variable `FORNAX_MODEL_DIRS`, separated by `:` (`;` on Windows). Fornax4j
 Studio's earlier names for it, `fornax.studio.modelDirs` and `FORNAX_STUDIO_MODEL_DIRS`, are still read. When several
 are set, all their folders are searched, in the order named here.
 
@@ -248,7 +248,7 @@ When a repo has no snapshots or blobs left, its folder is removed. Files in mode
 
 ## The catalogue
 
-`ModelCatalog` lists the models Fornax4j's examples, the CLI and Fornax Studio use, so that all of them offer the same
+`ModelCatalog` lists the models Fornax4j's examples, the CLI and Fornax4j Studio use, so that all of them offer the same
 models with the same files:
 
 <!-- catalogue:kinds -->
@@ -275,7 +275,7 @@ model with its sizes, memory and license. `hy-mt3-1.8b` and `hy-mt3-7b` are chat
 models run on ONNX Runtime. `silero-vad` (whisper.cpp) finds the speech in a recording for a Whisper transcription;
 it isn't a model asked for on its own.
 
-`ModelCatalog.byName` also accepts Fornax Studio's ids, such as `image:flux2-klein`. A set's `license()` is filled in
+`ModelCatalog.byName` also accepts Fornax4j Studio's ids, such as `image:flux2-klein`. A set's `license()` is filled in
 where the weights' license limits what you may do with them or with what they make: YuE2 is CC BY-NC 4.0, MedGemma
 comes with Google's Health AI Developer Foundations terms, and OCRia-1's license is not open source: only personal or
 research use for organisations over US$2M in revenue or funding, and none in a service that competes with LlamaParse

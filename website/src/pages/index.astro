@@ -1,7 +1,7 @@
 ---
 /**
  * The landing page: the splash, then what Fornax is, the code, the models and their engines, what it measured, the
- * all-in-one demo, Fornax Studio and its downloads, and how to build it. Every number here comes from the repository's
+ * all-in-one demo, Fornax4j Studio and its downloads, and how to build it. Every number here comes from the repository's
  * README, from out/bench/results.md, or (the Studio's) from its screenshot.
  */
 import '@fontsource/ubuntu/latin-400.css';
@@ -26,13 +26,13 @@ import { ENGINES, engineAnchor } from '../lib/engines';
 
 const REPO = 'https://github.com/liberation-data/fornax4j';
 
-// Fornax Studio's latest release and the installers it attached, for the download buttons in the Studio section. None
+// Fornax4j Studio's latest release and the installers it attached, for the download buttons in the Studio section. None
 // (the repository still private, no release yet, or GitHub out of reach): the section says they are on their way.
 const [studio, studioPublic, cli] = await Promise.all([studioRelease(), studioRepoPublic(), cliRelease()]);
 /* The nav's GitHub menu, as on drivine.org: each repo with its stars (left out when GitHub can't say). */
 const [fornaxStars, studioStars] = await Promise.all([repoStars('liberation-data/fornax4j'), studioPublic ? repoStars(STUDIO.repo) : Promise.resolve(undefined)]);
 const stars = (n?: number) => (!n ? '' : `★ ${n.toLocaleString('en')}`);
-// Download Fornax Studio (the hero, the closing call) goes to the buttons, or to the section that says they are coming.
+// Download Fornax4j Studio (the hero, the closing call) goes to the buttons, or to the section that says they are coming.
 const studioHref = studio ? '#get-studio' : '#studio';
 const linuxInstalls = studioInstalls(studio);
 const DESCRIPTION = 'Open models as plain Java calls: chat, vision, documents, images, songs, video and speech, running on your GPU, inside your JVM.';
@@ -679,7 +679,7 @@ const theme = 'vitesse-dark';
                         <summary>GitHub</summary>
                         <div class="menu">
                             <a href={REPO}><span><strong>Fornax4j</strong> Java library</span><span class="count">{stars(fornaxStars)}</span></a>
-                            {studioPublic && <a href={studioUrl} class="studio-repo"><span><strong>Fornax Studio</strong> Desktop app</span><span class="count">{stars(studioStars)}</span></a>}
+                            {studioPublic && <a href={studioUrl} class="studio-repo"><span><strong>Fornax4j Studio</strong> Desktop app</span><span class="count">{stars(studioStars)}</span></a>}
                             <p class="hint">★ Star them on GitHub: it helps others find Fornax4j.</p>
                         </div>
                     </details>
@@ -699,7 +699,7 @@ const theme = 'vitesse-dark';
                         <span>Watch · {VIDEO.length}: {VIDEO.title}</span>
                     </a>
                 ) : (
-                    <a href="#studio" class="pill"><span class="new">New</span><span>Fornax Studio: try the models without writing code</span></a>
+                    <a href="#studio" class="pill"><span class="new">New</span><span>Fornax4j Studio: try the models without writing code</span></a>
                 )}
                 <div class="installs">
                     {installs.map((line) => (
@@ -710,7 +710,7 @@ const theme = 'vitesse-dark';
                     ))}
                     <span class="sr" role="status"></span>
                 </div>
-                <p class="status">Early · Apache 2.0 · a Liberation Data project · <a href={studioHref}>Download Fornax Studio</a></p>
+                <p class="status">Early · Apache 2.0 · a Liberation Data project · <a href={studioHref}>Download Fornax4j Studio</a></p>
             </div>
         </header>
 
@@ -911,19 +911,19 @@ const theme = 'vitesse-dark';
                         <p class="eyebrow">{STUDIO.name}</p>
                         <h2>Try the models without writing code.</h2>
                         <p>
-                            Fornax Studio is a desktop app around Fornax4j: chat with a GGUF model and watch the tokens per second,
+                            Fornax4j Studio is a desktop app around Fornax4j: chat with a GGUF model and watch the tokens per second,
                             watch it call tools, make an image or a song, and see what is loaded and how much memory it holds.
                             It runs Fornax4j in a JVM of its own, with its own Java, and finds the models in your Hugging Face cache.
                         </p>
                     </header>
                     <figure>
-                        <Image src={studioDesktop} widths={[800, 1600]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="Fornax Studio in its dark theme with two windows on its desktop. Behind, the Chat window: Qwen3 4B Instruct answering a request for a haiku about a fornax and one sentence on what a fornax is for, at 68.7 tokens a second, with its time to the first token and token counts. In front, overlapping it, the Image window: FLUX.2 [klein] with its prompt, size and steps, and the image it made, a fornax's orange fire beside shelves of stoneware jars, generated in 2 minutes 17 seconds over 12 steps" />
+                        <Image src={studioDesktop} widths={[800, 1600]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="Fornax4j Studio in its dark theme with two windows on its desktop. Behind, the Chat window: Qwen3 4B Instruct answering a request for a haiku about a fornax and one sentence on what a fornax is for, at 68.7 tokens a second, with its time to the first token and token counts. In front, overlapping it, the Image window: FLUX.2 [klein] with its prompt, size and steps, and the image it made, a fornax's orange fire beside shelves of stoneware jars, generated in 2 minutes 17 seconds over 12 steps" />
                         <figcaption>Chat with Qwen3 4B Instruct at 68.7 tokens a second, and an image from FLUX.2 [klein].</figcaption>
                     </figure>
                     {studio ? (
                         <div class="get-studio" id="get-studio">
                             <p class="get-studio-head">
-                                <strong>Download Fornax Studio. <a class="version" href={studio.url} aria-label={`Fornax Studio alpha ${studio.version}: release notes`}>alpha {studio.version}</a></strong>
+                                <strong>Download Fornax4j Studio. <a class="version" href={studio.url} aria-label={`Fornax4j Studio alpha ${studio.version}: release notes`}>alpha {studio.version}</a></strong>
                                 <span class="get-studio-sub">Models are not included: fetch them by name with <code>fornax pull</code>, as in Getting started.</span>
                             </p>
                             <div class="downloads">
@@ -937,7 +937,7 @@ const theme = 'vitesse-dark';
                                                 </a>
                                             )}
                                         </div>
-                                        <p class="install-hint">Open the <code>.dmg</code> and drag Fornax Studio to Applications.</p>
+                                        <p class="install-hint">Open the <code>.dmg</code> and drag Fornax4j Studio to Applications.</p>
                                     </div>
                                 )}
                                 {studio.linux.length > 0 && (
@@ -965,7 +965,7 @@ const theme = 'vitesse-dark';
                                 )}
                             </div>
                             <div class="thanks" id="studio-thanks" role="status" hidden>
-                                <p><strong>Thanks for trying Fornax Studio.</strong> While it downloads: if Fornax4j is useful to you, a star on GitHub is how other Java developers find it.</p>
+                                <p><strong>Thanks for trying Fornax4j Studio.</strong> While it downloads: if Fornax4j is useful to you, a star on GitHub is how other Java developers find it.</p>
                                 <a href={REPO} class="star-button" target="_blank" rel="noopener">★ Star Fornax4j on GitHub{fornaxStars ? <span class="dl-meta">{fornaxStars.toLocaleString('en')}</span> : null}</a>
                             </div>
                             <p class="note">Every release, and its notes, are on <a href={studio.url}>GitHub</a>.</p>
@@ -1049,7 +1049,7 @@ const theme = 'vitesse-dark';
                             <div class="qs-frame" id="qs-hello" hidden>
                                 <h3 class="qs-title">2. Write hello</h3>
                                 <div class="shell"><Code code={qsHello} lang="java" theme={theme} /></div>
-                                <p class="qs-note">The first run downloads Qwen3 4B (2.5 GB) into the Hugging Face cache, which <code>hf</code>, Fornax Studio and the <a href="/docs/guides/cli/"><code>fornax</code> command</a> share. To fetch it ahead of time: <code>fornax pull qwen3-4b</code>.</p>
+                                <p class="qs-note">The first run downloads Qwen3 4B (2.5 GB) into the Hugging Face cache, which <code>hf</code>, Fornax4j Studio and the <a href="/docs/guides/cli/"><code>fornax</code> command</a> share. To fetch it ahead of time: <code>fornax pull qwen3-4b</code>.</p>
                             </div>
                             <div class="qs-frame" id="qs-run" hidden>
                                 <h3 class="qs-title">3. Run it</h3>
@@ -1135,7 +1135,7 @@ const theme = 'vitesse-dark';
                     <div class="actions">
                         <a href={REPO} class="button primary">★ Star Fornax4j on GitHub{fornaxStars ? <span class="cta-count">{fornaxStars.toLocaleString('en')}</span> : null}</a>
                         <a href="/docs/getting-started/" class="button ghost">Getting started</a>
-                        <a href={studioHref} class="button ghost">Download Fornax Studio</a>
+                        <a href={studioHref} class="button ghost">Download Fornax4j Studio</a>
                     </div>
                 </div>
             </section>

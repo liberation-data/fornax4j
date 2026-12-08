@@ -167,7 +167,7 @@ hf download llamaindex/OCRia-1-GGUF prompt.txt      # not in the catalogue: the 
 ```
 
 Turn thinking off with `Options.withThinking(false)`: with it on, the model writes the page inside its think block
-and then again after it, so the reply takes twice as long and can run out of tokens. `fornax see ocria-1` and Fornax
+and then again after it, so the reply takes twice as long and can run out of tokens. `fornax see ocria-1` and Fornax4j
 Studio's Inspect window turn it off for you.
 
 <!-- snippet: Vision#ocria -->
