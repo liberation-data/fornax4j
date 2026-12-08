@@ -21,9 +21,9 @@ public interface LoadListener {
     LoadListener NONE = of(() -> {}, took -> {});
 
     /**
-     * The model is in use to the full by other calls, and this one waits its turn for it, before it is loaded or run:
-     * at most once a call, on the call's thread, and not for a model free when asked. Nothing by default: a caller
-     * whose user sees no queue has nothing to say.
+     * The model is in use to the full by other calls (or others are in line for it first), and this one waits its turn
+     * for it, before it is loaded or run: at most once a call, on the call's thread, and not for a model free when asked.
+     * Nothing by default: a caller whose user sees no queue has nothing to say.
      */
     default void waiting() {}
 

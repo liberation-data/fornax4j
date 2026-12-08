@@ -292,8 +292,9 @@ public final class ModelPool implements AutoCloseable {
 
     /**
      * {@link #acquire(String, long, int, Admission, Object, boolean, Supplier)}, telling {@code waiting} (null for no
-     * one) when the model is in use to the full and the call waits its turn for it, before it waits: so that a caller
-     * whose user waits can say it is queued. Told at most once, and not at all for a model free now; an exception it
+     * one) when the call waits its turn for the model, before it waits: it is in use to the full, or others (an unload,
+     * an eviction) are in line for it first. So that a caller whose user waits can say it is queued. Told at most once,
+     * not at all for a model free now, nor for a call with an interrupt pending, which waits untold; an exception it
      * throws is the call's, before anything is held. The turns are in order of asking.
      */
     public <M extends AutoCloseable> Lease<M> acquire(String key, long sizeBytes, int concurrency, Admission admission,
