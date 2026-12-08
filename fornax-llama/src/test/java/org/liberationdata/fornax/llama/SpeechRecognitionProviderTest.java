@@ -3,6 +3,7 @@ package org.liberationdata.fornax.llama;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.LocalRuntime;
@@ -129,6 +130,28 @@ class SpeechRecognitionProviderTest {
                     assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[0], 16000)).getMessage());
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[16000], 1000));
             assertEquals(List.of(), runtime.pool().entries(), "nothing loaded");
+        }
+    }
+
+    /**
+     * Closing it stops the piece under way, which llama.cpp's chat answers with what it had: the pieces after it aren't
+     * heard, and the transcription fails as closed, rather than going on through the rest of the audio. Open, a piece
+     * goes by.
+     */
+    @Test
+    void closingItStopsAtThePieceUnderWay() {
+        try (var p = provider()) {
+            p.pieces("qwen3-asr-0.6b").piece(1, 2, new LlamaModel.Result("Hi.", 10, 3));
+            List<String> heard = new CopyOnWriteArrayList<>();
+            Audio piece = Audio.ofMono(new float[16000], 16000);
+            var e = assertThrows(IllegalStateException.class, () -> SpeechRecognition.transcribe(List.of(piece, piece, piece),
+                    a -> {
+                        heard.add("piece " + (heard.size() + 1));
+                        p.close();   // as Fornax.close() stops the chat under way: it returns what it had
+                        return new LlamaModel.Result("partial", 10, 1);
+                    }, p.pieces("qwen3-asr-0.6b")));
+            assertEquals("this Fornax is closed", e.getMessage());
+            assertEquals(List.of("piece 1"), heard, "the pieces after it aren't heard");
         }
     }
 

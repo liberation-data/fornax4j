@@ -88,12 +88,22 @@ public final class SpeechRecognitionProvider extends InProcessProvider {
                         + "for a Whisper model (" + LocalModels.transcriptionIds(false) + ")");
             Audio audio = Audio.ofMono(samples, sampleRate);
             return call(id(), Capability.TRANSCRIPTION, (LlamaModel m) -> new Transcription(
-                    SpeechRecognition.transcribe(m, audio, (piece, pieces, r) -> {
-                        if (SpeechRecognition.cutShort(r))
-                            runtime().settings().log().accept(String.format(Locale.ROOT,
-                                    "%s: the transcript of piece %d of %d may be cut short (%d tokens)", id(), piece,
-                                    pieces, r.generatedTokens()));
-                    }).text(), null));
+                    SpeechRecognition.transcribe(m, audio, pieces(id())).text(), null));
         }
+    }
+
+    /**
+     * Told about each piece of {@code id}'s audio once it is heard: refuses the next once this is closed, as
+     * {@code close()} stops only the piece under way (llama.cpp's chat, cancelled, returns what it had) and the rest of
+     * an hour's audio would go on without it; and logs a piece whose transcript may be cut short.
+     */
+    SpeechRecognition.Listener pieces(String id) {
+        return (piece, pieces, r) -> {
+            checkOpen();   // closed between pieces: close() stopped only the one under way
+            if (SpeechRecognition.cutShort(r))
+                runtime().settings().log().accept(String.format(Locale.ROOT,
+                        "%s: the transcript of piece %d of %d may be cut short (%d tokens)", id, piece, pieces,
+                        r.generatedTokens()));
+        };
     }
 }
