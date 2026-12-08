@@ -92,9 +92,14 @@ class LlamaProviderTest {
             assertEquals(Set.of(Capability.EMBEDDING), fornax.embedder("bge-m3").capabilities());
             var unknown = assertThrows(IllegalArgumentException.class, () -> fornax.open("no-such-model"));
             assertEquals("no model no-such-model here (models() lists them)", unknown.getMessage());
+            // Qwen3-ASR transcribes here (#553); Whisper's sets are fornax-whisper's, which isn't: it says to add it
+            assertEquals(Set.of(Capability.TRANSCRIPTION), fornax.transcriber("qwen3-asr-0.6b").capabilities());
             var whisper = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
-            assertTrue(whisper.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper"),
-                    whisper.getMessage());
+            assertTrue(whisper.getMessage().startsWith("No local provider for TRANSCRIPTION on whisper.cpp (whisper-base.en): "
+                    + "add org.fornax4j:fornax-whisper"), whisper.getMessage());
+            var speech = assertThrows(IllegalStateException.class, () -> fornax.speaker("kokoro"));
+            assertTrue(speech.getMessage().startsWith("No local provider for SPEECH: add org.fornax4j:fornax-tts"),
+                    speech.getMessage());
         }
     }
 

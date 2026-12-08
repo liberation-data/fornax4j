@@ -8,6 +8,7 @@ import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.PullListener;
@@ -452,17 +453,46 @@ class LocalRuntimeTest {
     }
 
     /**
-     * A lookup's refusal whose model is for the use it was looked up for (a transcription model the server doesn't
-     * serve) fails the start as it was thrown: warm looks again only for a model it now knows is for another use, as a
-     * reranker its name didn't say was one is.
+     * A lookup's refusal whose model is for the use it was looked up for (a voice activity detector, which a catalogue
+     * set of no use of its own is found for as chat, and refused for it) fails the start as it was thrown: warm looks
+     * again only for a model it now knows is for another use, as a reranker its name didn't say was one is.
      */
     @Test
     void warmRethrowsARefusalThatLeavesTheUseAsItWas() {
-        try (var r = new LocalRuntime(settings(List.of("qwen3-asr-0.6b")))) {
-            r.leases(Capability.TRANSCRIPTION, leasing(f -> { throw new AssertionError("refused before it is leased"); }));
+        try (var r = new LocalRuntime(settings(List.of("silero-vad")))) {
+            r.leases(Capability.CHAT, leasing(f -> { throw new AssertionError("refused before it is leased"); }));
             var e = assertThrows(IllegalArgumentException.class, r::warm);
-            assertTrue(e.getMessage().startsWith("qwen3-asr-0.6b transcribes through llama.cpp"), e.getMessage());
+            assertTrue(e.getMessage().startsWith("silero-vad is "), e.getMessage());
             assertEquals(List.of(), r.pool().entries());
+        }
+    }
+
+    /**
+     * Transcription's sets run on two engines' providers: a Qwen3-ASR set warms through the one registered for
+     * llama.cpp's, and a whisper.cpp file through the one that runs files, whichever was registered first; and one that
+     * runs no files is never given one.
+     */
+    @Test
+    void warmLeasesATranscriptionModelFromTheProviderForItsEngine() throws Exception {
+        Path whisper = Files.writeString(dir.resolve("ggml-whisper-tiny.bin"), "x");
+        var set = ModelCatalog.require("qwen3-asr-0.6b");
+        Path snapshot = dir.resolve("hf/models--ggml-org--Qwen3-ASR-0.6B-GGUF/snapshots")
+                .resolve(set.parts().getFirst().primary().revision());
+        Files.createDirectories(snapshot);
+        for (var p : set.parts()) Files.writeString(snapshot.resolve(p.primary().file()), "x");
+        List<String> asrLeased = new CopyOnWriteArrayList<>(), whisperLeased = new CopyOnWriteArrayList<>();
+        try (var r = new LocalRuntime(settings(List.of("qwen3-asr-0.6b", whisper.toString())))) {
+            r.leases(Capability.TRANSCRIPTION, Set.of("llama.cpp"), false, leasing(f -> {
+                asrLeased.add(f.id());
+                return r.models().lease(f, 0, 1, x -> () -> {});
+            }));
+            r.leases(Capability.TRANSCRIPTION, Set.of("whisper.cpp"), leasing(f -> {
+                whisperLeased.add(f.id());
+                return r.models().lease(f, 0, 1, x -> () -> {});
+            }));
+            r.warm();
+            assertEquals(List.of("qwen3-asr-0.6b"), asrLeased);
+            assertEquals(List.of(whisper.toString()), whisperLeased);
         }
     }
 

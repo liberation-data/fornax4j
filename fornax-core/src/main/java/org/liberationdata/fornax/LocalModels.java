@@ -385,9 +385,6 @@ public final class LocalModels {
             if (!fits(m.kind(), use))
                 throw new IllegalArgumentException(m.id() + " is " + m.kind().aNoun() + "; " + what(use) + " takes "
                         + ids(KIND.get(use)));
-            if (!served(m))
-                throw new IllegalArgumentException(m.id() + " transcribes through llama.cpp, as text without word times, which " + wording.serves()
-                        + " doesn't offer; transcription takes " + ids(KIND.get(use)) + " (fornax transcribe --model " + m.id() + " runs it)");
             if (!servable(name) && !hub.status(m).available()) throw notServed(m.id(), "isn't downloaded");
             return new Found(key(use, m.id()), m.id(), use, fetch ? pull(m) : Map.of(), m);
         }
@@ -601,7 +598,7 @@ public final class LocalModels {
 
     /**
      * The models here for these uses, each once: those loaded now or loading, then the catalogue's downloaded models of kinds an
-     * endpoint takes ({@link ModelCatalog#hasServerEndpoint}) that are served, then the embedding models known by name
+     * endpoint takes ({@link ModelCatalog#hasServerEndpoint}), then the embedding models known by name
      * that are downloaded, then those downloaded because a caller asked ({@link #requested(String)}). The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
      * these, so the two list the same models; each adds its own (the server, the models it was started with).
      */
@@ -626,7 +623,7 @@ public final class LocalModels {
                         e.loaded()));
         }
         for (ModelSet m : ModelCatalog.all()) {
-            if (out.containsKey(m.id()) || !ModelCatalog.hasServerEndpoint(m.kind()) || !served(m)) continue;
+            if (out.containsKey(m.id()) || !ModelCatalog.hasServerEndpoint(m.kind())) continue;
             Capability use = use(m.id(), Optional.empty());
             if (uses.contains(use) && hub.status(m).available())
                 out.put(m.id(), new Here(m.id(), use, traits(m.id(), use, m, template), false));
@@ -859,15 +856,25 @@ public final class LocalModels {
 
     private static String what(Capability use) { return WHAT.get(use); }
 
-    /** The catalogue's ids of a kind that are served (chat's with vision's): "flux2-klein, qwen-image, qwen-image-edit". */
+    /** The catalogue's ids of a kind (chat's with vision's): "flux2-klein, qwen-image, qwen-image-edit". */
     public static String ids(Kind kind) {
-        return String.join(", ", ModelCatalog.all().stream().filter(LocalModels::served)
+        return String.join(", ", ModelCatalog.all().stream()
                 .filter(m -> m.kind() == kind || kind == Kind.CHAT && m.kind() == Kind.VISION).map(ModelSet::id).toList());
     }
 
     /**
-     * Whether a set is served: all but the speech-to-text ones through llama.cpp (Qwen3-ASR), whose text without word
-     * times can't answer verbose_json, srt or vtt; transcriptions are Whisper's.
+     * Whether a set transcribes as text alone, with no times: Qwen3-ASR's, through llama.cpp, which also detects the
+     * language itself and takes no prompt. Whisper's (whisper.cpp) time each segment and word, for verbose_json, srt
+     * and vtt. One test, so that {@code fornax transcribe} and the server's route tell them apart alike.
      */
-    public static boolean served(ModelSet m) { return m.kind() != Kind.TRANSCRIPTION || m.engine().equals("whisper.cpp"); }
+    public static boolean textOnly(ModelSet m) { return m.kind() == Kind.TRANSCRIPTION && !m.engine().equals("whisper.cpp"); }
+
+    /**
+     * The catalogue's transcription sets that give text alone ({@link #textOnly}: "qwen3-asr-0.6b, qwen3-asr-1.7b"), or
+     * those that time their words (Whisper's), for a refusal that names what to use instead.
+     */
+    public static String transcriptionIds(boolean textOnly) {
+        return String.join(", ", ModelCatalog.of(Kind.TRANSCRIPTION).stream().filter(m -> textOnly(m) == textOnly)
+                .map(ModelSet::id).toList());
+    }
 }

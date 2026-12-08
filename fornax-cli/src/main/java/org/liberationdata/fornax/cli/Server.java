@@ -61,8 +61,8 @@ final class Server {
               --keys FILE          take the named keys in FILE, made with fornax server keys add (default
                                    FORNAX_KEYS_FILE, if set); with --api-key, either works
               --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
-              --budget-gb N        memory for loaded models: their files and llama.cpp chat models' KV caches
-                                   (default 24)
+              --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
+                                   models and Qwen3-ASR (default 24)
               --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                                    at most all of it)
               --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:

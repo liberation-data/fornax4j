@@ -1,10 +1,10 @@
 package org.liberationdata.fornax.cli;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
-import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
@@ -19,7 +19,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * {@code fornax transcribe}: a WAV file to text, or to words with their times, with a whisper.cpp model; or to text
@@ -128,17 +127,12 @@ final class Transcribe {
 
     /** Whether spec is a catalogue set that transcribes through llama.cpp (Qwen3-ASR): text, without word times. */
     static boolean textOnly(String spec) {
-        return ModelCatalog.byName(spec).filter(s -> s.kind() == Kind.TRANSCRIPTION && !s.engine().equals("whisper.cpp")).isPresent();
+        return ModelCatalog.byName(spec).filter(LocalModels::textOnly).isPresent();
     }
 
-    private static String whisperIds() { return ids(true); }
+    private static String whisperIds() { return LocalModels.transcriptionIds(false); }
 
-    private static String asrIds() { return ids(false); }
-
-    private static String ids(boolean whisper) {
-        return ModelCatalog.of(Kind.TRANSCRIPTION).stream().filter(s -> s.engine().equals("whisper.cpp") == whisper)
-                .map(ModelSet::id).collect(Collectors.joining(", "));
-    }
+    private static String asrIds() { return LocalModels.transcriptionIds(true); }
 
     private static double secs(long t) { return (System.nanoTime() - t) / 1e9; }
 }

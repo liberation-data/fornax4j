@@ -1,6 +1,5 @@
 package org.liberationdata.fornax.studio;
 
-import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.HubAccessDeniedException;
@@ -30,8 +29,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p>The catalogue is the server's: a set is downloaded when the server lists it ready (not downloading, its last
  * download not failed), and downloading while its listing says so, whoever started it. Every set of a kind the server
  * serves is offered ({@link #offered}): chat, vision, image, song, speech and transcription, the kinds Studio lists and
- * manages there ({@link ServerModels#kinds}, #560); not video, which no server serves yet (#554), nor a set the server's
- * download route refuses as nothing there runs it (Qwen3-ASR: a server transcribes with Whisper). The catalogue has no
+ * manages there ({@link ServerModels#kinds}, #560), Qwen3-ASR's transcription sets among them (#553); not video, which
+ * no server serves yet (#554). The catalogue has no
  * embedding, stems or rerank sets: those are got by their Hugging Face reference, as any model outside it. A set of
  * several files (an image model's diffusion model, VAE and text encoder; ACE-Step's with its LM) goes to the server by
  * its id, which downloads every part it hasn't got as one download. Progress is the server's listing, polled by
@@ -49,14 +48,13 @@ final class ServerDownloads implements ModelDownloads {
     /**
      * Whether a catalogue set is offered to get on the server: one of a kind Studio lists there
      * ({@link ServerModels#SERVER_KINDS}), so it is listed once it is there, that the server's download route takes, as
-     * a route of the server runs it ({@link ModelCatalog#hasServerEndpoint} and {@link LocalModels#served}, the server's
-     * own check, which refuses any other set with a 400 before anything downloads). Not video (#554), detection,
-     * segmentation or a voice activity detector, nor a speech-to-text set through llama.cpp (Qwen3-ASR).
+     * a route of the server runs it ({@link ModelCatalog#hasServerEndpoint}, the server's own check, which refuses any
+     * other set with a 400 before anything downloads). Every set of those kinds, Qwen3-ASR's among them (#553); not
+     * video (#554), detection, segmentation or a voice activity detector.
      */
     static boolean offered(ModelSet s) {
         Catalog.Kind kind = kind(s.kind());
-        return kind != null && ServerModels.SERVER_KINDS.contains(kind) && ModelCatalog.hasServerEndpoint(s.kind())
-                && LocalModels.served(s);
+        return kind != null && ServerModels.SERVER_KINDS.contains(kind) && ModelCatalog.hasServerEndpoint(s.kind());
     }
 
     /** The kind Studio lists a catalogue set's model as ({@link Catalog.Kind}), or null for one it lists as none. */
@@ -100,9 +98,8 @@ final class ServerDownloads implements ModelDownloads {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("id is required");
         ModelSet s = set(name);
         if (s != null && !offered(s))
-            throw new IllegalArgumentException(s.id() + " can't be downloaded to the server: "
-                    + (ModelCatalog.hasServerEndpoint(s.kind()) ? "a server doesn't run " + s.title() + " (" + s.engine() + ")"
-                            : "a server runs no " + s.kind().noun() + "s"));
+            throw new IllegalArgumentException(s.id() + " can't be downloaded to the server: a server runs no "
+                    + s.kind().noun() + "s");
         if (s != null) return s.id();
         return Pulls.reference(name).toString();
     }

@@ -223,6 +223,11 @@ class StubEngines implements Engines {
         return new Transcript(" Hello there.", "en", List.of(new Transcript.Segment(0.0, 0.8, " Hello there.", List.of(hello, there))));
     }
 
+    /** As the server's: a catalogue set that gives text alone (Qwen3-ASR). */
+    @Override public boolean textOnly(String model) {
+        return org.liberationdata.fornax.hub.ModelCatalog.byName(model).filter(org.liberationdata.fornax.LocalModels::textOnly).isPresent();
+    }
+
     /** What separate was asked: "model|rate|frames". */
     final List<String> separated = new CopyOnWriteArrayList<>();
     /** Thrown by separate, or null for none: a pool that won't load the model, or won't load it now. */

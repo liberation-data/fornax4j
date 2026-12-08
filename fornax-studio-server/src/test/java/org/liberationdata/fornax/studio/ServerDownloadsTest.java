@@ -462,12 +462,12 @@ class ServerDownloadsTest {
     }
 
     /**
-     * A set no server serves, so not offered there, isn't got there either: video (#554), detection, segmentation, a
-     * voice activity detector, and a speech-to-text set through llama.cpp, which the server's download route refuses.
+     * A set no server serves, so not offered there, isn't got there either: video (#554), detection, segmentation and
+     * a voice activity detector.
      */
     @Test void aSetNothingRunsOnTheServerIsntGotThere() throws Exception {
         for (String id : List.of("ltx-2.5-distilled", "video:ltx-2.5-distilled", "grounding-dino-tiny", "sam2.1-tiny",
-                "silero-vad", "qwen3-asr-0.6b"))
+                "silero-vad"))
             // a pull that went would stream until it ended
             for (String route : List.of("/api/models/pull", "/api/models/plan")) {
                 var r = assertTimeoutPreemptively(Duration.ofSeconds(10),
@@ -478,8 +478,6 @@ class ServerDownloadsTest {
             }
         assertTrue(Json.object(call("POST", "/api/models/pull", "{\"id\": \"ltx-2.5-dev\"}").body()).toString()
                 .contains("a server runs no video models"));
-        assertTrue(Json.object(call("POST", "/api/models/pull", "{\"id\": \"qwen3-asr-0.6b\"}").body()).toString()
-                .contains("a server doesn't run "), "a kind it serves, by an engine it doesn't run");
         assertTrue(remote.downloads.isEmpty(), "nothing reached the server");
     }
 
@@ -488,7 +486,8 @@ class ServerDownloadsTest {
             "image:flux2-klein", "flux2-klein",                 // diffusion model, VAE and text encoder
             "song:acestep-turbo-lm4b", "ace-step",              // ACE-Step with its 4B LM: four parts
             "kokoro", "kokoro",
-            "transcription:whisper-base.en", "whisper-base.en");
+            "transcription:whisper-base.en", "whisper-base.en",
+            "transcription:qwen3-asr-0.6b", "qwen3-asr-0.6b");   // a server transcribes with Qwen3-ASR too (#553)
 
     /**
      * Every kind the server serves is offered, as Studio lists the server's models (image, song, speech and transcription
@@ -511,6 +510,8 @@ class ServerDownloadsTest {
         assertEquals("speech", catalogued("kokoro").get("kind"));
         assertEquals("PRESENT", catalogued("kokoro").get("state"));
         assertEquals("transcription", catalogued("whisper-base.en").get("kind"));
+        assertEquals("transcription", catalogued("qwen3-asr-0.6b").get("kind"), "offered on a server too (#553)");
+        assertEquals("transcription", catalogued("qwen3-asr-1.7b").get("kind"));
         assertEquals(Catalog.YUE2_LICENSE, catalogued("yue2").get("license"), "a licence is said as for chat");
         assertEquals(Catalog.YUE2_LICENSE, Json.object(call("POST", "/api/models/plan", "{\"id\": \"song:yue2-3b\"}").body())
                 .get("license"));

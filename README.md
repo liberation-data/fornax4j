@@ -509,7 +509,7 @@ It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `respo
 images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/rerank` (a reranker GGUF's scores, best
 first), `POST /v1/images/generations` (base64 PNGs), `POST /v1/images/edits` (PNG or JPEG images edited as a prompt
 says, by Qwen-Image-Edit or FLUX.2 [klein]),
-`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file), `POST /v1/audio/stems` (a WAV file
+`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file; Whisper, or Qwen3-ASR as text alone), `POST /v1/audio/stems` (a WAV file
 split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV) and `POST /v1/audio/songs` (a song from a
 style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), and loads, unloads and pins models on
 disk for a host that manages memory (`POST /v1/models/{id}/load`, `/unload`, `/pin`, `DELETE /v1/models/{id}/pin`;
@@ -634,7 +634,7 @@ answers `409 {"error": "Not supported in server mode yet", "code": "not_supporte
 before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
 through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`
 lists the sets of every kind the server serves (chat, vision, image, song, speech and transcription, each with its
-`kind`; not video, nor Qwen3-ASR, which the server's route refuses) as the server has them
+`kind`, Qwen3-ASR's among them; not video) as the server has them
 ([#560](https://github.com/liberation-data/fornax4j/issues/560)), `/api/models/pull` takes one of those sets' ids or
 aliases or a Hugging Face reference (`org/name[@revision][:TAG]`, never a URL or a path; an embedding, stems or rerank
 model, which the catalogue has no sets of, goes by its reference) and streams the server's progress, a set of several

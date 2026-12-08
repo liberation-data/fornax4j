@@ -360,25 +360,18 @@ class ProviderEnginesTest {
             assertSame(other, ProviderEngines.engineError(other), String.valueOf(other.getMessage()));
     }
 
-    @Test void qwen3AsrIsRefusedForTranscriptionsWithTheWhisperModelsAndNotListed() throws Exception {
+    /**
+     * Qwen3-ASR is found for transcription (#553), as text alone; a whisper.cpp set or file times its words, and a name
+     * that names nothing is refused as transcribe refuses it, a 404.
+     */
+    @Test void qwen3AsrIsFoundForTranscriptionAsTextAlone() throws Exception {
         try (var e = engines(true, "qwen3-4b")) {
-            var refused = assertThrows(ApiError.class, () -> e.find("qwen3-asr-0.6b", Capability.TRANSCRIPTION, false));
-            assertEquals(400, refused.status);
-            assertTrue(refused.getMessage().contains("qwen3-asr-0.6b transcribes through llama.cpp, as text without word times"),
-                    refused.getMessage());
-            assertTrue(refused.getMessage().contains("transcription takes whisper-large-v3-turbo, whisper-base.en ("), refused.getMessage());
-            var wrongKind = assertThrows(ApiError.class, () -> e.find("kokoro", Capability.TRANSCRIPTION, false));
-            assertFalse(wrongKind.getMessage().contains("qwen3-asr"), wrongKind.getMessage());   // not offered where it's refused
-        }
-        // downloaded, it still isn't listed: the server can't run it
-        Path snapshot = dir.resolve("hf/models--ggml-org--Qwen3-ASR-0.6B-GGUF/snapshots")
-                .resolve(ModelCatalog.require("qwen3-asr-0.6b").parts().getFirst().primary().revision());   // the commit it's pinned to
-        Files.createDirectories(snapshot);
-        Files.writeString(snapshot.resolve("Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
-        Files.writeString(snapshot.resolve("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
-        assertTrue(hub().status(ModelCatalog.require("qwen3-asr-0.6b")).available());
-        try (var e = engines(false)) {
-            assertTrue(e.models().stream().noneMatch(m -> m.id().startsWith("qwen3-asr")), e.models().toString());
+            assertEquals("qwen3-asr-0.6b", e.find("qwen3-asr-0.6b", Capability.TRANSCRIPTION, false).id());
+            assertTrue(e.textOnly("qwen3-asr-0.6b"));
+            assertTrue(e.textOnly("Qwen3-ASR-1.7B"));
+            assertFalse(e.textOnly("whisper-base.en"));
+            assertFalse(e.textOnly(Files.writeString(dir.resolve("ggml-tiny.bin"), "x").toString()), "a whisper.cpp file, by path");
+            assertEquals(404, assertThrows(ApiError.class, () -> e.textOnly("no-such-model")).status);
         }
     }
 
@@ -763,7 +756,8 @@ class ProviderEnginesTest {
      * edits, and qwen-image-edit only edits.
      */
     @Test void aModelsCapabilitiesAreWhatARequestCanAskOfIt() throws Exception {
-        downloaded("qwen3-0.6b", "qwen3-vl-4b", "flux2-klein", "qwen-image-edit", "kokoro", "whisper-base.en", "ace-step-turbo", "yue2");
+        downloaded("qwen3-0.6b", "qwen3-vl-4b", "flux2-klein", "qwen-image-edit", "kokoro", "whisper-base.en", "ace-step-turbo",
+                "yue2", "qwen3-asr-0.6b", "qwen3-asr-1.7b");
         Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), header(1024));
         Files.write(dir.resolve("models/bge-m3-q8_0.gguf"), header(1024));
         try (var server = FornaxServer.builder().port(0).hub(hub()).log(s -> {}).build().start();
@@ -778,7 +772,12 @@ class ProviderEnginesTest {
             assertEquals(List.of("chat", "vision", "tools"), byId.get("qwen3-vl-4b").get("capabilities"));
             assertEquals(List.of("image", "image_edit"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
-            assertEquals(List.of("transcription"), byId.get("whisper-base.en").get("capabilities"));
+            // Qwen3-ASR's too, each listed once, by fornax-llama's transcription provider (#553)
+            for (String id : List.of("whisper-base.en", "qwen3-asr-0.6b", "qwen3-asr-1.7b")) {
+                assertEquals(List.of("transcription"), byId.get(id).get("capabilities"), id);
+                assertEquals("transcription", byId.get(id).get("kind"), id);
+                assertEquals(1, data.stream().filter(m -> id.equals(((java.util.Map<?, ?>) m).get("id"))).count(), id);
+            }
             for (String song : List.of("ace-step-turbo", "yue2")) {   // each listed once, by its own engine's provider
                 assertEquals(List.of("song"), byId.get(song).get("capabilities"), song);
                 assertEquals("song", byId.get(song).get("kind"), song);
@@ -1085,6 +1084,8 @@ class ProviderEnginesTest {
         final List<ImageRequest> editRequests = new CopyOnWriteArrayList<>();
         /** The requests song was given, as the engine is. */
         final List<Songs.Request> sung = new CopyOnWriteArrayList<>();
+        /** What a transcriber's handle heard: "model|samples|rate|language". */
+        final List<String> heard = new CopyOnWriteArrayList<>();
 
         /** A 1x1 PNG: what an edit makes, a PNG as fornax-api's client reads it from a server. */
         static final byte[] PNG = java.util.Base64.getDecoder().decode(
@@ -1149,8 +1150,22 @@ class ProviderEnginesTest {
          */
         final class Handle extends InProcessProvider.Handle implements ImageMaker, Speaker,
                 org.liberationdata.fornax.api.Reranker, org.liberationdata.fornax.api.ImageEditor,
-                org.liberationdata.fornax.api.SongMaker, org.liberationdata.fornax.api.StemSeparator {
+                org.liberationdata.fornax.api.SongMaker, org.liberationdata.fornax.api.StemSeparator,
+                org.liberationdata.fornax.api.Transcriber {
             Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+            /**
+             * "Hi.", in the language asked for (null if none), as fornax-llama's Qwen3-ASR handle is called: what it was
+             * given in {@link #heard}.
+             */
+            @Override public org.liberationdata.fornax.api.Transcription transcribe(float[] samples, int sampleRate,
+                    String language) {
+                need(Capability.TRANSCRIPTION);
+                return call(id(), Capability.TRANSCRIPTION, (Engine e) -> {
+                    heard.add(id() + "|" + samples.length + "|" + sampleRate + "|" + language);
+                    return run(e, new org.liberationdata.fornax.api.Transcription("Hi.", language));
+                });
+            }
 
             @Override public org.liberationdata.fornax.api.Ranking rerank(String query, List<String> documents) {
                 need(Capability.RERANK);
@@ -2000,7 +2015,7 @@ class ProviderEnginesTest {
         LocalProvider.Factory language = (config, shared) -> new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING));
         var x = assertThrows(IllegalStateException.class, () -> new ProviderEngines(settings(hub(), List.of(), 0, 1,
                 PullListener.NONE, s -> {}, false), FornaxServer.LanguageEngine.LLAMA_CPP, List.of(language, partial)));
-        assertEquals("the transcription provider gives no whole transcripts (Transcripts)", x.getMessage());
+        assertEquals("no transcription provider gives whole transcripts (Transcripts)", x.getMessage());
         assertEquals(1, made.size());
         assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class, () -> made.getFirst().models()).getMessage());
     }
