@@ -1116,15 +1116,13 @@ class WorkerTest {
      */
     @Test
     void aCallWhoseSharedFolderIsGoneFailsAsTheCrash() throws Exception {
-        var before = workerDirs();
         Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)).withSharedMemoryThreshold(1 << 10));
         var svc = w.open(SERVICE, null);
         long pid = pid(svc);
-        var mine = workerDirs();
-        mine.removeAll(before);
-        assertFalse(mine.isEmpty());
+        var shared = w.sharedDir();
+        assertNotNull(shared);
         assertEquals(0, new ProcessBuilder("kill", "-STOP", Long.toString(pid)).start().waitFor());   // as it exits, say
-        for (var d : mine) try (var s = Files.walk(d)) { for (var p : s.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p); }
+        deleteTree(shared);
         var e = assertThrows(WorkerCrashedException.class, () -> svc.invoke("echo", TestService.pattern(1 << 20)));   // a new slot: no folder
         assertTrue(e.getMessage().contains("stopped answering"), e.toString());
     }
@@ -1132,13 +1130,11 @@ class WorkerTest {
     /** A shared folder deleted under a worker that goes on (a temp cleaner, say): a big call fails, rather than wait for good. */
     @Test
     void aCallWhoseSharedFolderIsGoneUnderALiveWorkerFails() throws Exception {
-        var before = workerDirs();
         Worker w = worker(FAST.withHeartbeat(Duration.ofMillis(100), Duration.ofSeconds(1)).withSharedMemoryThreshold(1 << 10));
         var svc = w.open(SERVICE, null);
-        var mine = workerDirs();
-        mine.removeAll(before);
-        assertFalse(mine.isEmpty());
-        for (var d : mine) try (var s = Files.walk(d)) { for (var p : s.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p); }
+        var shared = w.sharedDir();
+        assertNotNull(shared);
+        deleteTree(shared);
         var call = CompletableFuture.supplyAsync(() -> svc.invoke("echo", TestService.pattern(1 << 20)));
         var e = assertThrows(ExecutionException.class, () -> call.get(30, TimeUnit.SECONDS));
         assertInstanceOf(IllegalStateException.class, e.getCause(), e.toString());
@@ -1565,6 +1561,15 @@ class WorkerTest {
         assertEquals(java.util.Set.of(), left);
         for (int i = 0; i < 100 && ProcessHandle.current().children().anyMatch(ProcessHandle::isAlive); i++) Thread.sleep(50);
         assertEquals(0, ProcessHandle.current().children().filter(ProcessHandle::isAlive).count(), "nor the process");
+    }
+
+    /**
+     * Deletes this worker's own shared folder, found through {@link Worker#sharedDir}. Never by listing the temp folders:
+     * other test JVMs on the machine make and remove worker folders there too, and deleting one of theirs breaks their
+     * worker, its socket included (#386).
+     */
+    private static void deleteTree(java.nio.file.Path dir) throws java.io.IOException {
+        try (var s = Files.walk(dir)) { for (var p : s.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p); }
     }
 
     private static java.util.Set<java.nio.file.Path> workerDirs() throws java.io.IOException {
