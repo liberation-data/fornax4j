@@ -592,7 +592,9 @@ the server's own name; `"server"` is set and `cacheRoot` null. Each model, here 
 format), so Studio can offer a Tools segment. They come from one place: what Fornax4j's catalogue declares for its sets
 (`ModelCatalog.declared`, the data the website's Tools segment shows), and for any other GGUF what llama.cpp reads from
 its chat template once it is downloaded (`LlamaModel.templateTraits`), through the mapping the server and `Fornax.models()`
-use (`LocalModels.traits`); a server's models list what the server says. Each listing asks the server, waiting at most five
+use (`LocalModels.traits`); a server's models list what the server says. Reading such a template, once a file until
+it changes, loads the llama engine library into Studio's backend, though it starts no GPU backend; with
+`-Dfornax.isolation=process` a short-lived helper process reads it instead, as for a server. Each listing asks the server, waiting at most five
 seconds; Load, Unload, Pin and Unpin act on the server's models there (`/api/models/load`, `unload`, `pin`,
 `unpin`). A language model can be loaded with the context it needs (fornax-studio#103), here or on a server: each
 model is listed with `takesContext`, `contextLength` (what it has, or a load without a size would give it) and

@@ -307,6 +307,11 @@ class CatalogTest {
         assertEquals(List.of(plain.path("gguf")), read, "its own GGUF's template");
         assertEquals(List.of("chat"), Catalog.wire(Catalog.traits(catalog.find("chat:acme/Silent-GGUF/Silent-Q4.gguf").orElseThrow(), template)),
                 "a template without tools: chat alone");
+        read.clear();
+        var away = new Catalog.Model("chat:acme/Away-GGUF/Away-Q4.gguf", Catalog.Kind.chat, "Away-Q4", "llama.cpp",
+                List.of(new Catalog.Part("gguf", "acme/Away-GGUF", "Away-Q4.gguf", null)), Catalog.chatDefaults(), null);
+        assertEquals(List.of("chat"), Catalog.wire(Catalog.traits(away, template)), "not here: no template to read yet");
+        assertTrue(read.isEmpty(), "nothing read for a GGUF not on disk: " + read);
     }
 
     /** A preset's traits are its catalogue set's, as a server lists them: a vision model's, an image set's that edits. */
