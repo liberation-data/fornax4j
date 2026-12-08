@@ -62,6 +62,17 @@ class DevicesTest {
     }
 
     @Test
+    void missingAndUnknownFieldsAreReadAsAbsentNotFailures() {
+        List<Devices.Device> d = Devices.parse("""
+                [{"name": " X ", "future_field": [1], "driver": null, "memory_total": -5},
+                 {"name": "Vulkan1", "driver": {"name": "radv"}}]""");
+        assertEquals(new Devices.Device("X", "", "", Devices.Type.OTHER, Optional.empty(), -5, 0), d.get(0));
+        assertEquals("X ()", d.get(0).label(), "no negative memory shown");
+        assertEquals(Optional.of(new Devices.Driver("radv", "")), d.get(1).driver());
+        assertEquals(List.of(), Devices.parse("[]"));
+    }
+
+    @Test
     void jsonThatIsNoDeviceListIsRefused() {
         assertThrows(IllegalStateException.class, () -> Devices.parse("{}"));
         assertThrows(IllegalStateException.class, () -> Devices.parse("[1]"));
