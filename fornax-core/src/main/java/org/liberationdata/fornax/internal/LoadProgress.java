@@ -22,7 +22,8 @@ public final class LoadProgress implements AutoCloseable {
 
     private final Arena arena = Arena.ofShared();
     private final MemorySegment fraction = arena.allocate(JAVA_FLOAT);
-    private volatile boolean closed;
+    /** Under this object's lock, as {@link #value} and {@link #close} each run. */
+    private boolean closed;
 
     public LoadProgress() { fraction.set(JAVA_FLOAT, 0, UNKNOWN); }
 
@@ -39,17 +40,20 @@ public final class LoadProgress implements AutoCloseable {
     /** The float an engine writes the fraction loaded to, from 0 to 1. Valid until this is closed. */
     public MemorySegment fraction() { return fraction; }
 
-    /** The fraction loaded, from 0 to 1, or NaN when the engine hasn't said (or doesn't), or after close. */
-    public double value() {
+    /**
+     * The fraction loaded, from 0 to 1, or NaN when the engine hasn't said (or doesn't), or after close. Never as
+     * {@link #close} runs: the JVM interrupts a thread it finds reading a shared arena's memory as the arena closes, and
+     * a reader (a server's request thread, listing or loading a model beside this load as it ends) left interrupted
+     * would lose its connection at its reply's first write.
+     */
+    public synchronized double value() {
         if (closed) return Double.NaN;
-        float f;
-        try { f = fraction.get(JAVA_FLOAT, 0); }
-        catch (IllegalStateException e) { return Double.NaN; }   // closed by the loader as this read it
+        float f = fraction.get(JAVA_FLOAT, 0);
         return f < 0 || Float.isNaN(f) ? Double.NaN : Math.min(1.0, f);
     }
 
-    /** Frees the float. Only once the load that wrote it has returned. */
-    @Override public void close() {
+    /** Frees the float. Only once the load that wrote it has returned; after any {@link #value} under way. */
+    @Override public synchronized void close() {
         closed = true;
         arena.close();
     }

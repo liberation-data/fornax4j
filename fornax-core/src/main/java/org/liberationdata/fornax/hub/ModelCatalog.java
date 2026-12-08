@@ -7,6 +7,7 @@ import org.liberationdata.fornax.hub.ModelSet.Source;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -184,6 +185,20 @@ public final class ModelCatalog {
     public static Optional<Source> source(String repo, String file) {
         return ALL.stream().flatMap(m -> m.parts().stream()).flatMap(p -> p.sources().stream())
                 .filter(s -> s.repo().equals(repo) && s.file().equals(file)).findFirst();
+    }
+
+    /**
+     * The set whose pull downloads every one of {@code files}, each the first source of one of its parts at the same
+     * revision, so {@code fornax pull <its id>} fetches them: of several (a VAE or text encoder two image sets share),
+     * the one with the fewest parts, then the first listed. Empty when no set does, as for a file outside the catalogue,
+     * at another revision, or only another repo's copy of a part.
+     */
+    public static Optional<ModelSet> pulling(List<Source> files) {
+        if (files.isEmpty()) return Optional.empty();
+        return ALL.stream()
+                .filter(m -> files.stream().allMatch(f -> m.parts().stream().map(Part::primary).anyMatch(s ->
+                        s.repo().equals(f.repo()) && s.file().equals(f.file()) && s.revision().equals(f.revision()))))
+                .min(Comparator.comparingInt((ModelSet m) -> m.parts().size()));
     }
 
     /** Like {@link #byName}, but fails with the names there are. */

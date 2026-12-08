@@ -9,7 +9,7 @@ import java.nio.file.Path;
 
 /**
  * A song with YuE2 (weights are CC BY-NC 4.0). Usage: Yue2Song <out.wav> [request.json] [-Dquant=Q8_0]
- * Weights: {@code fornax pull yue2} (when they're missing, {@link org.liberationdata.fornax.HfCache#require}'s error names the command that fetches them)
+ * Weights: {@code fornax pull yue2} (or the command {@link org.liberationdata.fornax.HfCache#require} names when they're missing)
  * Also writes the ABC score YuE2 composes before singing, next to the .wav.
  */
 public class Yue2Song {

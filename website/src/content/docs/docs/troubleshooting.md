@@ -20,8 +20,9 @@ engine surprises you.
   `-Dfornax.library.path` at the folder, by its full path; [Getting started](/docs/getting-started/#in-your-own-application)
   has the search order.
 - **"Not in the Hugging Face cache".** `HfCache.require` didn't find the file; the message ends with the command
-  that fetches it. For a model in Fornax4j's catalogue, `fornax pull <name>` fetches all its files at the commit the
-  catalogue pins (`fornax list` shows the names).
+  that fetches it. For a file of a model in Fornax4j's catalogue that's `fornax pull <name>`, which fetches all the
+  model's files at the commit the catalogue pins (`fornax list` shows the names); otherwise it's
+  `hf download` (with `--revision` at the pinned commit, for a catalogue file).
 
 ## "Fornax found no GPU"
 

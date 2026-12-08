@@ -127,8 +127,9 @@ argument. Each guide lists the weights its example needs.
 `HfCache` finds files that `fornax pull` or `hf download` has already put in the Hugging Face cache. It looks in
 `HF_HUB_CACHE`, then `$HF_HOME/hub`, then `~/.cache/huggingface/hub`. To download from Java as well, or to find a
 whole model set's files at once, use `FornaxHub` (see [Downloading models](/docs/guides/models/)). A file in Fornax's
-catalogue is found at the commit the catalogue pins, as `FornaxHub` finds it: if the repo has changed the file since,
-`hf download` (which fetches `main`) needs the `--revision` that `require`'s error names.
+catalogue is found at the commit the catalogue pins, as `FornaxHub` finds it: `fornax pull <name>`, the command
+`require`'s error names for a catalogue model, fetches it there, while `hf download` (which fetches `main`) needs
+`--revision` with that commit if the repo has changed the file since.
 
 {/* snippet: GettingStarted#hfcache */}
 ```java
@@ -140,7 +141,7 @@ import java.util.Optional;
 // The file in a downloaded snapshot, if there is one: a catalogue model's at the version Fornax pins.
 Optional<Path> maybe = HfCache.find("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
 
-// The same, or an IllegalStateException that names the command that fetches it.
+// The same, or an IllegalStateException that names the command to run (fornax pull qwen3-4b).
 Path gguf = HfCache.require("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
 
 // The first of several (repository, path) pairs that is present.

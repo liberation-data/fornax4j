@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.api;
 
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
@@ -44,7 +45,7 @@ public final class Fornax implements AutoCloseable {
     private final ClassLoader loader;
     private List<LocalProvider> providers;   // found on first in-process use
     private SharedState shared;   // what those providers share: made with them, closed after them
-    private boolean closed;
+    private volatile boolean closed;   // read unsynchronized by takesContextSizes
 
     private Fornax(FornaxConfig config, ClassLoader loader) {
         this.config = Objects.requireNonNull(config, "config");
@@ -145,7 +146,29 @@ public final class Fornax implements AutoCloseable {
      * @throws IllegalStateException  if it would run in-process and no engine module is here, and as the model's load
      *                                throws
      */
-    public ModelInfo load(String id) { return manage(id, LocalProvider.Action.LOAD); }
+    public ModelInfo load(String id) { return manage(id, LocalProvider.Action.LOAD, 0); }
+
+    /**
+     * {@link #load(String)} with a context of {@code contextLength} tokens (each slot's, where a server runs several
+     * requests at once on the model), rather than the default (a server's {@code --ctx}, 8192 in-process): for a
+     * client that lets its user trade memory for longer conversations. Only a language model takes a size. The model's
+     * KV cache for it counts against the memory budget ({@link #estimate} says how much). A model loaded already with
+     * that size is left as it is. In-process and on a Fornax4j Server ({@code POST /v1/models/{id}/load} with
+     * {@code {"context_length": N}}) alike.
+     *
+     * @throws ContextLengthException   for a size past the context the model was trained for
+     *                                  ({@link ModelInfo#maxContextLength}), or a model that takes no context size
+     * @throws ContextMismatchException if the model is loaded, or being loaded, with another size: unload it first
+     * @throws NoRoomException          if it doesn't fit with that size as things are
+     * @throws UnsupportedByServerException from a server that doesn't say it takes a size
+     *                                  ({@link #takesContextSizes}), which would load the model at its own and not
+     *                                  say so: nothing is sent
+     * @throws IllegalArgumentException for a size below 1
+     * @throws UnknownModelException    as {@link #load(String)} throws it, and the rest likewise
+     */
+    public ModelInfo load(String id, int contextLength) {
+        return manage(id, LocalProvider.Action.LOAD, Requests.contextLength(contextLength));
+    }
 
     /**
      * Unloads the model once the calls running on it are done (a reply under way runs to its end), and unpins it if it
@@ -159,7 +182,7 @@ public final class Fornax implements AutoCloseable {
      * @throws ServerUnreachableException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
-    public ModelInfo unload(String id) { return manage(id, LocalProvider.Action.UNLOAD); }
+    public ModelInfo unload(String id) { return manage(id, LocalProvider.Action.UNLOAD, 0); }
 
     /**
      * Keeps the model loaded, loading it first as {@link #load} does unless it is loaded: a pinned model is never
@@ -175,7 +198,72 @@ public final class Fornax implements AutoCloseable {
      * @throws ServerUnreachableException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
-    public ModelInfo pin(String id) { return manage(id, LocalProvider.Action.PIN); }
+    public ModelInfo pin(String id) { return manage(id, LocalProvider.Action.PIN, 0); }
+
+    /**
+     * {@link #pin(String)} with a context of {@code contextLength} tokens, as {@link #load(String, int)} loads it. A
+     * Fornax4j Server with a data directory remembers the size with the pin, and pins the model again with it when it
+     * restarts.
+     *
+     * @throws ContextLengthException   as {@link #load(String, int)} throws it
+     * @throws ContextMismatchException as {@link #load(String, int)} throws it
+     * @throws NoRoomException          as {@link #pin(String)} throws it
+     * @throws UnsupportedByServerException as {@link #load(String, int)} throws it
+     * @throws IllegalArgumentException for a size below 1
+     */
+    public ModelInfo pin(String id, int contextLength) {
+        return manage(id, LocalProvider.Action.PIN, Requests.contextLength(contextLength));
+    }
+
+    /**
+     * What loading the model with each of these context sizes would take of the memory budget, and whether each would
+     * fit now, in the order asked, as a load and as a pin ({@link ContextEstimate#pinFits}, within the pin cap too): so
+     * that a client can offer sizes with their cost before {@link #load(String, int)} or {@link #pin(String, int)}.
+     * Each figure is the one that load or pin would be held to, worked out by the same code. Nothing is loaded or
+     * downloaded.
+     * In-process and on a Fornax4j Server ({@code GET /v1/models/{id}/estimate?context_length=N&context_length=M})
+     * alike.
+     *
+     * @param contextLengths at least one size, at most {@value Requests#MAX_CONTEXT_ESTIMATES}, each 1 or more
+     * @throws UnknownModelException    for a name that names nothing there, or a model not on disk
+     * @throws ContextLengthException   for a model that takes no context size
+     * @throws UnsupportedByServerException as {@link #load(String, int)} throws it
+     * @throws IllegalArgumentException for no sizes, too many, or one below 1
+     * @throws ServerRefusedException   as {@link #load(String)} throws it
+     * @throws IllegalStateException    as {@link #load(String)} throws it
+     */
+    public List<ContextEstimate> estimate(String id, int... contextLengths) {
+        Objects.requireNonNull(id, "id");
+        List<Integer> sizes = Requests.contextLengths(Arrays.stream(contextLengths).boxed().toList());
+        FornaxConfig.Target target = config.target(id);
+        if (target.server() != null) return server(target).estimate(id, sizes);
+        for (LocalProvider p : providers()) {
+            List<ContextEstimate> e = p.estimate(id, sizes);
+            if (e != null) return e;
+        }
+        if (providers().isEmpty()) throw noProvider(null);
+        throw noModel(id);
+    }
+
+    /**
+     * Whether {@link #load(String, int)}, {@link #pin(String, int)} and {@link #estimate} can be asked for the model
+     * where the config puts it: so that a client offers a context size only where one is taken, rather than finding out
+     * from {@link UnsupportedByServerException}. Always in-process; on a Fornax4j Server, as its {@code GET /health}
+     * says ({@code "context_sizes": true}), asked once for each server and key and kept, as what a server takes doesn't
+     * change while it runs. Whether the model itself takes a size is its own: a language model does
+     * ({@link ModelInfo#maxContextLength}), others refuse one ({@link ContextLengthException}).
+     *
+     * @throws ServerRefusedException from a server that refuses the key (a 401 or 403)
+     * @throws IllegalStateException  from a server that fails
+     * @throws java.io.UncheckedIOException for a server that can't be reached; asked again next time
+     * @throws IllegalStateException  once this Fornax is closed, in-process too
+     */
+    public boolean takesContextSizes(String id) {
+        Objects.requireNonNull(id, "id");
+        checkOpen();
+        FornaxConfig.Target target = config.target(id);
+        return target.server() == null || server(target).takesContextSizes();
+    }
 
     /**
      * Lets a pinned model go: it stays loaded, and is unloaded as any other is, to make room or once idle. Unpinning a
@@ -188,7 +276,7 @@ public final class Fornax implements AutoCloseable {
      * @throws ServerUnreachableException as {@link #load} throws it
      * @throws IllegalStateException as {@link #load} throws it
      */
-    public ModelInfo unpin(String id) { return manage(id, LocalProvider.Action.UNPIN); }
+    public ModelInfo unpin(String id) { return manage(id, LocalProvider.Action.UNPIN, 0); }
 
     /** {@link #download(String, Consumer)}, not told how far it has got. */
     public Download download(String id) { return download(id, p -> {}); }
@@ -230,13 +318,16 @@ public final class Fornax implements AutoCloseable {
         throw noModel(id);
     }
 
-    /** {@code action} on the model, on its server or by the first engine here that runs it. */
-    private ModelInfo manage(String id, LocalProvider.Action action) {
+    /**
+     * {@code action} on the model, on its server or by the first engine here that runs it, with a context of
+     * {@code contextLength} tokens (0 for the default).
+     */
+    private ModelInfo manage(String id, LocalProvider.Action action, int contextLength) {
         Objects.requireNonNull(id, "id");
         FornaxConfig.Target target = config.target(id);
-        if (target.server() != null) return server(target).manage(id, action);
+        if (target.server() != null) return server(target).manage(id, action, contextLength);
         for (LocalProvider p : providers()) {
-            ModelInfo m = p.manage(id, action);
+            ModelInfo m = p.manage(id, action, contextLength);
             if (m != null) return m;
         }
         if (providers().isEmpty()) throw noProvider(null);

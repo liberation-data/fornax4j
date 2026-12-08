@@ -135,10 +135,11 @@ piece at the end rather than streamed, and no `withResponseSchema` with tools (a
 reply cut off by `withMaxTokens` before its call or answer is complete fails with an `IllegalArgumentException` that
 says so (finish reason `length`), rather than giving the JSON written so far as an answer. Tools
 for a model whose template can't be read are refused with an `IllegalArgumentException` that names it, rather than
-dropped. Reading the template of a downloaded GGUF that isn't the catalogue's loads the llama engine library,
+dropped. Reading the template of a downloaded GGUF that isn't the catalogue's, or sizing a chat model's KV cache from its
+header for `sizeBytes()`, loads the llama engine library,
 so on a GPU build `Fornax.models()` runs the library's GPU device check, though it starts no GPU backend: only a model's
-load does. With `-Dfornax.isolation=process` the templates are read in a short-lived helper process instead, which
-skips that check, so your JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
+load does. With `-Dfornax.isolation=process` the templates and headers are read in a short-lived helper process instead,
+which skips that check, so your JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
 
 `THINKING` among them says its chat template accepts thinking on or off (`withThinking`). A catalogue model has it as
 the catalogue declares, which knows better than the template: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that
@@ -184,8 +185,9 @@ manages memory itself (a desktop app sharing the machine) does that explicitly: 
 first call, `pin(id)` keeps it loaded until `unpin(id)` or `unload(id)`, and `unload(id)` frees it once its running
 calls are done. Each answers with the model as `models()` lists it after: its `state()` (`LOADED`, `LOADING`,
 `DOWNLOADING` or `NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`), what loading it takes of
-that budget (`sizeBytes()`: its files, and a language model's KV cache for its slots or a song model's working
-memory) and its files' bytes on disk (`diskBytes()`), and whether it is `pinned()`. The sizes are there for a model not loaded too, worked out without
+that budget (`sizeBytes()`: its files, and a llama.cpp chat model's KV cache for its context and slots or a song model's working
+memory) and its files' bytes on disk (`diskBytes()`), whether it is `pinned()`, and its `kind()`, as a server's
+listing says it (`chat`, `vision`, `embedding`, `rerank`, `image`, `song`, ...; null from a server too old to say). The sizes are there for a model not loaded too, worked out without
 loading it, so an app can order models by size or warn that one won't fit before it tries: `sizeBytes()` is the figure
 a load is held to, the one a `NoRoomException` (`needed()`) or `NotLoadedException` (`sizeBytes()`) names. Both are
 -1 for a model not wholly on disk (being downloaded), or one whose header can't be read. In-process they
@@ -221,6 +223,34 @@ them; a pin is refused too once the pinned models would take more than the pin c
 load of a loaded model, a pin of a pinned one and an unload of one not loaded do nothing. Unloading a pinned model
 unpins it without asking: a UI that wants to ask ("qwen3-4b is pinned. Unload it anyway?") checks `pinned()` first. A
 call that comes while its model is being unloaded waits, and then loads it again.
+
+A chat model's context is much of what it takes, as its KV cache grows with it. `contextLength()` in `models()` is
+the context a model has (each slot's): the one it was loaded with, or, not loaded, what a load would give it (a saved
+pin's size on a server, else the context size setting, never past what it was trained for); `maxContextLength()` is
+what it was trained for, and both are -1 where not known or for a model that takes no context. `load(id, contextLength)`
+and `pin(id, contextLength)` load it with another, its KV cache counted in what the load is held to, and
+`estimate(id, contextLengths...)` says, before any load, what each size would take (`memoryBytes()`), the budget
+(`budgetBytes()`) and what is free of it (`availableBytes()`, the model's own memory counted as free if it is loaded),
+and whether it `fits()`, with the `reason()` where it doesn't (`CONTEXT_TOO_LARGE`, `INSUFFICIENT_MEMORY`), each by
+the code a load would be refused with. `pinFits()` says whether a pin with that size would be let in, by the pin's own
+check: as a load that fits, and within the pin cap (`pinCapBytes()`) beside what the other pinned models hold
+(`pinnedBytes()`, the model's own pin counted as free if it is pinned), with the `pinReason()` where it wouldn't
+(`CONTEXT_TOO_LARGE`, `PIN_CAP_EXCEEDED`, `INSUFFICIENT_MEMORY`, in the order the pin checks), so an app can offer a
+size for a load but not for a pin. A pin refused for the pin cap is a `NoRoomException` whose `pinCapBytes()` says
+the cap (-1 for any other refusal), and whose `available()` is what is left of it. A size past the trained window, or one for a model that takes none (an
+embedding model, a reranker, or one that isn't a language model), is a `ContextLengthException`, its `reason()`
+saying which (`CONTEXT_TOO_LARGE`, `CONTEXT_LENGTH_UNSUPPORTED`) and `maxContextLength()` the window where it is known;
+a size for a model loaded with another is a `ContextMismatchException` (its
+`contextLength()`), the model kept: unload it first, as it is for the second of two loads under way at once asking
+for different sizes. A size that doesn't fit is a `NoRoomException` whose `budgetBytes()` and `maxContextLength()`
+say the budget and the window, for an app to offer a smaller size. In-process and through a server they behave alike, as the
+[server's routes](/docs/guides/openai-server/#context-size) do.
+
+A Fornax4j Server from before context sizes would drop a size and load the model at its own, so a sized load, pin or
+estimate on a server first asks its `/health` whether it takes sizes (once for each server), and throws
+`UnsupportedByServerException` (its `server()`, and the `feature()` it lacks, `context_sizes`) without sending
+anything if it doesn't say so. `takesContextSizes(id)` asks the same, for an app to offer a size only where one is
+taken: always in-process, and as the server says for a model the config puts on one.
 
 ### Downloading a model
 
@@ -265,9 +295,11 @@ The same exceptions in-process and from a server, with the same messages:
 
 - `IllegalArgumentException`: the request's fault, refused before anything is sent or loaded where it can be (no
   messages, a temperature outside 0 to 2, a schema that isn't a JSON object, images of more than 67 megapixels in all),
-  or once the engine has it (a schema its grammar can't take, a conversation longer than the context); tools for a
-  model whose chat template can't be read, and tools with a response schema for one that calls them through the
-  generic format (`GENERIC_TOOLS`).
+  or once the engine has it (a schema its grammar can't take); tools for a model whose chat template can't be read,
+  and tools with a response schema for one that calls them through the generic format (`GENERIC_TOOLS`).
+- `ContextFullException` (an `IllegalArgumentException`): a conversation longer than the context the model was loaded
+  with (a server's 400 `context_length_exceeded`, or that code's error event in a streamed chat). Send a shorter one,
+  or load the model with a larger context (`load(id, contextLength)`, up to its `maxContextLength()`).
 - `UnsupportedCapabilityException`: images to a model without `VISION`.
 - `UnknownModelException` (an `IllegalArgumentException`): a model name that names nothing here, or, to load or pin,
   a model not on disk.

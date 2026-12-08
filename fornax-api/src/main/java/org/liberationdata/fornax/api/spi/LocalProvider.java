@@ -87,6 +87,32 @@ public interface LocalProvider extends AutoCloseable {
     default ModelInfo manage(String id, Action action) { return null; }
 
     /**
+     * {@link #manage(String, Action)}, a load or a pin with a context of {@code contextLength} tokens (each slot's), or
+     * with the default for 0. By default, for 0, {@code manage(id, action)}, and null for a size, as from a provider that
+     * keeps no models loaded: one that loads models with a context overrides it.
+     *
+     * @throws org.liberationdata.fornax.api.ContextLengthException   for a size past what the model was trained for,
+     *                                                                 or for a model that takes no context size
+     * @throws org.liberationdata.fornax.api.ContextMismatchException for a size other than the one the model is loaded
+     *                                                                 with
+     */
+    default ModelInfo manage(String id, Action action, int contextLength) {
+        return contextLength == 0 ? manage(id, action) : null;
+    }
+
+    /**
+     * What loading the model by this name with each of these context sizes would take, and whether each would fit now,
+     * in the order asked, if it is one this provider runs; null if it isn't (for {@code Fornax} to ask the next
+     * provider), which is all a provider that keeps no models loaded need say. Nothing is loaded or downloaded.
+     *
+     * @throws org.liberationdata.fornax.api.UnknownModelException   for a model not on disk
+     * @throws org.liberationdata.fornax.api.ContextLengthException  for a model that takes no context size
+     */
+    default List<org.liberationdata.fornax.api.ContextEstimate> estimate(String id, List<Integer> contextLengths) {
+        return null;
+    }
+
+    /**
      * Downloads the model by this name to the cache in the background, if it is one this provider runs, telling
      * {@code progress} how far it has got on the downloading thread; or joins its download under way. Null if it isn't
      * one this provider runs (for {@code Fornax} to ask the next provider), which is all a provider that downloads

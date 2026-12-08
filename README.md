@@ -505,7 +505,8 @@ says, by Qwen-Image-Edit or FLUX.2 [klein]),
 split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV) and `POST /v1/audio/songs` (a song from a
 style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), and loads, unloads and pins models on
 disk for a host that manages memory (`POST /v1/models/{id}/load`, `/unload`, `/pin`, `DELETE /v1/models/{id}/pin`;
-pins are saved in `--data-dir` and outlast a restart), and downloads one to its cache when a client asks
+a load or pin may ask for a chat model's `context_length`, and `GET /v1/models/{id}/estimate?context_length=N` says
+what each size would take first, as a load and as a pin; pins are saved in `--data-dir`, with their sizes, and outlast a restart), and downloads one to its cache when a client asks
 (`POST /v1/models/{id}/download`, with its progress in `GET /v1/models`; off with `--no-download-route`). A request may name the `-m`
 models and catalogue models already downloaded (with `--allow-downloads`, any model Fornax loads: alias,
 `org/name:TAG` or path, downloaded on first use), kept loaded in a `ModelPool` within `--budget-gb`; with
@@ -581,7 +582,16 @@ runs nothing with but loads, unloads and pins there for the server's other clien
 is the catalogue's id for a set or vision preset it serves (`qwen3-4b`, `qwen3-vl-4b`, whatever its spelling) and else
 the server's own name; `"server"` is set and `cacheRoot` null. Each listing asks the server, waiting at most five
 seconds; Load, Unload, Pin and Unpin act on the server's models there (`/api/models/load`, `unload`, `pin`,
-`unpin`). A model downloading there is listed with `"download": {"state": "downloading", "progress"}` (the progress while Studio follows the download, else
+`unpin`). A language model can be loaded with the context it needs (fornax-studio#103), here or on a server: each
+model is listed with `takesContext`, `contextLength` (what it has, or a load without a size would give it) and
+`maxContextLength` (its trained window), `/api/models/load` and `/pin` take an optional `contextLength`, and `POST
+/api/models/estimate` (`{"id", "contextLengths": [...]}`, up to 16) says what each size would take and whether it
+fits now; with a server, also whether a pin would (`pinFits`, `pinReason` such as `pin_cap_exceeded`, `pinCapBytes`
+and `pinnedBytes`). A size past the window is a `400 context_too_large` with `maxContextLength`, one for a model that takes
+none (or for a server older than context sizes, before anything is sent) a `400 context_length_unsupported`, one
+other than the model has a `409 context_mismatch` with its `contextLength`; with a server, its `insufficient_memory`
+409 carries its figures, `pinCapBytes` among them for a pin refused for the server's pin cap. A prompt longer than the model's context ends a chat's stream with an `error` event whose
+`code` is `context_length_exceeded`, here or on a server, for the page to offer a larger context. A model downloading there is listed with `"download": {"state": "downloading", "progress"}` (the progress while Studio follows the download, else
 null), one whose last download failed with `{"state": "failed", "code", "message"}`, the server's, and neither is
 `available`; chat and Inspect refuse them (`409`, `model_not_served`, saying which). A model the server has and this
 computer doesn't is listed, picked and run there. A server that can't be asked lists nothing, with the `problem` in

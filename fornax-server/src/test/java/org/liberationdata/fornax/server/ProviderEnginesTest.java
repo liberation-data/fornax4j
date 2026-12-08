@@ -346,8 +346,18 @@ class ProviderEnginesTest {
         var schema = (ApiError) ProviderEngines.engineError(new IllegalStateException("llama chat failed (rc=6): bad schema"));
         assertEquals(400, schema.status);
         assertNull(schema.code);
-        var other = new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1");
-        assertSame(other, ProviderEngines.engineError(other));
+        assertNull(schema.param);
+        assertEquals("bad schema", schema.getMessage());
+        var input = (ApiError) ProviderEngines.engineError(new IllegalStateException("llama chat failed (rc=7): bad input"));
+        assertEquals(400, input.status);
+        assertNull(input.code);
+        assertNull(input.param);
+        assertEquals("bad input", input.getMessage());
+        for (var other : List.of(new IllegalStateException("llama chat failed (rc=3): llama_process failed: 1"),
+                new IllegalStateException("llama chat failed (rc=0): ok"), new IllegalStateException("llama chat failed (rc=99): ?"),
+                new IllegalStateException("this Fornax is closed"), new IllegalStateException(),
+                new ModelFailedException("llama chat failed (rc=-3): the GPU device was lost")))
+            assertSame(other, ProviderEngines.engineError(other), String.valueOf(other.getMessage()));
     }
 
     @Test void qwen3AsrIsRefusedForTranscriptionsWithTheWhisperModelsAndNotListed() throws Exception {
@@ -777,13 +787,16 @@ class ProviderEnginesTest {
             var embed = byId.get(ProviderEngines.EMBEDDING);
             assertEquals(List.of("embedding"), embed.get("capabilities"));
             assertEquals(1024, ((Number) embed.get("dimensions")).intValue());
-            assertEquals(32768, ((Number) embed.get("context_length")).intValue());
+            assertEquals(8192, ((Number) embed.get("context_length")).intValue(), "the server's --ctx: the most a text takes");
+            assertEquals(32768, ((Number) embed.get("max_context_length")).intValue(), "the one it was trained for");
             var bge = byId.get("bge-m3");
             assertEquals("embedding", bge.get("kind"));
             assertEquals(List.of("embedding"), bge.get("capabilities"));
             assertEquals(1024, ((Number) bge.get("dimensions")).intValue(), "its file's facts, before it is loaded");
-            for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en"))
+            for (String id : List.of("flux2-klein", "kokoro", "whisper-base.en")) {
                 assertFalse(byId.get(id).containsKey("context_length"), id);
+                assertFalse(byId.get(id).containsKey("max_context_length"), id);
+            }
             assertEquals(List.of("image_edit"), byId.get("qwen-image-edit").get("capabilities"));
             assertEquals("image", byId.get("qwen-image-edit").get("kind"));
         }
@@ -966,6 +979,13 @@ class ProviderEnginesTest {
         volatile String checkedRequest;
         /** What loading a model takes besides its files, in the pool's budget: none unless a test says. */
         volatile java.util.function.ToLongFunction<Found> extra = f -> 0;
+        /**
+         * What a chat model's KV cache takes besides that, for a load with a context of a known size, as llama.cpp's
+         * provider counts it whatever the size came from: none unless a test says.
+         */
+        volatile java.util.function.ToLongBiFunction<Found, LocalRuntime.Context> kv = (f, c) -> 0;
+        /** The context each load was given, by pool key, in order: "CHAT:qwen3-0.6b@4096". */
+        final List<String> contexts = new CopyOnWriteArrayList<>();
         /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
         volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
 
@@ -976,8 +996,16 @@ class ProviderEnginesTest {
 
         Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
 
-        final class Engine implements AutoCloseable {
+        /** The engines loaded, in order: a test marks one failed, as an engine whose computation failed part-way is. */
+        final List<Engine> engines = new CopyOnWriteArrayList<>();
+
+        final class Engine implements org.liberationdata.fornax.FailableModel {
             volatile boolean stopped;
+            /** Failed part-way: the pool lends it no more, and loads the model again. */
+            volatile boolean broken;
+
+            @Override public boolean failed() { return broken; }
+
             @Override public void close() {
                 if (closeFailure != null) throw closeFailure;
                 if (closeError != null) throw closeError;
@@ -996,12 +1024,30 @@ class ProviderEnginesTest {
             if (loadFailure != null) throw loadFailure;   // after the gate: a load that fails once others wait on it
             if (loadError != null) throw loadError;
             loaded.add(f.key());
-            return new Engine();
+            Engine engine = new Engine();
+            engines.add(engine);
+            return engine;
         }
 
         @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
 
         @Override protected long extraBytes(Found f) { return extra.applyAsLong(f); }
+
+        @Override protected long extraBytes(Found f, LocalRuntime.Context c) {
+            return extra.applyAsLong(f) + (f.use() == Capability.CHAT && c.size() > 0 ? kv.applyAsLong(f, c) : 0);
+        }
+
+        /** Whether a chat model takes a context size, as llama.cpp's does (and jitllm's doesn't). */
+        volatile boolean chatTakesASize = true;
+
+        /** As llama.cpp's: a chat model takes a context size of the caller's choosing, unless told otherwise. */
+        @Override protected boolean takesContextSize(Found f) { return chatTakesASize && f.use() == Capability.CHAT; }
+
+        @Override protected AutoCloseable load(Found f, LocalRuntime.Context c) {
+            AutoCloseable m = load(f);
+            contexts.add(f.key() + "@" + c.size());
+            return m;
+        }
 
         <T> T run(Engine e, T result) {
             started.countDown();
@@ -1132,6 +1178,38 @@ class ProviderEnginesTest {
         LocalProvider.Factory factory = (config, shared) -> fake = new Fake(shared);
         return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, allowDownloads),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
+    }
+
+    /**
+     * A pinned model that fails keeps its pin, and a request then loads it again with the size it was pinned with, not
+     * the default: a pin's size is the one it holds of the pin cap. No saved pins here (an application's in-process
+     * pin), so only the pool knows that size.
+     */
+    @Test void aPinnedModelThatFailedIsLoadedAgainWithItsSize() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            assertEquals(4096, e.manage("qwen3-0.6b", LocalProvider.Action.PIN, 4096).contextLength());
+            fake.engines.getLast().broken = true;
+            assertEquals(Fake.REPLY, e.chat("qwen3-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
+            assertEquals(List.of("CHAT:qwen3-0.6b@4096", "CHAT:qwen3-0.6b@4096"),
+                    fake.contexts.stream().filter(c -> c.startsWith("CHAT:")).toList(), "loaded again with its size");
+            assertTrue(e.pinned("qwen3-0.6b"));
+            assertEquals(4096, e.models().stream().filter(m -> m.id().equals("qwen3-0.6b")).findFirst().orElseThrow()
+                    .contextLength());
+        }
+    }
+
+    /**
+     * A model that failed, still in the pool, isn't held to the size it was loaded with: a load with another size
+     * loads it again with that one, as the pool would, rather than being refused for the dead model's.
+     */
+    @Test void aSizedLoadOfAFailedModelLoadsItAgainWithThatSize() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            assertEquals(4096, e.manage("qwen3-0.6b", LocalProvider.Action.LOAD, 4096).contextLength());
+            fake.engines.getLast().broken = true;
+            assertEquals(8192, e.manage("qwen3-0.6b", LocalProvider.Action.LOAD, 8192).contextLength());
+            assertEquals(List.of("CHAT:qwen3-0.6b@4096", "CHAT:qwen3-0.6b@8192"),
+                    fake.contexts.stream().filter(c -> c.startsWith("CHAT:")).toList());
+        }
     }
 
     static final Engines.ImageJob JOB = new Engines.ImageJob("a kiln", 64, 64, 1, null, 0, 1);

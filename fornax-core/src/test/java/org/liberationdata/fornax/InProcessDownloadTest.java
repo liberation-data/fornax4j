@@ -116,7 +116,7 @@ class InProcessDownloadTest {
             assertEquals("tiny-embedding", d.id());
             ModelInfo m = d.result().get(30, TimeUnit.SECONDS);
             assertEquals(new ModelInfo("tiny-embedding", java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING),
-                    ModelInfo.State.NOT_LOADED, 0, 1000, 1000, false), m, "on disk, so sized");
+                    ModelInfo.State.NOT_LOADED, 0, 1000, 1000, false, null, 8192, -1, "embedding"), m, "on disk, so sized and of the default context");
             assertEquals(m, listed(p, "tiny-embedding").orElseThrow(), "listed once on disk");
         }
     }
@@ -129,7 +129,7 @@ class InProcessDownloadTest {
         try (var p = provider(hub().build())) {
             ModelInfo m = p.download(ref, NONE).result().get(30, TimeUnit.SECONDS);
             assertEquals(new ModelInfo(ref, java.util.Set.of(org.liberationdata.fornax.api.Capability.EMBEDDING),
-                    ModelInfo.State.NOT_LOADED, 0, 1000, 1000, false), m);
+                    ModelInfo.State.NOT_LOADED, 0, 1000, 1000, false, null, 8192, -1, "embedding"), m);
             assertEquals(m, listed(p, ref).orElseThrow(), "as listed");
         }
     }

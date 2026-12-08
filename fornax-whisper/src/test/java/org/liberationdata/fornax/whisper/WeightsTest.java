@@ -29,6 +29,15 @@ class WeightsTest {
         assertEquals(Alignment.NONE, Weights.alignmentOf(file.toString()));   // a path keeps "without DTW"
     }
 
+    /** The catalogue's weights are fetched by its name; the others with hf. */
+    @Test void theDownloadCommandNamesTheCataloguesNameWhereThereIsOne() {
+        assertEquals("fornax pull whisper-base.en", Weights.BASE_EN.downloadCommand());
+        assertEquals("fornax pull whisper-large-v3-turbo", Weights.LARGE_V3_TURBO.downloadCommand());
+        assertEquals("hf download ggerganov/whisper.cpp ggml-large-v3-turbo-q8_0.bin", Weights.LARGE_V3_TURBO_Q8_0.downloadCommand());
+        assertEquals("fornax pull silero-vad", WhisperModel.VadWeights.SILERO_V6_2_0.downloadCommand());
+        assertEquals("hf download ggml-org/whisper-vad ggml-silero-v5.1.2.bin", WhisperModel.VadWeights.SILERO_V5_1_2.downloadCommand());
+    }
+
     /** A file found for the server or Fornax.open() is told by its name: the cache keeps whisper.cpp's file names. */
     @Test void aFileIsToldByItsName() {
         assertEquals(Alignment.BASE_EN, Alignment.ofFile(dir.resolve("snapshots/abc/ggml-base.en.bin")));

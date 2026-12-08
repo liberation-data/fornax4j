@@ -307,25 +307,52 @@ class StubEngines implements Engines {
 
     /**
      * flux2-klein's state in the listing: a test sets it to show a load. Its sizes aren't known (as for a model not
-     * wholly on disk), qwen3-4b's are: 2500 bytes of the budget, 2300 on disk.
+     * wholly on disk), qwen3-4b's are: 2500 bytes of the budget, 2300 on disk; and it is loaded with a context of 8192
+     * tokens, of the 32768 it was trained for.
      */
     volatile State kleinState = State.NOT_LOADED;
 
     @Override public List<Listed> models() {
         return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768), List.of("chat"), 2500, 2500,
-                        2300, false),
+                        2300, false, 8192),
                 new Listed("flux2-klein", "image", kleinState, ModelFacts.NONE, List.of("image"), 0, -1, -1, false));
     }
 
-    /** What the model routes asked: "PIN qwen3-4b". */
+    /** What the model routes asked: "PIN qwen3-4b", or "LOAD qwen3-4b 16384" with a context size. */
     final List<String> managed = new CopyOnWriteArrayList<>();
 
-    /** Records it; the model is listed loaded, and pinned if it was pinned. "missing" names nothing. */
-    @Override public Listed manage(String model, LocalProvider.Action action) {
+    /**
+     * Records it; the model is listed loaded, with the size asked for if any, and pinned if it was pinned. "missing"
+     * names nothing.
+     */
+    @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
         if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
-        managed.add(action + " " + model);
+        managed.add(action + " " + model + (contextLength > 0 ? " " + contextLength : ""));
         return new Listed(model, "chat", State.LOADED, ModelFacts.NONE, List.of("chat"), 2500, 2500, 2300,
-                action == LocalProvider.Action.PIN);
+                action == LocalProvider.Action.PIN, contextLength > 0 ? contextLength : 8192);
+    }
+
+    /** What the estimate route asked: "qwen3-4b [8192, 32768]". */
+    final List<String> estimated = new CopyOnWriteArrayList<>();
+
+    /**
+     * Records it; each size takes 1000 bytes a token, of a 10 MB budget whose pin cap is 5 MB, 1 MB of it pinned, the
+     * trained window 32768 tokens. "missing" names nothing.
+     */
+    @Override public List<org.liberationdata.fornax.api.ContextEstimate> estimate(String model, List<Integer> contextLengths) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        estimated.add(model + " " + contextLengths);
+        long budget = 10_000_000;
+        return contextLengths.stream().map(n -> {
+            long bytes = 1000L * n;
+            var why = n > 32768 ? org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE
+                    : bytes > budget ? org.liberationdata.fornax.api.ContextEstimate.Reason.INSUFFICIENT_MEMORY : null;
+            long cap = 5_000_000, pinned = 1_000_000;
+            var pinWhy = why == org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE ? why
+                    : pinned + bytes > cap ? org.liberationdata.fornax.api.ContextEstimate.Reason.PIN_CAP_EXCEEDED : why;
+            return new org.liberationdata.fornax.api.ContextEstimate(n, bytes, why == null, budget, budget, why,
+                    pinWhy == null, pinWhy, cap, pinned);
+        }).toList();
     }
 
     /** What the download routes asked: "DOWNLOAD x" or "CANCEL x". */

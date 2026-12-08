@@ -40,7 +40,7 @@ fornax pull sam2.1-small            # about 185 MB, if you want the larger SAM 2
 
 They go into the Hugging Face cache. Each file is pinned in Fornax4j's catalogue to a commit and a sha256, and checked
 against the pin before it is loaded. Unlike the GGUF engines, opening one of these models never downloads it: a missing
-file fails with the command that fetches it. To check first, and to name the models in your app:
+file fails with the command that fetches it (`fornax pull <name>`). To check first, and to name the models in your app:
 
 <!-- snippet: DetectionGuide#weights -->
 ```java

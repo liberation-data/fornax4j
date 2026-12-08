@@ -10,7 +10,7 @@ import java.nio.file.Path;
 
 /**
  * A song with ACE-Step 1.5. Usage: Song <out.wav> [request.json] [-Ddit=turbo|xl-turbo|sft] [-Dlm=4B|1.7B|0.6B|none]
- * Weights: {@code fornax pull ace-step} (when they're missing, {@link org.liberationdata.fornax.HfCache#require}'s error names the command that fetches them).
+ * Weights: {@code fornax pull ace-step} (or the command {@link org.liberationdata.fornax.HfCache#require} names when they're missing).
  */
 public class Song {
     static final String REPO = "Serveurperso/ACE-Step-1.5-GGUF";

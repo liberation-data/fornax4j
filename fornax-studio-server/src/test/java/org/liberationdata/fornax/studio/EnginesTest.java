@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.studio;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.ContextFullException;
+import org.liberationdata.fornax.EngineFailure;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -21,6 +23,20 @@ class EnginesTest {
         assertEquals(List.of("b1", "b2", "b3"), b);
         // Outside a run (a model loading, say), steps go nowhere.
         Engines.PROGRESS.progress(1, 1, 0f);
+    }
+
+    /** A local llama failure as Engines throws it (EngineFailure.typed): a prompt too long has the chat's code, others don't. */
+    @Test void aLocalPromptLongerThanTheContextIsContextFull() {
+        var full = EngineFailure.typed(new IllegalStateException("llama chat failed (rc=2): the prompt is longer than the context"));
+        assertInstanceOf(ContextFullException.class, full);
+        assertEquals("the prompt is longer than the context", full.getMessage());
+        assertEquals(StudioServer.CONTEXT_FULL, StudioServer.failed(full).get("code"));
+        var bad = new IllegalStateException("llama chat failed (rc=7): bad input");
+        var refused = EngineFailure.typed(bad);
+        assertInstanceOf(IllegalArgumentException.class, refused);
+        assertSame(bad, refused.getCause());
+        assertNull(StudioServer.failed(refused).get("code"));
+        assertEquals("bad input", StudioServer.failed(refused).get("message"));
     }
 
     private static void run(CyclicBarrier barrier, String name, List<String> seen) {

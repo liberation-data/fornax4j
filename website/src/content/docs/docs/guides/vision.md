@@ -65,7 +65,7 @@ Image c = Image.of(bufferedImage);                  // any Java2D image
 
 `LlamaModel.Weights` names the models Fornax4j has been tried with. `new LlamaModel(Weights)` loads the model and, for a
 vision model, its mmproj, from the Hugging Face cache. If they're missing it fails with the command that fetches
-them, which `downloadCommand()` also gives you.
+them, `fornax pull <name>` for a catalogue model or else `hf download`, which `downloadCommand()` also gives you.
 
 | `Weights` | What it's for | Licence |
 |---|---|---|
