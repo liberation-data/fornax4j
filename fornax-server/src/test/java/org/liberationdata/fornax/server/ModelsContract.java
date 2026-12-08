@@ -24,6 +24,7 @@ import org.liberationdata.fornax.api.Song;
 import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Stems;
 import org.liberationdata.fornax.api.Track;
+import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.internal.Wav;
@@ -417,8 +418,21 @@ abstract class ModelsContract {
         var t = fornax.transcriber(ASR).transcribe(new float[16000], 16000);
         assertEquals("Hi.", t.text());
         assertNull(t.language());
+        assertEquals(List.of(), t.words(), "no times: no words, rather than an error");
         assertEquals(List.of(ASR + "|16000|16000|null"), fake.heard);
         assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
+    }
+
+    /**
+     * A Whisper model's transcription carries each word with its start and end, the same in-process as from a server
+     * (#579): in-process its provider's transcript is put into fornax-api's terms, and on a server its route sends the
+     * same words in verbose_json, which the client reads back, the word without the space whisper puts before it and
+     * the times as they were.
+     */
+    @Test void whisperTranscribesWithItsWordsTimed() {
+        var t = fornax.transcriber(TRANSCRIPTION).transcribe(new float[16000], 16000, "en");
+        assertEquals(new Transcription("Hi.", "en", List.of(new Transcription.Word("Hi.", 0.1, 0.7))), t);
+        assertEquals(List.of("TRANSCRIPTION:" + TRANSCRIPTION), fake.loaded);
     }
 
     /**

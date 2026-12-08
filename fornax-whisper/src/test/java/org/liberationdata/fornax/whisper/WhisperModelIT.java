@@ -4,9 +4,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.tts.TtsModel;
 import org.liberationdata.fornax.whisper.Transcript.Segment;
 import org.liberationdata.fornax.whisper.Transcript.Word;
+import org.liberationdata.fornax.whisper.internal.Transcripts;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -62,6 +66,26 @@ class WhisperModelIT {
         }
         var e = assertThrows(IllegalArgumentException.class, () -> new WhisperModel("kokoro"));
         assertEquals("kokoro is a speech model (llama.cpp); WhisperModel loads speech-to-text models", e.getMessage());
+    }
+
+    /**
+     * fornax-api's in-process Transcriber gives the words WhisperModel gives, without the space before each and with
+     * their times (#579): the same model, through {@code Fornax.open()}'s provider.
+     */
+    @Test
+    void fornaxApiGivesWhispersWordsWithTheirTimes() {
+        assumeTrue(WhisperModel.Weights.BASE_EN.downloaded(), "whisper base.en not downloaded");
+        var own = Transcripts.words(stt.transcribe(audio));
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            var t = fornax.transcriber("whisper-base.en").transcribe(audio.mono(), audio.sampleRate());
+            assertFalse(t.words().isEmpty(), t.text());
+            assertEquals(own.stream().map(Transcription.Word::text).toList(),
+                    t.words().stream().map(Transcription.Word::text).toList());
+            for (int i = 0; i < own.size(); i++) {
+                assertEquals(own.get(i).start(), t.words().get(i).start(), 0.02, own.get(i).text());
+                assertEquals(own.get(i).end(), t.words().get(i).end(), 0.02, own.get(i).text());
+            }
+        }
     }
 
     /** The first sample of a 10 ms window louder than -40 dBFS. */

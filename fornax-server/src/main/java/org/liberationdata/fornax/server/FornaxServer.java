@@ -26,6 +26,7 @@ import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.EditJob;
 import org.liberationdata.fornax.server.Engines.ImageJob;
 import org.liberationdata.fornax.whisper.Transcript;
+import org.liberationdata.fornax.whisper.internal.Transcripts;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -1147,7 +1148,8 @@ public final class FornaxServer implements AutoCloseable {
                         var s = t.segments().get(i);
                         segments.add(Json.obj("id", i, "start", s.start(), "end", s.end(), "text", s.text()));
                     }
-                    for (var w : t.words()) words.add(Json.obj("word", w.text().strip(), "start", w.start(), "end", w.end()));
+                    // the words as fornax-api's Transcription has them in-process, which its client reads back
+                    for (var w : Transcripts.words(t)) words.add(Json.obj("word", w.text(), "start", w.start(), "end", w.end()));
                     reply.put("segments", segments);
                     reply.put("words", words);
                 }

@@ -32,6 +32,7 @@ class SpeechRecognitionProviderIT {
             double wer = SpeechRecognitionIT.wer(SpeechRecognitionIT.script(1), t.text());
             assertTrue(wer <= SpeechRecognitionIT.MAX_WER, "WER " + wer + ": " + t.text());
             assertNull(t.language(), "Qwen3-ASR doesn't say the language");
+            assertTrue(t.words().isEmpty(), "nor times its words");
             ModelInfo m = fornax.models().stream().filter(i -> i.id().equals("qwen3-asr-0.6b")).findFirst().orElseThrow();
             assertEquals(ModelInfo.State.LOADED, m.state());
             assertTrue(m.sizeBytes() > m.diskBytes(), "its KV cache counted besides its GGUF and mmproj: " + m);

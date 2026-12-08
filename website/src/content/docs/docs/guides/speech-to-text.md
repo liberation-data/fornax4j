@@ -383,7 +383,10 @@ Fornax4j Server's `/v1/audio/transcriptions` takes both as well ([The OpenAI-com
 Qwen3-ASR answers `json`, `text` and `verbose_json` with the text alone (no `segments` or `words`, and `language` null),
 and refuses `srt`, `vtt`, `timestamp_granularities`, `language` and `prompt` with a 400 that says why. Through fornax-api,
 `Fornax.open().transcriber("qwen3-asr-0.6b")` transcribes with it in-process (fornax-llama on the classpath) or on a
-server alike: a `Transcription` whose `language` is null, and a language asked for is refused.
+server alike: a `Transcription` whose `language` is null and whose `words` are empty, and a language asked for is
+refused. A Whisper model's `Transcription` has each word in `words()`, a `Transcription.Word` with its `text`, `start`
+and `end` in seconds: in-process the words `WhisperModel` gives, on a server those of its `verbose_json`, so the two
+are the same.
 
 ## Try it
 
