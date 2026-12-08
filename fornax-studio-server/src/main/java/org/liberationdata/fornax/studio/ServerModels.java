@@ -142,7 +142,7 @@ final class ServerModels implements ModelListing {
                 "available", !failed && !downloading, "sizeBytes", downloading ? -1 : m.diskBytes(), "parts", List.of(),
                 "defaults", model.defaults(), "loaded", m.state() == ModelInfo.State.LOADED, "inUse", false,
                 "loading", m.state() == ModelInfo.State.LOADING, "lastUsed", null, "loadSeconds", null, "stub", false,
-                "license", model.license(), "pinned", m.pinned(), "download", download);
+                "license", model.license(), "pinned", m.pinned(), "residentBytes", m.residentBytes(), "download", download);
     }
 
     /**
