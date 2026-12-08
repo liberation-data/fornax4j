@@ -23,6 +23,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -237,6 +238,47 @@ class ServerRunsTest {
         var image = event(post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox")).body(), "error");
         assertEquals("the server (" + remote.url() + "): the GPU fell over SERVER-WORDS", image.get("message"));
         assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+    }
+
+    /** A server lost mid-run is the stream's error naming it, for fornax-api's async call (a song) and its blocking one. */
+    @Test void aServerLostMidRunIsTheStreamsErrorNamingIt() throws Exception {
+        remote.dropWork = true;
+        String lost = "can't reach the server (" + remote.url() + ")" + Placement.NOTHING_RAN_HERE;
+        var song = event(post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "duration", 1)).body(), "error");
+        assertEquals(lost, song.get("message"));
+        var heard = event(post("/api/transcribe", Json.obj("model", "transcription:whisper-base.en", "audio", wav(1))).body(), "error");
+        assertEquals(lost, heard.get("message"));
+        assertEquals(2, remote.work.size(), "each was sent");
+        assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+    }
+
+    /** A page that leaves hangs up on fornax-api's async call (an image), which aborts the exchange. */
+    @Test void aPageThatLeavesAnImageHangsUpOnTheServer() throws Exception {
+        assertLeavingHangsUp("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox"));
+    }
+
+    /** And on its blocking one (a transcription), whose thread is interrupted. */
+    @Test void aPageThatLeavesATranscriptionHangsUpOnTheServer() throws Exception {
+        assertLeavingHangsUp("/api/transcribe", Json.obj("model", "transcription:whisper-base.en", "audio", wav(1)));
+    }
+
+    /** Sends {@code body} to {@code path}, leaves once the server has the work, and checks the server is hung up on. */
+    private void assertLeavingHangsUp(String path, Map<String, Object> body) throws Exception {
+        long was = Sse.keepAliveMillis;
+        Sse.keepAliveMillis = 100;   // so that the page's leaving is noticed soon
+        remote.trickleWork = true;
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                    .POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build(), HttpResponse.BodyHandlers.ofInputStream());
+            long deadline = System.nanoTime() + 10_000_000_000L;
+            while (remote.work.isEmpty() && System.nanoTime() < deadline) Thread.sleep(20);
+            assertFalse(remote.work.isEmpty(), "the server was asked");
+            r.body().close();   // the page leaves
+            assertTrue(remote.hungUpOn.await(10, TimeUnit.SECONDS), "the server was hung up on");
+            assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+        } finally {
+            Sse.keepAliveMillis = was;
+        }
     }
 
     // ---- transcription ----

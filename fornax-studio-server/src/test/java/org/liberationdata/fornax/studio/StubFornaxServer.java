@@ -115,6 +115,10 @@ final class StubFornaxServer implements AutoCloseable {
     /** Those routes' refusal in place of the work: its status, and {@link #workBody}; 0 for none. */
     volatile int workStatus;
     volatile String workBody;
+    /** Whether those routes' answer trickles ({@link #trickle}): work that takes its time, which a client may hang up on. */
+    volatile boolean trickleWork;
+    /** Whether those routes hang up without an answer: a server lost mid-request. */
+    volatile boolean dropWork;
     /** A transcription's text, as the model heard it (the server strips it). */
     volatile String heard = " Hello there.";
 
@@ -176,16 +180,7 @@ final class StubFornaxServer implements AutoCloseable {
                 return;
             }
             if (path.equals("/v1/models") && trickleList) {
-                ex.sendResponseHeaders(listStatus, 0);
-                try {
-                    OutputStream out = ex.getResponseBody();
-                    write(out, "{\"data\": [");
-                    while (!closing.await(50, TimeUnit.MILLISECONDS)) write(out, " ");
-                } catch (IOException hungUp) {
-                    hungUpOn.countDown();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+                trickle(ex, listStatus, "{\"data\": [");
             } else if (path.equals("/v1/models") && hangList) {
                 try { closing.await(30, TimeUnit.SECONDS); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
@@ -383,6 +378,14 @@ final class StubFornaxServer implements AutoCloseable {
             send(ex, workStatus, workBody);
             return;
         }
+        if (trickleWork) {
+            trickle(ex, 200, "{");
+            return;
+        }
+        if (dropWork) {
+            ex.close();
+            return;
+        }
         switch (path) {
             case "/v1/audio/songs" -> {
                 int seconds = (int) Json.num(req, "duration", 30);
@@ -469,6 +472,23 @@ final class StubFornaxServer implements AutoCloseable {
             }
             write(out, "data: {\"choices\": [], \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size() + "}}\n\n");
             write(out, "data: [DONE]\n\n");
+        }
+    }
+
+    /**
+     * An answer that begins at once ({@code start}) and then trickles, a byte at a time, until the stub is closed or the
+     * client hangs up, which counts {@link #hungUpOn} down.
+     */
+    private void trickle(HttpExchange ex, int status, String start) throws IOException {
+        ex.sendResponseHeaders(status, 0);
+        try {
+            OutputStream out = ex.getResponseBody();
+            write(out, start);
+            while (!closing.await(50, TimeUnit.MILLISECONDS)) write(out, " ");
+        } catch (IOException hungUp) {
+            hungUpOn.countDown();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

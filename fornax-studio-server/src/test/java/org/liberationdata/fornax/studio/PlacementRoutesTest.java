@@ -427,8 +427,8 @@ class PlacementRoutesTest {
 
     /**
      * A server set in Settings that can't be used: the backend runs, its status says why, and chat, tools and inspect
-     * are a 409 naming the problem, never a run here, and so are an explicit load and an image, which go to the server
-     * (fornax4j#417, fornax-studio#143).
+     * are a 409 naming the problem, never a run here, and so are an explicit load, an image, a song and a transcription,
+     * which go to the server (fornax4j#417, fornax-studio#143).
      */
     @Test void withAnInvalidSettingsServerTheStatusSaysWhyAndNothingRunsHere() throws Exception {
         serve(Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/", Placement.MARKER, "settings",
@@ -446,6 +446,13 @@ class PlacementRoutesTest {
         var image = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1}");
         assertEquals(409, image.statusCode(), image.body());
         assertEquals(Placement.SERVER_UNUSABLE, Json.object(image.body()).get("code"), "an image goes to the server, which can't be used");
+        var song = call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"caption\": \"folk\", \"duration\": 1}");
+        assertEquals(409, song.statusCode(), song.body());
+        assertEquals(Placement.SERVER_UNUSABLE, Json.object(song.body()).get("code"), "so does a song");
+        var heard = call("POST", "/api/transcribe", Json.write(Json.obj("model", "transcription:whisper-base.en",
+                "audio", ServerRunsTest.wav(1))));
+        assertEquals(409, heard.statusCode(), heard.body());
+        assertEquals(Placement.SERVER_UNUSABLE, Json.object(heard.body()).get("code"), "and a transcription");
         assertFalse(studio.isLoaded(OTHER));
         assertEquals(0, remote.requests.get());
     }

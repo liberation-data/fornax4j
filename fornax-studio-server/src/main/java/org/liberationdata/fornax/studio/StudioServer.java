@@ -653,7 +653,7 @@ public final class StudioServer {
     private void imageOnServer(HttpExchange ex, Placement.Where where, ImageRequest request, List<BufferedImage> refs)
             throws IOException {
         List<Image> pngs = new ArrayList<>();
-        for (BufferedImage r : refs) pngs.add(png(r));
+        for (BufferedImage r : refs) pngs.add(RemoteChat.png(r));
         try (var sse = new Sse(ex)) {
             try {
                 sse.send("status", Json.obj("state", "generating", "ranOn", where.ranOn()));
@@ -676,13 +676,6 @@ public final class StudioServer {
                 sse.send("error", failed(e));
             }
         }
-    }
-
-    /** A picture as fornax-api sends one: a PNG's bytes. */
-    private static Image png(BufferedImage img) throws IOException {
-        var out = new java.io.ByteArrayOutputStream();
-        ImageIO.write(img, "png", out);
-        return Image.of(out.toByteArray());
     }
 
     /**
