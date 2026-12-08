@@ -308,7 +308,7 @@ public final class DiffusionModel implements AutoCloseable {
     private final FileAccess files;
 
     public DiffusionModel(Config config) {
-        Map<String, Object> options = config.resolved();
+        Map<String, Object> options = reproducible(config.resolved());
         files = new FileAccess(options);
         try (Arena tmp = Arena.ofConfined()) {
             Sd.LOST.check();   // a library whose device was lost loads nothing more
@@ -609,6 +609,33 @@ public final class DiffusionModel implements AutoCloseable {
     /** {@link #checkPrompt} on each of {@link #PROMPT_KEYS} in the options the engine is given: extra may set them. */
     static void checkPrompts(Map<String, Object> options) {
         for (String k : PROMPT_KEYS) checkPrompt(k, options.get(k));
+    }
+
+    /**
+     * The sd.cpp choice it would otherwise make by timing two kernels against each other as each context starts: flash
+     * attention ({@code flash_attn_mode}; the older {@code flash_attn} and {@code diffusion_flash_attn} set it too).
+     * Where the two time close (on Metal, within 5%), the machine's load at that moment decided, and so the same request
+     * and seed drew one of two pictures (#574). On, as it suits every backend: sd.cpp falls back to plain attention for
+     * an operation the backend can't run with it, and flash attention needs less memory.
+     *
+     * <p>Direct convolution ({@code conv_direct_mode}) is left to sd.cpp, which decides it by more than timing: Metal
+     * has no direct path, and on Vulkan its probe also checks the output, which keeps video VAEs off a 3D path whose
+     * output didn't match. The rest of the choice is timed only on Vulkan, by a wide margin (about 0.12 against 0.18 ms),
+     * and turning it off there takes three times the memory to decode an image (1984 against 640 MB at 512 x 512).
+     */
+    static final String FLASH = "flash_attn_mode";
+    static final List<String> FLASH_FLAGS = List.of("flash_attn", "diffusion_flash_attn");
+
+    /**
+     * {@code options} with flash attention on ({@link #FLASH}) unless the caller chose it, so the same request and seed
+     * draw the same picture whichever context, process or machine load draws it. A caller who sets the option or one of
+     * its older flags keeps their choice, {@code "auto"} included.
+     */
+    static Map<String, Object> reproducible(Map<String, Object> options) {
+        if (options.containsKey(FLASH) || FLASH_FLAGS.stream().anyMatch(options::containsKey)) return options;
+        Map<String, Object> out = new LinkedHashMap<>(options);
+        out.put(FLASH, "on");
+        return out;
     }
 
     static void applyAll(MemorySegment opt, Map<String, Object> options, Arena a) throws Throwable {
