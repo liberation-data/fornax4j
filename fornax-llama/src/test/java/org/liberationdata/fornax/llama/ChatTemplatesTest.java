@@ -122,4 +122,10 @@ class ChatTemplatesTest {
         assertEquals(Set.of(), LlamaModel.templateTraits(f));
         assertEquals(ChatTemplates.SHARED.traits(f), LlamaModel.templateTraits(f));
     }
+
+    /** A path with no file (a model not downloaded yet, or deleted since it was listed) has no traits and isn't kept. */
+    @Test
+    void llamaModelReadsNoTemplateFromAFileThatIsNotThere() {
+        assertEquals(Set.of(), LlamaModel.templateTraits(dir.resolve("gone.gguf")));
+    }
 }
