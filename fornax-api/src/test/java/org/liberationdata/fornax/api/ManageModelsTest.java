@@ -30,6 +30,8 @@ class ManageModelsTest {
     URI url;
     /** Each request: "METHOD raw-path auth". */
     final List<String> requests = new CopyOnWriteArrayList<>();
+    /** Each request's body, by "METHOD raw-path", where it had one. */
+    final Map<String, String> bodies = new ConcurrentHashMap<>();
     /** The status and body to answer a request with, by "METHOD decoded-path". */
     final Map<String, String[]> replies = new ConcurrentHashMap<>();
 
@@ -39,14 +41,20 @@ class ManageModelsTest {
         server.createContext("/", this::handle);
         server.start();
         url = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        reply("GET /health", 200, HEALTH);
     }
+
+    /** A server's health that says it takes context sizes, as FornaxServer's does. */
+    static final String HEALTH = "{\"status\":\"ok\",\"load\":\"on-request\",\"downloads\":true,\"context_sizes\":true}";
 
     @AfterEach
     void stop() { server.stop(0); }
 
     private void handle(HttpExchange ex) throws IOException {
-        ex.getRequestBody().readAllBytes();
+        byte[] body = ex.getRequestBody().readAllBytes();
         String method = ex.getRequestMethod();
+        if (body.length > 0)
+            bodies.put(method + " " + ex.getRequestURI().getRawPath(), new String(body, StandardCharsets.UTF_8));
         requests.add(method + " " + ex.getRequestURI().getRawPath() + " " + ex.getRequestHeaders().getFirst("Authorization"));
         String[] reply = replies.getOrDefault(method + " " + ex.getRequestURI().getPath(),
                 new String[] {"404", "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}"});
@@ -237,5 +245,164 @@ class ManageModelsTest {
         assertThrows(IllegalArgumentException.class,
                 () -> new ContextEstimate(4096, 10, true, 100, 50, ContextEstimate.Reason.INSUFFICIENT_MEMORY));
         assertTrue(requests.contains("GET /v1/models/short/estimate Bearer k1"), requests.toString());
+    }
+
+    /**
+     * A refused size is typed by the server's code, whatever comes beside it (#532): a {@code context_too_large}
+     * without its {@code max_context_length} (a model whose header gives no window, or a proxy that drops fields) is
+     * still too large, its window -1, not a model that takes no size; a {@code context_length_unsupported} is that,
+     * with or without its {@code param}; a {@code context_mismatch} without its fields has no model and -1. A load,
+     * pin and estimate alike, as they share the mapping.
+     */
+    @Test
+    void aRefusedSizeIsTypedByItsCodeWithOrWithoutItsFields() {
+        reply("POST /v1/models/a/load", 400, "{\"error\":{\"message\":\"a was trained for at most 32768\",\"type\":"
+                + "\"invalid_request_error\",\"param\":\"context_length\",\"code\":\"context_too_large\"},"
+                + "\"max_context_length\":32768}");
+        reply("POST /v1/models/b/load", 400, "{\"error\":{\"message\":\"too large\",\"code\":\"context_too_large\"}}");
+        reply("POST /v1/models/c/pin", 400, "{\"error\":{\"message\":\"c takes no context size\",\"type\":"
+                + "\"invalid_request_error\",\"param\":\"context_length\",\"code\":\"context_length_unsupported\"}}");
+        String bare = "{\"error\":{\"message\":\"no size\",\"code\":\"context_length_unsupported\"}}";
+        reply("POST /v1/models/d/pin", 400, bare);
+        reply("GET /v1/models/e/estimate", 400, bare);
+        reply("POST /v1/models/f/load", 409, "{\"error\":{\"message\":\"f is loaded with 8192\",\"type\":"
+                + "\"invalid_request_error\",\"param\":\"context_length\",\"code\":\"context_mismatch\"},\"id\":\"f\","
+                + "\"context_length\":8192}");
+        reply("POST /v1/models/g/pin", 409, "{\"error\":{\"message\":\"mismatch\",\"code\":\"context_mismatch\"}}");
+        try (Fornax fornax = remote()) {
+            var a = assertThrows(ContextLengthException.class, () -> fornax.load("a", 65536));
+            assertEquals(ContextLengthException.Reason.CONTEXT_TOO_LARGE, a.reason());
+            assertEquals(32768, a.maxContextLength());
+            assertEquals("a was trained for at most 32768", a.getMessage());
+            var b = assertThrows(ContextLengthException.class, () -> fornax.load("b", 65536));
+            assertEquals(ContextLengthException.Reason.CONTEXT_TOO_LARGE, b.reason(), "by its code, not its fields");
+            assertEquals(-1, b.maxContextLength());
+            for (String id : List.of("c", "d")) {
+                var c = assertThrows(ContextLengthException.class, () -> fornax.pin(id, 4096), id);
+                assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED, c.reason(), id);
+                assertEquals(-1, c.maxContextLength(), id);
+            }
+            assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED,
+                    assertThrows(ContextLengthException.class, () -> fornax.estimate("e", 4096)).reason());
+            var f = assertThrows(ContextMismatchException.class, () -> fornax.load("f", 4096));
+            assertEquals("f", f.model());
+            assertEquals(8192, f.contextLength());
+            var g = assertThrows(ContextMismatchException.class, () -> fornax.pin("g", 4096));
+            assertNull(g.model());
+            assertEquals(-1, g.contextLength());
+        }
+        assertEquals("context_too_large", ContextLengthException.Reason.CONTEXT_TOO_LARGE.code());
+        assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED,
+                ContextLengthException.Reason.of("context_length_unsupported"));
+        assertNull(ContextLengthException.Reason.of("context_mismatch"));
+    }
+
+    /**
+     * Against a server whose health says it takes sizes, a sized load and pin send it as the body's
+     * {@code context_length}, and an estimate asks; the health is asked once, however many calls follow, and only by
+     * a call with a size.
+     */
+    @Test
+    void aServerThatSaysItTakesSizesIsSentThem() {
+        reply("POST /v1/models/a/load", 200, model("a", "loaded", 300, false));
+        reply("POST /v1/models/a/pin", 200, model("a", "loaded", 300, true));
+        reply("GET /v1/models/a/estimate", 200, "[{\"context_length\":4096,\"memory_bytes\":10,\"fits\":true,"
+                + "\"budget_bytes\":100,\"available_bytes\":50}]");
+        try (Fornax fornax = remote()) {
+            fornax.load("a");
+            assertFalse(requests.stream().anyMatch(r -> r.startsWith("GET /health")),
+                    "an unsized load asks nothing first");
+            assertTrue(fornax.takesContextSizes("a"));
+            fornax.load("a", 4096);
+            fornax.pin("a", 4096);
+            assertEquals(1, fornax.estimate("a", 4096).size());
+        }
+        assertEquals(List.of("POST /v1/models/a/load Bearer k1", "GET /health Bearer k1",
+                "POST /v1/models/a/load Bearer k1", "POST /v1/models/a/pin Bearer k1",
+                "GET /v1/models/a/estimate Bearer k1"), requests);
+        assertEquals("{\"context_length\":4096}", bodies.get("POST /v1/models/a/pin"));
+    }
+
+    /**
+     * A server from before sizes (its health without {@code context_sizes}, or no health at all) would drop a size and
+     * load the model at its own (#533): a sized load, pin and estimate are refused before anything is sent, typed,
+     * naming the server and the missing flag; an unsized load goes through as before. The answer is kept.
+     */
+    @Test
+    void aServerThatDoesntSayItTakesSizesIsSentNone() {
+        reply("GET /health", 200, "{\"status\":\"ok\",\"load\":\"on-request\",\"downloads\":true}");
+        reply("POST /v1/models/a/load", 200, model("a", "loaded", 300, false));
+        try (Fornax fornax = remote()) {
+            assertFalse(fornax.takesContextSizes("a"));
+            for (var call : List.<org.junit.jupiter.api.function.Executable>of(() -> fornax.load("a", 4096),
+                    () -> fornax.pin("a", 4096), () -> fornax.estimate("a", 4096))) {
+                var e = assertThrows(UnsupportedByServerException.class, call);
+                assertEquals(url + "/v1", e.server());
+                assertEquals("context_sizes", e.feature());
+                assertTrue(e.getMessage().startsWith(url + "/v1 takes no context size"), e.getMessage());
+            }
+            assertEquals(300, fornax.load("a").residentBytes());
+        }
+        assertEquals(List.of("GET /health Bearer k1", "POST /v1/models/a/load Bearer k1"), requests,
+                "the health asked once, and nothing sized sent");
+        assertTrue(bodies.isEmpty(), bodies.toString());
+
+        requests.clear();
+        replies.remove("GET /health");   // a server older than its health route: a 404
+        try (Fornax fornax = remote()) {
+            assertThrows(UnsupportedByServerException.class, () -> fornax.load("a", 4096));
+            assertFalse(fornax.takesContextSizes("a"));
+        }
+        assertEquals(List.of("GET /health Bearer k1"), requests);
+    }
+
+    /**
+     * Whether sizes are taken is asked of the server the config puts the model on; in-process they always are. A
+     * health refused for the key is that refusal, not kept as an answer.
+     */
+    @Test
+    void whetherSizesAreTakenIsWhereTheModelRuns() {
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            assertTrue(fornax.takesContextSizes("echo"));
+        }
+        assertTrue(requests.isEmpty());
+        reply("GET /health", 401, "{\"error\":{\"message\":\"no key\",\"code\":\"invalid_api_key\"}}");
+        try (Fornax fornax = remote()) {
+            assertEquals(401, assertThrows(ServerRefusedException.class, () -> fornax.takesContextSizes("a")).status());
+            reply("GET /health", 200, HEALTH);
+            assertTrue(fornax.takesContextSizes("a"), "a refusal isn't kept: asked again");
+        }
+    }
+
+    /**
+     * A health that fails (a 5xx, or a 200 that isn't JSON, as a proxy's page) is the server's failure, an
+     * {@link IllegalStateException} that isn't an {@link UnsupportedByServerException}, and isn't kept: a sized load
+     * isn't refused as if the server were old, and the next call asks again. A closed Fornax answers nothing,
+     * in-process as through a server.
+     */
+    @Test
+    void aHealthThatFailsIsntKeptAndAClosedFornaxAnswersNothing() {
+        reply("POST /v1/models/a/load", 200, model("a", "loaded", 300, false));
+        try (Fornax fornax = remote()) {
+            for (String[] failed : List.of(new String[] {"500", "{\"error\":{\"message\":\"boom\"}}"},
+                    new String[] {"200", "<html>proxy</html>"})) {
+                replies.put("GET /health", failed);
+                var e = assertThrows(IllegalStateException.class, () -> fornax.load("a", 4096), failed[1]);
+                assertFalse(e instanceof UnsupportedByServerException, e.toString());
+                assertThrows(IllegalStateException.class, () -> fornax.takesContextSizes("a"), failed[1]);
+            }
+            reply("GET /health", 200, HEALTH);
+            assertTrue(fornax.takesContextSizes("a"), "a failure isn't kept: asked again");
+            assertEquals(300, fornax.load("a", 4096).residentBytes());
+        }
+        String health = "GET /health Bearer k1";
+        assertEquals(List.of(health, health, health, health, health, "POST /v1/models/a/load Bearer k1"), requests,
+                "each failure asked again, and nothing sized sent before the health said so");
+        Fornax local = Fornax.open(FornaxConfig.local());
+        local.close();
+        assertThrows(IllegalStateException.class, () -> local.takesContextSizes("echo"));
+        Fornax remote = remote();
+        remote.close();
+        assertThrows(IllegalStateException.class, () -> remote.takesContextSizes("a"));
     }
 }

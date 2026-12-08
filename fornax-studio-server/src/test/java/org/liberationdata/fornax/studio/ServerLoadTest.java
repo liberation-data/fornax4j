@@ -328,6 +328,30 @@ class ServerLoadTest {
         assertEquals(List.of("/health"), remote.paths);
     }
 
+    /**
+     * The health says whether a load or pin takes a context size ({@code "context_sizes": true}), for the context
+     * picker: a server that doesn't say so, or has no health, is older than sizes; one that can't be read can't say.
+     */
+    @Test void theHealthSaysWhetherTheServerTakesContextSizes() {
+        var p = new Placement(remote.url(), null, true, true);
+        try {
+            remote.health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, "
+                    + "\"context_sizes\": true}";
+            assertEquals(new Placement.Health(true, true, true), p.health());
+            remote.health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true}";
+            assertEquals(new Placement.Health(true, true, false), p.health(), "a server from before sizes");
+            remote.health = "{\"status\": \"ok\", \"load\": \"explicit\", \"downloads\": false, "
+                    + "\"context_sizes\": \"yes\"}";
+            assertEquals(new Placement.Health(false, true, false), p.health(), "only true says so");
+            remote.health = null;
+            assertEquals(new Placement.Health(false, false, false), p.health(), "no health route");
+            remote.health = "not json";
+            assertEquals(Placement.Health.UNKNOWN, p.health());
+        } finally {
+            p.close();
+        }
+    }
+
     /** An unload or unpin isn't held back by a download: it goes to the server, by its name there, or the id's own. */
     @Test void anUnloadOrUnpinOfAModelNotReadyOrNotListedGoesToTheServer() throws Exception {
         remote.served = new java.util.HashMap<>(remote.served);

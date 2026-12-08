@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.Isolation;
+import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.InProcessProvider;
@@ -367,11 +368,16 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     }
 
     /**
-     * A failure the request caused (a prompt longer than the context, ...) as an {@link IllegalArgumentException}, as a
-     * server's 400 is to its client, with the server's message; the engine's own failures as they are.
+     * A failure the request caused as an {@link IllegalArgumentException}, as a server's 400 is to its client, with the
+     * server's message: a prompt longer than the context ({@link EngineFailure#CONTEXT_EXCEEDED}) as a
+     * {@link ContextFullException}, as the server's {@code context_length_exceeded} is to fornax-api's client, so that
+     * a caller can offer a shorter conversation or a larger context either way. The engine's own failures as they are.
      */
     static RuntimeException chatError(IllegalStateException e) {
-        return EngineFailure.byRequest(e) ? new IllegalArgumentException(EngineFailure.withoutCode(e), e) : e;
+        if (!EngineFailure.byRequest(e)) return e;
+        String message = EngineFailure.withoutCode(e);
+        return EngineFailure.code(e).getAsInt() == EngineFailure.CONTEXT_EXCEEDED ? new ContextFullException(message, e)
+                : new IllegalArgumentException(message, e);
     }
 
     /**

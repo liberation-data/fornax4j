@@ -457,10 +457,20 @@ abstract class ModelsContract {
         assertEquals(List.of("CHAT:" + CHAT + "@2048"), contextsOf(CHAT));
     }
 
+    /**
+     * Sizes are taken on both sides, so a client may offer them: in-process always, and from a server whose health says
+     * so. Whether a model takes one is the model's own, refused as below.
+     */
+    @Test void contextSizesAreTaken() {
+        assertTrue(fornax.takesContextSizes(CHAT));
+        assertTrue(fornax.takesContextSizes(IMAGE));
+    }
+
     /** A size past the model's trained window is refused, naming the window; nothing is loaded for it. */
     @Test void aSizePastTheWindowIsRefused() {
         var e = assertThrows(ContextLengthException.class, () -> fornax.load(CHAT, WINDOW + 1));
         assertEquals(WINDOW, e.maxContextLength());
+        assertEquals(ContextLengthException.Reason.CONTEXT_TOO_LARGE, e.reason());
         assertTrue(e.getMessage().contains(String.valueOf(WINDOW)), e.getMessage());
         assertEquals(WINDOW, assertThrows(ContextLengthException.class, () -> fornax.pin(CHAT, WINDOW + 1)).maxContextLength());
         assertEquals(ModelInfo.State.NOT_LOADED, listed().get(CHAT).state());
@@ -473,9 +483,13 @@ abstract class ModelsContract {
      */
     @Test void aSizeForAModelThatTakesNoneIsRefused() {
         for (String id : List.of(IMAGE, reranker().toString())) {
-            assertEquals(-1, assertThrows(ContextLengthException.class, () -> fornax.load(id, 4096), id).maxContextLength());
-            assertThrows(ContextLengthException.class, () -> fornax.pin(id, 4096), id);
-            assertThrows(ContextLengthException.class, () -> fornax.estimate(id, 4096), id);
+            var e = assertThrows(ContextLengthException.class, () -> fornax.load(id, 4096), id);
+            assertEquals(-1, e.maxContextLength());
+            assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED, e.reason(), id);
+            assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED,
+                    assertThrows(ContextLengthException.class, () -> fornax.pin(id, 4096), id).reason(), id);
+            assertEquals(ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED,
+                    assertThrows(ContextLengthException.class, () -> fornax.estimate(id, 4096), id).reason(), id);
         }
         assertEquals(List.of(), fake.loaded);
     }

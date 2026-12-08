@@ -40,12 +40,14 @@ class SingleModelEngineTest {
 
     /**
      * An engine opened with a code for a prompt longer than its LM's context (the song engines' 6, lm_context_full)
-     * throws a ContextFullException for it, the request's fault, with the engine's reason; its other codes, and every
-     * code of an engine without one, are as before.
+     * throws a ContextFullException for it, the request's fault, with the engine's reason, and fornax-api's type of it,
+     * as a server's context_length_exceeded is to fornax-api's client; its other codes, and every code of an engine
+     * without one, are as before.
      */
     @Test void anEnginesContextFullCodeIsTheRequestsFault() {
         var full = SingleModelEngine.failure("fornax_acestep", 6, "the prompt is longer than the language model's context", 6);
         assertInstanceOf(ContextFullException.class, full);
+        assertInstanceOf(org.liberationdata.fornax.api.ContextFullException.class, full, "fornax-api's, as a server's 400 is");
         assertInstanceOf(IllegalArgumentException.class, full, "a request refused, as FORNAX_ENGINE_INVALID's");
         assertEquals("the prompt is longer than the language model's context", full.getMessage());
         assertEquals("fornax_acestep_run failed (rc=2): ace_lm_generate failed",

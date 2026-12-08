@@ -233,12 +233,19 @@ and `pin(id, contextLength)` load it with another, its KV cache counted in what 
 (`budgetBytes()`) and what is free of it (`availableBytes()`, the model's own memory counted as free if it is loaded),
 and whether it `fits()`, with the `reason()` where it doesn't (`CONTEXT_TOO_LARGE`, `INSUFFICIENT_MEMORY`), each by
 the code a load would be refused with. A size past the trained window, or one for a model that takes none (an
-embedding model, a reranker, or one that isn't a language model), is a `ContextLengthException`
-(`maxContextLength()`); a size for a model loaded with another is a `ContextMismatchException` (its
+embedding model, a reranker, or one that isn't a language model), is a `ContextLengthException`, its `reason()`
+saying which (`CONTEXT_TOO_LARGE`, `CONTEXT_LENGTH_UNSUPPORTED`) and `maxContextLength()` the window where it is known;
+a size for a model loaded with another is a `ContextMismatchException` (its
 `contextLength()`), the model kept: unload it first, as it is for the second of two loads under way at once asking
 for different sizes. A size that doesn't fit is a `NoRoomException` whose `budgetBytes()` and `maxContextLength()`
 say the budget and the window, for an app to offer a smaller size. In-process and through a server they behave alike, as the
 [server's routes](/docs/guides/openai-server/#context-size) do.
+
+A Fornax4j Server from before context sizes would drop a size and load the model at its own, so a sized load, pin or
+estimate on a server first asks its `/health` whether it takes sizes (once for each server), and throws
+`UnsupportedByServerException` (its `server()`, and the `feature()` it lacks, `context_sizes`) without sending
+anything if it doesn't say so. `takesContextSizes(id)` asks the same, for an app to offer a size only where one is
+taken: always in-process, and as the server says for a model the config puts on one.
 
 ### Downloading a model
 
@@ -283,9 +290,11 @@ The same exceptions in-process and from a server, with the same messages:
 
 - `IllegalArgumentException`: the request's fault, refused before anything is sent or loaded where it can be (no
   messages, a temperature outside 0 to 2, a schema that isn't a JSON object, images of more than 67 megapixels in all),
-  or once the engine has it (a schema its grammar can't take, a conversation longer than the context); tools for a
-  model whose chat template can't be read, and tools with a response schema for one that calls them through the
-  generic format (`GENERIC_TOOLS`).
+  or once the engine has it (a schema its grammar can't take); tools for a model whose chat template can't be read,
+  and tools with a response schema for one that calls them through the generic format (`GENERIC_TOOLS`).
+- `ContextFullException` (an `IllegalArgumentException`): a conversation longer than the context the model was loaded
+  with (a server's 400 `context_length_exceeded`, or that code's error event in a streamed chat). Send a shorter one,
+  or load the model with a larger context (`load(id, contextLength)`, up to its `maxContextLength()`).
 - `UnsupportedCapabilityException`: images to a model without `VISION`.
 - `UnknownModelException` (an `IllegalArgumentException`): a model name that names nothing here, or, to load or pin,
   a model not on disk.
