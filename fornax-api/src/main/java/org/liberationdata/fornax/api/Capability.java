@@ -45,8 +45,8 @@ public enum Capability {
     THINKING(null, "fornax-llama"),
     /** Turns text into vectors: {@link Embedder}. */
     EMBEDDING(Embedder.class, "fornax-llama"),
-    /** Scores documents against a query. */
-    RERANK(null, "fornax-llama"),
+    /** Scores documents against a query: {@link Reranker}. */
+    RERANK(Reranker.class, "fornax-llama"),
     /** Writes down speech: {@link Transcriber}. */
     TRANSCRIPTION(Transcriber.class, "fornax-whisper"),
     /** Speaks text: {@link Speaker}. */
@@ -54,17 +54,17 @@ public enum Capability {
     /** Draws an image from a prompt: {@link ImageMaker}. */
     IMAGE(ImageMaker.class, "fornax-sd"),
     /**
-     * Edits the images it is given, as its prompt says: an image set that takes reference images (Qwen-Image-Edit,
-     * which needs one, and FLUX.2 [klein], which draws from a prompt alone too). A Fornax4j Server runs it at
-     * {@code POST /v1/images/edits}; there is no interface for it here yet.
+     * Edits the images it is given, as its prompt says: {@link ImageEditor}. An image set that takes reference images
+     * (Qwen-Image-Edit, which needs one, and FLUX.2 [klein], which draws from a prompt alone too); a Fornax4j Server
+     * runs it at {@code POST /v1/images/edits}.
      */
-    IMAGE_EDIT(null, "fornax-sd"),
+    IMAGE_EDIT(ImageEditor.class, "fornax-sd"),
     /** Makes a clip. */
     VIDEO(null, "fornax-sd"),
-    /** Makes a song from a style and lyrics. */
-    SONG(null, "fornax-acestep"),
-    /** Separates a song into stems. */
-    STEMS(null, "fornax-demucs"),
+    /** Makes a song from a style and lyrics: {@link SongMaker}. */
+    SONG(SongMaker.class, "fornax-acestep"),
+    /** Separates a song into stems: {@link StemSeparator}. */
+    STEMS(StemSeparator.class, "fornax-demucs"),
     /** Finds what a text names in an image. */
     DETECTION(null, null),
     /** Masks what a box marks in an image. */

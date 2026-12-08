@@ -885,6 +885,74 @@ class InProcessProviderTest {
     }
 
     /**
+     * A call with no future of its own to cancel (a song's), cancelled while it waits for its model: its work never
+     * starts, as an engine's stop doesn't reach a run that hasn't begun, and the model is given back for the next call.
+     */
+    @Test
+    void aStoppingCallCancelledBeforeItStartsNeverRuns() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            var loading = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            p.onLoad = () -> {
+                loading.countDown();
+                try { release.await(); } catch (InterruptedException x) { Thread.currentThread().interrupt(); }
+            };
+            String id = chatGguf("model.gguf").toString();
+            var ran = new java.util.concurrent.atomic.AtomicInteger();
+            CompletableFuture<String> f = p.callAsyncStopping(id, Capability.CHAT, (Engine e) -> "ran " + ran.incrementAndGet());
+            assertTrue(loading.await(10, TimeUnit.SECONDS));
+            assertTrue(f.cancel(true));
+            release.countDown();
+            assertEquals("next", p.call(id, Capability.CHAT, (Engine e) -> "next"), "its lease given back");
+            assertEquals(0, ran.get(), "the cancelled call's work didn't start");
+        }
+    }
+
+    /** Cancelled while its work runs, a stopping call stops the model, and the future is cancelled. */
+    @Test
+    void aStoppingCallCancelledWhileItRunsStopsTheModel() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String id = chatGguf("model.gguf").toString();
+            var started = new CountDownLatch(1);
+            CompletableFuture<String> f = p.callAsyncStopping(id, Capability.CHAT, (Engine e) -> {
+                started.countDown();
+                while (!e.stopped) LockSupport.parkNanos(1_000_000);
+                return "stopped";
+            });
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            assertTrue(f.cancel(true));
+            assertEquals("next", p.call(id, Capability.CHAT, (Engine e) -> "next"), "the engine stopped: its lease given back");
+            assertTrue(p.loaded.getFirst().stopped);
+        }
+    }
+
+    /**
+     * A cancel that comes as a stopping call ends, or after, never stops the next call on the model: tried many times,
+     * the cancel racing each call's end, the next call never finds its engine stopped while it runs.
+     */
+    @Test
+    void aLateCancelNeverStopsTheNextCall() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String id = chatGguf("model.gguf").toString();
+            for (int i = 0; i < 200; i++) {
+                CompletableFuture<String> f = p.callAsyncStopping(id, Capability.CHAT, (Engine e) -> {
+                    e.stopped = false;
+                    return "done";
+                });
+                Thread.ofVirtual().start(() -> f.cancel(true));
+                boolean stopped = p.call(id, Capability.CHAT, (Engine e) -> {
+                    e.stopped = false;
+                    LockSupport.parkNanos(200_000);
+                    return e.stopped;
+                });
+                assertFalse(stopped, "the next call was stopped, at try " + i);
+                try { f.get(10, TimeUnit.SECONDS); }
+                catch (java.util.concurrent.CancellationException | ExecutionException x) { /* either way */ }
+            }
+        }
+    }
+
+    /**
      * Waits at least {@code ms} milliseconds, for a test that times what it waited: unlike {@link LockSupport#parkNanos},
      * which returns at once on a permit left from an earlier unpark of the thread (and may return early anyway).
      */

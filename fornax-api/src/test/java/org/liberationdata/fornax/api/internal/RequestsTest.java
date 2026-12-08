@@ -1,9 +1,15 @@
 package org.liberationdata.fornax.api.internal;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.ImageEditRequest;
 import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.SongRequest;
+import org.liberationdata.fornax.api.Track;
 
+import java.nio.ByteBuffer;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -122,5 +128,88 @@ class RequestsTest {
         // a model that named a voice like a file still couldn't have it passed on as one
         assertEquals("voice must be the name of a voice, not a file", refused(() -> Requests.voice("m", List.of("@clip.wav"), "@clip.wav")));
         refused(() -> Requests.voice("m", List.of("@clip.wav"), null));
+    }
+
+    @Test
+    void refusesARerankingAServerWould() {
+        assertEquals("q", Requests.rerankQuery("q"));
+        assertEquals("query must be a non-empty string", refused(() -> Requests.rerankQuery(null)));
+        assertEquals("query must be a non-empty string", refused(() -> Requests.rerankQuery(" ")));
+        assertEquals("query can be at most 32768 characters",
+                refused(() -> Requests.rerankQuery("q".repeat(Requests.MAX_RERANK_QUERY + 1))));
+        assertEquals("query has a NUL character in it", refused(() -> Requests.rerankQuery("a\0b")));
+        assertEquals(List.of("a", ""), Requests.documents(List.of("a", "")), "an empty document is scored");
+        assertEquals("documents can't be empty", refused(() -> Requests.documents(List.of())));
+        assertEquals("documents can have at most 1000 items; split it into several requests",
+                refused(() -> Requests.documents(Collections.nCopies(Requests.MAX_RERANK_DOCUMENTS + 1, "a"))));
+        assertEquals("documents has a NUL character in it", refused(() -> Requests.documents(List.of("a\0b"))));
+    }
+
+    @Test
+    void refusesASongAServerWould() {
+        SongRequest ok = SongRequest.of("lo-fi");
+        assertSame(ok, Requests.song(ok));
+        assertEquals("prompt can be at most 2048 characters",
+                refused(() -> Requests.song(SongRequest.of("a".repeat(Requests.MAX_SONG_PROMPT + 1)))));
+        assertThrows(IllegalArgumentException.class, () -> Requests.song(SongRequest.of(" ")));
+        assertEquals("lyrics can be at most 8192 characters",
+                refused(() -> Requests.song(ok.withLyrics("a".repeat(Requests.MAX_LYRICS + 1)))));
+        assertEquals("lyrics has a NUL character in it", refused(() -> Requests.song(ok.withLyrics("a\0b"))));
+        assertEquals("duration must be a whole number (1 or more)", refused(() -> Requests.song(ok.withSeconds(0))));
+        assertEquals("duration can be at most 600", refused(() -> Requests.song(ok.withSeconds(601))));
+        Requests.song(ok.withSeed(Requests.MAX_SONG_SEED).withSeconds(600).withLyrics(""));
+        assertEquals("seed can be at most 4294967295", refused(() -> Requests.song(ok.withSeed(Requests.MAX_SONG_SEED + 1))));
+        assertThrows(IllegalArgumentException.class, () -> Requests.song(ok.withSeed(-1)));
+        assertThrows(IllegalArgumentException.class, () -> Requests.song(ok.withSteps(0)));
+        for (int i = 0; i < 100; i++) {
+            long seed = Requests.randomSongSeed();
+            assertTrue(seed >= 0 && seed <= Requests.MAX_SONG_SEED, String.valueOf(seed));
+        }
+    }
+
+    @Test
+    void refusesASongToSeparateAServerWould() {
+        Track song = new Track(new float[] {0.5f}, new float[] {-0.5f}, 44100);
+        assertSame(song, Requests.stems(song));
+        assertEquals("sampleRate must be from 8000 to 384000 Hz, not 4000",
+                refused(() -> Requests.stems(new Track(new float[1], new float[1], 4000))));
+        assertEquals("the song has no samples to separate", refused(() -> Requests.stems(new Track(new float[0], new float[0], 44100))));
+        assertEquals("sample 0 of the song is NaN, which is no sound: samples are numbers, from -1 to 1",
+                refused(() -> Requests.stems(new Track(new float[1], new float[] {Float.NaN}, 44100))));
+        Requests.stemsLength(Requests.MAX_STEMS_SECONDS * 44_100L, 44_100);
+        assertEquals("the song is 15.0 minutes long; stems are separated from at most 15 minutes of audio: split it first",
+                refused(() -> Requests.stemsLength(Requests.MAX_STEMS_SECONDS * 8_000L + 1, 8_000)));
+        // 14 minutes at 96 kHz: under 15 minutes, but more frames than 15 minutes at 48 kHz
+        assertEquals("the song has 80640000 samples a side; stems are separated from at most 43200000 (15 minutes at 48 kHz): "
+                + "split it, or resample it to 48 kHz first", refused(() -> Requests.stemsLength(14 * 60 * 96_000L, 96_000)));
+    }
+
+    /** A PNG's signature and header alone, of this size: what the checks read. */
+    static byte[] pngHeader(int width, int height) {
+        return ByteBuffer.allocate(33).putLong(0x89504E470D0A1A0AL).putInt(13).putInt(0x49484452).putInt(width)
+                .putInt(height).array();
+    }
+
+    @Test
+    void refusesAnImageEditAServerWould() {
+        Image small = Image.of(pngHeader(64, 48));
+        ImageEditRequest ok = ImageEditRequest.of("make it blue", List.of(small));
+        assertSame(ok, Requests.imageEdit(ok));
+        assertEquals("image is required: the image to edit", refused(() -> Requests.imageEdit(ImageEditRequest.of("x", List.of()))));
+        assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ImageEditRequest.of(" ", List.of())),
+                "the prompt first, as a server checks it before any image");
+        assertEquals("an image must be a PNG's bytes (Image.of reads one)",
+                refused(() -> Requests.imageEdit(ImageEditRequest.of("x", List.of(new Image(new byte[] {1}, 1, 1))))));
+        assertEquals("image is 4097x4096; an image to edit can have at most 16 megapixels (4096x4096): scale it down first",
+                refused(() -> Requests.imageEdit(ImageEditRequest.of("x", List.of(Image.of(pngHeader(4097, 4096)))))));
+        Requests.imageEdit(ImageEditRequest.of("x", List.of(Image.of(pngHeader(4096, 4096)))));
+        assertEquals("image is 52428801 bytes; an image to edit can be at most 50 MB",
+                refused(() -> Requests.editImageBytes("image", Requests.MAX_EDIT_IMAGE_BYTES + 1L)));
+        assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withSize(64, 0)), "a width alone");
+        Requests.imageEdit(ok.withSize(64, 64));
+        assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withN(0)));
+        assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withSteps(0)));
+        assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withCfgScale(-1)));
+        assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withSeed(-1)));
     }
 }

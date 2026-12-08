@@ -2,6 +2,7 @@ package org.liberationdata.fornax.internal;
 
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.Scored;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 
@@ -127,6 +128,13 @@ public interface JsonChat {
      */
     record Ranking(List<Scored> scores, int tokens) {
         public Ranking { scores = List.copyOf(scores); }
+
+        /** As fornax-api's {@link org.liberationdata.fornax.api.Ranking}: best first, as a server's reply orders them. */
+        public org.liberationdata.fornax.api.Ranking ranking() {
+            return new org.liberationdata.fornax.api.Ranking(scores.stream()
+                    .map(s -> new org.liberationdata.fornax.api.Ranking.Score(s.index(), s.score()))
+                    .sorted(org.liberationdata.fornax.api.Ranking.BEST_FIRST).toList(), tokens);
+        }
     }
 
     /**
@@ -141,5 +149,16 @@ public interface JsonChat {
      */
     default Ranking rerank(String model, String query, List<String> documents) {
         throw new UnsupportedOperationException("this language engine doesn't rerank");
+    }
+
+    /**
+     * fornax-api's reranking in-process: the query and documents checked as a server checks them
+     * ({@link Requests#rerankQuery}, {@link Requests#documents}), then {@link #rerank}'s scores, best first.
+     *
+     * @throws IllegalArgumentException as those checks and {@link #rerank} throw
+     */
+    default org.liberationdata.fornax.api.Ranking ranking(String model, String query, List<String> documents) {
+        String q = Requests.rerankQuery(query);
+        return rerank(model, q, Requests.documents(documents)).ranking();
     }
 }

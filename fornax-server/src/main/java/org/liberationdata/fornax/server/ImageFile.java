@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.internal.ExifOrientation;
 
 import javax.imageio.ImageIO;
@@ -34,9 +35,7 @@ record ImageFile(String param, byte[] bytes, String format, int width, int heigh
      */
     static ImageFile of(String param, Multipart.Part part) {
         byte[] b = part.bytes();
-        if (b.length > FornaxServer.MAX_EDIT_IMAGE_BYTES)
-            throw ApiError.badRequest(param + " is " + b.length + " bytes; an image to edit can be at most "
-                    + FornaxServer.MAX_EDIT_IMAGE_BYTES / (1 << 20) + " MB", param);
+        ProviderEngines.checkField(param, () -> Requests.editImageBytes(param, b.length));   // as fornax-api checks it
         String format = format(b);
         if (format == null)
             throw ApiError.badRequest(param + " must be a PNG or JPEG file" + (webp(b) ? ", not WebP, which isn't read "
@@ -45,10 +44,7 @@ record ImageFile(String param, byte[] bytes, String format, int width, int heigh
         try (var in = ImageIO.createImageInputStream(new ByteArrayInputStream(b))) {
             reader.setInput(in, true, true);
             int w = reader.getWidth(0), h = reader.getHeight(0);   // the header alone: nothing is decoded yet
-            if ((long) w * h > FornaxServer.MAX_EDIT_IMAGE_PIXELS)
-                throw ApiError.badRequest(param + " is " + w + "x" + h + "; an image to edit can have at most "
-                        + FornaxServer.MAX_EDIT_IMAGE_PIXELS / 1_000_000 + " megapixels (4096x4096): scale it down first",
-                        param);
+            ProviderEngines.checkField(param, () -> Requests.editImagePixels(param, w, h));
             return ExifOrientation.turned(ExifOrientation.of(b)) ? new ImageFile(param, b, format, h, w)
                     : new ImageFile(param, b, format, w, h);
         } catch (IOException | RuntimeException e) {

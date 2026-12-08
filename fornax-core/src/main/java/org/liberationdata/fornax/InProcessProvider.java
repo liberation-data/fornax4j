@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -517,6 +518,28 @@ public abstract class InProcessProvider implements LocalProvider {
             });
         } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
         return out;
+    }
+
+    /**
+     * {@link #callAsync(String, Capability, BiFunction)} for an engine call that has no future of its own to cancel (a
+     * song's): cancelling the future stops the model ({@link #stop}) while {@code work} runs on it, and only then, so a
+     * cancel that comes as it returns can't stop the next call's work on the model. A future cancelled while the call
+     * waited for its model never starts {@code work}: an engine's stop doesn't reach a run that hasn't begun.
+     *
+     * @throws IllegalStateException if this provider is closed
+     */
+    protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsyncStopping(String id, Capability use,
+            Function<? super M, ? extends R> work) {
+        return callAsync(id, use, (M m, CompletableFuture<R> out) -> {
+            Object lock = new Object();
+            boolean[] running = {true};
+            out.whenComplete((r, e) -> {
+                if (out.isCancelled()) synchronized (lock) { if (running[0]) stop(m); }
+            });
+            if (out.isCancelled()) throw new CancellationException("cancelled before it started");
+            try { return work.apply(m); }
+            finally { synchronized (lock) { running[0] = false; } }
+        });
     }
 
     /**
