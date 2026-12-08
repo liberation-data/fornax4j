@@ -910,6 +910,24 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A video set on disk, which fornax-api runs in-process ({@code VideoMaker}), isn't listed here, and its load is a 400
+     * on model before anything loads: no route here runs video yet (#554).
+     */
+    @Test void aVideoSetOnDiskIsNeitherListedNorLoadedHere() throws Exception {
+        String video = ModelCatalog.of(ModelSet.Kind.VIDEO).getFirst().id();
+        downloaded(video);
+        try (var e = engines(false)) {
+            assertTrue(e.models().stream().noneMatch(m -> m.id().equals(video)), e.models().toString());
+            for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {
+                ApiError refused = assertThrows(ApiError.class, () -> e.manage(video, action), action.toString());
+                assertEquals(400, refused.status);
+                assertEquals("model", refused.param);
+                assertTrue(refused.getMessage().contains("no route of this server runs"), refused.getMessage());
+            }
+        }
+    }
+
     /** A reference already in the cache has its file's facts before any request finds it; nothing is fetched for them. */
     @Test void aCachedReferenceHasItsFilesFacts() throws Exception {
         Path snapshot = Files.createDirectories(dir.resolve("hf/models--someone--some-embed-GGUF/snapshots/abc"));
@@ -990,10 +1008,12 @@ class ProviderEnginesTest {
         /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
         volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
 
-        Fake(Shared shared) {
-            this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
-                    Capability.IMAGE_EDIT, Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG));
-        }
+        /** What it runs unless a test says: every use a route here runs. */
+        static final Set<Capability> CAPABILITIES = Set.copyOf(EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
+                Capability.RERANK, Capability.IMAGE, Capability.IMAGE_EDIT, Capability.SPEECH, Capability.TRANSCRIPTION,
+                Capability.STEMS, Capability.SONG));
+
+        Fake(Shared shared) { this(shared, CAPABILITIES); }
 
         Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
 

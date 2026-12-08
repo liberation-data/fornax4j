@@ -9,6 +9,7 @@ import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.sd.Mp4;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
 import java.net.URI;

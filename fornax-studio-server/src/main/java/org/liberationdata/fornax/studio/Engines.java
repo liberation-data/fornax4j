@@ -6,6 +6,7 @@ import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
+import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.sd.Sd;
 import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.WhisperModel;
@@ -236,16 +237,12 @@ final class Engines {
         };
     }
 
-    /** LTX-2.5, as VideoClip loads it; without an audio_vae part it makes video alone. */
+    /**
+     * LTX-2.5, as fornax-sd's video recipe loads it ({@link VideoGeneration#config}); without an audio_vae part (a silent
+     * variant, {@link Studio#silent}) it makes video alone.
+     */
     static Filmmaker ltx(Catalog.Model m) {
-        var audioVae = m.path("audio_vae");
-        var cfg = DiffusionModel.Config.builder()
-                .diffusionModel(m.path("diffusion_model").toString())
-                .llm(m.path("llm").toString())
-                .vae(m.path("vae").toString())
-                .set("audio_vae_path", audioVae == null ? "" : audioVae.toString())
-                .build();
-        var model = new DiffusionModel(cfg);
+        var model = new DiffusionModel(VideoGeneration.config(m::path));
         DiffusionModel.onProgress(PROGRESS);
         return new Filmmaker() {
             @Override public DiffusionModel.Video film(DiffusionModel.VideoRequest r, StepSink onStep) {

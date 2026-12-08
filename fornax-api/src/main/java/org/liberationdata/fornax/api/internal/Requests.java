@@ -10,6 +10,7 @@ import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.ToolCall;
 import org.liberationdata.fornax.api.Track;
+import org.liberationdata.fornax.api.VideoRequest;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -484,6 +485,86 @@ public final class Requests {
         if ((long) width * height > MAX_EDIT_IMAGE_PIXELS)
             throw new IllegalArgumentException(name + " is " + width + "x" + height + "; an image to edit can have at most "
                     + MAX_EDIT_IMAGE_PIXELS / 1_000_000 + " megapixels (4096x4096): scale it down first");
+    }
+
+    // ---- video ----
+
+    /** A video's sides, the draft's: from this to {@link #MAX_VIDEO_SIDE}, in multiples of 16. */
+    public static final int MIN_VIDEO_SIDE = 128, MAX_VIDEO_SIDE = 1536;
+    /** The fewest frames a clip has: LTX's latent is the first frame and then packs of 8, so 8n + 1 of them. */
+    public static final int MIN_VIDEO_FRAMES = 9;
+    /** The highest frame rate a clip may ask for. */
+    public static final int MAX_VIDEO_FPS = 60;
+    /** A first frame's shortest side: below it a picture has too little in it for a clip. */
+    public static final int MIN_FIRST_FRAME_SIDE = 64;
+    /**
+     * How many times longer than the other a first frame's longer side may be: past it, most of what is in the picture
+     * would be cut off, whatever the clip's shape.
+     */
+    public static final double MAX_FIRST_FRAME_RATIO = 2.4;
+
+    /**
+     * A video request, checked as a server checks it: its prompt as an image's ({@link #imagePrompt}), its size, frames
+     * and rate, steps, cfg scale and seed as an image's, and its first frame, if any, as an image to edit is (a PNG, its
+     * bytes and pixels) and then by its shape ({@link #firstFrameSize}). How a set takes the cfg scale is the set's to
+     * check.
+     *
+     * @throws IllegalArgumentException for the first value refused
+     */
+    public static VideoRequest video(VideoRequest r) {
+        imagePrompt(r.prompt());
+        videoSize(r.width(), r.height());
+        videoFrames(r.frames());
+        videoFps(r.fps());
+        if (r.steps() != null) steps(r.steps());
+        if (r.cfgScale() != null) cfgScale(r.cfgScale());
+        if (r.seed() != null) seed(r.seed());
+        if (r.image() != null) {
+            editImageBytes("image", r.image().png().length);
+            Image header;
+            try { header = Image.of(r.image().png()); }
+            catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("image must be a PNG's bytes (Image.of reads one)");
+            }
+            editImagePixels("image", header.width(), header.height());
+            firstFrameSize(header.width(), header.height());
+        }
+        return r;
+    }
+
+    /** @throws IllegalArgumentException for a side that isn't a multiple of 16 from 128 to 1536 */
+    public static void videoSize(int width, int height) {
+        if (width % 16 != 0 || height % 16 != 0 || width < MIN_VIDEO_SIDE || height < MIN_VIDEO_SIDE
+                || width > MAX_VIDEO_SIDE || height > MAX_VIDEO_SIDE)
+            throw new IllegalArgumentException("width and height are multiples of 16, from " + MIN_VIDEO_SIDE + " to "
+                    + MAX_VIDEO_SIDE);
+    }
+
+    /** @throws IllegalArgumentException for frames that aren't 8n + 1, from 9 up */
+    public static void videoFrames(int frames) {
+        if (frames < MIN_VIDEO_FRAMES || frames % 8 != 1)
+            throw new IllegalArgumentException("frames are 8n + 1, from " + MIN_VIDEO_FRAMES + " up");
+    }
+
+    /** @throws IllegalArgumentException for a rate outside 1 to {@link #MAX_VIDEO_FPS} */
+    public static void videoFps(int fps) {
+        if (fps < 1 || fps > MAX_VIDEO_FPS) throw new IllegalArgumentException("fps is from 1 to " + MAX_VIDEO_FPS);
+    }
+
+    /**
+     * A first frame's shape, as it is seen (a photo turned upright first): it is cropped about its centre to the clip's
+     * shape, so a sliver of a picture would leave nothing.
+     *
+     * @throws IllegalArgumentException for a side under {@link #MIN_FIRST_FRAME_SIDE}, or a longer side more than
+     *         {@link #MAX_FIRST_FRAME_RATIO} times the other
+     */
+    public static void firstFrameSize(int width, int height) {
+        if (Math.min(width, height) < MIN_FIRST_FRAME_SIDE)
+            throw new IllegalArgumentException("the first frame is too small: " + width + "x" + height
+                    + ", and each side is at least " + MIN_FIRST_FRAME_SIDE);
+        if (Math.max(width, height) > MAX_FIRST_FRAME_RATIO * Math.min(width, height))
+            throw new IllegalArgumentException("the first frame is too long for its width: " + width + "x" + height
+                    + ", and the longer side is at most " + MAX_FIRST_FRAME_RATIO + " times the other. Crop it first");
     }
 
     // ---- speech ----

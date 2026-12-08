@@ -357,7 +357,15 @@ public final class DiffusionModel implements AutoCloseable {
     public CompletableFuture<List<BufferedImage>> generateAsync(Request r) { return thread.submit(c -> generateOn(c, r)); }
 
     /** {@link #generateVideo}, on this model's thread. Cancelling the future stops the run. */
-    public CompletableFuture<Video> generateVideoAsync(VideoRequest r) { return thread.submit(c -> generateVideoOn(c, r)); }
+    public CompletableFuture<Video> generateVideoAsync(VideoRequest r) { return generateVideoAsync(r, null); }
+
+    /**
+     * {@link #generateVideo(VideoRequest, Sd.ProgressSink)}, on this model's thread. Cancelling the future stops the
+     * run.
+     */
+    public CompletableFuture<Video> generateVideoAsync(VideoRequest r, Sd.ProgressSink onStep) {
+        return thread.submit(c -> generateVideoOn(c, r, onStep));
+    }
 
     /**
      * A status from a generate call: a lost device first (the run may have returned 0 with a result of zeros, and
@@ -475,12 +483,25 @@ public final class DiffusionModel implements AutoCloseable {
      * @throws IllegalStateException when the GPU device was lost, before or during the run: no video is returned, and
      *         every later run and load fails the same way until the process restarts
      */
-    public Video generateVideo(VideoRequest r) { return thread.run(c -> generateVideoOn(c, r)); }
+    public Video generateVideo(VideoRequest r) { return generateVideo(r, null); }
 
-    private Video generateVideoOn(Call call, VideoRequest r) {
+    /**
+     * {@link #generateVideo(VideoRequest)}, telling {@code onStep} each sampling step, as well as the process-wide sink
+     * ({@link #onProgress}): this run's own, so a caller with a model of its own needn't share that sink. A run with
+     * several sampling passes (a refine) counts each pass from 1 again. An exception it throws stops the run, which
+     * throws it.
+     *
+     * @param onStep told each step, on the generating thread; null for none
+     */
+    public Video generateVideo(VideoRequest r, Sd.ProgressSink onStep) {
+        return thread.run(c -> generateVideoOn(c, r, onStep));
+    }
+
+    private Video generateVideoOn(Call call, VideoRequest r, Sd.ProgressSink onStep) {
         Map<String, Object> o = videoOptions(r);   // once: extra is the caller's map, and the files allowed are these
         Sd.LOST.check();   // nothing starts on a device that was lost
         Sd.CALL.set(call);
+        Sd.STEPS.set(onStep);
         try (Arena tmp = Arena.ofConfined()) {
             files.request(o, List.of());
             MemorySegment opt = (MemorySegment) Sd.vid_gen_opt_create.invokeExact();
@@ -516,7 +537,7 @@ public final class DiffusionModel implements AutoCloseable {
                 Sd.opt_free.invokeExact(opt);
             }
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        finally { files.requestDone(); Sd.CALL.remove(); }
+        finally { files.requestDone(); Sd.CALL.remove(); Sd.STEPS.remove(); }
     }
 
     /** The sd.cpp video options for a request (its images and audio go in as tensors, not options). */

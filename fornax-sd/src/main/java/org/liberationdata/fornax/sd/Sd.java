@@ -134,6 +134,13 @@ public final class Sd {
     /** The DiffusionModel or Upscaler call running on this thread, if any: where a sink's exception goes. */
     static final ThreadLocal<Call> CALL = new ThreadLocal<>();
 
+    /**
+     * The sink of the call running on this thread, if it has one of its own ({@link DiffusionModel#generateVideo(
+     * DiffusionModel.VideoRequest, ProgressSink)}): told each step after the process-wide sink, so two models
+     * generating at once each tell their own caller.
+     */
+    static final ThreadLocal<ProgressSink> STEPS = new ThreadLocal<>();
+
     /*
      * The log and progress upcalls. Nothing may escape them: an exception thrown into stable-diffusion.cpp's frames
      * kills the JVM. During a generate call a sink's exception is recorded in the call and the run is cancelled;
@@ -157,7 +164,10 @@ public final class Sd {
                 long total = e.get(JAVA_LONG, GENERATION_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("total")));
                 float seconds = sampling.reinterpret(SAMPLING_PROGRESS.byteSize())
                         .get(JAVA_FLOAT, SAMPLING_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("step_seconds")));
-                progressSink.progress((int) Math.min(completed, Integer.MAX_VALUE), (int) Math.min(total, Integer.MAX_VALUE), seconds);
+                int step = (int) Math.min(completed, Integer.MAX_VALUE), steps = (int) Math.min(total, Integer.MAX_VALUE);
+                progressSink.progress(step, steps, seconds);
+                ProgressSink own = STEPS.get();
+                if (own != null) own.progress(step, steps, seconds);
             }
             // sd.cpp ignores a cancel that comes before its run begins executing, so a stopped call asks again here.
             Call call = CALL.get();

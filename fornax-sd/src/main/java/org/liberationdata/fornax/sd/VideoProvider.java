@@ -1,0 +1,216 @@
+package org.liberationdata.fornax.sd;
+
+import org.liberationdata.fornax.InProcessProvider;
+import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.Video;
+import org.liberationdata.fornax.api.VideoMaker;
+import org.liberationdata.fornax.api.VideoProgress;
+import org.liberationdata.fornax.api.VideoProgress.Phase;
+import org.liberationdata.fornax.api.VideoRequest;
+import org.liberationdata.fornax.api.internal.Requests;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.internal.LoadListener;
+import org.liberationdata.fornax.sd.internal.ImageEdits;
+
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * fornax-api's video in-process, through stable-diffusion.cpp: with fornax-sd on the classpath, {@code Fornax.open()}
+ * runs a catalogue video set ({@code ltx-2.5-distilled}, {@code ltx-2.5-dev}) as a {@link VideoMaker}, with the set's
+ * recommended recipe ({@link VideoGeneration}, as Fornax Studio renders it), and makes its mp4 with ffmpeg
+ * ({@link Mp4}). {@link InProcessProvider} has the rest: names, downloads, the pool, closing.
+ *
+ * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}; use it through {@code Fornax}.
+ */
+public final class VideoProvider extends InProcessProvider {
+
+    /** Makes the provider for a {@code Fornax}: registered in {@code META-INF/services}. */
+    public static final class Factory implements LocalProvider.Factory {
+        /** For {@link java.util.ServiceLoader}. */
+        public Factory() {}
+
+        @Override public LocalProvider create(FornaxConfig config, Shared shared) { return new VideoProvider(shared); }
+    }
+
+    /**
+     * What a clip takes besides the set's files, counted in its size in the pool's budget: the rise in memory above the
+     * files' size that Fornax4j's cross-backend benchmark measured for LTX-2.5 distilled's two-stage recipe (a 384x256
+     * draft refined at 768x512, 49 frames; its peak, 43.1 GB on Vulkan on a Strix Halo, less the set's 39.7 GB). A
+     * larger clip takes more: the default one, refined at 1344x896, hasn't been measured yet.
+     */
+    static final long ACTIVATION_BYTES = 43_102_568_448L - 39_689_918_812L;
+
+    /**
+     * A loaded set, as the provider calls it: stable-diffusion.cpp's model ({@link #engine}), or a test's stand-in, so
+     * that the provider's wiring runs without the native library.
+     */
+    interface Engine extends AutoCloseable {
+        /** The clip, on the model's own thread, telling {@code onStep} each step; cancelling the future stops the run. */
+        CompletableFuture<DiffusionModel.Video> film(DiffusionModel.VideoRequest request, Sd.ProgressSink onStep);
+
+        /** Stops the run in progress, from another thread. */
+        void cancel();
+
+        @Override void close();
+    }
+
+    /** What the pool holds: the engine, and the set's files, for the upscaler two-stage refines with. */
+    private record Loaded(Engine engine, Found found) implements AutoCloseable {
+        @Override public void close() { engine.close(); }
+    }
+
+    private final Function<Found, Engine> engines;
+    /** The ffmpeg to make the mp4 with, looked for at each call ({@link Mp4#find}): null for none. */
+    private final Supplier<String> ffmpeg;
+
+    VideoProvider(Shared shared) { this(shared, VideoProvider::engine, () -> Mp4.find(null)); }
+
+    VideoProvider(Shared shared, Function<Found, Engine> engines, Supplier<String> ffmpeg) {
+        super(shared, EnumSet.of(Capability.VIDEO));
+        this.engines = engines;
+        this.ffmpeg = ffmpeg;
+    }
+
+    /** A catalogue video set, loaded with its audio VAE ({@link VideoGeneration#load}). */
+    static Engine engine(Found f) {
+        DiffusionModel model = VideoGeneration.load(f);
+        return new Engine() {
+            @Override public CompletableFuture<DiffusionModel.Video> film(DiffusionModel.VideoRequest r, Sd.ProgressSink onStep) {
+                return model.generateVideoAsync(r, onStep);
+            }
+
+            @Override public void cancel() { model.cancel(); }
+
+            @Override public void close() { model.close(); }
+        };
+    }
+
+    @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
+
+    @Override protected AutoCloseable load(Found f) { return new Loaded(engines.apply(f), f); }
+
+    @Override protected void stop(AutoCloseable model) { ((Loaded) model).engine().cancel(); }
+
+    @Override protected long extraBytes(Found f) { return ACTIVATION_BYTES; }
+
+    /**
+     * A request ready for the engine but for the upscaler's file, which is known once the set is found: checked, with the
+     * set's defaults where it leaves them out, and its first frame made the clip's, all before anything loads.
+     */
+    record Plan(String prompt, int width, int height, int frames, int fps, int steps, double cfg, long seed,
+                boolean twoStage, double strength, BufferedImage first, boolean audio, String ffmpeg) {
+        DiffusionModel.VideoRequest request(Found found) {
+            Path upscaler = twoStage ? found.file("upscaler") : null;
+            var r = VideoGeneration.request(prompt, width, height, frames, fps, steps, cfg, seed, twoStage, strength, upscaler);
+            return first == null ? r : r.withInitImage(first);
+        }
+    }
+
+    /**
+     * The request checked as a server checks it ({@link Requests#video}), then as the set's recipe takes it
+     * ({@link VideoGeneration#check}), then whether there is an ffmpeg; its first frame decoded and made the clip's
+     * ({@link VideoGeneration#keyframe}).
+     *
+     * @throws IllegalArgumentException for a request either refuses, or a first frame that doesn't decode
+     * @throws IllegalStateException    when there is no ffmpeg to make the mp4 with
+     */
+    Plan plan(String id, VideoRequest r) {
+        Requests.video(r);
+        ModelSet set = ModelCatalog.require(id);
+        VideoGeneration.Defaults d = VideoGeneration.defaults(set);
+        int steps = r.steps() != null ? r.steps() : d.steps();
+        double cfg = r.cfgScale() != null ? r.cfgScale() : d.cfg();
+        VideoGeneration.check(set.title(), d.twoStage(), d.cfgFixed(), d.twoStage(), cfg);
+        String ff = ffmpeg.get();
+        if (ff == null)
+            throw new IllegalStateException("making a video needs ffmpeg, which writes its mp4, and none was found: install "
+                    + "ffmpeg (on the PATH, or where Homebrew puts it)");
+        long seed = r.seed() != null ? r.seed() : ImageGeneration.randomSeed();
+        // the engine's own check of the prompt, before anything loads
+        VideoGeneration.request(r.prompt(), r.width(), r.height(), r.frames(), r.fps(), steps, cfg, seed, false, d.strength(), null);
+        BufferedImage first = null;
+        if (r.image() != null) {
+            try {
+                first = VideoGeneration.keyframe(ImageEdits.decode(List.of(r.image())).getFirst(), r.width(), r.height(),
+                        d.twoStage(), ff);
+            } catch (IOException e) { throw new UncheckedIOException(e); }
+        }
+        return new Plan(r.prompt(), r.width(), r.height(), r.frames(), r.fps(), steps, cfg, seed, d.twoStage(),
+                d.strength(), first, r.audio(), ff);
+    }
+
+    /**
+     * The clip, on the loaded set: its frames by the plan, then its mp4, telling {@code progress} each step and as it
+     * encodes. {@code out}, the caller's future for an async call (null for a call on the caller's thread), cancels the
+     * engine's run when it is cancelled, as {@link DiffusionProvider}'s images do.
+     */
+    private Video make(Loaded m, Plan plan, Consumer<VideoProgress> progress, CompletableFuture<Video> out) {
+        if (out != null && out.isDone()) throw new CancellationException("cancelled before it started");
+        DiffusionModel.VideoRequest request = plan.request(m.found());
+        var stages = new VideoGeneration.Stages(request);
+        CompletableFuture<DiffusionModel.Video> engine = m.engine().film(request, (s, n, secs) -> {
+            int stage = stages.stage(s);
+            progress.accept(new VideoProgress(Phase.GENERATING, s, n, stage, stages.stages(), stages.fraction(stage, s)));
+        });
+        if (out != null) out.whenComplete((x, e) -> { if (out.isCancelled()) engine.cancel(true); });
+        DiffusionModel.Video clip;
+        try { clip = engine.join(); }
+        catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException re) throw re;
+            if (e.getCause() instanceof Error err) throw err;
+            throw e;
+        }
+        checkOpen();   // closed meanwhile: what came back is cut short
+        if (out != null && out.isCancelled()) throw new CancellationException("cancelled");
+        if (clip.frames().isEmpty()) throw new IllegalStateException("the model made no frames");
+        int last = stages.stages();
+        progress.accept(new VideoProgress(Phase.ENCODING, stages.steps(last), stages.steps(last), last, last, 1));
+        byte[] mp4;
+        try { mp4 = Mp4.encode(clip, plan.ffmpeg(), plan.audio()); }
+        catch (IOException e) { throw new UncheckedIOException(e); }
+        BufferedImage f0 = clip.frames().getFirst();
+        return new Video(mp4, f0.getWidth(), f0.getHeight(), clip.frames().size(), clip.fps(), clip.seconds(),
+                request.seed(), plan.audio() && clip.audio() != null);
+    }
+
+    /** A catalogue video set as a {@link VideoMaker}. */
+    final class Handle extends InProcessProvider.Handle implements VideoMaker {
+        Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+        @Override public Video video(VideoRequest request) {
+            need(Capability.VIDEO);
+            Plan plan = plan(id(), request);
+            return call(id(), Capability.VIDEO, (Loaded m) -> make(m, plan, p -> {}, null));
+        }
+
+        /** Cancelling the future stops the clip between the engine's steps ({@link #make}). */
+        @Override public CompletableFuture<Video> videoAsync(VideoRequest request, Consumer<VideoProgress> progress) {
+            need(Capability.VIDEO);
+            Objects.requireNonNull(progress, "progress");
+            Plan plan = plan(id(), request);
+            int stages = plan.twoStage() ? 2 : 1;
+            LoadListener loads = LoadListener.of(
+                    () -> progress.accept(new VideoProgress(Phase.LOADING, 0, 0, 1, stages, 0)), took -> {});
+            return callAsync(id(), Capability.VIDEO, loads,
+                    (Loaded m, CompletableFuture<Video> out) -> make(m, plan, progress, out));
+        }
+    }
+}

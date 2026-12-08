@@ -22,7 +22,8 @@ public interface Model {
 
     /**
      * This model as {@code api} ({@link Chat}, {@link Embedder}, {@link Reranker}, {@link Transcriber},
-     * {@link ImageMaker}, {@link ImageEditor}, {@link Speaker}, {@link SongMaker}, {@link StemSeparator}). By default
+     * {@link ImageMaker}, {@link ImageEditor}, {@link Speaker}, {@link SongMaker}, {@link StemSeparator},
+     * {@link VideoMaker}). By default
      * the handle itself,
      * so every provider refuses a missing trait alike; one whose handle isn't every interface its traits allow
      * overrides it.

@@ -16,6 +16,14 @@ import java.nio.file.Path;
 // --8<-- [start:hires]
 import java.util.HashMap;
 // --8<-- [end:hires]
+// --8<-- [start:videoMaker]
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.VideoMaker;
+import org.liberationdata.fornax.api.VideoRequest;
+
+import java.nio.file.Files;
+// --8<-- [end:videoMaker]
 
 /** The snippets of website/src/content/docs/docs/guides/video.md: compiled, never run. */
 class Video {
@@ -79,5 +87,20 @@ class Video {
                 .withInitImage(ImageIO.read(new File("first.png")))
                 .withExtra(extra);
         // --8<-- [end:hires]
+    }
+
+    void videoMaker() throws Exception {
+        // --8<-- [start:videoMaker]
+        try (Fornax fornax = Fornax.open()) {
+            VideoMaker maker = fornax.videoMaker("ltx-2.5-distilled");
+            var request = VideoRequest.of("a potter at a wheel, warm light, the hum of the wheel")
+                    .withSize(336, 224)                  // the draft's: the distilled set's clip is twice it, 672x448
+                    .withSeed(7)
+                    .withImage(Image.of(Files.readAllBytes(Path.of("first.png"))));   // optional
+            var video = maker.videoAsync(request, p -> System.out.printf("%s stage %d/%d step %d/%d (%.0f%%)%n",
+                    p.phase(), p.stage(), p.stages(), p.step(), p.steps(), 100 * p.fraction())).get();
+            Files.write(Path.of("clip.mp4"), video.mp4());   // video.seed() makes it again
+        }
+        // --8<-- [end:videoMaker]
     }
 }

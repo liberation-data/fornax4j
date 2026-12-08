@@ -145,6 +145,22 @@ class SdCallbacksTest {
         assertEquals(List.of("1/20 0.5", "20/20 0.25"), seen);
     }
 
+    /** A run's own sink (generateVideo's onStep) is told each step after the process-wide one, on its thread alone. */
+    @Test
+    void aRunsOwnSinkIsToldItsStepsOnItsThreadAlone() throws Exception {
+        requireNatives();
+        List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Sd.setProgressSink((step, steps, time) -> seen.add("all " + step));
+        Sd.STEPS.set((step, steps, time) -> seen.add("own " + step + "/" + steps));
+        try {
+            Sd.onProgress(step(1, 8, 0.5f), MemorySegment.NULL);
+            Thread other = Thread.ofPlatform().start(() -> Sd.onProgress(step(2, 8, 0.5f), MemorySegment.NULL));
+            other.join();
+        } finally { Sd.STEPS.remove(); }
+        Sd.onProgress(step(3, 8, 0.5f), MemorySegment.NULL);
+        assertEquals(List.of("all 1", "own 1/8", "all 2", "all 3"), seen);
+    }
+
     @Test
     void anEventWithoutAStageOrItsDataIsSkipped() {
         requireNatives();

@@ -71,8 +71,11 @@ public enum Capability {
      * runs it at {@code POST /v1/images/edits}.
      */
     IMAGE_EDIT(ImageEditor.class, "fornax-sd"),
-    /** Makes a clip. */
-    VIDEO(null, "fornax-sd"),
+    /**
+     * Makes a clip, with sound, from a prompt and, if given, a first frame: {@link VideoMaker}. A catalogue video set
+     * (LTX-2.5), in-process; needs ffmpeg for the mp4.
+     */
+    VIDEO(VideoMaker.class, "fornax-sd"),
     /** Makes a song from a style and lyrics: {@link SongMaker}. */
     SONG(SongMaker.class, "fornax-acestep"),
     /** Separates a song into stems: {@link StemSeparator}. */

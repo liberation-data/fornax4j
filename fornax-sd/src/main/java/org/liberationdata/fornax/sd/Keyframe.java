@@ -1,27 +1,25 @@
-package org.liberationdata.fornax.studio;
+package org.liberationdata.fornax.sd;
+
+import org.liberationdata.fornax.api.internal.Requests;
 
 import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
 
 /**
  * A clip's first frame, made the clip's size before the engine has it: the engine would crop it the same way, but scale it
- * by nearest neighbour, which aliases fine patterns.
+ * by nearest neighbour, which aliases fine patterns. Part of the video recipe ({@link VideoGeneration#keyframe}).
  */
 final class Keyframe {
-    /** Below this a side has too little in it for a clip. */
-    static final int MIN_SIDE = 64;
-    /** Longer than this, and most of what is in the picture would be cut off, whatever the clip's shape. */
-    static final double MAX_RATIO = 2.4;
-
     private Keyframe() {}
 
-    /** Cropped about its centre to the shape of width x height, and scaled to it; what is transparent is white. */
+    /**
+     * Cropped about its centre to the shape of width x height, and scaled to it; what is transparent is white.
+     *
+     * @throws IllegalArgumentException for a picture of a shape no clip is made from ({@link Requests#firstFrameSize})
+     */
     static BufferedImage cover(BufferedImage img, int width, int height) {
         int w = img.getWidth(), h = img.getHeight();
-        if (Math.min(w, h) < MIN_SIDE) throw new IllegalArgumentException("the first frame is too small: " + w + "x" + h
-                + ", and each side is at least " + MIN_SIDE);
-        if (Math.max(w, h) > MAX_RATIO * Math.min(w, h)) throw new IllegalArgumentException("the first frame is too long for its width: "
-                + w + "x" + h + ", and the longer side is at most " + MAX_RATIO + " times the other. Crop it first");
+        Requests.firstFrameSize(w, h);
         double cw = Math.min(w, (double) h * width / height), ch = Math.min(h, (double) w * height / width);
         double[][] xs = weights((w - cw) / 2, cw, w, width), ys = weights((h - ch) / 2, ch, h, height);
 

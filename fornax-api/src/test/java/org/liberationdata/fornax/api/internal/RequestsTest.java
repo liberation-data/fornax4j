@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Track;
+import org.liberationdata.fornax.api.VideoRequest;
 
 import java.nio.ByteBuffer;
 import java.util.Collections;
@@ -211,5 +212,53 @@ class RequestsTest {
         assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withSteps(0)));
         assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withCfgScale(-1)));
         assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withSeed(-1)));
+    }
+
+    /**
+     * A clip as a server checks it, each value at its bounds: taken there, refused past them, in the words Fornax
+     * Studio's video route has always used for its size, frames and rate, and before anything else, so in-process and
+     * remote refuse alike.
+     */
+    @Test
+    void refusesAVideoAServerWould() {
+        VideoRequest ok = VideoRequest.of("a potter at a wheel");
+        assertSame(ok, Requests.video(ok));
+        assertEquals(new VideoRequest("a potter at a wheel", 672, 448, 49, 24, null, null, null, null, true), ok);
+        assertEquals(49 / 24.0, ok.seconds());
+        assertEquals("prompt is required", refused(() -> Requests.video(VideoRequest.of(" "))));
+        assertEquals("prompt can be at most 4000 characters",
+                refused(() -> Requests.video(VideoRequest.of("a".repeat(Requests.MAX_IMAGE_PROMPT + 1)))));
+        assertThrows(IllegalArgumentException.class, () -> Requests.video(VideoRequest.of("a\0b")));
+        String size = "width and height are multiples of 16, from 128 to 1536";
+        for (int[] s : new int[][] {{112, 448}, {672, 112}, {1552, 448}, {672, 1552}, {680, 448}, {672, 456}})
+            assertEquals(size, refused(() -> Requests.video(ok.withSize(s[0], s[1]))), s[0] + "x" + s[1]);
+        Requests.video(ok.withSize(128, 1536));
+        Requests.video(ok.withSize(1536, 128));
+        for (int frames : new int[] {1, 8, 10, 48, 50})
+            assertEquals("frames are 8n + 1, from 9 up", refused(() -> Requests.video(ok.withFrames(frames))), "" + frames);
+        Requests.video(ok.withFrames(9));
+        Requests.video(ok.withFrames(313));
+        for (int fps : new int[] {0, 61})
+            assertEquals("fps is from 1 to 60", refused(() -> Requests.video(ok.withFps(fps))), "" + fps);
+        Requests.video(ok.withFps(1).withFps(60));
+        assertEquals("steps can be at most 100", refused(() -> Requests.video(ok.withSteps(101))));
+        assertThrows(IllegalArgumentException.class, () -> Requests.video(ok.withSteps(0)));
+        assertThrows(IllegalArgumentException.class, () -> Requests.video(ok.withCfgScale(-1)));
+        assertThrows(IllegalArgumentException.class, () -> Requests.video(ok.withCfgScale(Double.NaN)));
+        assertThrows(IllegalArgumentException.class, () -> Requests.video(ok.withSeed(-1)));
+
+        // a first frame: a PNG, at most 16 megapixels, at least 64 a side, at most 2.4 times as long as it is wide
+        Requests.video(ok.withImage(Image.of(pngHeader(1024, 683))));
+        Requests.video(ok.withImage(Image.of(pngHeader(64, 153))));
+        assertEquals("image must be a PNG's bytes (Image.of reads one)",
+                refused(() -> Requests.video(ok.withImage(new Image(new byte[] {1, 2, 3}, 64, 64)))));
+        assertEquals("the first frame is too small: 500x60, and each side is at least 64",
+                refused(() -> Requests.video(ok.withImage(Image.of(pngHeader(500, 60))))));
+        assertEquals("the first frame is too long for its width: 64x160, and the longer side is at most 2.4 times the other."
+                + " Crop it first", refused(() -> Requests.video(ok.withImage(Image.of(pngHeader(64, 160))))));
+        assertTrue(refused(() -> Requests.video(ok.withImage(Image.of(pngHeader(4097, 4096)))))
+                .contains("16 megapixels"));
+        // the prompt first, as a server checks it before the rest
+        assertEquals("prompt is required", refused(() -> Requests.video(VideoRequest.of("").withFrames(2))));
     }
 }

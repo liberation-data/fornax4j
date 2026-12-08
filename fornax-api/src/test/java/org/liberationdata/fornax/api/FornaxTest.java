@@ -1305,6 +1305,8 @@ class FornaxTest {
     void capabilityInterfacesMapToTraits() {
         assertEquals(Capability.CHAT, Capability.of(Chat.class));
         assertEquals(Embedder.class, Capability.EMBEDDING.api());
+        assertEquals(Capability.VIDEO, Capability.of(VideoMaker.class));
+        assertEquals("fornax-sd", Capability.VIDEO.module());
         assertThrows(IllegalArgumentException.class, () -> Capability.of(String.class));
         assertNull(Capability.fromWire("telepathy"));
         assertEquals(Capability.AUDIO_INPUT, Capability.fromWire("audio_input"));
@@ -1490,6 +1492,8 @@ class FornaxTest {
                     .startsWith("No local provider for IMAGE: add org.fornax4j:fornax-sd"));
             assertTrue(assertThrows(IllegalStateException.class, () -> fornax.speaker("kokoro")).getMessage()
                     .startsWith("No local provider for SPEECH: add org.fornax4j:fornax-tts"));
+            assertTrue(assertThrows(IllegalStateException.class, () -> fornax.videoMaker("ltx-2.5-distilled")).getMessage()
+                    .startsWith("No local provider for VIDEO: add org.fornax4j:fornax-sd"));
         }
         assertEquals(Capability.IMAGE, Capability.of(ImageMaker.class));
         assertEquals(Speaker.class, Capability.SPEECH.api());

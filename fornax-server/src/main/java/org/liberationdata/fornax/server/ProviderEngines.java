@@ -98,6 +98,18 @@ final class ProviderEngines implements Engines {
     static final String EMBEDDING = "qwen3-embedding-0.6b";
 
     /**
+     * The uses a route here runs, whose models it lists: every use a model is found for but video, which fornax-api runs
+     * in-process ({@code VideoMaker}) and no route here does yet.
+     */
+    static final Set<Capability> SERVED = served();
+
+    private static Set<Capability> served() {
+        var uses = java.util.EnumSet.copyOf(LocalModels.USES);
+        uses.remove(Capability.VIDEO);
+        return java.util.Collections.unmodifiableSet(uses);
+    }
+
+    /**
      * The providers the server runs transcription, images, speech, stem separation and songs on, made from their factories
      * rather than found with {@link java.util.ServiceLoader}: the server depends on these engine modules, and a provider
      * found on the classpath besides would serve a route the server's own code doesn't.
@@ -606,7 +618,7 @@ final class ProviderEngines implements Engines {
             String id = models.canonical(name, use);
             out.putIfAbsent(id, listed(id, use, pooled));
         }
-        for (LocalModels.Here h : models.here(LocalModels.USES)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
+        for (LocalModels.Here h : models.here(SERVED)) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
         // the downloads asked for: under way (a model not on disk yet is listed as downloading), or the last that failed,
         // while its model isn't on disk: once it is, by another download or another route, the failure no longer says
         // anything about it (#489)
@@ -774,6 +786,9 @@ final class ProviderEngines implements Engines {
      * reranks, is a 400 on {@code model}. Every catalogue image set is run: one that edits by {@code /v1/images/edits}.
      */
     private void runnable(Found f) {
+        if (f.set() != null && !ModelCatalog.hasServerEndpoint(f.set().kind()))
+            throw ApiError.badRequest(f.set().id() + " is a " + f.set().kind().name().toLowerCase(Locale.ROOT) + " model, "
+                    + "which no route of this server runs", "model");
         if (f.use() == Capability.CHAT) {
             try { chats.check(f, false); }
             catch (RuntimeException e) { throw provided(e, "model"); }
@@ -791,6 +806,7 @@ final class ProviderEngines implements Engines {
      */
     private List<String> capabilities(String id, Capability use) {
         ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
+        if (!SERVED.contains(use)) return List.of();   // a video set: no route here runs it yet
         Set<Capability> traits = models.traits(id, use, set, chats.readsTemplates() ? chats::templateTraits : null);
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
         if (traits.contains(Capability.RERANK) && reranker == null) return List.of();   // as checkReranker() refuses
