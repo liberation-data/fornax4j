@@ -2141,6 +2141,16 @@ class FornaxServerTest {
         assertNull(FornaxServer.idleMinutes(null));
         assertEquals(15L, FornaxServer.idleMinutes(Duration.ofMinutes(15)));
         assertEquals(0.25, FornaxServer.idleMinutes(Duration.ofSeconds(15)));
+        // "forever" as a Duration (the pool never unloads with it) is more milliseconds than a long holds: /health
+        // still answers, with as many minutes, which fornax-api reads as a timeout as long as it can hold
+        Duration forever = java.time.temporal.ChronoUnit.FOREVER.getDuration();
+        assertEquals(forever.getSeconds() / 60.0, FornaxServer.idleMinutes(forever).doubleValue(), 1e3);
+        try (var s = FornaxServer.builder().port(0).engines(new StubEngines()).idleTimeout(forever).log(m -> {}).build().start()) {
+            var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + "/health")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode(), r.body());
+            assertTrue(((Number) ((Map<?, ?>) json(r)).get("idle_minutes")).doubleValue() > 1e17, r.body());
+        }
     }
 
     @Test void verboseJsonNamesTheLanguageAsOpenAiDoes() {

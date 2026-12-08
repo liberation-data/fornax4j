@@ -278,4 +278,20 @@ class RepoIndexTest {
                 URI.create("http://127.0.0.1:" + hub.getAddress().getPort()), null, true).ggufMetadata("o/m", "main", "m.gguf", k -> false)).reason());
         assertEquals(List.of(), hubAuth);
     }
+
+    /** A CDN that never answers fails the header's read in time, as one that can't be reached does, never hanging it. */
+    @Test void aGgufsHeaderThatNeverComesTimesOut() throws IOException {
+        var released = new java.util.concurrent.CountDownLatch(1);
+        hub.createContext("/slow/m/resolve/", x -> redirect(x, "http://127.0.0.1:" + other.getAddress().getPort() + "/never"));
+        other.createContext("/never", x -> {
+            try { released.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            x.close();
+        });
+        try {
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> assertThrows(java.net.http.HttpTimeoutException.class,
+                    () -> index().ggufMetadata("slow/m", "main", "m.gguf", k -> false, java.time.Duration.ofMillis(300))));
+        } finally {
+            released.countDown();
+        }
+    }
 }

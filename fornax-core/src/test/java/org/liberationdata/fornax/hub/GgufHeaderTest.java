@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Predicate;
@@ -138,6 +139,39 @@ public class GgufHeaderTest {
                 GgufHeader.readUntil(new ByteArrayInputStream(embedding), k -> false));
         assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream("not a gguf".getBytes(StandardCharsets.US_ASCII)), tokenizer));
         assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream(new byte[0]), tokenizer));
+    }
+
+    /**
+     * A hostile header from the network gives nothing, at once and without throwing: an absurd key length, an array
+     * whose byte count overflows a long or whose count is negative as one, an unknown value type, arrays nested a
+     * million deep, and more keys than the bytes hold. A pooling type after the tokenizer isn't reached, so isn't said.
+     */
+    @Test void aHostileHeaderFromAStreamGivesNothing() {
+        Predicate<String> tokenizer = k -> k.startsWith("tokenizer.");
+        byte[] longKey = gguf("k", "v");
+        ByteBuffer.wrap(longKey).order(ByteOrder.LITTLE_ENDIAN).putLong(24, 1L << 40);
+        var hostile = new java.util.ArrayList<byte[]>(List.of(longKey));
+        for (long n : new long[] {1L << 62, -1L}) {
+            var b = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+            b.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(0).putLong(2);
+            b.putLong(1).put((byte) 'a').putInt(9).putInt(10).putLong(n);
+            b.putLong(1).put((byte) 'b').putInt(7).put((byte) 1);
+            hostile.add(Arrays.copyOf(b.array(), b.position()));
+        }
+        var unknown = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        unknown.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(0).putLong(1).putLong(1).put((byte) 'x').putInt(13);
+        hostile.add(Arrays.copyOf(unknown.array(), unknown.position()));
+        var deep = ByteBuffer.allocate(40 + 12 * 1_000_000).order(ByteOrder.LITTLE_ENDIAN);
+        deep.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(0).putLong(1).putLong(1).put((byte) 'a').putInt(9);
+        while (deep.remaining() >= 12) deep.putInt(9).putLong(1);
+        hostile.add(deep.array());
+        byte[] manyKeys = gguf("general.architecture", "qwen3");
+        ByteBuffer.wrap(manyKeys).order(ByteOrder.LITTLE_ENDIAN).putLong(16, Long.MAX_VALUE);
+        hostile.add(manyKeys);
+        for (byte[] h : hostile)
+            assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream(h), tokenizer));
+        assertEquals(Optional.of(Map.of("general.architecture", "bert")), GgufHeader.readUntil(new ByteArrayInputStream(gguf(
+                "general.architecture", "bert", "tokenizer.ggml.model", "bert", "bert.pooling_type", 2L)), tokenizer));
     }
 
     private static int indexOf(byte[] in, byte[] what) {

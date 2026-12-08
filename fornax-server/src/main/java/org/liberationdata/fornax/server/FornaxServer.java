@@ -329,12 +329,14 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * An idle timeout as {@code /health}'s {@code idle_minutes} says it: whole minutes as an integer, as
      * {@code --idle-minutes} sets them, else a fraction of one (a timeout set in seconds through the builder); null for
-     * a server that never unloads a model for being idle ({@code --idle-minutes 0}).
+     * a server that never unloads a model for being idle ({@code --idle-minutes 0}). By seconds, not milliseconds,
+     * which a "forever" ({@code ChronoUnit.FOREVER}) has too many of for a long.
      */
     static Number idleMinutes(Duration idleTimeout) {
         if (idleTimeout == null) return null;
-        long millis = idleTimeout.toMillis();
-        return millis % 60_000 == 0 ? (Number) (millis / 60_000) : (Number) (millis / 60_000.0);
+        long seconds = idleTimeout.getSeconds();
+        return seconds % 60 == 0 && idleTimeout.getNano() == 0 ? (Number) (seconds / 60)
+                : (Number) (seconds / 60.0 + idleTimeout.getNano() / 60e9);
     }
 
     /** What the log says of a model a bounded close left: its id and use, and whether it was loading or in use. */

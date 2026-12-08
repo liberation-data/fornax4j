@@ -524,6 +524,19 @@ class ManageModelsTest {
             reply("GET /health", 200, HEALTH);
             assertTrue(fornax.reportsIdleTimeout("a"), "a failure isn't kept: asked again");
         }
+        // a health that is JSON but not an object is the server's fault, for sizes too, and isn't kept either
+        reply("GET /health", 200, "[\"ok\"]");
+        try (Fornax fornax = remote()) {
+            assertThrows(UnexpectedReplyException.class, () -> fornax.takesContextSizes("a"));
+            assertThrows(UnexpectedReplyException.class, () -> fornax.reportsIdleTimeout("a"));
+            reply("GET /health", 200, HEALTH);
+            assertTrue(fornax.takesContextSizes("a"), "asked again");
+        }
+        // as many minutes as a JSON number holds is as long a timeout as a Duration of milliseconds holds, not a failure
+        reply("GET /health", 200, "{\"idle_minutes\":1e300}");
+        try (Fornax fornax = remote()) {
+            assertEquals(java.util.Optional.of(java.time.Duration.ofMillis(Long.MAX_VALUE)), fornax.idleTimeout("a"));
+        }
         Fornax local = Fornax.open(FornaxConfig.local());
         local.close();
         assertThrows(IllegalStateException.class, () -> local.reportsIdleTimeout("echo"));

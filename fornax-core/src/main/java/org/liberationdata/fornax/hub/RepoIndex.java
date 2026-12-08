@@ -12,6 +12,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -151,7 +152,7 @@ public final class RepoIndex {
         if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": listing its files needs the Hub, and HF_HUB_OFFLINE "
                 + "is set. Unset it to download from " + repo + "; a model already in the cache is used without the Hub.");
         HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/api/models/" + repo + "/revision/" + encode(revision)
-                + "?blobs=true"), repo, null);
+                + "?blobs=true"), repo, null, null);
         byte[] body;
         try (InputStream in = r.body()) {
             if (r.statusCode() != 200) throw failure(r.statusCode(), repo, revision);
@@ -182,6 +183,12 @@ public final class RepoIndex {
     static final int MAX_HEADER_BYTES = 256 << 10;
 
     /**
+     * How long {@link #ggufMetadata} waits for the file's answer: what it reads only adds to a listing, which shouldn't
+     * wait on a Hub or CDN that never answers.
+     */
+    static final Duration HEADER_TIMEOUT = Duration.ofSeconds(20);
+
+    /**
      * The metadata at the start of a GGUF in the repo, up to the first key {@code stop} takes
      * ({@link GgufHeader#readUntil}), read from its first {@link #MAX_HEADER_BYTES} at most, without downloading the
      * file: a {@code Range} request to the Hub's {@code /<repo>/resolve/<commit>/<path>}, with the token, which goes to
@@ -190,14 +197,21 @@ public final class RepoIndex {
      *
      * @throws HubException             as the Hub refuses the file ({@code NOT_FOUND}, {@code ACCESS_DENIED}, ...),
      *                                  and offline
-     * @throws IOException              when the Hub can't be reached
+     * @throws IOException              when the Hub can't be reached, or it or the CDN doesn't answer within
+     *                                  {@link #HEADER_TIMEOUT} ({@link java.net.http.HttpTimeoutException})
      * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message
      */
     public Optional<Map<String, Object>> ggufMetadata(String repo, String commit, String path, Predicate<String> stop)
             throws IOException {
+        return ggufMetadata(repo, commit, path, stop, HEADER_TIMEOUT);
+    }
+
+    /** {@link #ggufMetadata(String, String, String, Predicate)}, waiting {@code timeout} for each answer. */
+    Optional<Map<String, Object>> ggufMetadata(String repo, String commit, String path, Predicate<String> stop, Duration timeout)
+            throws IOException {
         if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": reading " + path + "'s header needs the Hub, and HF_HUB_OFFLINE is set.");
         HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/" + repo + "/resolve/" + encode(commit) + "/"
-                + HubHttp.encodePath(path)), repo, "bytes=0-" + (MAX_HEADER_BYTES - 1));
+                + HubHttp.encodePath(path)), repo, "bytes=0-" + (MAX_HEADER_BYTES - 1), timeout);
         byte[] head;
         try (InputStream in = r.body()) {   // closing it read to the cap drops the rest, from a server that sent it all
             if (r.statusCode() != 200 && r.statusCode() != 206) throw failure(r.statusCode(), repo, commit);
@@ -207,14 +221,16 @@ public final class RepoIndex {
     }
 
     /**
-     * A GET of {@code uri} (with {@code range}, unless null), following redirects by hand: the Hub's own (a renamed
-     * repo) keep the token, others (the CDN) don't get it. A redirect's body is never read.
+     * A GET of {@code uri} (with {@code range}, and waiting {@code timeout} for each answer, unless null), following
+     * redirects by hand: the Hub's own (a renamed repo) keep the token, others (the CDN) don't get it. A redirect's body
+     * is never read.
      */
-    private HttpResponse<InputStream> get(URI uri, String repo, String range) throws IOException {
+    private HttpResponse<InputStream> get(URI uri, String repo, String range, Duration timeout) throws IOException {
         URI endpoint = this.endpoint.get();
         for (int hops = 0; hops < 10; hops++) {
             HttpRequest.Builder req = HttpRequest.newBuilder(uri).header("User-Agent", "fornax");
             if (range != null) req.header("Range", range);
+            if (timeout != null) req.timeout(timeout);
             if (token != null && HubHttp.sendsToken(uri, endpoint)) HubHttp.authorize(req, token, tokenFrom);
             HttpResponse<InputStream> r;
             try { r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream()); }
