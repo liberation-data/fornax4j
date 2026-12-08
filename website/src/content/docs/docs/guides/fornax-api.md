@@ -348,7 +348,8 @@ The same exceptions in-process and from a server, with the same messages:
 - `UnknownModelException` (an `IllegalArgumentException`): a model name that names nothing here, or, to load or pin,
   a model not on disk.
 - `ModelRefusedException` (an `IllegalArgumentException`): a model that is there but can't be used as asked (another
-  kind, a file that isn't a GGUF, or, to load or pin on a server, a model none of its routes runs).
+  kind, a file that isn't a GGUF, an encoder for another model to use, such as a `t5encoder` text encoder that image
+  and video models use, or, to load or pin on a server, a model none of its routes runs).
 - `NoRoomException` (an `IllegalStateException`): a load or pin that doesn't fit; nothing was unloaded for it. Its
   `holders()` name the models holding the memory.
 - `NoDiskSpaceException` (an `IllegalStateException`): a download the disk hasn't room for; nothing was downloaded for

@@ -600,6 +600,34 @@ class ModelRoutesTest {
     }
 
     /**
+     * A GGUF that is an encoder for another model to use (a text encoder that image and video models use, a clip
+     * encoder) is a 400 on model by path, saying what it is, for chat, embeddings and a load alike: it has no use of its
+     * own, where its header, with no pooling type, would have had it loaded for chat (#590). Nothing is loaded.
+     */
+    @Test void anEncoderGgufIsRefusedByPathSayingWhatItIs() throws Exception {
+        Path umt5 = Files.write(dir.resolve("umt5-xxl-encoder-Q8_0.gguf"), org.liberationdata.fornax.hub.GgufHeaderTest.gguf(
+                "general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"));
+        Path clip = Files.write(dir.resolve("clip-l-Q8_0.gguf"),
+                org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "clip"));
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        for (Path p : List.of(umt5, clip)) {
+            String m = org.liberationdata.fornax.Json.quote(p.toString());
+            String said = p + " is " + (p == umt5 ? "a text encoder that image and video models use (t5encoder)"
+                    : "an encoder that other models use (clip: a vision or audio model's projector, or an image model's text encoder)")
+                    + ", not a model to run on its own";
+            for (var res : List.of(
+                    post("/v1/chat/completions", "{\"model\": " + m + ", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
+                    post("/v1/embeddings", "{\"model\": " + m + ", \"input\": \"Hi\"}"),
+                    post("/v1/models/" + p + "/load"))) {
+                assertEquals(400, res.statusCode(), res.body());
+                assertEquals("model", get(json(res), "error", "param"), res.body());
+                assertEquals(said, get(json(res), "error", "message"), res.body());
+            }
+        }
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+    }
+
+    /**
      * A rerank whose reranker is past the budget, and won't fit beside the machine's floor either (3 GB of the 6 GiB
      * free would leave under 4 GiB), is the 409 every request's load gives.
      */

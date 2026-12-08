@@ -671,7 +671,9 @@ replaced, or forgotten in Studio, or for `HF_TOKEN` or the hf login, removed;
 `/api/models/plan` says it the same way), a repo, revision or tag the
 Hub doesn't have (`404`), a repo with no GGUF or one
 whose architecture llama.cpp doesn't run (`422`, `reason` `NOT_GGUF` or `ARCHITECTURE`, from the architectures of the
-llama.cpp that `native/engines.properties` pins), and a tag that matches several models (`400`, naming them). The card
+llama.cpp that `native/engines.properties` pins), a GGUF whose header says it is an encoder for another model (`422`,
+`reason` `ENCODER`: a text encoder that image and video models use, `t5encoder`, or a `clip` encoder, not a model to
+run on its own), and a tag that matches several models (`400`, naming them). The card
 is read without the token. `/api/models/plan` and `/api/models/pull` take the same reference, here or on a server, and
 `/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them.
 

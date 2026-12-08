@@ -191,6 +191,21 @@ public class GgufHeaderTest {
         assertFalse(GgufHeader.stems(dir.resolve("missing.gguf")));
     }
 
+    /**
+     * An encoder for another model to use, by its architecture: t5encoder (UMT5-XXL, a text encoder that image and video
+     * models use) and clip (a projector). Not an encoder-only model that embeds (bert), nor a T5 that decodes too (#590).
+     */
+    @Test void anEncoderForAnotherModelIsToldByItsArchitecture() throws Exception {
+        assertEquals(Optional.of("t5encoder"), GgufHeader.encoderOnly(write("umt5-xxl-encoder-Q8_0.gguf",
+                gguf("general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"))));
+        assertEquals(Optional.of("clip"), GgufHeader.encoderOnly(write("mmproj-F16.gguf",
+                gguf("general.architecture", "clip", "clip.has_vision_encoder", true))));
+        for (String arch : List.of("t5", "bert", "nomic-bert", "qwen3"))
+            assertEquals(Optional.empty(), GgufHeader.encoderOnly(write(arch + ".gguf", gguf("general.architecture", arch))), arch);
+        assertEquals(Optional.empty(), GgufHeader.encoderOnly(write("text.gguf", "not a gguf".getBytes(StandardCharsets.US_ASCII))));
+        assertEquals(Optional.empty(), GgufHeader.encoderOnly(dir.resolve("missing.gguf")));
+    }
+
     @Test void readsScalarsAndStringsPastArrays() throws Exception {
         Path p = write("m.gguf", gguf("tokenizer.ggml.tokens", new String[] {"a", "bc"}, "scores", new float[] {1f, 2f},
                 "general.architecture", "qwen3", "qwen3.block_count", 28, "clip.has_vision_encoder", true));
