@@ -374,7 +374,11 @@ class ServerLoadTest {
             var never = get("/api/placement");
             assertTrue(never.containsKey("idleMinutes"), "said, as never");
             assertNull(never.get("idleMinutes"));
-            for (String unsaid : List.of(base + "}", base + ", \"idle_minutes\": \"15\"}", base + ", \"idle_minutes\": -1}")) {
+            remote.health = base + ", \"idle_minutes\": 1e300}";   // as long as a number holds, still a number of minutes
+            assertEquals(1e300, ((Number) get("/api/placement").get("idleMinutes")).doubleValue());
+            for (String unsaid : List.of(base + "}", base + ", \"idle_minutes\": \"15\"}", base + ", \"idle_minutes\": -1}",
+                    base + ", \"idle_minutes\": 0}", base + ", \"idle_minutes\": true}", base + ", \"idle_minutes\": 1e400}",
+                    "not json")) {
                 remote.health = unsaid;
                 assertFalse(get("/api/placement").containsKey("idleMinutes"), unsaid);
             }

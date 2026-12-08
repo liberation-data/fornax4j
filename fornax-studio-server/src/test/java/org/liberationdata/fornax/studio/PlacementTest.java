@@ -56,6 +56,7 @@ class PlacementTest {
             assertEquals(Features.Feature.values().length, features.size());
             features.forEach((k, v) -> assertEquals("local", v, k));
             assertEquals(features, p.status().get("features"));
+            assertFalse(p.status().containsKey("idleMinutes"), "no server, no idle timeout to say");
         }
     }
 

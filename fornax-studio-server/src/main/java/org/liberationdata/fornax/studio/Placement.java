@@ -458,6 +458,8 @@ final class Placement implements AutoCloseable {
      * @param contextSizes whether a load or pin takes a context size, and the estimate route answers
      *                     ({@code "context_sizes": true}): false for a server from before sizes, which drops one it is
      *                     sent, so that the context picker isn't offered against it
+     * @param idle         the server's idle timeout, where its health says it ({@link Idle}), so that Load and Pin can
+     *                     say when a model unloads there
      */
     record Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle) {
         static final Health UNKNOWN = new Health(null, null, null);

@@ -634,7 +634,9 @@ message that names the server. A server whose `/health` says `"downloads": false
 answer `409` with `"code": "off_on_server"`. `GET /api/placement`'s `features` says, for
 each of `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, whether
 it runs on the `server`, runs `local`ly, is `unsupported`, or is `off` on the server; the page goes by it rather than
-deciding for itself.
+deciding for itself. Where the server's `/health` says its idle timeout (`idle_minutes`,
+[#542](https://github.com/liberation-data/fornax4j/issues/542)), `GET /api/placement` also gives `idleMinutes`: how long
+an unpinned model stays loaded unused there, or null for a server that never unloads one; absent where it isn't known.
 Reading (`GET /api/models`, `/api/catalogue`, `/api/hub`, `/api/outputs/…`) stays open. `POST /api/placement/check` (`{"url", "key"}`) asks the server
 being saved in Settings for its models (`<url>/v1/models`, and nothing else) before the app restarts the backend with
 it, and says whether it answered, refused the key, or how many models it serves, warning of plain http to another
