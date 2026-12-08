@@ -92,6 +92,14 @@ class SpeechRecognitionTest {
         assertTrue(Recogniser.LFM3.takesLanguage());
     }
 
+    /** "auto", in any case, is no language: the plain prompt, as Whisper and Studio read it. */
+    @Test void autoMeansNoLanguage() {
+        Audio piece = Audio.ofMono(new float[] {0.1f, 0.2f}, 16000);
+        assertEquals("Perform ASR.", Recogniser.LFM3.ask(piece, "auto").getFirst().content());
+        assertEquals("Perform ASR.", Recogniser.LFM3.ask(piece, "AUTO").getFirst().content());
+        assertEquals(Recogniser.DEFAULT.ask(piece, null), Recogniser.DEFAULT.ask(piece, "Auto"));
+    }
+
     /** The lead-in is at the piece's own rate, and a time read from the padded piece is leadInSeconds late. */
     @Test void theLeadInIsAtThePiecesRateAndItsLengthIsWhatTimesAreShiftedBy() {
         Audio at24k = Audio.ofMono(new float[24000], 24000);

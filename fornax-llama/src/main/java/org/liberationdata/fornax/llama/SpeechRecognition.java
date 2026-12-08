@@ -63,11 +63,12 @@ public final class SpeechRecognition {
         /**
          * The chat that asks for the piece's transcript, the piece with its {@link #leadIn}.
          *
-         * @param language the language spoken, a code ({@code "de"}) or a name ({@code "German"}), or null to leave it
-         *                 to the model
+         * @param language the language spoken, a code ({@code "de"}) or a name ({@code "German"}), or null (or "auto") to leave
+         *                 it to the model
          * @throws IllegalArgumentException for a language, from a recogniser that doesn't {@link #takesLanguage}
          */
         public List<Message> ask(Audio piece, String language) {
+            if ("auto".equalsIgnoreCase(language)) language = null;   // as Whisper and Studio read it: detect
             check(language);
             Audio heard = leadIn(piece);
             return switch (this) {
