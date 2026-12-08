@@ -92,19 +92,25 @@ abstract class ModelsContract {
         Path meminfo = dir.resolve("machine/proc/meminfo");
         Files.createDirectories(meminfo.getParent());
         Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (6L << 20) + " kB\n");
-        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT, SONG, ASR, ASR_LARGE))
-            for (var p : ModelCatalog.require(id).parts()) {
-                Path f = dir.resolve("models").resolve(p.primary().file());
-                Files.createDirectories(f.getParent());
-                Files.write(f, ProviderEnginesTest.header(1024));
-            }
+        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT, SONG, ASR, ASR_LARGE)) onDisk(id);
         Path odd = odd();
         Files.createDirectories(odd.getParent());
         Files.write(odd, ProviderEnginesTest.header(1024));
         Files.write(reranker(),
                 org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
         Files.write(separator(), org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "htdemucs", "stems.model", "htdemucs"));
+        Files.write(embedder(),
+                org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
         fornax = open(settings(LocalRuntime.Loading.ON_REQUEST, null), MemoryReader.linux(dir.resolve("machine")));
+    }
+
+    /** A catalogue set's files, each a header, in the test's model folder: "downloaded". */
+    void onDisk(String id) throws java.io.IOException {
+        for (var p : ModelCatalog.require(id).parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, ProviderEnginesTest.header(1024));
+        }
     }
 
     /** The side's settings, its models loading as {@code loading} says. */
@@ -118,7 +124,7 @@ abstract class ModelsContract {
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
         return new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, idleTimeout, 0, 1,
-                List.of(odd().toString(), reranker().toString(), separator().toString()), false, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
+                List.of(odd().toString(), reranker().toString(), separator().toString(), embedder().toString()), false, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
                 PullListener.NONE, s -> logging.accept(s));
     }
 
@@ -140,6 +146,9 @@ abstract class ModelsContract {
 
     /** A stems.cpp model (a GGUF whose header has {@code stems.model}), which the side is started with too. */
     Path separator() { return dir.resolve("separator.gguf"); }
+
+    /** An embedding model (a GGUF whose header's pooling is last-token), which the side is started with too. */
+    Path embedder() { return dir.resolve("embed.gguf"); }
 
     @AfterEach void stop() {
         try { if (fornax != null) fornax.close(); }
@@ -341,6 +350,33 @@ abstract class ModelsContract {
         assertEquals("chat", fornax.load(CHAT).kind(), "loaded too");
         assertEquals("rerank", fornax.load(reranker().toString()).kind());
         assertEquals("stems", fornax.load(separator().toString()).kind());
+    }
+
+    /**
+     * A vision set and YuE2's song set are listed with their kinds and capabilities as the catalogue and the engines'
+     * wiring give them, on both sides alike: qwen3-vl-4b a vision model, its chat taking images (and tools, as the
+     * catalogue declares), loaded for chat; YuE2 a song set, loaded for songs as ACE-Step's are. Loaded, each is listed
+     * as the load answers it, with the same kind and capabilities.
+     */
+    @Test void aVisionSetAndYue2AreListedWithTheirKindsAndCapabilities() throws Exception {
+        String vision = "qwen3-vl-4b", yue2 = "yue2";
+        onDisk(vision);
+        onDisk(yue2);
+        var expected = Map.of(vision, Map.entry("vision", Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS)),
+                yue2, Map.entry("song", Set.of(Capability.SONG)));
+        var listed = listed();
+        expected.forEach((id, kind) -> {
+            assertNotNull(listed.get(id), id + " listed");
+            assertEquals(kind.getKey(), listed.get(id).kind(), id);
+            assertEquals(kind.getValue(), listed.get(id).capabilities(), id);
+        });
+        for (String id : List.of(vision, yue2)) {
+            ModelInfo loaded = fornax.load(id);
+            assertEquals(expected.get(id).getKey(), loaded.kind(), id + " loaded");
+            assertEquals(expected.get(id).getValue(), loaded.capabilities(), id + " loaded");
+            assertEquals(loaded, listed().get(id));
+        }
+        assertEquals(List.of("CHAT:" + vision, "SONG:" + yue2), fake.loaded);
     }
 
     /** A song set loads and pins as its own use, listed with {@code SONG} alone. */
