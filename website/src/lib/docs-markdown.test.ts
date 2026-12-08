@@ -182,6 +182,18 @@ test('the site\'s components render from their props, and what they render is le
         /self-closing/);
 });
 
+test('BackendMachines lists each backend\'s machine as the page does', () => {
+    const backends = JSON.parse(readFileSync(new URL('../data/backends.json', import.meta.url), 'utf8')).backends;
+    const out = body(flatten(page("import BackendMachines from '../../../components/docs/BackendMachines.astro';\n\n<BackendMachines />"),
+        ctx({ components: COMPONENTS })));
+    const lines = out.split('\n');
+    assert.equal(lines.length, Object.keys(backends).length);
+    for (const [line, b] of lines.map((l, i) => [l, Object.values<any>(backends)[i]] as const)) {
+        assert.match(line, /^- \*\*[^*]+\*\* \(\d{4}-\d\d-\d\d\): /);
+        assert.ok(line.includes(b.machine.cpu) && line.endsWith(`Peak memory: ${b.memoryMethod}.`));
+    }
+});
+
 test('the few HTML elements the pages use become Markdown', () => {
     assert.equal(body(flatten(page([
         '<p class="lede">Plain Java, <em>on your GPU</em>, <strong>fast</strong>.</p>',

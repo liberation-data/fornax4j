@@ -171,7 +171,7 @@ export const flatten = (source: string, ctx: FlattenContext): string => {
                 const name = from.replace(/^.*\//, '').replace(/\.astro$/, '');
                 const render = ctx.components[name];
                 if (!render) {
-                    throw new FlattenError(`imports ${name}, a component with no Markdown renderer (src/lib/docs-components.ts)`);
+                    throw new FlattenError(`imports ${name}, a component with no Markdown renderer: add one for ${name} to COMPONENTS in src/lib/docs-components.ts`);
                 }
                 components[what] = render;
             } else {
