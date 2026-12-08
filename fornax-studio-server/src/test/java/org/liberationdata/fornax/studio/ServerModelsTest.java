@@ -123,6 +123,17 @@ class ServerModelsTest {
         assertEquals(0.0, ((Number) ((Map<String, Object>) vision.get("defaults")).get("temperature")).doubleValue());
     }
 
+    @Test void aLoadedModelIsListedWithWhatItHoldsOfTheServersMemory() throws Exception {
+        remote.resident.put("Qwen3-0.6B", 1_580_000_000L);
+        assertEquals(0L, ((Number) listed("chat:qwen3-0.6b").get("residentBytes")).longValue(), "nothing held until it is loaded");
+        remote.loaded.add("Qwen3-0.6B");
+        assertEquals(1_580_000_000L, ((Number) listed("chat:qwen3-0.6b").get("residentBytes")).longValue(),
+                "the server's figure, KV cache included, not the file's size");
+        remote.loaded.add(SERVER_ONLY);
+        assertEquals(0L, ((Number) listed("chat:" + SERVER_ONLY).get("residentBytes")).longValue(),
+                "0 from a server that doesn't say, as fornax-api reads it: the page falls back to the file's size");
+    }
+
     @SuppressWarnings("unchecked")
     @Test void aDownloadUnderWayOrFailedIsListedButNotAvailable() throws Exception {
         var downloading = listed("chat:" + DOWNLOADING);

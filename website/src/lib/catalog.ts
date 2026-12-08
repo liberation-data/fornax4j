@@ -29,18 +29,43 @@ export interface Catalog { segments: Segment[]; featured: string[]; models: Mode
 /** The segments with models in them, in the catalogue's order: an empty one (no model declares tools yet) isn't offered. */
 export const shownSegments = (c: Catalog): Segment[] => c.segments.filter((s) => s.count > 0);
 
+/** The segment that is every model, first in the trait control on the landing page and the Models page. */
+export const ALL = 'all';
+
+/** The trait control's segments: All (every model), then the shown ones. */
+export const traitSegments = (c: Catalog): Segment[] => [{ id: ALL, label: 'All', count: c.models.length }, ...shownSegments(c)];
+
 /** The featured models a segment has, in the featured order, at most `n`: what the landing page shows without a search. */
 export const featuredIn = (c: Catalog, segment: string, n = 6): Model[] =>
-    c.featured.map((id) => c.models.find((m) => m.id === id)).filter((m): m is Model => !!m && m.segments.includes(segment)).slice(0, n);
+    c.featured.map((id) => c.models.find((m) => m.id === id))
+        .filter((m): m is Model => !!m && (segment === ALL || m.segments.includes(segment))).slice(0, n);
 
 /**
  * A segment's models in the order the landing page offers them: its featured ones in the featured order, then the
- * rest in the catalogue's. The page renders them all and shows `showcase`'s pick.
+ * rest in the catalogue's. The page renders them all and shows `showcase`'s pick. For All, the featured ones are taken
+ * a segment at a time, each segment's next in turn (a chat model, a tools one, a vision one, an image one…), so its six
+ * cards show every kind rather than the first six chat models.
  */
 export const rankedIn = (c: Catalog, segment: string): Model[] => {
+    if (segment === ALL) return rankedAll(c);
     const inIt = c.models.filter((m) => m.segments.includes(segment));
     const featured = featuredIn(c, segment, Infinity);
     return [...featured, ...inIt.filter((m) => !featured.includes(m))];
+};
+
+const rankedAll = (c: Catalog): Model[] => {
+    const queues = shownSegments(c).map((s) => featuredIn(c, s.id, Infinity));
+    const taken = new Set<Model>();
+    while (queues.some((q) => q.length)) {
+        for (const q of queues) {
+            while (q.length && taken.has(q[0])) q.shift();
+            const next = q.shift();
+            if (next) taken.add(next);
+        }
+    }
+    // a featured model in no shown segment still comes before the rest
+    const featured = [...taken, ...featuredIn(c, ALL, Infinity).filter((m) => !taken.has(m))];
+    return [...featured, ...c.models.filter((m) => !featured.includes(m))];
 };
 
 /**
@@ -51,6 +76,19 @@ export const showcase = (cards: { featured: boolean; text: string }[], query: st
     const searching = query.trim() !== '';
     const hits = cards.map((c, i) => ((searching ? hasWords(c.text, query) : c.featured) ? i : -1)).filter((i) => i >= 0);
     return { shown: hits.slice(0, n), matched: searching ? hits.length : cards.length };
+};
+
+/**
+ * The landing page's "See all" link for a segment (`label` lower case; All's is empty) and a search: to the Models page
+ * with the segment (none for All) and the words, counting `matched`, the segment's matches (every kind's, for All).
+ */
+export const seeAll = (segment: string, label: string, matched: number, query: string): { href: string; text: string } => {
+    const q = query.trim();
+    const to = new URLSearchParams();
+    if (segment !== ALL) to.set('trait', segment);
+    if (q) to.set('q', q);
+    const what = `${label ? `${label} ` : ''}${matched === 1 ? 'model' : 'models'}`;
+    return { href: `/docs/models/${to.size ? `?${to}` : ''}`, text: q ? `See all ${matched} ${what} matching “${q}”` : `See all ${matched} ${what}` };
 };
 
 /** Bytes as the Hub shows them (decimal): "640 MB", "2.5 GB", "63 GB". */
@@ -129,11 +167,11 @@ export const facets = (m: Model): Facets => ({
 export const filterFromUrl = (search: string, traits: Iterable<string>): { segment: string; query: string } => {
     const params = new URLSearchParams(search);
     const trait = params.get('trait') ?? '';
-    return { segment: new Set(traits).has(trait) ? trait : 'all', query: params.get('q') ?? '' };
+    return { segment: new Set(traits).has(trait) ? trait : ALL, query: params.get('q') ?? '' };
 };
 
 export const matches = (m: Facets, f: Filter): boolean => {
-    if (f.segment && f.segment !== 'all' && !m.segments.includes(f.segment)) return false;
+    if (f.segment && f.segment !== ALL && !m.segments.includes(f.segment)) return false;
     if (!hasWords(m.text, f.query ?? '')) return false;
     if (f.traits?.length && !f.traits.every((t) => m.capabilities.includes(t))) return false;
     if (f.sizes?.length && !f.sizes.includes(m.size)) return false;
