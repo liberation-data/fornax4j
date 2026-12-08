@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.api.internal;
 
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.Track;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -8,9 +9,10 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * 16-bit PCM WAV files, written and read the one way everywhere: the audio a client sends a Fornax4j Server to
- * transcribe, the speech a server sends back ({@code Audio.wav} in fornax-core writes its WAVs here), and the speech an
- * in-process {@link org.liberationdata.fornax.api.Speaker} gives, which goes through the same WAV so that it is the same
- * samples as a server's.
+ * transcribe or to split into stems, the speech, songs and stems a server sends back ({@code Audio.wav} in fornax-core
+ * writes its WAVs here), and the speech, songs and stems an in-process {@link org.liberationdata.fornax.api.Speaker},
+ * {@link org.liberationdata.fornax.api.SongMaker} or {@link org.liberationdata.fornax.api.StemSeparator} gives, which go
+ * through the same WAV so that they are the same samples as a server's.
  *
  * <p>Internal: it is public only so Fornax's own modules can share it, and may change in any release.
  */
@@ -80,6 +82,54 @@ public final class Wav {
      * @throws IllegalArgumentException for bytes that aren't a WAV, or one that isn't 16-bit PCM
      */
     public static Speech speech(byte[] wav) {
+        Pcm pcm = read(wav);
+        float[] mono = new float[pcm.frames()];
+        for (int i = 0; i < mono.length; i++) {
+            float sum = 0;
+            for (int c = 0; c < pcm.channels(); c++) sum += pcm.sample(i, c);
+            mono[i] = sum / pcm.channels();
+        }
+        return new Speech(mono, pcm.rate());
+    }
+
+    /**
+     * A 16-bit PCM WAV's samples as a {@link Track}, a mono file's on both sides: a song a Fornax4j Server sends from
+     * {@code /v1/audio/songs}, or a stem from {@code /v1/audio/stems}, each stereo.
+     *
+     * @throws IllegalArgumentException for bytes that aren't a WAV, one that isn't 16-bit PCM, or one of more than two
+     *         channels
+     */
+    public static Track track(byte[] wav) {
+        Pcm pcm = read(wav);
+        if (pcm.channels() > 2)
+            throw new IllegalArgumentException("a WAV of " + pcm.channels() + " channels, not mono or stereo");
+        float[] left = new float[pcm.frames()], right = new float[pcm.frames()];
+        for (int i = 0; i < left.length; i++) {
+            left[i] = pcm.sample(i, 0);
+            right[i] = pcm.sample(i, pcm.channels() - 1);
+        }
+        return new Track(left, right, pcm.rate());
+    }
+
+    /**
+     * Stereo audio as fornax-api hands it back, in-process as from a Fornax4j Server: each sample on the 16-bit grid of
+     * the WAV a server writes ({@link #write}) and its client reads ({@link #track(byte[])}), so the two sides give the
+     * same samples.
+     */
+    public static Track track(int sampleRate, float[] left, float[] right) { return track(write(sampleRate, left, right)); }
+
+    /** A 16-bit PCM WAV's data chunk, read in place: {@code frames} frames of {@code channels} at {@code rate}. */
+    private record Pcm(ByteBuffer b, int data, int frames, int channels, int rate) {
+        float sample(int frame, int channel) { return sample16(b.getShort(data + (frame * channels + channel) * 2)); }
+    }
+
+    /**
+     * A 16-bit PCM WAV's format and data, its chunks walked to {@code data}: a data chunk that says it is longer than
+     * the file is read as far as the file goes.
+     *
+     * @throws IllegalArgumentException for bytes that aren't a WAV, or one that isn't 16-bit PCM
+     */
+    private static Pcm read(byte[] wav) {
         ByteBuffer b = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
         if (wav.length < 12 || b.getInt(0) != 0x46464952 || b.getInt(8) != 0x45564157)   // "RIFF", "WAVE"
             throw new IllegalArgumentException("not a WAV file");
@@ -96,13 +146,7 @@ public final class Wav {
                     throw new IllegalArgumentException("not a 16-bit PCM WAV (format " + format + ", " + bits + " bits, "
                             + channels + " channels, " + rate + " Hz)");
                 int frames = (int) (Math.min(Integer.toUnsignedLong(size), wav.length - body) / (2L * channels));
-                float[] mono = new float[frames];
-                for (int i = 0; i < frames; i++) {
-                    float sum = 0;
-                    for (int c = 0; c < channels; c++) sum += sample16(b.getShort(body + (i * channels + c) * 2));
-                    mono[i] = sum / channels;
-                }
-                return new Speech(mono, rate);
+                return new Pcm(b, body, frames, channels, rate);
             }
             pos = body + Integer.toUnsignedLong(size) + (size & 1);
         }

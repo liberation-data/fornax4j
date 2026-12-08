@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -626,6 +627,10 @@ class FornaxTest {
                         e.getMessage());
                 var c = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
                 assertTrue(c.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper"), c.getMessage());
+                // the idle timeout is the engines' pool's: with none here it is that, not a timeout made up
+                assertTrue(fornax.reportsIdleTimeout("echo"));
+                var i = assertThrows(IllegalStateException.class, () -> fornax.idleTimeout("echo"));
+                assertTrue(i.getMessage().startsWith("No engine here to run a model in-process"), i.getMessage());
             }
         } finally { t.setContextClassLoader(old); }
     }
@@ -700,6 +705,9 @@ class FornaxTest {
         try {
             var m = server.new RemoteModel("m", EnumSet.allOf(Capability.class));
             List<Message> hi = List.of(Message.user("Hi"));
+            var edit = ImageEditRequest.of("a kiln", List.of(Image.of(java.nio.ByteBuffer.allocate(33)
+                    .putLong(0x89504E470D0A1A0AL).putInt(13).putInt(0x49484452).putInt(64).putInt(48).array())));
+            var song = new Track(new float[1], new float[1], 44100);
             record Route(String what, List<Executable> calls, List<String> replies) {}
             for (Route r : List.of(
                     new Route("a model", List.of(() -> server.open("m")), List.of("{}", "[]", "{\"capabilities\":[\"chat\"]}")),
@@ -714,9 +722,44 @@ class FornaxTest {
                             List.of("{\"data\":[{\"index\":0,\"embedding\":[1]}]}",
                                     "{\"data\":[{\"embedding\":[1]},{\"embedding\":[1]}]}")),
                     new Route("a transcription", List.of(() -> m.transcribe(new float[16000], 16000)),
-                            List.of("{}", "[]", "{\"text\":5}", "{\"language\":\"english\"}")),
+                            List.of("{}", "[]", "{\"text\":5}", "{\"language\":\"english\"}",
+                                    // words that aren't a list of words, each a word with a start and an end in seconds,
+                                    // the end not before the start, nor more of them than the text has characters
+                                    "{\"text\":\"Hi\",\"words\":5}", "{\"text\":\"Hi\",\"words\":{}}",
+                                    "{\"text\":\"Hi\",\"words\":[5]}", "{\"text\":\"Hi\",\"words\":[null]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":null,\"start\":0,\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"start\":0,\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":5,\"start\":0,\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":0}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":\"0\",\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":0,\"end\":null}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":1,\"end\":0.5}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":-0.1,\"end\":1}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":0,\"end\":1e400}]}",
+                                    "{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":-1e400,\"end\":1}]}",
+                                    "{\"text\":\" Hi \",\"words\":[{\"word\":\"H\",\"start\":0,\"end\":1},"
+                                            + "{\"word\":\"i\",\"start\":1,\"end\":2},{\"word\":\"!\",\"start\":2,\"end\":3}]}")),
                     new Route(null, List.of(() -> m.generate(ImageRequest.of("a kiln")), () -> unwrap(m.generateAsync(ImageRequest.of("a kiln")))),
-                            List.of("[]", "{\"data\":5}", "{\"data\":[5]}")))) {
+                            List.of("[]", "{\"data\":5}", "{\"data\":[5]}")),
+                    new Route(null, List.of(() -> m.edit(edit), () -> unwrap(m.editAsync(edit))),
+                            List.of("[]", "{\"data\":5}", "{\"data\":[5]}", "{\"data\":[{\"b64_json\":\"!\"}]}",
+                                    "{\"data\":[{\"b64_json\":\"AAAA\"}]}")),
+                    new Route("a score for each document", List.of(() -> m.rerank("a kiln", List.of("a", "b"))),
+                            List.of("{}", "[]", "{\"results\":5}", "{\"results\":[]}", "{\"results\":[5]}",
+                                    "{\"results\":[{\"index\":0}]}",
+                                    "{\"results\":[{\"index\":0,\"relevance_score\":1},{\"index\":2,\"relevance_score\":1}]}",
+                                    "{\"results\":[{\"index\":0,\"relevance_score\":1},{\"index\":0,\"relevance_score\":1}]}")),
+                    new Route("a song", List.of(() -> m.song(SongRequest.of("lo-fi")), () -> unwrap(m.songAsync(SongRequest.of("lo-fi")))),
+                            List.of("{}", "[]", "{\"audio\":\"\"}", "{\"seed\":1}", "{\"seed\":1,\"audio\":5}")),
+                    new Route(null, List.of(() -> m.song(SongRequest.of("lo-fi"))),
+                            List.of("{\"seed\":1,\"audio\":\"!\"}", "{\"seed\":1,\"audio\":\"AAAA\"}")),
+                    new Route("stems", List.of(() -> m.separate(song)),
+                            List.of("{}", "[]", "{\"stems\":5}", "{\"stems\":{}}", "{\"stems\":{\"a\":5}}",
+                                    // a stem at another rate, or of another length, than the song's
+                                    "{\"stems\":{\"a\":\"" + b64Wav(22050, 1) + "\"}}",
+                                    "{\"stems\":{\"a\":\"" + b64Wav(44100, 1) + "\",\"b\":\"" + b64Wav(44100, 2) + "\"}}")),
+                    new Route(null, List.of(() -> m.separate(song)), List.of("{\"stems\":{\"a\":\"AAAA\"}}")))) {
                 for (String reply : r.replies()) {
                     body.set(reply);
                     for (Executable call : r.calls()) {
@@ -730,6 +773,59 @@ class FornaxTest {
         } finally {
             server.close();
             b.stop(0);
+        }
+    }
+
+    /** A base64 stereo 16-bit WAV of silence, as a server sends a stem. */
+    private static String b64Wav(int rate, int frames) {
+        return java.util.Base64.getEncoder().encodeToString(
+                org.liberationdata.fornax.api.internal.Wav.write(rate, new float[frames], new float[frames]));
+    }
+
+    /**
+     * The calls of the server's own routes' kinds map to their traits, and are refused alike for a model that lacks the
+     * trait: by {@link Fornax}'s lookups and {@code as}, a typed {@link UnsupportedCapabilityException}; on a handle
+     * cast rather than given, the same; and in-process with no engine for it, naming the module to add.
+     */
+    @Test
+    void rerankEditSongAndStemsAreRefusedForAModelWithoutTheirTrait() {
+        assertEquals(Capability.RERANK, Capability.of(Reranker.class));
+        assertEquals(Capability.IMAGE_EDIT, Capability.of(ImageEditor.class));
+        assertEquals(Capability.SONG, Capability.of(SongMaker.class));
+        assertEquals(Capability.STEMS, Capability.of(StemSeparator.class));
+        try (Fornax fornax = remote()) {
+            Map<Capability, Executable> lookups = new LinkedHashMap<>();
+            lookups.put(Capability.RERANK, () -> fornax.reranker("qwen3-4b"));
+            lookups.put(Capability.IMAGE_EDIT, () -> fornax.imageEditor("qwen3-4b"));
+            lookups.put(Capability.SONG, () -> fornax.open("qwen3-4b").as(SongMaker.class));
+            lookups.put(Capability.STEMS, () -> fornax.stemSeparator("qwen3-4b"));
+            lookups.forEach((trait, e) -> {
+                var x = assertThrows(UnsupportedCapabilityException.class, e, trait.name());
+                assertEquals("qwen3-4b", x.model());
+                assertEquals(trait, x.asked());
+            });
+            assertThrows(UnsupportedCapabilityException.class, () -> fornax.songMaker("qwen3-4b"));
+        }
+        var server = new RemoteServer(url, "k1");
+        try {
+            var chat = server.new RemoteModel("qwen3-4b", EnumSet.of(Capability.CHAT));
+            var song = new Track(new float[1], new float[1], 44100);
+            for (Executable e : List.<Executable>of(() -> chat.rerank("q", List.of("a")),
+                    () -> chat.edit(ImageEditRequest.of("p", List.of(Image.of(png(64, 48))))),
+                    () -> chat.song(SongRequest.of("lo-fi")), () -> chat.songAsync(SongRequest.of("lo-fi")),
+                    () -> chat.separate(song)))
+                assertEquals("qwen3-4b", assertThrows(UnsupportedCapabilityException.class, e).model());
+        } finally { server.close(); }
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            Map<String, Executable> modules = new LinkedHashMap<>();
+            modules.put("RERANK: add org.fornax4j:fornax-llama", () -> fornax.reranker("qwen3-reranker-0.6b"));
+            modules.put("IMAGE_EDIT: add org.fornax4j:fornax-sd", () -> fornax.imageEditor("qwen-image-edit"));
+            modules.put("SONG: add org.fornax4j:fornax-acestep", () -> fornax.songMaker("ace-step-turbo"));
+            modules.put("STEMS: add org.fornax4j:fornax-demucs", () -> fornax.stemSeparator("htdemucs"));
+            modules.forEach((message, e) -> {
+                String m = assertThrows(IllegalStateException.class, e).getMessage();
+                assertTrue(m.startsWith("No local provider for " + message), m);
+            });
         }
     }
 
@@ -1030,6 +1126,62 @@ class FornaxTest {
         }
     }
 
+    /**
+     * A transcription's words are verbose_json's {@code words}, in order, each word's times as sent: asked for with
+     * nothing more than verbose_json, as a server fills them for a Whisper model (and refuses
+     * {@code timestamp_granularities} for Qwen3-ASR). A reply without them, or with none, from Qwen3-ASR or a server
+     * from before words, has no words.
+     */
+    @Test
+    void aTranscriptionsWordsAreTheRepliesWithTheirTimes() throws Exception {
+        HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var body = new AtomicReference<String>();
+        var asked = new AtomicReference<String>();
+        b.createContext("/", ex -> {
+            asked.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.ISO_8859_1));
+            send(ex, 200, body.get());
+        });
+        b.start();
+        var server = new RemoteServer(URI.create("http://127.0.0.1:" + b.getAddress().getPort()), null);
+        try {
+            var m = server.new RemoteModel("m", EnumSet.of(Capability.TRANSCRIPTION));
+            body.set("{\"text\":\" Hello, kiln. \",\"language\":\"english\",\"words\":[{\"word\":\"Hello,\",\"start\":0,"
+                    + "\"end\":0.1},{\"word\":\"kiln.\",\"start\":0.30000000000000004,\"end\":12}]}");
+            assertEquals(new Transcription("Hello, kiln.", "en", List.of(new Transcription.Word("Hello,", 0, 0.1),
+                    new Transcription.Word("kiln.", 0.30000000000000004, 12))), m.transcribe(new float[16000], 16000));
+            assertTrue(asked.get().contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"), asked.get());
+            assertFalse(asked.get().contains("timestamp_granularities"), asked.get());
+            for (String reply : List.of("{\"text\":\"Hi.\"}", "{\"text\":\"Hi.\",\"words\":null}",
+                    "{\"text\":\"Hi.\",\"words\":[]}")) {
+                body.set(reply);
+                assertEquals(new Transcription("Hi.", null), m.transcribe(new float[16000], 16000), reply);
+            }
+            // as many words as the text has characters, and times sent as whole numbers, are still words
+            body.set("{\"text\":\"Hi\",\"words\":[{\"word\":\"H\",\"start\":0,\"end\":1},"
+                    + "{\"word\":\"i\",\"start\":1,\"end\":12345678901234}]}");
+            assertEquals(List.of(new Transcription.Word("H", 0, 1), new Transcription.Word("i", 1, 12345678901234.0)),
+                    m.transcribe(new float[16000], 16000).words());
+        } finally {
+            server.close();
+            b.stop(0);
+        }
+    }
+
+    /** A word's own checks: a time negative or not finite, or an end before its start, isn't a word's. */
+    @Test
+    void aWordsTimesAreFiniteFromZeroAndInOrder() {
+        assertEquals(1.5, new Transcription.Word("kiln", 1.5, 1.5).end(), "a word may take no time");
+        for (double[] t : new double[][] {{-0.01, 1}, {1, 0.5}, {Double.NaN, 1}, {0, Double.NaN},
+                {0, Double.POSITIVE_INFINITY}, {Double.NEGATIVE_INFINITY, 0}})
+            assertThrows(IllegalArgumentException.class, () -> new Transcription.Word("kiln", t[0], t[1]),
+                    java.util.Arrays.toString(t));
+        assertThrows(NullPointerException.class, () -> new Transcription.Word(null, 0, 1));
+        var words = new java.util.ArrayList<>(List.of(new Transcription.Word("kiln", 0, 1)));
+        var t = new Transcription("kiln", "en", words);
+        words.clear();
+        assertEquals(1, t.words().size(), "a copy, not the list given");
+    }
+
     @Test
     void transcribingWithNoLanguageLeavesItToTheServer() {
         try (Fornax fornax = remote()) {
@@ -1158,6 +1310,8 @@ class FornaxTest {
         assertEquals(Capability.AUDIO_INPUT, Capability.fromWire("audio_input"));
         assertEquals(Capability.OCR, Capability.fromWire("ocr"));
         assertEquals(Capability.TRANSLATION, Capability.fromWire("translation"));
+        assertEquals(Capability.WORD_TIMES, Capability.fromWire("word_times"));
+        assertNull(Capability.WORD_TIMES.api(), "a trait of how a model transcribes, not a way to call it");
     }
 
     @Test

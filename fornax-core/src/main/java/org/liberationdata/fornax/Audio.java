@@ -1,5 +1,6 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.api.Track;
 import org.liberationdata.fornax.api.internal.Wav;
 
 import java.io.File;
@@ -31,6 +32,15 @@ public record Audio(float[] left, float[] right, int sampleRate) {
     }
 
     public double seconds() { return left.length / (double) sampleRate; }
+
+    /**
+     * As fornax-api's {@link Track}, through the 16-bit WAV a Fornax4j Server sends ({@link Wav#track(int, float[],
+     * float[])}): what an in-process song or stem hands back, the same samples as a server's client reads.
+     */
+    public Track track() { return Wav.track(sampleRate, left, right); }
+
+    /** fornax-api's {@link Track} as it is, for an engine: no copy. */
+    public static Audio of(Track track) { return new Audio(track.left(), track.right(), track.sampleRate()); }
 
     /** Mono audio: the same samples on both sides. */
     public static Audio ofMono(float[] samples, int sampleRate) { return new Audio(samples, samples.clone(), sampleRate); }

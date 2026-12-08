@@ -178,6 +178,40 @@ var request = ChatRequest.of(List.of(Message.user("What is the total?", List.of(
 System.out.println(fornax.chat("qwen3-vl-4b").chat(request, piece -> {}).text());
 ```
 
+## Reranking, image edits, songs and stems
+
+The kinds a Fornax4j Server runs beside chat have their interfaces too, in-process (with `fornax-llama`, `fornax-sd`,
+`fornax-acestep` or `fornax-yue2`, and `fornax-demucs`) or on a server alike: a `Reranker` scores documents against a
+query, best first; an `ImageEditor` makes new images of the PNGs it is given, as its prompt says (the first image's
+size by default); a `SongMaker` makes a song from a style and lyrics, handed back with its seed; and a `StemSeparator`
+splits a song into its stems. A song takes minutes, so `songAsync` (as `editAsync`) doesn't hold the calling thread:
+cancelling it stops the engine in-process, but on a server only hangs up, as the server's reply isn't streamed. The
+audio is a `Track`, stereo samples with `wav()`, on the 16-bit grid of a server's WAV either way.
+
+<!-- snippet: FornaxApi#others -->
+```java
+import org.liberationdata.fornax.api.Ranking;
+import org.liberationdata.fornax.api.Song;
+import org.liberationdata.fornax.api.SongRequest;
+import org.liberationdata.fornax.api.Stems;
+import org.liberationdata.fornax.api.Track;
+
+Ranking ranking = fornax.reranker("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF:qwen3-reranker-0.6b-q8_0.gguf")
+        .rerank("Which glaze is food-safe?", List.of("Raw lead glazes leach.", "Celadon over stoneware is fine."));
+int best = ranking.scores().getFirst().index();          // the document that answers it best
+
+Image photo = Image.of(Files.readAllBytes(Path.of("vase.png")));
+Image blue = fornax.imageEditor("flux2-klein").edit("make the vase cobalt blue", photo);
+Files.write(Path.of("vase-blue.png"), blue.png());
+
+Song song = fornax.songMaker("ace-step-turbo").songAsync(SongRequest.of("lo-fi piano, rain").withSeconds(60)).get();
+Files.write(Path.of("song.wav"), song.track().wav());   // song.seed() makes it again
+
+Stems stems = fornax.stemSeparator("thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf")
+        .separate(Track.of(Files.readAllBytes(Path.of("song.wav"))));
+Files.write(Path.of("vocals.wav"), stems.get("vocals").wav());
+```
+
 ## Loading, unloading and pinning
 
 A model loads on its first call, and may be unloaded to make room for another or once it has been idle. A host that
@@ -223,6 +257,14 @@ them; a pin is refused too once the pinned models would take more than the pin c
 load of a loaded model, a pin of a pinned one and an unload of one not loaded do nothing. Unloading a pinned model
 unpins it without asking: a UI that wants to ask ("qwen3-4b is pinned. Unload it anyway?") checks `pinned()` first. A
 call that comes while its model is being unloaded waits, and then loads it again.
+
+`idleTimeout(id)` says how long a model stays loaded unused, where the config puts it, before it is unloaded: an
+`Optional<Duration>`, empty where idle models are never unloaded (only to make room, or by `unload`); a pinned model
+stays loaded however long it is idle. In-process it is the pool's (15 minutes for `Fornax.open()`); on a Fornax4j
+Server it is the server's `--idle-minutes`, as its `/health` says it (`idle_minutes`, `null` for `--idle-minutes 0`),
+asked once for each server. A server from before that leaves it out, and there `idleTimeout(id)` throws
+`UnsupportedByServerException` (its `feature()` is `idle_minutes`): `reportsIdleTimeout(id)` asks first, always true
+in-process.
 
 A chat model's context is much of what it takes, as its KV cache grows with it. `contextLength()` in `models()` is
 the context a model has (each slot's): the one it was loaded with, or, not loaded, what a load would give it (a saved

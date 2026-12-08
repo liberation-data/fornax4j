@@ -4,6 +4,7 @@ import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -11,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
@@ -29,14 +31,16 @@ import java.util.stream.Collectors;
  *
  * Where each model runs is {@link FornaxConfig}'s. In-process models come from the engine modules on the classpath
  * ({@link LocalProvider}): {@code org.fornax4j:fornax} for every engine, or an engine's own module, such as
- * {@code org.fornax4j:fornax-llama} (chat and embeddings), {@code org.fornax4j:fornax-whisper} (transcription),
- * {@code org.fornax4j:fornax-sd} (images) or {@code org.fornax4j:fornax-tts} (speech), for an app that carries only
- * what it uses. Its engines share one memory budget for the models they load
- * ({@link LocalProvider.Shared}); another {@code Fornax} has its own.
+ * {@code org.fornax4j:fornax-llama} (chat, embeddings, reranking and Qwen3-ASR's transcription),
+ * {@code org.fornax4j:fornax-whisper} (Whisper's transcription), {@code org.fornax4j:fornax-sd} (images and their
+ * edits), {@code org.fornax4j:fornax-tts} (speech), {@code org.fornax4j:fornax-acestep} or
+ * {@code org.fornax4j:fornax-yue2} (songs) or {@code org.fornax4j:fornax-demucs} (stems), for an app that carries
+ * only what it uses. Its engines share one memory budget for the models they load ({@link LocalProvider.Shared});
+ * another {@code Fornax} has its own.
  *
  * <p>A model loads on its first call, and may be unloaded to make room or once idle. {@link #load} loads one ahead of
  * time, {@link #pin} keeps one loaded, {@link #unload} and {@link #unpin} let it go, and {@link #models} says what each
- * holds: in-process, or on a Fornax4j Server, alike.
+ * holds: in-process, or on a Fornax4j Server, alike. {@link #idleTimeout} says how long an idle model stays loaded.
  */
 public final class Fornax implements AutoCloseable {
 
@@ -45,7 +49,7 @@ public final class Fornax implements AutoCloseable {
     private final ClassLoader loader;
     private List<LocalProvider> providers;   // found on first in-process use
     private SharedState shared;   // what those providers share: made with them, closed after them
-    private volatile boolean closed;   // read unsynchronized by takesContextSizes
+    private volatile boolean closed;   // read unsynchronized by takesContextSizes and reportsIdleTimeout
 
     private Fornax(FornaxConfig config, ClassLoader loader) {
         this.config = Objects.requireNonNull(config, "config");
@@ -104,6 +108,18 @@ public final class Fornax implements AutoCloseable {
 
     /** {@code open(id).as(Speaker.class)}, refused first as {@link #chat} is. */
     public Speaker speaker(String id) { return open(id, Speaker.class); }
+
+    /** {@code open(id).as(Reranker.class)}, refused first as {@link #chat} is. */
+    public Reranker reranker(String id) { return open(id, Reranker.class); }
+
+    /** {@code open(id).as(ImageEditor.class)}, refused first as {@link #chat} is. */
+    public ImageEditor imageEditor(String id) { return open(id, ImageEditor.class); }
+
+    /** {@code open(id).as(SongMaker.class)}, refused first as {@link #chat} is. */
+    public SongMaker songMaker(String id) { return open(id, SongMaker.class); }
+
+    /** {@code open(id).as(StemSeparator.class)}, refused first as {@link #chat} is. */
+    public StemSeparator stemSeparator(String id) { return open(id, StemSeparator.class); }
 
     private <T> T open(String id, Class<T> api) {
         Capability c = Capability.of(api);
@@ -263,6 +279,44 @@ public final class Fornax implements AutoCloseable {
         checkOpen();
         FornaxConfig.Target target = config.target(id);
         return target.server() == null || server(target).takesContextSizes();
+    }
+
+    /**
+     * Whether {@link #idleTimeout} can be asked for the model where the config puts it: so that a client shows how long
+     * an idle model stays loaded only where that is known, rather than finding out from
+     * {@link UnsupportedByServerException}. Always in-process; on a Fornax4j Server, as its {@code GET /health} says
+     * (an {@code idle_minutes} field, a number or null), asked once for each server and key and kept, as
+     * {@link #takesContextSizes} is.
+     *
+     * @throws ServerRefusedException as {@link #takesContextSizes} throws it, and the rest likewise
+     */
+    public boolean reportsIdleTimeout(String id) {
+        Objects.requireNonNull(id, "id");
+        checkOpen();
+        FornaxConfig.Target target = config.target(id);
+        return target.server() == null || server(target).reportsIdleTimeout();
+    }
+
+    /**
+     * How long a model stays loaded unused, where the config puts this one, before it is unloaded; empty where models
+     * are never unloaded for being idle (only to make room, or by {@link #unload}). A pinned model stays loaded however
+     * long it is idle. In-process, the pool's idle timeout ({@code Fornax.open()}'s is 15 minutes); on a Fornax4j
+     * Server, its {@code --idle-minutes}, as its {@code GET /health} says it ({@code "idle_minutes": N}, or {@code null}
+     * for {@code --idle-minutes 0}), asked once for each server and key and kept.
+     *
+     * @throws UnsupportedByServerException from a server that doesn't say ({@link #reportsIdleTimeout}), as one from
+     *                                      before it doesn't: its feature is {@code idle_minutes}
+     * @throws UnexpectedReplyException     from a server whose {@code idle_minutes} isn't a number or null
+     * @throws IllegalStateException        if it would run in-process and no engine module is here, and as
+     *                                      {@link #takesContextSizes} throws it, and the rest likewise
+     */
+    public Optional<Duration> idleTimeout(String id) {
+        Objects.requireNonNull(id, "id");
+        checkOpen();
+        FornaxConfig.Target target = config.target(id);
+        if (target.server() != null) return server(target).idleTimeout();
+        if (providers().isEmpty()) throw noProvider(null);
+        return providers().get(0).idleTimeout();   // they keep their models in one pool: its timeout is each one's
     }
 
     /**

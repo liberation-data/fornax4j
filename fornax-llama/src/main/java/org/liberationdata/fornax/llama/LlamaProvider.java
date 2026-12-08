@@ -17,6 +17,7 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.Reranker;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Requests;
@@ -41,11 +42,12 @@ import java.util.function.Function;
 import java.util.function.ToLongBiFunction;
 
 /**
- * fornax-api's chat and embeddings in-process, through llama.cpp: with fornax-llama on the classpath,
+ * fornax-api's chat, embeddings and reranking in-process, through llama.cpp: with fornax-llama on the classpath,
  * {@code Fornax.open()} runs a chat or vision model (a catalogue alias, an {@code org/name:TAG} reference or a GGUF's
  * path) as a {@link Chat}, and an embedding model ({@code qwen3-embedding-0.6b}, {@code bge-m3}, or an embedding GGUF
  * by reference or path) as an {@link Embedder}. A reranker GGUF is opened and listed with the {@code RERANK} trait
- * alone (fornax-api has no interface for it yet), and Fornax4j Server reranks with it through {@link JsonChat#rerank}. Models load as Fornax4j Server loads them, with its runtime's context
+ * alone, as a {@link Reranker}, and Fornax4j Server reranks with it through {@link JsonChat#rerank}, which the
+ * reranker's handle calls too. Models load as Fornax4j Server loads them, with its runtime's context
  * (the server's default, 8192 tokens, for {@code Fornax.open()}) and, for a chat model, its slots, so a call answers
  * and fails alike in-process and on a server ({@link InProcessProvider} has the rest: names, downloads, the pool,
  * closing).
@@ -380,9 +382,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /**
      * A chat, embedding or reranking model: every interface llama.cpp has, its traits saying which it may be used as (a
-     * reranker's, {@code RERANK} alone, none of them: fornax-api has no interface for reranking yet).
+     * reranker's, {@code RERANK} alone: a {@link Reranker}, and none of the others).
      */
-    final class Handle extends InProcessProvider.Handle implements Chat, Embedder {
+    final class Handle extends InProcessProvider.Handle implements Chat, Embedder, Reranker {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
 
         @Override public Reply chat(List<Message> messages) {
@@ -443,6 +445,12 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         @Override public Embeddings embed(List<String> texts) {
             need(Capability.EMBEDDING);
             return LlamaProvider.this.embed(id(), Requests.texts(texts));
+        }
+
+        /** Checked first as a server checks it; a query or pair longer than the context is the request's fault, as there. */
+        @Override public org.liberationdata.fornax.api.Ranking rerank(String query, List<String> documents) {
+            need(Capability.RERANK);
+            return ranking(id(), query, documents);
         }
     }
 }

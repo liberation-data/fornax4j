@@ -219,6 +219,16 @@ public final class LocalModels {
      * GGUF, whose header has no pooling type and would otherwise be taken for a chat model's.
      */
     public static Capability use(String name, Optional<Path> gguf) {
+        if (ModelCatalog.byName(name).isPresent()) return use(name, Map.of());   // its header isn't read
+        return use(name, gguf.map(GgufHeader::read).orElse(Map.of()));   // read once, for every question
+    }
+
+    /**
+     * {@link #use(String, Optional)} for a GGUF's metadata already read ({@link GgufHeader#read}; empty for none): as
+     * Fornax4j Studio's lookup of a reference has it from the start of the file on the Hub, before it is downloaded, so
+     * that it says the kind the listing will once it is.
+     */
+    public static Capability use(String name, Map<String, Object> header) {
         var set = ModelCatalog.byName(name);
         if (set.isPresent()) return switch (set.get().kind()) {
             case IMAGE -> Capability.IMAGE;
@@ -227,16 +237,15 @@ public final class LocalModels {
             case SONG -> Capability.SONG;
             default -> Capability.CHAT;
         };
-        var header = gguf.map(GgufHeader::read);   // read once, for both questions
-        if (header.isPresent() && GgufHeader.stems(header.get())) return Capability.STEMS;
-        if (header.isPresent() && GgufHeader.reranker(header.get())) return Capability.RERANK;
-        var embedding = header.flatMap(GgufHeader::embedding);
+        if (GgufHeader.stems(header)) return Capability.STEMS;
+        if (GgufHeader.reranker(header)) return Capability.RERANK;
+        var embedding = GgufHeader.embedding(header);
         if (embedding.isPresent()) return embedding.get() ? Capability.EMBEDDING : Capability.CHAT;
         String lower = name.toLowerCase(Locale.ROOT);
         // only with no header to read: llama.cpp reranks only by a header's rank pooling, and stems.cpp separates only
         // what its header says it can, so a GGUF here without either is neither, whatever its name; and only the
         // model's own name, not a path's folders or a reference's org
-        if (header.map(Map::isEmpty).orElse(true)) {
+        if (header.isEmpty()) {
             String own = ownName(name);
             if (own.contains("demucs")) return Capability.STEMS;
             if (own.contains("rerank")) return Capability.RERANK;
@@ -376,9 +385,6 @@ public final class LocalModels {
             if (!fits(m.kind(), use))
                 throw new IllegalArgumentException(m.id() + " is " + m.kind().aNoun() + "; " + what(use) + " takes "
                         + ids(KIND.get(use)));
-            if (!served(m))
-                throw new IllegalArgumentException(m.id() + " transcribes through llama.cpp, as text without word times, which " + wording.serves()
-                        + " doesn't offer; transcription takes " + ids(KIND.get(use)) + " (fornax transcribe --model " + m.id() + " runs it)");
             if (!servable(name) && !hub.status(m).available()) throw notServed(m.id(), "isn't downloaded");
             return new Found(key(use, m.id()), m.id(), use, fetch ? pull(m) : Map.of(), m);
         }
@@ -564,7 +570,8 @@ public final class LocalModels {
 
     /**
      * Serves a model downloaded here because a caller asked for it ({@link #downloadable}), as if it had been started
-     * with it: requests may name it and it is listed, though downloads aren't allowed. For the life of this, not saved.
+     * with it: requests may name it and it is listed, though downloads aren't allowed. For the life of this: a host
+     * that keeps it for its next start is told through {@link LocalRuntime#requested}.
      */
     public void requested(String name) { requested.add(name.strip()); }
 
@@ -591,7 +598,7 @@ public final class LocalModels {
 
     /**
      * The models here for these uses, each once: those loaded now or loading, then the catalogue's downloaded models of kinds an
-     * endpoint takes ({@link ModelCatalog#hasServerEndpoint}) that are served, then the embedding models known by name
+     * endpoint takes ({@link ModelCatalog#hasServerEndpoint}), then the embedding models known by name
      * that are downloaded, then those downloaded because a caller asked ({@link #requested(String)}). The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
      * these, so the two list the same models; each adds its own (the server, the models it was started with).
      */
@@ -616,7 +623,7 @@ public final class LocalModels {
                         e.loaded()));
         }
         for (ModelSet m : ModelCatalog.all()) {
-            if (out.containsKey(m.id()) || !ModelCatalog.hasServerEndpoint(m.kind()) || !served(m)) continue;
+            if (out.containsKey(m.id()) || !ModelCatalog.hasServerEndpoint(m.kind())) continue;
             Capability use = use(m.id(), Optional.empty());
             if (uses.contains(use) && hub.status(m).available())
                 out.put(m.id(), new Here(m.id(), use, traits(m.id(), use, m, template), false));
@@ -639,9 +646,14 @@ public final class LocalModels {
      * images too, and a set of a kind the use doesn't take (a song model named for chat) has none, as nothing can be
      * asked of it. An image set that takes reference images ({@link ModelCatalog#takesRefImages}) edits them too
      * ({@link Capability#IMAGE_EDIT}), and one that needs one to edit ({@link ModelCatalog#needsRefImage}) has only
-     * that: it draws nothing from a prompt alone. One mapping, so a model has the same traits in-process as on a server.
+     * that: it draws nothing from a prompt alone. A transcription model whisper.cpp runs times its words
+     * ({@link Capability#WORD_TIMES}): a whisper.cpp file (the only transcription model by file or reference) or a set
+     * that isn't {@link #textOnly}, as the catalogue declares for its own. One mapping, so a model has the same traits
+     * in-process as on a server.
      */
     public static Set<Capability> traits(Capability use, ModelSet set) {
+        if (use == Capability.TRANSCRIPTION && (set == null || set.kind() == Kind.TRANSCRIPTION && !textOnly(set)))
+            return Collections.unmodifiableSet(EnumSet.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES));
         if (set == null || BY_FILE.contains(use)) return Collections.unmodifiableSet(EnumSet.of(use));
         if (use == Capability.IMAGE && ModelCatalog.needsRefImage(set)) return Set.of(Capability.IMAGE_EDIT);
         if (use == Capability.IMAGE && ModelCatalog.takesRefImages(set))
@@ -849,15 +861,25 @@ public final class LocalModels {
 
     private static String what(Capability use) { return WHAT.get(use); }
 
-    /** The catalogue's ids of a kind that are served (chat's with vision's): "flux2-klein, qwen-image, qwen-image-edit". */
+    /** The catalogue's ids of a kind (chat's with vision's): "flux2-klein, qwen-image, qwen-image-edit". */
     public static String ids(Kind kind) {
-        return String.join(", ", ModelCatalog.all().stream().filter(LocalModels::served)
+        return String.join(", ", ModelCatalog.all().stream()
                 .filter(m -> m.kind() == kind || kind == Kind.CHAT && m.kind() == Kind.VISION).map(ModelSet::id).toList());
     }
 
     /**
-     * Whether a set is served: all but the speech-to-text ones through llama.cpp (Qwen3-ASR), whose text without word
-     * times can't answer verbose_json, srt or vtt; transcriptions are Whisper's.
+     * Whether a set transcribes as text alone, with no times: Qwen3-ASR's, through llama.cpp, which also detects the
+     * language itself and takes no prompt. Whisper's (whisper.cpp) time each segment and word, for verbose_json, srt
+     * and vtt. One test, so that {@code fornax transcribe} and the server's route tell them apart alike.
      */
-    public static boolean served(ModelSet m) { return m.kind() != Kind.TRANSCRIPTION || m.engine().equals("whisper.cpp"); }
+    public static boolean textOnly(ModelSet m) { return m.kind() == Kind.TRANSCRIPTION && !m.engine().equals("whisper.cpp"); }
+
+    /**
+     * The catalogue's transcription sets that give text alone ({@link #textOnly}: "qwen3-asr-0.6b, qwen3-asr-1.7b"), or
+     * those that time their words (Whisper's), for a refusal that names what to use instead.
+     */
+    public static String transcriptionIds(boolean textOnly) {
+        return String.join(", ", ModelCatalog.of(Kind.TRANSCRIPTION).stream().filter(m -> textOnly(m) == textOnly)
+                .map(ModelSet::id).toList());
+    }
 }

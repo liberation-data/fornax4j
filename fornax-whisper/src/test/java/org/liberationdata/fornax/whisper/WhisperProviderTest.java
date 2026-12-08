@@ -16,6 +16,7 @@ import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.whisper.internal.Transcripts;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,7 +46,8 @@ class WhisperProviderTest {
     void isFoundThroughServiceLoader() {
         assertTrue(ServiceLoader.load(LocalProvider.Factory.class).stream().anyMatch(p -> p.type() == WhisperProvider.Factory.class));
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
-            assertEquals(Set.of(Capability.TRANSCRIPTION), fornax.transcriber("whisper-base.en").capabilities());
+            assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES),
+                    fornax.transcriber("whisper-base.en").capabilities(), "a Whisper set times its words (#582)");
         }
     }
 
@@ -53,13 +55,17 @@ class WhisperProviderTest {
     void opensWhisperModelsOnly() throws Exception {
         try (var p = provider()) {
             assertEquals(Set.of(Capability.TRANSCRIPTION), p.capabilities());
-            assertEquals(Set.of(Capability.TRANSCRIPTION), p.open("ggerganov/whisper.cpp:ggml-base.en.bin").capabilities());
+            var timed = Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES);   // a whisper.cpp file's too (#582)
+            assertEquals(timed, p.open("ggerganov/whisper.cpp:ggml-base.en.bin").capabilities());
             Path file = Files.writeString(dir.resolve("my-whisper.bin"), "not loaded");
-            assertEquals(Set.of(Capability.TRANSCRIPTION), p.open(file.toString()).capabilities());
+            assertEquals(timed, p.open(file.toString()).capabilities());
             assertNull(p.open("qwen3-4b"));
             assertNull(p.open("no such model"));
-            var asr = assertThrows(IllegalArgumentException.class, () -> p.open("qwen3-asr-0.6b"));
-            assertTrue(asr.getMessage().contains("transcribes through llama.cpp"), asr.getMessage());
+            // Qwen3-ASR's sets are fornax-llama's provider's (#553), which isn't here: the module to add, not "no model"
+            var asr = assertThrows(IllegalStateException.class, () -> p.open("qwen3-asr-0.6b"));
+            assertTrue(asr.getMessage().startsWith("No local provider for TRANSCRIPTION on llama.cpp (qwen3-asr-0.6b): "
+                    + "add org.fornax4j:fornax-llama"), asr.getMessage());
+            assertThrows(IllegalStateException.class, () -> p.download("qwen3-asr-0.6b", d -> {}));
         }
     }
 
@@ -105,9 +111,14 @@ class WhisperProviderTest {
     }
 
     @Test
-    void givesTheTextAndLanguageAsAServersClientDoes() {
-        assertEquals(new Transcription("Hello there.", "en"), WhisperProvider.transcription(new Transcript(" Hello there. ", "en", List.of())));
-        assertEquals("jw", WhisperProvider.transcription(new Transcript("", "jw", List.of())).language());   // whisper's own code
-        assertNull(WhisperProvider.transcription(new Transcript("", null, List.of())).language());   // no speech, none asked for
+    void givesTheTextLanguageAndWordsAsAServersClientDoes() {
+        assertEquals(new Transcription("Hello there.", "en"), Transcripts.transcription(new Transcript(" Hello there. ", "en", List.of())));
+        assertEquals("jw", Transcripts.transcription(new Transcript("", "jw", List.of())).language());   // whisper's own code
+        assertNull(Transcripts.transcription(new Transcript("", null, List.of())).language());   // no speech, none asked for
+        var heard = new Transcript(" Hello there.", "en", List.of(
+                new Transcript.Segment(0.1, 0.5, " Hello", List.of(new Transcript.Word(0.1, 0.5, " Hello", 0.9f))),
+                new Transcript.Segment(0.5, 0.92, " there.", List.of(new Transcript.Word(0.5, 0.92, "there.", 0.8f)))));
+        assertEquals(List.of(new Transcription.Word("Hello", 0.1, 0.5), new Transcription.Word("there.", 0.5, 0.92)),
+                Transcripts.transcription(heard).words(), "every segment's, in order, without the space before");
     }
 }

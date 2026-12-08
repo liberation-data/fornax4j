@@ -501,13 +501,13 @@ It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `respo
 images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/rerank` (a reranker GGUF's scores, best
 first), `POST /v1/images/generations` (base64 PNGs), `POST /v1/images/edits` (PNG or JPEG images edited as a prompt
 says, by Qwen-Image-Edit or FLUX.2 [klein]),
-`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file), `POST /v1/audio/stems` (a WAV file
+`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file; Whisper, or Qwen3-ASR as text alone), `POST /v1/audio/stems` (a WAV file
 split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV) and `POST /v1/audio/songs` (a song from a
 style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), and loads, unloads and pins models on
 disk for a host that manages memory (`POST /v1/models/{id}/load`, `/unload`, `/pin`, `DELETE /v1/models/{id}/pin`;
 a load or pin may ask for a chat model's `context_length`, and `GET /v1/models/{id}/estimate?context_length=N` says
 what each size would take first, as a load and as a pin; pins are saved in `--data-dir`, with their sizes, and outlast a restart), and downloads one to its cache when a client asks
-(`POST /v1/models/{id}/download`, with its progress in `GET /v1/models`; off with `--no-download-route`). A request may name the `-m`
+(`POST /v1/models/{id}/download`, with its progress in `GET /v1/models`; off with `--no-download-route`; a model so downloaded, or loaded, by `org/name:TAG` reference is saved in `--data-dir` too and served again after a restart while its files are on disk). A request may name the `-m`
 models and catalogue models already downloaded (with `--allow-downloads`, any model Fornax loads: alias,
 `org/name:TAG` or path, downloaded on first use), kept loaded in a `ModelPool` within `--budget-gb`; with
 `--load explicit`, a request loads nothing (a model not loaded is a 409) and only `/load` and `/pin` load one. It listens on 127.0.0.1, refuses a foreign `Host` (DNS rebinding) and web pages unless `--cors`
@@ -577,10 +577,33 @@ tool-calling demo and Inspect run a model on the server when it serves it (by th
 or `qwen3-vl-4b`, or the Hugging Face reference the server was started with); each reply says where it ran (`ranOn`),
 and a load on the server streams the same status as a load here. With a server, `GET /api/models` lists the server's
 models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): each it serves for chat as `chat:<name>`,
-and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`, which Studio
-runs nothing with but loads, unloads and pins there for the server's other clients (fornax-studio#102), where `<name>`
-is the catalogue's id for a set or vision preset it serves (`qwen3-4b`, `qwen3-vl-4b`, whatever its spelling) and else
-the server's own name; `"server"` is set and `cacheRoot` null. Each listing asks the server, waiting at most five
+and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`
+(fornax-studio#102), and each it serves for images (drawing or editing), songs, speech, transcription, stems or
+reranking as `image:`, `song:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
+([#558](https://github.com/liberation-data/fornax4j/issues/558); video isn't served yet), where `<name>` is the id of
+Studio's preset or the catalogue's set it serves (`qwen3-4b`, `qwen3-vl-4b`, `qwen-image-2512`, `whisper-base.en`,
+whatever its spelling) and else the server's own name; `"server"` is set and `cacheRoot` null. Studio runs chat,
+vision, image, song and transcription models there (fornax-studio#143: `/api/image`, `/api/song` and `/api/transcribe`
+go to the server's `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/songs` and `/v1/audio/transcriptions`
+through fornax-api, and write their results to Studio's outputs as a run here does, `ranOn` saying where); the rest
+(speech, stems, rerank) it loads, unloads and pins there for the server's other clients. A run on a server streams no
+`progress` and no load status (its replies aren't streamed), its `seconds` count the server's load and any wait there,
+and its `done` leaves out what the server doesn't say: an image's `steps` and `cfg` where the server chose them, a
+song's `request` and `score`, a transcription's `cutShort` (null), and its `words` where the server timed none (null;
+a word's `probability` is null). A song there is made from its caption, lyrics, duration, seed and steps alone (no BPM,
+key, guidance, shift or language, and no engine request). A
+refusal there (`insufficient_memory`, `model_not_loaded`, a failure) ends the stream with an `error` event in the
+server's words, under its name, as a chat's does. Each model,
+here or on a server, and each set in
+`/api/catalogue` is listed with `capabilities` (fornax4j#540), its traits as a server's `GET /v1/models` names them:
+`"tools"` for a chat model that calls tools (with `"generic_tools"` where it calls them through Fornax4j's generic
+format), so Studio can offer a Tools segment, `"image"`, `"image_edit"` or both for an image model, and `"word_times"` for a transcription model that times each
+word (Whisper's, not Qwen3-ASR's; fornax4j#582), so its Word times option is known before a run. They come from one place: what Fornax4j's catalogue declares for its sets
+(`ModelCatalog.declared`, the data the website's Tools segment shows), and for any other GGUF what llama.cpp reads from
+its chat template once it is downloaded (`LlamaModel.templateTraits`), through the mapping the server and `Fornax.models()`
+use (`LocalModels.traits`); a server's models list what the server says. Reading such a template, once a file until
+it changes, loads the llama engine library into Studio's backend, though it starts no GPU backend; with
+`-Dfornax.isolation=process` a short-lived helper process reads it instead, as for a server. Each listing asks the server, waiting at most five
 seconds; Load, Unload, Pin and Unpin act on the server's models there (`/api/models/load`, `unload`, `pin`,
 `unpin`). A language model can be loaded with the context it needs (fornax-studio#103), here or on a server: each
 model is listed with `takesContext`, `contextLength` (what it has, or a load without a size would give it) and
@@ -601,13 +624,18 @@ whatever `FORNAX_LOCAL` says: a model the server doesn't serve is refused, namin
 its JSON schema is the first vision model the server serves, downloaded here or not (with no server, the first one
 downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
-(provided, or set in Settings, usable or not), what has no remote path yet (images, songs, video, transcription,
-loading, unloading and pinning models, and setting the Hugging Face token) isn't supported: its route
+(provided, or set in Settings, usable or not), what has no remote path yet (video, which no server serves, and
+setting the Hugging Face token) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
 before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
 through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`
-lists the chat and vision sets as the server has them, `/api/models/pull` takes one of those sets' ids or a Hugging Face reference
-(`org/name[@revision][:TAG]`, never a URL or a path) and streams the server's progress, `/api/models/pull/cancel` stops
+lists the sets of every kind the server serves (chat, vision, image, song, speech and transcription, each with its
+`kind`, Qwen3-ASR's among them; not video) as the server has them
+([#560](https://github.com/liberation-data/fornax4j/issues/560)), `/api/models/pull` takes one of those sets' ids or
+aliases or a Hugging Face reference (`org/name[@revision][:TAG]`, never a URL or a path; an embedding, stems or rerank
+model, which the catalogue has no sets of, goes by its reference) and streams the server's progress, a set of several
+files (an image model's VAE and text encoder, ACE-Step's LM) downloading as one by its id, its progress the whole
+set's; another set is a 400. `/api/models/pull/cancel` stops
 the download there (which deletes its partial files), and a refusal's `reason` (`DISK_SPACE`, `NOT_FOUND`, `REFUSED`,
 `SERVER_ACCESS` for a repo the server's own Hugging Face access can't read, `INVALID` or `SERVER`) comes with a
 message that names the server. A server whose `/health` says `"downloads": false`
@@ -615,7 +643,9 @@ message that names the server. A server whose `/health` says `"downloads": false
 answer `409` with `"code": "off_on_server"`. `GET /api/placement`'s `features` says, for
 each of `chat`, `tools`, `inspect`, `image`, `song`, `video`, `transcription`, `load`, `pull` and `hubToken`, whether
 it runs on the `server`, runs `local`ly, is `unsupported`, or is `off` on the server; the page goes by it rather than
-deciding for itself.
+deciding for itself. Where the server's `/health` says its idle timeout (`idle_minutes`,
+[#542](https://github.com/liberation-data/fornax4j/issues/542)), `GET /api/placement` also gives `idleMinutes`: how long
+an unpinned model stays loaded unused there, or null for a server that never unloads one; absent where it isn't known.
 Reading (`GET /api/models`, `/api/catalogue`, `/api/hub`, `/api/outputs/…`) stays open. `POST /api/placement/check` (`{"url", "key"}`) asks the server
 being saved in Settings for its models (`<url>/v1/models`, and nothing else) before the app restarts the backend with
 it, and says whether it answered, refused the key, or how many models it serves, warning of plain http to another
@@ -629,7 +659,11 @@ words naming the models that hold the memory.
 A model the catalogue doesn't name is added by its Hugging Face reference (fornax-studio#87). `/api/models/lookup`
 `{name}` says what the Hub has for it before anything downloads: the files the reference picks and their sizes, the
 licence as the model's card states it (`null` when it doesn't), the card's link, whether the repo is gated, and its
-architecture. A card that can't be read states no licence, and `cardUnreadable` says why: Studio reads at most
+architecture. From the first 256 KiB of the model's GGUF (a range request, up to its tokenizer's keys) it says
+`poolingType`, the GGUF's `<arch>.pooling_type` (`none`, `mean`, `cls`, `last` or `rank`; `null` when the header has
+none, as a chat model's hasn't), and `kind`, what Fornax4j Server's `/v1/models` will say the model is once it is
+downloaded, worked out by the same code (`chat`, `embedding`, `rerank`, ...); both are `null` when the header can't be
+read. A card that can't be read states no licence, and `cardUnreadable` says why: Studio reads at most
 512 KiB of a card, and one longer is too large to read. A file list over 4 MiB is refused (`502`). It refuses a gated
 repo the token can't read (`403`, with where its terms are), a token the Hub refuses for a repo whose public card
 says it isn't gated (`403`, `reason` `TOKEN_REFUSED`: the token is mistyped, expired or revoked, so it is to be

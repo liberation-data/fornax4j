@@ -24,23 +24,6 @@ class CrossBackendTest {
     // ---- agreement ----
 
     @Test
-    void psnrIsInfiniteForTheSameImageAndFallsWithTheError() {
-        BufferedImage a = image(64, 48, 0), b = image(64, 48, 0);
-        assertEquals(Double.POSITIVE_INFINITY, Agreement.psnr(a, b));
-        // every channel of every pixel off by 1: MSE 1, so 20 log10(255) dB
-        BufferedImage c = new BufferedImage(64, 48, BufferedImage.TYPE_INT_RGB);
-        for (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) c.setRGB(x, y, a.getRGB(x, y) + 0x010101);
-        assertEquals(20 * Math.log10(255), Agreement.psnr(a, c), 1e-9);
-        assertTrue(Agreement.psnr(a, image(64, 48, 1)) < 15, "unrelated noise images are far apart");
-    }
-
-    @Test
-    void psnrOfImagesOfDifferentSizesFails() {
-        var e = assertThrows(IllegalArgumentException.class, () -> Agreement.psnr(image(64, 48, 0), image(48, 64, 0)));
-        assertTrue(e.getMessage().contains("64x48"), e.getMessage());
-    }
-
-    @Test
     void correlationIsOneForAScaledCopyAndNearZeroForNoise() {
         float[] a = noise(48_000, 1), b = new float[a.length];
         for (int i = 0; i < a.length; i++) b[i] = 0.5f * a[i];

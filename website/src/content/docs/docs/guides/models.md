@@ -277,6 +277,14 @@ model with its sizes, memory and license. `hy-mt3-1.8b` and `hy-mt3-7b` are chat
 models run on ONNX Runtime. `silero-vad` (whisper.cpp) finds the speech in a recording for a Whisper transcription;
 it isn't a model asked for on its own.
 
+What each set's model can do is declared with it, known before anything is downloaded: `ModelCatalog.declared(set)`,
+such as `TOOLS` for a chat model that calls tools, `THINKING` for one that reasons first, and what no file says
+(`OCR`, `TRANSLATION`, `AUDIO_INPUT`). A chat model's are what its chat template gives, checked against the real GGUFs,
+less what the model hasn't got. It is the one source for every listing: the Models page's Tools segment, a server's
+`GET /v1/models` `capabilities` and `Fornax.models()`, and Fornax4j Studio's model list and Get models, which list
+`"tools"` among a model's `capabilities` too. A GGUF outside the catalogue lists what llama.cpp reads from its template
+once it is downloaded (`LlamaModel.templateTraits`).
+
 `ModelCatalog.byName` also accepts Fornax4j Studio's ids, such as `image:flux2-klein`. A set's `license()` is filled in
 where the weights' license limits what you may do with them or with what they make: YuE2 is CC BY-NC 4.0, MedGemma
 comes with Google's Health AI Developer Foundations terms, and OCRia-1's license is not open source: only personal or

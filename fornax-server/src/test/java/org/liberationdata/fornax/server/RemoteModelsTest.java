@@ -3,12 +3,26 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.MemoryReader;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.ImageRequest;
+import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.NotLoadedException;
+import org.liberationdata.fornax.api.SongRequest;
+import org.liberationdata.fornax.api.Track;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.net.URI;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link ModelsContract} on a Fornax4j Server in this process, over its own engines and pool, through fornax-api's
@@ -36,6 +50,54 @@ class RemoteModelsTest extends ModelsContract {
     }
 
     @Override LocalModels.Wording wording() { return ProviderEngines.WORDING; }
+
+    /**
+     * On a server that loads models only when told to ({@code --load explicit}), a call of each kind on a model not
+     * loaded is its 409 {@code model_not_loaded}: {@link NotLoadedException}, naming the model and what loading it takes
+     * as the listing says it, and nothing is loaded for it. Chat, embeddings, transcription, images (drawn and awaited
+     * alike), speech, and the kinds the server's own routes run: reranking, image edits, songs and stems. (In-process,
+     * fornax-api loads a model on its first call.)
+     */
+    @Test void eachKindIsRefusedForAModelNotLoadedWhereModelsLoadOnlyWhenTold() throws Exception {
+        reopen(LocalRuntime.Loading.EXPLICIT);
+        String reranker = reranker().toString(), separator = separator().toString(), embedder = embedder().toString();
+        Image picture = Image.of(FornaxServerTest.picture("png", 64, 48));
+        record Call(String model, Executable call) {}
+        var calls = List.of(
+                new Call(CHAT, () -> fornax.chat(CHAT).chat(List.of(Message.user("Hi")))),
+                new Call(embedder, () -> fornax.embedder(embedder).embed(List.of("Hi"))),
+                new Call(TRANSCRIPTION, () -> fornax.transcriber(TRANSCRIPTION).transcribe(new float[1600], 16000)),
+                new Call(IMAGE, () -> fornax.imageMaker(IMAGE).generate("a kiln")),
+                new Call(IMAGE, () -> {
+                    try { fornax.imageMaker(IMAGE).generateAsync(ImageRequest.of("a kiln")).get(10, TimeUnit.SECONDS); }
+                    catch (ExecutionException e) { throw e.getCause(); }
+                }),
+                new Call(SPEECH, () -> fornax.speaker(SPEECH).speak("Hi")),
+                new Call(reranker, () -> fornax.reranker(reranker).rerank("q", List.of("a"))),
+                new Call(EDIT, () -> fornax.imageEditor(EDIT).edit("make it blue", picture)),
+                new Call(SONG, () -> fornax.songMaker(SONG).song(SongRequest.of("lo-fi").withSeconds(1))),
+                new Call(separator, () -> fornax.stemSeparator(separator).separate(new Track(new float[1], new float[1], 44100))),
+                new Call(ASR, () -> fornax.transcriber(ASR).transcribe(new float[16000], 16000)));
+        var listed = listed();
+        for (Call c : calls) {
+            var e = assertThrows(NotLoadedException.class, c.call(), c.model());
+            assertEquals(c.model(), e.model(), e.getMessage());
+            assertEquals(listed.get(c.model()).sizeBytes(), e.sizeBytes(), c.model() + ": the listing said the same");
+            assertTrue(e.sizeBytes() > 0, c.model());
+        }
+        assertEquals(List.of(), fake == null ? List.of() : fake.loaded, "nothing loaded");
+    }
+
+    /**
+     * A language for Qwen3-ASR is the route's 400 on {@code language}, which says why: it detects the language itself, as
+     * its in-process handle refuses one (#553). Nothing is sent to the model.
+     */
+    @Test void aLanguageForQwen3AsrIsRefusedSayingWhy() {
+        var e = assertThrows(IllegalArgumentException.class, () -> fornax.transcriber(ASR).transcribe(new float[16000], 16000, "de"));
+        assertTrue(e.getMessage().contains(ASR + " detects the language itself and takes none: language is for a Whisper model"),
+                e.getMessage());
+        assertEquals(List.of(), fake.heard);
+    }
 
     @Override void closeSide() { if (server != null) server.close(); }
 }

@@ -9,9 +9,10 @@ import java.util.Map;
  * a route refuses it for the same reason, so the two can't disagree.
  *
  * <p>In server placement (a server provided by the app, or set in Settings, usable or not), a feature with a remote
- * path ({@link Use#SERVER}: chat, tools, Inspect, loading models and downloading them) goes to the server, and every
- * other is {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never runs on this computer instead.
- * Each lifts its refusal here as its remote path lands. Downloading is {@link Use#OFF} where the server says it doesn't
+ * path ({@link Use#SERVER}: chat, tools, Inspect, images, songs, transcription, loading models and downloading them)
+ * goes to the server, and every other (video, which no server serves yet, and setting the hub token) is
+ * {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never runs on this computer instead. Each
+ * lifts its refusal here as its remote path lands. Downloading is {@link Use#OFF} where the server says it doesn't
  * download a model on request ({@link Placement#downloads}: its host manages its models, or it is older than its
  * download route), and loading where the server is older than its model routes ({@link Placement#loads}), each refused
  * at its route as not supported is, in its own words. With no server, every feature runs here ({@link Use#LOCAL}).
@@ -71,17 +72,17 @@ final class Features {
     private static Use use(Placement p, Feature f, Placement.Health health) {
         if (!p.onServer()) return Use.LOCAL;
         return switch (f) {
-            case CHAT, TOOLS, INSPECT -> Use.SERVER;
+            // images, songs and transcription through fornax-api's typed remote calls (fornax-studio#143)
+            case CHAT, TOOLS, INSPECT, IMAGE, SONG, TRANSCRIPTION -> Use.SERVER;
             // asked of the server each time: one that can't be asked is tried, and its failure names it
             case PULL -> health.downloads() == Boolean.FALSE ? Use.OFF : Use.SERVER;
             case LOAD -> health.loads() == Boolean.FALSE ? Use.OFF : Use.SERVER;
-            case IMAGE, SONG, VIDEO, TRANSCRIPTION, HUB_TOKEN -> Use.UNSUPPORTED;
+            case VIDEO, HUB_TOKEN -> Use.UNSUPPORTED;
         };
     }
 
-    /** The table as {@code /api/placement} gives it: each feature's key to its use's, the server's health asked once. */
-    static Map<String, Object> of(Placement p) {
-        Placement.Health health = p.onServer() ? p.health() : Placement.Health.UNKNOWN;
+    /** The table as {@code /api/placement} gives it: each feature's key to its use's, by the server's {@code health}. */
+    static Map<String, Object> of(Placement p, Placement.Health health) {
         Map<String, Object> m = new LinkedHashMap<>();
         for (Feature f : Feature.values()) m.put(f.key, use(p, f, health).key);
         return m;

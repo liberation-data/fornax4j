@@ -3,6 +3,7 @@ package org.liberationdata.fornax.server;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
@@ -25,6 +26,7 @@ import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.EditJob;
 import org.liberationdata.fornax.server.Engines.ImageJob;
 import org.liberationdata.fornax.whisper.Transcript;
+import org.liberationdata.fornax.whisper.internal.Transcripts;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -74,12 +76,15 @@ import java.util.function.Consumer;
  *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
  *       unpinned ({@link LocalProvider.Action}), a load or pin with the body's {@code context_length} if it has one;
  *       the pins saved in the {@link Builder#dataDir}, if any, with their sizes, and restored at start, before the
- *       models it starts with</li>
+ *       models it starts with; a model named by reference that loads or pins is served from then on, as one
+ *       downloaded is</li>
  *   <li>{@code GET /v1/models/{id}/estimate?context_length=N}: what loading a language model with each size asked
  *       about would take of the memory budget, and whether it would fit now ({@link #estimate})</li>
  *   <li>{@code POST /v1/models/{id}/download} and {@code DELETE /v1/models/{id}/download}: a model downloaded to the
  *       cache in the background, by {@code fornax pull}'s names and checks, its progress in {@code GET /v1/models};
- *       or its download stopped, its partial files deleted ({@link Builder#downloadRoute})</li>
+ *       or its download stopped, its partial files deleted ({@link Builder#downloadRoute}); a model named by reference
+ *       served from then on, and saved in the {@link Builder#dataDir}, if any, to be served again at start while its
+ *       files are in the cache ({@link SavedRequested})</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
  *       Jina and Cohere use ({@code query}, {@code documents}, {@code top_n}; {@code results} of {@code index} and
@@ -88,7 +93,9 @@ import java.util.function.Consumer;
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein]), answered as {@code /v1/images/generations} is</li>
- *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart)</li>
+ *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a
+ *       Whisper model, with times (verbose_json's segments and words, srt, vtt), or a Qwen3-ASR set, as text alone
+ *       ({@code refuseTimes})</li>
  *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
  *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
  *   <li>{@code POST /v1/audio/songs}: a song from a prompt (its style) and lyrics, by a catalogue song set
@@ -152,6 +159,8 @@ public final class FornaxServer implements AutoCloseable {
     private final LocalRuntime.Loading loading;
     /** Whether {@code POST /v1/models/{id}/download} downloads ({@link Builder#downloadRoute}). */
     private final boolean downloadRoute;
+    /** How long a model stays loaded unused, as {@code /health} says it ({@link #idleMinutes}); null for never. */
+    private final Duration idleTimeout;
     private final Guard guard;
     private final Consumer<String> log;
     private final long maxBody;
@@ -164,6 +173,11 @@ public final class FornaxServer implements AutoCloseable {
     private final Runnable warm;
     /** The pins saved in the data directory ({@link Builder#dataDir}), restored at start; null for none. */
     private final SavedPins pins;
+    /**
+     * The models named by reference served because they were asked for, saved in the data directory and served again
+     * at start; null for none (no data directory, or engines of a test's own).
+     */
+    private final SavedRequested requested;
     /** Held while a transcription's audio is decoded and transcribed: one at a time (see {@link #transcriptions}). */
     private final java.util.concurrent.Semaphore transcribing = new java.util.concurrent.Semaphore(1);
     /** Held while a song is decoded, separated and its stems sent: one at a time (see {@link #stems}). */
@@ -192,6 +206,8 @@ public final class FornaxServer implements AutoCloseable {
         this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
         this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
         this.engines = b.engines != null ? b.engines : new ProviderEngines(b.settings(), b.languageEngine);
+        // the pool's own, which a test's engines set apart from the builder's
+        this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
         // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
         this.warm = engines instanceof ProviderEngines provided
                 ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
@@ -199,6 +215,8 @@ public final class FornaxServer implements AutoCloseable {
         // and with the context it was pinned with, if any: the size the pin is honoured with
         if (pins != null && engines instanceof ProviderEngines provided)
             provided.runtime().savedPins(pins::saved, pins::context);
+        this.requested = b.dataDir != null && engines instanceof ProviderEngines provided
+                ? new SavedRequested(b.dataDir, provided.runtime(), provided::startedWith, log) : null;
         this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
         this.executor = Executors.newCachedThreadPool(r -> {
@@ -240,8 +258,10 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * Pins again the models saved as pinned in the {@link Builder#dataDir} (one that can't be is logged and kept, never
-     * stopping the start), then downloads and loads the models given to {@link Builder#model}, then answers requests.
+     * Serves again the models named by reference that were downloaded or loaded when asked and are still on disk
+     * ({@link SavedRequested}), and pins again the models saved as pinned in the {@link Builder#dataDir} (one that
+     * can't be is logged and kept, never stopping the start), then downloads and loads the models given to
+     * {@link Builder#model}, then answers requests.
      * The pins first: they are absolute, so they win the memory budget, and a model given to start with that doesn't fit
      * beside them fails the start, its message naming the pinned models that hold the memory; as does one saved as
      * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
@@ -251,6 +271,7 @@ public final class FornaxServer implements AutoCloseable {
      */
     public FornaxServer start() {
         try {
+            if (requested != null) requested.restore();   // first: a saved pin of one needs it served
             if (pins != null) pins.restore(engines);
             warm.run();
             if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
@@ -322,6 +343,19 @@ public final class FornaxServer implements AutoCloseable {
         }
     }
 
+    /**
+     * An idle timeout as {@code /health}'s {@code idle_minutes} says it: whole minutes as an integer, as
+     * {@code --idle-minutes} sets them, else a fraction of one (a timeout set in seconds through the builder); null for
+     * a server that never unloads a model for being idle ({@code --idle-minutes 0}). By seconds, not milliseconds,
+     * which a "forever" ({@code ChronoUnit.FOREVER}) has too many of for a long.
+     */
+    static Number idleMinutes(Duration idleTimeout) {
+        if (idleTimeout == null) return null;
+        long seconds = idleTimeout.getSeconds();
+        return seconds % 60 == 0 && idleTimeout.getNano() == 0 ? (Number) (seconds / 60)
+                : (Number) (seconds / 60.0 + idleTimeout.getNano() / 60e9);
+    }
+
     /** What the log says of a model a bounded close left: its id and use, and whether it was loading or in use. */
     static String stuckWords(ModelPool.Entry e, Duration timeout) {
         String key = e.key();
@@ -338,10 +372,11 @@ public final class FornaxServer implements AutoCloseable {
     private Route route(String method, String path) {
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
         // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
-        // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes)
+        // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
+        // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
-                    "downloads", downloadRoute, "context_sizes", true)) : null;
+                    "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout))) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -865,23 +900,11 @@ public final class FornaxServer implements AutoCloseable {
 
     // ---- /v1/rerank ----
 
-    /**
-     * The most documents {@code /v1/rerank} scores in one request: Cohere's cap, so a client written for Cohere never
-     * meets this one. Fewer than {@link #MAX_EMBEDDING_INPUTS}, as each document is read with the query, so costs more
-     * than an input to embed.
-     */
-    static final int MAX_RERANK_DOCUMENTS = 1000;
+    /** The most documents {@code /v1/rerank} scores in one request ({@link Requests#MAX_RERANK_DOCUMENTS}). */
+    static final int MAX_RERANK_DOCUMENTS = Requests.MAX_RERANK_DOCUMENTS;
 
-    /**
-     * The longest {@code query} {@code /v1/rerank} takes, in characters (UTF-16 units, as Java counts them). It bounds
-     * the work done before the engine's own check against the context, which needs the query tokenized first: a
-     * body-sized query is refused here without that. A byte-level BPE vocab (Qwen3-Reranker's) makes at most 3 tokens
-     * of a UTF-16 unit (one a UTF-8 byte, and a unit is at most 3 bytes), so whatever its text the engine tokenizes at
-     * most about 98k tokens of query. It isn't tied to the context ({@code --ctx}): a query is a question or a passage,
-     * read with every document, and this is about 8k tokens of English, so with a context raised far past that a
-     * longer query that would fit is still refused here, and is to be shortened.
-     */
-    static final int MAX_RERANK_QUERY = 32768;
+    /** The longest {@code query} {@code /v1/rerank} takes, in characters ({@link Requests#MAX_RERANK_QUERY}). */
+    static final int MAX_RERANK_QUERY = Requests.MAX_RERANK_QUERY;
 
     /**
      * Scores each document against the query, in the shape llama-server, Jina and Cohere use, so their clients work
@@ -890,16 +913,14 @@ public final class FornaxServer implements AutoCloseable {
      * an object with a {@code text} string, as Cohere's and Jina's are. No model by default: the first reranker the
      * server was started with, if any, else a request names one (none is downloaded by default). An empty document is
      * scored (its pair with the query has tokens to read); an empty query is refused, as is one longer than
-     * {@link #MAX_RERANK_QUERY}.
+     * {@link #MAX_RERANK_QUERY}, as fornax-api's clients and in-process rerankers refuse them ({@link Requests}).
      */
     private void rerank(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.RERANK));
-        if (!(body.get("query") instanceof String query) || query.isBlank())
-            throw ApiError.badRequest("query must be a non-empty string", "query");
-        if (query.length() > MAX_RERANK_QUERY)
-            throw ApiError.badRequest("query can be at most " + MAX_RERANK_QUERY + " characters", "query");
-        Texts.noNul(query, "query");
+        Object q = body.get("query");
+        // as fornax-api's clients and in-process rerankers check it
+        String query = ProviderEngines.checkedField("query", () -> Requests.rerankQuery(q instanceof String t ? t : null));
         List<String> documents = Texts.of(body.get("documents"), "documents", MAX_RERANK_DOCUMENTS,
                 "documents must be a non-empty array of strings, or of objects with a text string", FornaxServer::documentText);
         Object n = body.get("top_n");
@@ -994,18 +1015,16 @@ public final class FornaxServer implements AutoCloseable {
     // ---- /v1/images/edits ----
 
     /**
-     * The largest image file {@code /v1/images/edits} takes, in bytes: OpenAI's own limit for an image to edit, so a
-     * client written for OpenAI never meets this one first. The body limit ({@link Builder#maxBodyBytes}, 64 MB by
-     * default) bounds a request's files together.
+     * The largest image file {@code /v1/images/edits} takes, in bytes ({@link Requests#MAX_EDIT_IMAGE_BYTES}). The body
+     * limit ({@link Builder#maxBodyBytes}, 64 MB by default) bounds a request's files together.
      */
-    static final int MAX_EDIT_IMAGE_BYTES = 50 << 20;
+    static final int MAX_EDIT_IMAGE_BYTES = Requests.MAX_EDIT_IMAGE_BYTES;
     /**
-     * The most pixels an image to edit may have: 16 megapixels (4096 x 4096), read from its header before it is decoded,
-     * as the bytes don't bound it: a PNG of one colour is a few KB at any size. Decoded, an image is up to 8 bytes a
-     * pixel (a 16-bit PNG with alpha), 128 MB at this size, held until its edit is done; past {@link #MAX_IMAGE_PIXELS} it is scaled down to that
-     * before the engine encodes it, as the models make nothing larger.
+     * The most pixels an image to edit may have ({@link Requests#MAX_EDIT_IMAGE_PIXELS}), read from its header before it
+     * is decoded. Decoded, an image is up to 8 bytes a pixel (a 16-bit PNG with alpha), 128 MB at this size, held until
+     * its edit is done.
      */
-    static final long MAX_EDIT_IMAGE_PIXELS = 4096L * 4096;
+    static final long MAX_EDIT_IMAGE_PIXELS = Requests.MAX_EDIT_IMAGE_PIXELS;
     /** The form fields that are numbers, sent as text, read as JSON numbers: as {@link #imageJob} takes them. */
     private static final Set<String> NUMBER_FIELDS = Set.of("n", "steps", "seed", "cfg_scale");
     /** The form's file fields, read as images ({@link ImageFile}): every other part without a file name is a field. */
@@ -1100,6 +1119,8 @@ public final class FornaxServer implements AutoCloseable {
             throw ApiError.badRequest("response_format must be json, text, verbose_json, srt or vtt", "response_format");
         String language = form.given("language") == null ? null : form.given("language").strip();
         String prompt = form.given("prompt");
+        boolean textOnly = engines.textOnly(model);
+        if (textOnly) refuseTimes(model, format, form);
         // Decoded, a WAV is floats for two channels: an 8-bit mono file is 8 times its size, more again resampled and
         // mixed down, which {@link #buffering} doesn't count. So one is decoded at a time, and held only while it is
         // transcribed (as each whisper model takes one request at a time anyway); others wait with just their bytes.
@@ -1119,36 +1140,55 @@ public final class FornaxServer implements AutoCloseable {
             case "srt" -> send(ex, 200, "text/plain; charset=utf-8", t.srt().getBytes(StandardCharsets.UTF_8));
             case "vtt" -> send(ex, 200, "text/vtt; charset=utf-8", t.vtt().getBytes(StandardCharsets.UTF_8));
             case "verbose_json" -> {
-                List<Object> segments = new ArrayList<>(), words = new ArrayList<>();
-                for (int i = 0; i < t.segments().size(); i++) {
-                    var s = t.segments().get(i);
-                    segments.add(Json.obj("id", i, "start", s.start(), "end", s.end(), "text", s.text()));
+                Map<String, Object> reply = new LinkedHashMap<>(Json.obj("task", "transcribe", "language",
+                        languageName(t.language()), "duration", audio.seconds(), "text", text));
+                if (!textOnly) {   // a model that gives text alone has no times: no segments or words, rather than none heard
+                    List<Object> segments = new ArrayList<>(), words = new ArrayList<>();
+                    for (int i = 0; i < t.segments().size(); i++) {
+                        var s = t.segments().get(i);
+                        segments.add(Json.obj("id", i, "start", s.start(), "end", s.end(), "text", s.text()));
+                    }
+                    // the words as fornax-api's Transcription has them in-process, which its client reads back
+                    for (var w : Transcripts.words(t)) words.add(Json.obj("word", w.text(), "start", w.start(), "end", w.end()));
+                    reply.put("segments", segments);
+                    reply.put("words", words);
                 }
-                for (var w : t.words()) words.add(Json.obj("word", w.text().strip(), "start", w.start(), "end", w.end()));
-                json(ex, 200, Json.obj("task", "transcribe", "language", languageName(t.language()), "duration", audio.seconds(), "text", text,
-                        "segments", segments, "words", words));
+                json(ex, 200, reply);
             }
             default -> json(ex, 200, Json.obj("text", text));
         }
     }
 
     /**
-     * The longest song {@code /v1/audio/stems} separates, in seconds: 15 minutes. A song's stems are held whole (as
-     * floats: a 15-minute stereo song's four are about 1.3 GB at 44.1 kHz) until they are sent, and their WAVs as base64
-     * are over 5 times the 16-bit input's size, so the bound is on what a request makes, not only what it sends: a WAV
-     * at a low rate or in 8 bits is long for its size. A longer one is split first.
+     * What a model that gives text alone ({@link Engines#textOnly}: Qwen3-ASR) can't answer, as a 400 naming why, before
+     * the audio is decoded: subtitles ({@code srt}, {@code vtt}) and {@code timestamp_granularities}, which need times;
+     * a {@code language}, which it detects itself and takes none of (as {@code fornax transcribe --language} is refused
+     * for it); and a {@code prompt}, which it takes none of. Its {@code json}, {@code text} and {@code verbose_json}
+     * (the text, with no segments or words) are answered.
      */
-    static final int MAX_STEMS_SECONDS = 15 * 60;
+    private static void refuseTimes(String model, String format, AudioForm form) {
+        String whisper = "a Whisper model (" + LocalModels.transcriptionIds(false) + ")";
+        if (format.equals("srt") || format.equals("vtt"))
+            throw ApiError.badRequest(model + " gives text alone, with no times: response_format " + format + " needs "
+                    + whisper + "; json, text and verbose_json (the text, with no segments or words) work", "response_format");
+        for (String name : List.of("timestamp_granularities[]", "timestamp_granularities"))
+            if (form.given(name) != null)
+                throw ApiError.badRequest(model + " gives text alone, with no times: timestamp_granularities needs " + whisper,
+                        "timestamp_granularities");
+        if (form.given("language") != null)
+            throw ApiError.badRequest(model + " detects the language itself and takes none: language is for " + whisper, "language");
+        if (form.given("prompt") != null)
+            throw ApiError.badRequest(model + " takes no prompt: prompt is for " + whisper, "prompt");
+    }
+
+    /** The longest song {@code /v1/audio/stems} separates, in seconds ({@link Requests#MAX_STEMS_SECONDS}). */
+    static final int MAX_STEMS_SECONDS = Requests.MAX_STEMS_SECONDS;
 
     /**
-     * The most frames (samples a side) {@code /v1/audio/stems} separates: {@link #MAX_STEMS_SECONDS} at 48 kHz. The stems
-     * come back at the file's rate, so what a song makes (its stems as floats, held whole in the engine and again here,
-     * and resampled from the model's 44.1 kHz) grows with its frames, not its seconds: an 8-bit mono WAV at 384 kHz
-     * fills the 64 MB body with 64M frames in under 3 minutes, whose four stereo stems are 2 GB of floats, more than a
-     * 15-minute song's at 48 kHz, and a larger body limit would allow more. So a file above 48 kHz is bounded as one at
-     * 48 kHz is, by its frames.
+     * The most frames (samples a side) {@code /v1/audio/stems} separates ({@link Requests#MAX_STEMS_FRAMES}): a file above
+     * 48 kHz is bounded as one at 48 kHz is, by its frames, as its stems come back at its rate.
      */
-    static final long MAX_STEMS_FRAMES = MAX_STEMS_SECONDS * 48_000L;
+    static final long MAX_STEMS_FRAMES = Requests.MAX_STEMS_FRAMES;
 
     /**
      * Splits a song into its stems: the multipart form {@code /v1/audio/transcriptions} takes ({@link AudioForm}), a
@@ -1193,8 +1233,8 @@ public final class FornaxServer implements AutoCloseable {
     static final int MAX_LYRICS = Songs.MAX_LYRICS;
     /** The most characters of a song's {@code prompt}: {@link Songs#MAX_PROMPT}, which an ACE-Step set is sized for. */
     static final int MAX_SONG_PROMPT = Songs.MAX_PROMPT;
-    /** The largest seed: yue2.cpp seeds its noise with 32 bits of it, so a larger one would make another's song. */
-    static final long MAX_SONG_SEED = 0xffff_ffffL;
+    /** The largest seed: yue2.cpp seeds its noise with 32 bits of it ({@link Requests#MAX_SONG_SEED}). */
+    static final long MAX_SONG_SEED = Requests.MAX_SONG_SEED;
 
     /**
      * Makes a song: {@code model}, a catalogue song set ({@code ace-step-turbo}, {@code ace-step}, {@code yue2}, ...; no
@@ -1238,27 +1278,20 @@ public final class FornaxServer implements AutoCloseable {
         int seconds = body.get("duration") == null ? SONG_SECONDS
                 : (int) ChatRequest.whole(body.get("duration"), "duration", 1, MAX_SONG_SECONDS);
         Integer steps = body.get("steps") == null ? null : (int) ChatRequest.whole(body.get("steps"), "steps", 1, MAX_STEPS);
-        long seed = body.get("seed") == null ? java.util.concurrent.ThreadLocalRandom.current().nextLong(MAX_SONG_SEED + 1)
+        long seed = body.get("seed") == null ? Requests.randomSongSeed()
                 : ChatRequest.whole(body.get("seed"), "seed", 0, MAX_SONG_SEED);
         return new Songs.Request(prompt, lyrics, seconds, seed, steps);
     }
 
     /**
      * Refuses a song of this many frames at this rate that {@code /v1/audio/stems} doesn't separate: none, longer than
-     * {@link #MAX_STEMS_SECONDS}, or more frames than {@link #MAX_STEMS_FRAMES}.
+     * {@link #MAX_STEMS_SECONDS}, or more frames than {@link #MAX_STEMS_FRAMES}, as fornax-api's clients and in-process
+     * separators refuse it ({@link Requests#stemsLength}).
      *
      * @throws ApiError a 400 on {@code file} that names the limit
      */
     static void checkSong(long frames, int rate) {
-        if (frames == 0) throw ApiError.badRequest("file has no samples to separate", "file");
-        double seconds = (double) frames / rate;
-        if (seconds > MAX_STEMS_SECONDS)
-            throw ApiError.badRequest(String.format(Locale.ROOT, "file is %.1f minutes long; /v1/audio/stems separates at "
-                    + "most %d minutes of audio: split it first", seconds / 60, MAX_STEMS_SECONDS / 60), "file");
-        if (frames > MAX_STEMS_FRAMES)
-            throw ApiError.badRequest(String.format(Locale.ROOT, "file has %d samples a side; /v1/audio/stems separates at "
-                    + "most %d (%d minutes at 48 kHz): split it, or resample it to 48 kHz first", frames, MAX_STEMS_FRAMES,
-                    MAX_STEMS_SECONDS / 60), "file");
+        ProviderEngines.checkField("file", () -> Requests.stemsLength(frames, rate));
     }
 
     /**
@@ -1498,8 +1531,12 @@ public final class FornaxServer implements AutoCloseable {
          * as one does), or at the next start that can, or let go by an unpin or unload,
          * which answers 200 for it even when the model isn't on disk. An unreadable file is logged, and the server starts
          * with nothing pinned. A save that fails is logged, and the route still answers 200: its pin holds until the
-         * server stops. Made when first saved to. Null (the default) saves nothing: pins last until the server stops.
-         * {@code fornax server} gives it one ({@code --data-dir}).
+         * server stops. And the models named by reference ({@code org/name:TAG}) that a download route fetched or a model
+         * route loaded or pinned, in {@code requested.json}, served again at start, before the pins, while their files
+         * are in the cache (one whose files are gone is dropped), so that a reranker or a stems model added by a client
+         * stays listed and loadable without {@link #allowDownloads} ({@link SavedRequested}). Made when first saved to.
+         * Null (the default) saves nothing: pins and those models last until the server stops. {@code fornax server}
+         * gives it one ({@code --data-dir}).
          */
         public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
 

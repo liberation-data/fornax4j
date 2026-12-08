@@ -22,12 +22,14 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -53,8 +55,8 @@ import java.util.function.UnaryOperator;
  * the in-process one, and an error event of type {@code invalid_request_error} {@link IllegalArgumentException}. Any
  * other error of the server's (another status, a 404 {@code download_route_off}, another error event) is
  * {@link ServerFailedException}, carrying its status, code and words; a success that isn't what was asked for (not
- * JSON, not a model, a chat completion, embeddings or a transcription, not the images or the speech asked for)
- * {@link UnexpectedReplyException}, in this client's words;
+ * JSON, not a model, a chat completion, embeddings, a ranking or a transcription, not the images, the speech, the song
+ * or the stems asked for) {@link UnexpectedReplyException}, in this client's words;
  * and a server that can't be reached, or is lost during a call, {@link ServerUnreachableException} (an
  * {@link UncheckedIOException}). Each names the server as {@link #shown} has it. The fields beside an error are read
  * where they are there, and are -1, 0 or null where they aren't: the code alone picks the exception. A load, pin or
@@ -62,7 +64,7 @@ import java.util.function.UnaryOperator;
  * ({@link #takesContextSizes}), else it is {@link UnsupportedByServerException} with nothing sent. Once the
  * {@link Fornax} is closed, its models' calls, and calls it cut off, are a plain {@link IllegalStateException}.
  * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process. An async
- * image isn't (OpenAI's images route has no stream), so cancelling it hangs up but leaves the server drawing.
+ * image, edit or song isn't (their routes have no stream), so cancelling it hangs up but leaves the server at work.
  */
 final class RemoteServer {
 
@@ -96,6 +98,12 @@ final class RemoteServer {
      */
     static final String CONTEXT_SIZES = "context_sizes";
 
+    /**
+     * {@code /health}'s field for how long the server keeps a model loaded unused: {@code "idle_minutes": N}, or
+     * {@code null} for a server that never unloads one for being idle. A server from before it leaves the key out.
+     */
+    static final String IDLE_MINUTES = "idle_minutes";
+
     /** How often a download under way is asked after ({@code GET /v1/models/{id}}). */
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
 
@@ -105,11 +113,12 @@ final class RemoteServer {
     private final String apiKey;
     private final HttpClient http;
     /**
-     * Whether the server takes context sizes, as its {@code /health} said ({@link #takesContextSizes}); null until it
-     * has answered. Asked once, not before each sized call: what a server takes is fixed for as long as it runs, and a
-     * client that offers a size asks before each offer. Only an answer is kept, never a failure to ask.
+     * The server's {@code /health}, as it answered ({@link #health()}): empty for a server without one; null until it
+     * has answered. Asked once, not before each sized call: what a server takes, and its idle timeout, are fixed for as
+     * long as it runs, and a client that offers a size asks before each offer. Only an answer is kept, never a failure
+     * to ask.
      */
-    private volatile Boolean contextSizes;
+    private volatile Map<String, Object> health;
     private volatile boolean closed;
 
     RemoteServer(URI server, String apiKey) {
@@ -204,23 +213,60 @@ final class RemoteServer {
 
     /**
      * Whether the server takes a context size with a load or pin, and answers an estimate: its {@code GET /health}
-     * says {@code "context_sizes": true}. Asked with this server's key the first time, and its answer kept
-     * ({@link #contextSizes}). A server without the flag, or without a health route (a 404), is older than sizes.
+     * says {@code "context_sizes": true}. A server without the flag, or without a health route, is older than sizes.
      *
-     * @throws ServerRefusedException for a health refused for the key
-     * @throws UncheckedIOException   for a server that can't be reached; nothing is kept, so the next call asks again
+     * @throws ServerRefusedException as {@link #health()} throws it, and the rest likewise
      */
-    boolean takesContextSizes() {
-        Boolean known = contextSizes;
+    boolean takesContextSizes() { return Boolean.TRUE.equals(health().get(CONTEXT_SIZES)); }
+
+    /**
+     * Whether the server's {@code GET /health} says its idle timeout ({@code idle_minutes}, a number or null): false
+     * for a server from before it, or without a health route.
+     *
+     * @throws ServerRefusedException as {@link #health()} throws it, and the rest likewise
+     */
+    boolean reportsIdleTimeout() { return health().containsKey(IDLE_MINUTES); }
+
+    /**
+     * How long the server keeps a model loaded unused, as its {@code /health} says ({@code "idle_minutes": N}); empty
+     * for a server that never unloads one for being idle ({@code null}).
+     *
+     * @throws UnsupportedByServerException for a server that doesn't say ({@link #reportsIdleTimeout})
+     * @throws UnexpectedReplyException     for a value that isn't a positive number or null
+     * @throws ServerRefusedException       as {@link #health()} throws it, and the rest likewise
+     */
+    Optional<Duration> idleTimeout() {
+        Map<String, Object> h = health();
+        if (!h.containsKey(IDLE_MINUTES))
+            throw new UnsupportedByServerException(shown + " doesn't say how long it keeps an idle model loaded: its "
+                    + "/health has no \"" + IDLE_MINUTES + "\", as a Fornax4j Server from before it hasn't. Upgrade the "
+                    + "server, or ask reportsIdleTimeout() first", shown, IDLE_MINUTES);
+        Object minutes = h.get(IDLE_MINUTES);
+        if (minutes == null) return Optional.empty();
+        if (!(minutes instanceof Number n) || !(n.doubleValue() > 0) || Double.isInfinite(n.doubleValue()))
+            throw notA("an idle timeout in minutes");
+        return Optional.of(Duration.ofMillis(Math.round(n.doubleValue() * 60_000)));
+    }
+
+    /**
+     * The server's {@code GET /health}, asked with this server's key the first time and its answer kept
+     * ({@link #health}): empty for a server without a health route (a 404), which is older than every field in it.
+     *
+     * @throws ServerRefusedException   for a health refused for the key
+     * @throws UnexpectedReplyException for a health that isn't a JSON object
+     * @throws UncheckedIOException     for a server that can't be reached; nothing is kept, so the next call asks again
+     */
+    private Map<String, Object> health() {
+        Map<String, Object> known = health;
         if (known != null) return known;
-        HttpResponse<String> res = send(request(health()).timeout(Duration.ofMinutes(1)).GET().build());
-        boolean takes = res.statusCode() != 404 && Boolean.TRUE.equals(Json.get(reply(res), CONTEXT_SIZES));
-        contextSizes = takes;
-        return takes;
+        HttpResponse<String> res = send(request(healthUri()).timeout(Duration.ofMinutes(1)).GET().build());
+        Map<String, Object> said = res.statusCode() == 404 ? Map.of() : object(reply(res), "a health");
+        health = said;
+        return said;
     }
 
     /** The server's {@code /health}: beside {@link #base}'s {@code /v1}, under the same path. */
-    private URI health() {
+    private URI healthUri() {
         String b = base.toString();
         return URI.create(b.substring(0, b.length() - "/v1".length()) + "/health");
     }
@@ -650,7 +696,8 @@ final class RemoteServer {
 
     // ---- the capabilities ----
 
-    final class RemoteModel implements Chat, Embedder, Transcriber, ImageMaker, Speaker {
+    final class RemoteModel implements Chat, Embedder, Reranker, Transcriber, ImageMaker, ImageEditor, Speaker, SongMaker,
+            StemSeparator {
         private final String id;
         private final Set<Capability> traits;
 
@@ -743,13 +790,146 @@ final class RemoteServer {
             fields.put("model", id);
             fields.put("response_format", "verbose_json");
             if (language != null) fields.put("language", language);
-            String boundary = "fornax" + HexFormat.of().formatHex(randomBytes());
-            var req = request("audio/transcriptions").header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, fields, Wav.write(sampleRate, samples)))).build();
+            var req = form("audio/transcriptions", fields, List.of(FilePart.wav("file", Wav.write(sampleRate, samples))));
             Map<String, Object> r = object(json(req), "a transcription");
             if (!(r.get("text") instanceof String t)) throw notA("a transcription");
-            return new Transcription(t.strip(),
-                    r.get("language") instanceof String l ? Languages.code(l) : null);
+            String text = t.strip();
+            return new Transcription(text, r.get("language") instanceof String l ? Languages.code(l) : null,
+                    words(r.get("words"), text));
+        }
+
+        /**
+         * verbose_json's {@code words}, {@code [{word, start, end}]} in seconds, which the server fills for a model that
+         * times its words (Whisper's) with nothing more asked for; none, for one that gives text alone (Qwen3-ASR) or a
+         * server from before words, is no words. A word is a piece of the text, so more words than the text has
+         * characters isn't a transcription, nor is a word that isn't one ({@link Transcription.Word}'s checks: a time
+         * negative or not finite, or an end before its start).
+         */
+        private List<Transcription.Word> words(Object words, String text) {
+            if (words == null) return List.of();
+            String what = "a transcription";
+            List<Object> given = list(words, what);   // read already: what is made from it is sized by the reply itself
+            if (given.size() > text.length()) throw notA(what);
+            List<Transcription.Word> out = new ArrayList<>(given.size());
+            for (Object o : given) {
+                Map<String, Object> w = object(o, what);
+                if (!(w.get("word") instanceof String word) || !(w.get("start") instanceof Number start)
+                        || !(w.get("end") instanceof Number end)) throw notA(what);
+                try { out.add(new Transcription.Word(word, start.doubleValue(), end.doubleValue())); }
+                catch (IllegalArgumentException e) { throw notA(what); }
+            }
+            return out;
+        }
+
+        /**
+         * {@code /v1/rerank}'s reply: one score for each document, by its index, which this hands back best first, as the
+         * server orders them (and as in-process). One missing, out of range or twice isn't the ranking asked for, as
+         * other than the n images isn't.
+         */
+        @Override public Ranking rerank(String query, List<String> documents) {
+            need(Capability.RERANK);
+            String q = Requests.rerankQuery(query);
+            List<String> docs = Requests.documents(documents);
+            String what = "a score for each document";
+            Map<String, Object> r = object(json(post("rerank", Map.of("model", id, "query", q, "documents", docs))), what);
+            List<Object> results = list(r.get("results"), what);
+            Ranking.Score[] scores = new Ranking.Score[docs.size()];
+            for (Object o : results) {
+                Map<String, Object> s = object(o, what);
+                if (!(s.get("relevance_score") instanceof Number score)) throw notA(what);
+                int index = Json.whole(s.get("index"));
+                if (index < 0 || index >= scores.length || scores[index] != null) throw notA(what);
+                scores[index] = new Ranking.Score(index, score.floatValue());
+            }
+            for (Ranking.Score s : scores) if (s == null) throw notA(what);
+            Map<String, Object> usage = Json.map(r.get("usage"));
+            return new Ranking(Arrays.stream(scores).sorted(Ranking.BEST_FIRST).toList(),
+                    usage == null ? 0 : Json.whole(usage.get("prompt_tokens")));
+        }
+
+        @Override public List<Image> edit(ImageEditRequest request) {
+            need(Capability.IMAGE_EDIT);
+            return images(json(editForm(Requests.imageEdit(request))), request.n());
+        }
+
+        /** Hangs up when cancelled, but the server draws on: its reply isn't streamed ({@link #jsonAsync}). */
+        @Override public CompletableFuture<List<Image>> editAsync(ImageEditRequest request) {
+            need(Capability.IMAGE_EDIT);
+            return jsonAsync(editForm(Requests.imageEdit(request)), r -> images(r, request.n()));
+        }
+
+        /**
+         * The request as {@code /v1/images/edits} takes it, OpenAI's multipart form: each image a PNG file under
+         * {@code image}, and the fields as {@link #imageBody} sends a draw's, the size left out for the first image's.
+         */
+        private HttpRequest editForm(ImageEditRequest r) {
+            Map<String, String> fields = new LinkedHashMap<>();
+            fields.put("model", id);
+            fields.put("prompt", r.prompt());
+            fields.put("n", String.valueOf(r.n()));
+            if (r.width() != 0) fields.put("size", r.width() + "x" + r.height());
+            fields.put("response_format", "b64_json");
+            if (r.steps() != null) fields.put("steps", String.valueOf(r.steps()));
+            if (r.cfgScale() != null) fields.put("cfg_scale", String.valueOf(r.cfgScale()));
+            if (r.seed() != null) fields.put("seed", String.valueOf(r.seed()));
+            List<FilePart> images = new ArrayList<>();
+            for (Image i : r.images()) images.add(new FilePart("image", "image.png", "image/png", i.png()));
+            return form("images/edits", fields, images);
+        }
+
+        @Override public Song song(SongRequest request) {
+            need(Capability.SONG);
+            return song(json(post("audio/songs", songBody(Requests.song(request)))));
+        }
+
+        /** Hangs up when cancelled, but the server goes on with the song: its reply isn't streamed ({@link #jsonAsync}). */
+        @Override public CompletableFuture<Song> songAsync(SongRequest request) {
+            need(Capability.SONG);
+            return jsonAsync(post("audio/songs", songBody(Requests.song(request))), this::song);
+        }
+
+        /** The request as {@code /v1/audio/songs} takes it: what is left out the server chooses, as in-process. */
+        private Map<String, Object> songBody(SongRequest r) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", id);
+            body.put("prompt", r.prompt());
+            if (r.lyrics() != null) body.put("lyrics", r.lyrics());
+            body.put("duration", r.seconds());
+            if (r.seed() != null) body.put("seed", r.seed());
+            if (r.steps() != null) body.put("steps", r.steps());
+            body.put("response_format", "wav");
+            return body;
+        }
+
+        /** {@code /v1/audio/songs}' reply: its {@code audio}, a base64 WAV, and the {@code seed} it was made with. */
+        private Song song(Object json) {
+            String what = "a song";
+            Map<String, Object> r = object(json, what);
+            if (!(r.get("seed") instanceof Number seed)) throw notA(what);
+            return new Song(track(r.get("audio"), what), seed.longValue());
+        }
+
+        /**
+         * {@code /v1/audio/stems}' reply: each stem by its name, a base64 WAV, in the server's order (the model's). The
+         * song goes as the 16-bit WAV a form's {@code file} takes; the stems come back at its rate and length, and one at
+         * another isn't one of this song's stems.
+         */
+        @Override public Stems separate(Track song) {
+            need(Capability.STEMS);
+            Requests.stems(song);
+            var req = form("audio/stems", Map.of("model", id, "response_format", "wav"),
+                    List.of(FilePart.wav("file", song.wav())));
+            String what = "stems";
+            Map<String, Object> stems = object(object(json(req), what).get("stems"), what);
+            if (stems.isEmpty()) throw notA(what);
+            Map<String, Track> out = new LinkedHashMap<>();
+            stems.forEach((name, wav) -> {
+                Track stem = track(wav, what);
+                // a stem at another rate or length isn't one of this song's, as other than the n images isn't
+                if (stem.sampleRate() != song.sampleRate() || stem.left().length != song.left().length) throw notA(what);
+                out.put(name, stem);
+            });
+            return new Stems(out);
         }
 
         @Override public List<Image> generate(ImageRequest request) {
@@ -818,14 +998,26 @@ final class RemoteServer {
             Map<String, Object> image = Json.map(o);
             if (image == null || !(image.get("b64_json") instanceof String b64))
                 throw new UnexpectedReplyException(shown, "answered with an image that isn't b64_json");
-            byte[] png;
-            try { png = Base64.getDecoder().decode(b64); }
-            catch (IllegalArgumentException e) {
-                throw new UnexpectedReplyException(shown, "answered with an image that isn't base64: " + e.getMessage());
-            }
-            out.add(png(png));
+            out.add(png(base64(b64, "an image")));
         }
         return out;
+    }
+
+    /** A base64 WAV of a reply ({@code what} is what was asked for) as a {@link Track}, else the server's fault. */
+    private Track track(Object b64, String what) {
+        try { return Wav.track(base64(b64, what)); }
+        catch (IllegalArgumentException e) {
+            throw new UnexpectedReplyException(shown, "answered with something that isn't " + what + ": " + e.getMessage());
+        }
+    }
+
+    /** A reply's base64 string ({@code what} is what was asked for) as its bytes, else the server's fault. */
+    private byte[] base64(Object b64, String what) {
+        if (!(b64 instanceof String s)) throw notA(what);
+        try { return Base64.getDecoder().decode(s); }
+        catch (IllegalArgumentException e) {
+            throw new UnexpectedReplyException(shown, "answered with " + what + " that isn't base64: " + e.getMessage());
+        }
     }
 
     /** A PNG with its size, from its header ({@link Image#of}): the server sends no size of its own for each image. */
@@ -835,22 +1027,41 @@ final class RemoteServer {
     }
 
 
+    /** A file in a multipart form: its field's name, its file name, its type and its bytes. */
+    private record FilePart(String name, String fileName, String type, byte[] bytes) {
+        /** A WAV file under this field's name, as the audio routes take one. */
+        static FilePart wav(String name, byte[] wav) { return new FilePart(name, "audio.wav", "audio/wav", wav); }
+    }
+
+    /**
+     * A {@code multipart/form-data} POST to {@code path}, the fields first, then the files, with this server's key: the
+     * form OpenAI's upload routes take (transcriptions, image edits) and Fornax4j's stems route takes as they do.
+     */
+    private HttpRequest form(String path, Map<String, String> fields, List<FilePart> files) {
+        String boundary = "fornax" + HexFormat.of().formatHex(randomBytes());
+        return request(path).header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, fields, files))).build();
+    }
+
     private static byte[] randomBytes() {
         byte[] b = new byte[12];
         ThreadLocalRandom.current().nextBytes(b);
         return b;
     }
 
-    private static byte[] multipart(String boundary, Map<String, String> fields, byte[] wav) {
+    private static byte[] multipart(String boundary, Map<String, String> fields, List<FilePart> files) {
         var out = new ByteArrayOutputStream();
         for (var f : fields.entrySet()) {
             out.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f.getKey() + "\"\r\n\r\n"
                     + f.getValue() + "\r\n").getBytes(StandardCharsets.UTF_8));
         }
-        out.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
-                + "Content-Type: audio/wav\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-        out.writeBytes(wav);
-        out.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        for (FilePart f : files) {
+            out.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f.name() + "\"; filename=\""
+                    + f.fileName() + "\"\r\nContent-Type: " + f.type() + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            out.writeBytes(f.bytes());
+            out.writeBytes("\r\n".getBytes(StandardCharsets.UTF_8));
+        }
+        out.writeBytes(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         return out.toByteArray();
     }
 }

@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.bench;
 
+import org.liberationdata.fornax.internal.ImageAgreement;
+
 import java.awt.image.BufferedImage;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,27 +15,8 @@ import java.util.Map;
 final class Agreement {
     private Agreement() {}
 
-    /**
-     * Peak signal-to-noise ratio of b against a over the 8-bit RGB channels, in dB: +Infinity for identical pixels,
-     * above about 40 dB for differences nobody sees, about 30 dB for a visible but small one, and below 20 dB for a
-     * different picture. Fails on images of different sizes, which no figure would describe honestly.
-     */
-    static double psnr(BufferedImage a, BufferedImage b) {
-        if (a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight())
-            throw new IllegalArgumentException("sizes differ: " + a.getWidth() + "x" + a.getHeight() + " against "
-                    + b.getWidth() + "x" + b.getHeight());
-        double sum = 0;
-        for (int y = 0; y < a.getHeight(); y++)
-            for (int x = 0; x < a.getWidth(); x++) {
-                int p = a.getRGB(x, y), q = b.getRGB(x, y);
-                for (int shift = 0; shift <= 16; shift += 8) {
-                    int d = ((p >> shift) & 0xff) - ((q >> shift) & 0xff);
-                    sum += d * d;
-                }
-            }
-        double mse = sum / (3.0 * a.getWidth() * a.getHeight());
-        return mse == 0 ? Double.POSITIVE_INFINITY : 10 * Math.log10(255.0 * 255.0 / mse);
-    }
+    /** Peak signal-to-noise ratio of b against a, in dB, on its known scale: {@link ImageAgreement#psnr}. */
+    static double psnr(BufferedImage a, BufferedImage b) { return ImageAgreement.psnr(a, b); }
 
     /**
      * Pearson correlation of two signals over their common length: 1 when b is a scaled copy of a, about 0 when they

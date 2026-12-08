@@ -503,17 +503,39 @@ class LocalModelsTest {
         return e.getMessage();
     }
 
-    @Test void qwen3AsrIsRefusedForTranscriptionsWithTheWhisperModels() {
+    /**
+     * Qwen3-ASR's sets are found for transcription as Whisper's are (#553), and are the ones that give text alone; the
+     * refusals that name what transcription takes name both.
+     */
+    @Test void qwen3AsrIsFoundForTranscriptionAndGivesTextAlone() {
         var m = models(true);
-        String refused = badRequest(() -> m.find("qwen3-asr-0.6b", Capability.TRANSCRIPTION, false));
-        assertTrue(refused.contains("qwen3-asr-0.6b transcribes through llama.cpp, as text without word times"), refused);
-        assertTrue(refused.contains("transcription takes whisper-large-v3-turbo, whisper-base.en ("), refused);
-        assertFalse(badRequest(() -> m.find("kokoro", Capability.TRANSCRIPTION, false)).contains("qwen3-asr"));
-        assertFalse(LocalModels.served(ModelCatalog.require("qwen3-asr-0.6b")));
-        assertTrue(LocalModels.served(ModelCatalog.require("whisper-base.en")));
-        assertTrue(LocalModels.served(ModelCatalog.require("qwen3-4b")));
-        assertFalse(LocalModels.ids(ModelSet.Kind.TRANSCRIPTION).contains("qwen3-asr"));
+        var found = m.find("qwen3-asr-0.6b", Capability.TRANSCRIPTION, false);
+        assertEquals("qwen3-asr-0.6b", found.id());
+        assertEquals("llama.cpp", found.set().engine());
+        assertTrue(LocalModels.textOnly(ModelCatalog.require("qwen3-asr-0.6b")));
+        assertTrue(LocalModels.textOnly(ModelCatalog.require("qwen3-asr-1.7b")));
+        assertFalse(LocalModels.textOnly(ModelCatalog.require("whisper-base.en")));
+        assertFalse(LocalModels.textOnly(ModelCatalog.require("qwen3-4b")), "a chat model isn't a transcription model");
+        assertEquals("qwen3-asr-0.6b, qwen3-asr-1.7b", LocalModels.transcriptionIds(true));
+        assertEquals("whisper-large-v3-turbo, whisper-base.en", LocalModels.transcriptionIds(false));
+        assertTrue(badRequest(() -> m.find("kokoro", Capability.TRANSCRIPTION, false))
+                .contains("transcription takes whisper-large-v3-turbo, whisper-base.en, qwen3-asr-0.6b, qwen3-asr-1.7b"));
         assertTrue(LocalModels.ids(ModelSet.Kind.CHAT).contains("qwen3-vl-4b"), "chat's with vision's");
+    }
+
+    /**
+     * A transcription model whisper.cpp runs times its words (#582): each catalogue transcription set's traits are what
+     * the catalogue declares for it, {@code WORD_TIMES} for Whisper's and not for Qwen3-ASR's, and a whisper.cpp file
+     * (no set) has it too; a chat set named for transcription still has nothing.
+     */
+    @Test void aTranscriptionModelWhisperRunsTimesItsWords() {
+        for (ModelSet s : ModelCatalog.of(ModelSet.Kind.TRANSCRIPTION))
+            assertEquals(ModelCatalog.declared(s), LocalModels.traits(Capability.TRANSCRIPTION, s), s.id());
+        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES),
+                LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("whisper-base.en")));
+        assertEquals(Set.of(Capability.TRANSCRIPTION), LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("qwen3-asr-0.6b")));
+        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES), LocalModels.traits(Capability.TRANSCRIPTION, null));
+        assertEquals(Set.of(), LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("qwen3-4b")));
     }
 
     /** The Hub not having a reference is an unknown model; the Hub failing otherwise is an I/O failure. */

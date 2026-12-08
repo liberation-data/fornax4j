@@ -376,7 +376,24 @@ the fast one, or 1.7B, for text alone, long audio cut at pauses as above
 ([Fornax4j Studio](/docs/getting-started/#fornax4j-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
 WAV in base64 (8 minutes of 48 kHz stereo); 16 kHz mono is what the models hear. A longer one is refused (413). Its
 `done` event's `cutShort` is true when a piece of Qwen3-ASR's transcript may be cut short, where `fornax transcribe`
-warns; it is always false from Whisper.
+warns; it is always false from Whisper. Connected to a Fornax4j Server, Studio transcribes there instead, with no
+`progress` events and a null `cutShort`, as the server doesn't say; word times, when asked for, are the server's, with a
+null `probability`.
+
+Fornax4j Server's `/v1/audio/transcriptions` takes both as well ([The OpenAI-compatible server](/docs/guides/openai-server/#speech-and-transcription)):
+Qwen3-ASR answers `json`, `text` and `verbose_json` with the text alone (no `segments` or `words`, and `language` null),
+and refuses `srt`, `vtt`, `timestamp_granularities`, `language` and `prompt` with a 400 that says why. Through fornax-api,
+`Fornax.open().transcriber("qwen3-asr-0.6b")` transcribes with it in-process (fornax-llama on the classpath) or on a
+server alike: a `Transcription` whose `language` is null and whose `words` are empty, and a language asked for is
+refused. A Whisper model's `Transcription` has each word in `words()`, a `Transcription.Word` with its `text`, `start`
+and `end` in seconds: in-process the words `WhisperModel` gives, on a server those of its `verbose_json`, so the two
+are the same.
+
+To know before a run whether a model times its words, look for its `WORD_TIMES` trait rather than at its name:
+`fornax.models(Capability.WORD_TIMES)` lists the transcription models that do, in-process or on a server, and a
+server's `GET /v1/models` lists `word_times` in their `capabilities`. Whisper's sets and any whisper.cpp file have it;
+Qwen3-ASR's haven't. An empty `words()` after a run doesn't tell you, as a clip with no speech gives none too. A server
+from before the trait lists it for no model, so its absence means "no, or not known": there, only a run's words say.
 
 ## Try it
 

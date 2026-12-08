@@ -49,8 +49,8 @@ public interface LocalProvider extends AutoCloseable {
     /**
      * The model by this name, or null if it isn't one this provider runs. Nothing loads until a call.
      *
-     * @throws IllegalArgumentException for a model of a kind it runs that it can't run (Qwen3-ASR for whisper's
-     *                                  transcription): {@code Fornax.open} asks no other provider
+     * @throws IllegalArgumentException for a model of a kind it runs that it refuses as named: {@code Fornax.open}
+     *                                  asks no other provider
      */
     Model open(String id);
 
@@ -126,6 +126,13 @@ public interface LocalProvider extends AutoCloseable {
      */
     default org.liberationdata.fornax.api.Download download(String id,
             java.util.function.Consumer<org.liberationdata.fornax.api.DownloadProgress> progress) { return null; }
+
+    /**
+     * How long a model it loaded stays loaded unused before it is unloaded; empty for never. The providers of one
+     * {@code Fornax} keep their models in one pool, so they give the same answer, the pool's. By default empty: a
+     * provider that keeps no models in a pool unloads none for being idle.
+     */
+    default java.util.Optional<java.time.Duration> idleTimeout() { return java.util.Optional.empty(); }
 
     /**
      * Cuts off its calls under way and frees what it holds itself; models it keeps in its {@link Shared} state (the

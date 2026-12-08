@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.internal;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.api.Song;
+import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.internal.Requests;
 
 import java.util.Set;
@@ -8,44 +10,32 @@ import java.util.Set;
 /**
  * Songs made by a song engine's in-process provider (fornax-acestep's, fornax-yue2's), for Fornax4j Server's
  * {@code /v1/audio/songs}, on that provider's pool and {@code close()}: the server reaches every engine through a
- * provider, so that its models load, unload and are pinned as every route's are. fornax-api has no interface for songs
- * yet, so the server calls this one.
+ * provider, so that its models load, unload and are pinned as every route's are; and fornax-api's
+ * {@link org.liberationdata.fornax.api.SongMaker} in-process, through {@link #song(String, SongRequest)}
+ * ({@link SongProvider}'s handles).
  *
  * <p>Here, in fornax-core, as two engine modules implement it and the server calls both: neither depends on the other.
  *
  * <p>Its checks ({@link #check}, {@link #checkPrompt}, {@link #checkLyrics}) are of single fields, there so that a
- * refusal names its field (a 400 on {@code prompt}). They are never the only check of a request: an engine's own check
+ * refusal names its field (a 400 on {@code prompt}); they are fornax-api's ({@link Requests#song}), so that its client
+ * refuses a song as a server and the providers do. They are never the only check of a request: an engine's own check
  * of what its engine will read ({@code AceStepModel.checked}, {@code Yue2Model.checked}) is, and a caller runs it too, on
  * the request it sends, before anything costly (a lookup, a download, a load, a reply).
  *
  * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because the server and the engine
  * modules are other modules. Don't build on it: it may change or go in any release. Applications make songs with
- * {@code AceStepModel} or {@code Yue2Model}.
+ * fornax-api's {@code SongMaker}, or with {@code AceStepModel} or {@code Yue2Model}.
  */
 public interface Songs {
 
-    /**
-     * The longest song a request asks for, in seconds: 10 minutes, acestep.cpp's own limit. Fornax4j Server refuses a
-     * longer {@code duration}, and the song providers size a set's working memory for a song this long.
-     */
-    int MAX_SECONDS = 600;
+    /** The longest song a request asks for, in seconds: {@link Requests#MAX_SONG_SECONDS}. */
+    int MAX_SECONDS = Requests.MAX_SONG_SECONDS;
 
-    /**
-     * The most lyrics a request takes, in characters ({@link String#length}: UTF-16 units): a long song's words several
-     * times over. Fornax4j Server refuses longer {@code lyrics}, and the ACE-Step provider sizes its lyric encoder's
-     * working memory for lyrics this long.
-     */
-    int MAX_LYRICS = 8192;
+    /** The most lyrics a request takes, in characters: {@link Requests#MAX_LYRICS}. */
+    int MAX_LYRICS = Requests.MAX_LYRICS;
 
-    /**
-     * The longest {@code prompt} a request takes, in characters ({@link String#length}: UTF-16 units): a style several
-     * paragraphs long. Fornax4j Server refuses a longer one, as the song providers' working memory is sized for every
-     * text that feeds an encoder: ACE-Step's text encoder (Qwen3-Embedding: 1024 wide, a 3072-wide feed-forward) takes
-     * the caption whole, and its tokenizer, byte-level BPE, makes at most 3 tokens of a UTF-16 unit, so at most 6144
-     * tokens and the template around them, a few hundred MiB of the encoder's working memory. YuE2 puts the style in its
-     * LM's prompt, inside the LM's 24576-token context.
-     */
-    int MAX_PROMPT = 2048;
+    /** The longest {@code prompt} a request takes, in characters: {@link Requests#MAX_SONG_PROMPT}. */
+    int MAX_PROMPT = Requests.MAX_SONG_PROMPT;
 
     /**
      * Refuses a request past the bounds a set's working memory is sized for: a {@link Request#prompt} that
@@ -59,9 +49,7 @@ public interface Songs {
     static void check(Request r) {
         checkPrompt(r.prompt());
         checkLyrics(r.lyrics());
-        // named as the server's field, duration, as Requests' messages are
-        if (r.seconds() < 1) throw new IllegalArgumentException("duration must be a whole number (1 or more)");
-        if (r.seconds() > MAX_SECONDS) throw new IllegalArgumentException("duration can be at most " + MAX_SECONDS);
+        Requests.songSeconds(r.seconds());   // named as the server's field, duration, as Requests' messages are
     }
 
     /**
@@ -70,11 +58,7 @@ public interface Songs {
      *
      * @throws IllegalArgumentException {@link Requests#prompt}'s, or "prompt can be at most 2048 characters"
      */
-    static void checkPrompt(String prompt) {
-        Requests.prompt(prompt);
-        if (prompt.length() > MAX_PROMPT)
-            throw new IllegalArgumentException("prompt can be at most " + MAX_PROMPT + " characters");
-    }
+    static void checkPrompt(String prompt) { Requests.songPrompt(prompt); }
 
     /**
      * Refuses lyrics longer than {@link #MAX_LYRICS}, or with a NUL in them, as the prompt is refused; null, the set's
@@ -82,12 +66,7 @@ public interface Songs {
      *
      * @throws IllegalArgumentException "lyrics can be at most 8192 characters", or "lyrics has a NUL character in it"
      */
-    static void checkLyrics(String lyrics) {
-        if (lyrics == null) return;
-        if (lyrics.length() > MAX_LYRICS)
-            throw new IllegalArgumentException("lyrics can be at most " + MAX_LYRICS + " characters");
-        if (lyrics.indexOf('\0') >= 0) throw new IllegalArgumentException("lyrics has a NUL character in it");
-    }
+    static void checkLyrics(String lyrics) { Requests.lyrics(lyrics); }
 
     /**
      * What a song is asked for, checked by the server and by the song providers ({@link #check}).
@@ -99,7 +78,19 @@ public interface Songs {
      * @param seed    the seed, for the same song again
      * @param steps   the diffusion steps, or null for the set's own
      */
-    record Request(String prompt, String lyrics, int seconds, long seed, Integer steps) {}
+    record Request(String prompt, String lyrics, int seconds, long seed, Integer steps) {
+        /**
+         * fornax-api's request, checked as a server checks it ({@link Requests#song}), with a random seed where it names
+         * none, as a server picks one ({@link Requests#randomSongSeed}).
+         *
+         * @throws IllegalArgumentException for the first value refused
+         */
+        public static Request of(SongRequest r) {
+            Requests.song(r);
+            return new Request(r.prompt(), r.lyrics(), r.seconds(), r.seed() != null ? r.seed() : Requests.randomSongSeed(),
+                    r.steps());
+        }
+    }
 
     /**
      * The catalogue engines ({@code ModelSet.engine()}) whose sets this makes songs with, the server picking the
@@ -127,4 +118,15 @@ public interface Songs {
      * @throws IllegalStateException    "this Fornax is closed", once the provider is closed or it cut the call off
      */
     Audio song(String model, Request request);
+
+    /**
+     * fornax-api's song in-process: the request checked and given its seed ({@link Request#of}), then {@link #song}'s,
+     * handed back through the WAV a server sends ({@link Audio#track}) with the seed it was made with.
+     *
+     * @throws IllegalArgumentException as {@link Request#of} and {@link #song} throw
+     */
+    default Song song(String model, SongRequest request) {
+        Request r = Request.of(request);
+        return new Song(song(model, r).track(), r.seed());
+    }
 }

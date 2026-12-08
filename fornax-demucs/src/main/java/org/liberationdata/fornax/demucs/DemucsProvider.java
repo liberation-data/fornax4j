@@ -6,6 +6,8 @@ import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.StemSeparator;
+import org.liberationdata.fornax.api.Track;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.internal.Separations;
 
@@ -15,12 +17,9 @@ import java.util.Set;
 /**
  * Stem separation in-process, through stems.cpp: with fornax-demucs on the classpath, {@code Fornax.open()} lists and
  * keeps stems.cpp models (a reference such as {@code thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf}, or a GGUF's
- * path) in the one pool its other engines share, and Fornax4j Server separates through it ({@link Separations}), so a
- * stems model is found, admitted, loaded, pinned and unloaded as every route's model is. {@link InProcessProvider} has
- * the rest: names, downloads, the pool, closing.
- *
- * <p>fornax-api has no stems interface yet, so a model opened here has the {@link Capability#STEMS} trait and nothing
- * to call it through; an application separates with {@link DemucsModel}.
+ * path) in the one pool its other engines share, and runs it as fornax-api's {@link StemSeparator}; Fornax4j Server
+ * separates through it too ({@link Separations}), so a stems model is found, admitted, loaded, pinned and unloaded as
+ * every route's model is. {@link InProcessProvider} has the rest: names, downloads, the pool, closing.
  *
  * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}.
  */
@@ -52,8 +51,13 @@ public final class DemucsProvider extends InProcessProvider implements Separatio
         return call(model, Capability.STEMS, (DemucsModel m) -> m.separate(audio));
     }
 
-    /** A stems.cpp model: its name and traits, with no capability interface of fornax-api's to call it through yet. */
-    static final class Handle extends InProcessProvider.Handle {
+    /** A stems.cpp model as a {@link StemSeparator}. */
+    final class Handle extends InProcessProvider.Handle implements StemSeparator {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+        @Override public org.liberationdata.fornax.api.Stems separate(Track song) {
+            need(Capability.STEMS);
+            return stems(id(), song);
+        }
     }
 }

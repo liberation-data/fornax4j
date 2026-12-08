@@ -10,6 +10,8 @@ import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.HubAccessDeniedException;
+import org.liberationdata.fornax.api.ImageEditor;
+import org.liberationdata.fornax.api.ImageMaker;
 import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
@@ -17,11 +19,12 @@ import org.liberationdata.fornax.api.NoRoomException;
 import org.liberationdata.fornax.api.ServerFailedException;
 import org.liberationdata.fornax.api.ServerRefusedException;
 import org.liberationdata.fornax.api.ServerUnreachableException;
+import org.liberationdata.fornax.api.SongMaker;
+import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.UnexpectedReplyException;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.api.UnsupportedByServerException;
 import org.liberationdata.fornax.hub.GgufFiles;
-import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
 
@@ -76,14 +79,14 @@ import java.util.function.UnaryOperator;
  * ({@link #health}), by this, never reported, logged or given to a process the backend starts ({@link Mp4}). With no server, {@code FORNAX_LOCAL=off} makes every model refuse; with one it
  * changes nothing, as then no model runs on this computer at all (fornax4j#417).
  *
- * <p>Each chat, tool-calling and vision request is placed on its own ({@link #place}): a model the server serves,
- * with the traits the request needs, runs there, and any other is refused ({@link #MODEL_NOT_SERVED}), never run here.
- * A server that can't be reached, refuses the key or fails is the request's error, naming it, and nothing runs here
- * instead; with a server set in Settings that can't be used, which was never asked, every such request is an error
- * naming the problem ({@link #SERVER_UNUSABLE}). Images, songs, video and transcription have no remote path yet, as
- * fornax-api's remote side doesn't cover what the studio asks of them: with a server their routes refuse them
- * ({@link Features}), and they never run here instead. Loading, unloading and pinning a model go to the server's model
- * routes ({@link #manage}), as the server's health says it has them ({@link #loads}).
+ * <p>Each chat, tool-calling, vision, image, song and transcription request is placed on its own ({@link #place}): a
+ * model the server serves, with the traits the request needs, runs there, and any other is refused
+ * ({@link #MODEL_NOT_SERVED}), never run here. A server that can't be reached, refuses the key or fails is the request's
+ * error, naming it, and nothing runs here instead; with a server set in Settings that can't be used, which was never
+ * asked, every such request is an error naming the problem ({@link #SERVER_UNUSABLE}). Video has no remote path yet,
+ * as no server serves it: with a server its route refuses it ({@link Features}), and it never runs here instead.
+ * Loading, unloading and pinning a model go to the server's model routes ({@link #manage}), as the server's health
+ * says it has them ({@link #loads}).
  *
  * <p>The studio knows a model by its own id ({@link Catalog}); a server by the names Fornax gives it in
  * {@code /v1/models} ({@link #serverName}): the catalogue's set ids ({@code qwen3-4b}, {@code qwen3-vl-4b}), and the
@@ -278,12 +281,17 @@ final class Placement implements AutoCloseable {
      * URL without user info, query or fragment, or null), {@code provided} (set by the app that started the backend,
      * so not Studio's to change), {@code valid} and {@code problem} (false, and why in fixed words, for a server set in
      * Settings that can't be used), {@code local} ({@code on} or {@code off}) and {@code features} (where each feature
-     * runs, {@link Features#of}). Never the key.
+     * runs, {@link Features#of}); and with a server whose health says its idle timeout, {@code idleMinutes}: how long an
+     * unpinned model stays loaded unused there, or null when it never unloads one for being idle ({@link Idle}). Absent
+     * where that isn't known. Never the key. The server's health is asked once for all of it.
      */
     Map<String, Object> status() {
-        return Json.obj("placement", onServer() ? "server" : "local", "server", shown,
+        Health health = onServer() ? health() : Health.UNKNOWN;
+        Map<String, Object> out = Json.obj("placement", onServer() ? "server" : "local", "server", shown,
                 "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off",
-                "features", Features.of(this));
+                "features", Features.of(this, health));
+        if (health.idle().said()) out.put("idleMinutes", health.idle().minutes());
+        return out;
     }
 
     /**
@@ -305,9 +313,8 @@ final class Placement implements AutoCloseable {
      * <p>With a server, nothing runs on this computer (fornax4j#417): a model the server doesn't serve is refused,
      * naming the server ({@link #MODEL_NOT_SERVED}), whatever {@code FORNAX_LOCAL} says; and with a server set in
      * Settings that can't be used, no model is placed at all ({@link #SERVER_UNUSABLE}). An explicit load doesn't come
-     * here: with a server it goes to the server's model routes ({@link #manage}). What has no remote path yet (images,
-     * songs, video, transcription) doesn't either: with a server it is refused at its route ({@link Features}), and with
-     * none it runs here.
+     * here: with a server it goes to the server's model routes ({@link #manage}). What has no remote path yet (video)
+     * doesn't either: with a server it is refused at its route ({@link Features}), and with none it runs here.
      *
      * @throws ServerFailure            when the server can't be reached, refuses the key, or fails: never run here instead
      * @throws InvalidServer            when the server set in Settings can't be used, or doesn't serve the model: never
@@ -405,6 +412,20 @@ final class Placement implements AutoCloseable {
     }
 
     /**
+     * The model on the server as fornax-api's handle for {@code api} ({@link ImageMaker}, {@link ImageEditor},
+     * {@link SongMaker}, {@link Transcriber}): what the image, song and transcription routes call there, as
+     * {@link #remote(Where, Consumer)} is what chat calls. Asked within {@link #askTimeout}; the call made on it then
+     * waits as long as the work takes.
+     *
+     * @throws ServerFailure when the server can't be reached, refuses the key, or fails ({@link #failure})
+     */
+    <T> T remote(Where where, Class<T> api) {
+        if (!where.remote()) throw new IllegalArgumentException("the model runs here");
+        try { return asked(() -> fornax.open(where.serverName()).as(api)); }
+        catch (RuntimeException e) { throw failure(e); }
+    }
+
+    /**
      * Downloads {@code name} to the server's disk (fornax-api's {@link Fornax#download}, {@code POST
      * /v1/models/{id}/download}), {@code progress} told how far it has got from another thread: a catalogue alias or a
      * Hugging Face reference ({@code org/name[@revision][:TAG]}), as {@code fornax pull} takes them. A download of the
@@ -454,9 +475,34 @@ final class Placement implements AutoCloseable {
      * @param contextSizes whether a load or pin takes a context size, and the estimate route answers
      *                     ({@code "context_sizes": true}): false for a server from before sizes, which drops one it is
      *                     sent, so that the context picker isn't offered against it
+     * @param idle         the server's idle timeout, where its health says it ({@link Idle}), so that Load and Pin can
+     *                     say when a model unloads there
      */
-    record Health(Boolean downloads, Boolean loads, Boolean contextSizes) {
+    record Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle) {
         static final Health UNKNOWN = new Health(null, null, null);
+
+        /** What the server said, its idle timeout not said. */
+        Health(Boolean downloads, Boolean loads, Boolean contextSizes) {
+            this(downloads, loads, contextSizes, Idle.UNSAID);
+        }
+    }
+
+    /**
+     * The server's idle timeout, as {@code /health}'s {@code idle_minutes} says it (fornax4j#542): whether it said, and
+     * then the minutes an unpinned model stays loaded unused, or null when the server never unloads one for being idle.
+     * A server from before the field says nothing, so Studio says nothing of when a model unloads there.
+     */
+    record Idle(boolean said, Double minutes) {
+        static final Idle UNSAID = new Idle(false, null);
+
+        /** {@code idle_minutes} as the health gives it: a number of minutes, null (never), or absent or another type. */
+        static Idle of(Map<String, Object> health) {
+            if (!health.containsKey("idle_minutes")) return UNSAID;
+            Object v = health.get("idle_minutes");
+            if (v == null) return new Idle(true, null);
+            return v instanceof Number n && n.doubleValue() > 0 && Double.isFinite(n.doubleValue())
+                    ? new Idle(true, n.doubleValue()) : UNSAID;
+        }
     }
 
     /**
@@ -475,7 +521,7 @@ final class Placement implements AutoCloseable {
             if (r.statusCode() != 200) return Health.UNKNOWN;
             Map<String, Object> said = Json.object(r.body());
             return new Health(said.get("downloads") instanceof Boolean b ? b : Boolean.FALSE,
-                    said.get("load") instanceof String, Boolean.TRUE.equals(said.get("context_sizes")));
+                    said.get("load") instanceof String, Boolean.TRUE.equals(said.get("context_sizes")), Idle.of(said));
         } catch (IOException | IllegalArgumentException e) {   // can't be reached, or answered with something else
             return Health.UNKNOWN;
         } catch (InterruptedException e) {
@@ -793,14 +839,14 @@ final class Placement implements AutoCloseable {
     /**
      * The server's name for {@code m}, among those it serves with every trait in {@code needs}, or null when it serves
      * none of them. In order: the server's own name, as {@link ServerModels} lists it after the kind ({@code chat:},
-     * {@code vision:}, {@code embedding:}); one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
+     * {@code vision:}, {@code image:} and the rest); one of {@link #names}, the catalogue's (case aside, as the server takes them); then a
      * Hugging Face reference the server was started with ({@code owner/repo[:tag]}) for the repo of {@code m}'s GGUF,
      * whose tag picks its file as the server's own lookup does: no tag (the repo's only GGUF), the file's name or path,
      * or a part of its path (a quant such as {@code Q4_K_M}, which may be a folder's name).
      */
     static String serverName(Catalog.Model m, List<ModelInfo> served, Set<Capability> needs) {
         List<ModelInfo> usable = served.stream().filter(s -> s.capabilities().containsAll(needs)).toList();
-        // the server's own name, as its listing gave it (ServerModels: chat:, vision: or embedding:<name>), case aside
+        // the server's own name, as its listing gave it (ServerModels: chat:, image: and so on, then <name>), case aside
         String own = m.id().substring(m.id().indexOf(':') + 1);
         for (ModelInfo s : usable) if (s.id().equalsIgnoreCase(own)) return s.id();
         for (String name : names(m))
@@ -815,19 +861,11 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * The catalogue's names for {@code m}: the set its id names ({@code vision:qwen3-vl-4b} is the set
-     * {@code qwen3-vl-4b}'s alias), else the set whose GGUF it is (a chat model the studio found in the cache by its
-     * file), each by its id, then its aliases.
+     * The catalogue's names for {@code m}: its set's ({@link Catalog#set}), by its id, then its aliases.
      */
     static List<String> names(Catalog.Model m) {
         List<String> out = new ArrayList<>();
-        ModelSet set = ModelCatalog.byName(m.id()).orElse(null);
-        if (set == null) {
-            Catalog.Part gguf = m.parts().stream().filter(p -> p.role().equals("gguf")).findFirst().orElse(null);
-            if (gguf != null) set = ModelCatalog.all().stream().filter(s -> s.part("gguf").map(p -> p.sources().stream()
-                    .anyMatch(f -> f.repo().equalsIgnoreCase(gguf.repo()) && f.file().equals(gguf.file()))).orElse(false))
-                    .findFirst().orElse(null);
-        }
+        ModelSet set = Catalog.set(m);
         if (set != null) {
             out.add(set.id());
             out.addAll(set.aliases());

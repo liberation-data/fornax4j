@@ -10,7 +10,11 @@ import java.util.stream.Collectors;
  * reranker never is.
  *
  * <p>Each trait that you call through an interface names it ({@link #api()}); {@code TOOLS}, {@code GENERIC_TOOLS} and
- * {@code THINKING} change how you chat with a model rather than add a way to call it, so they have none.
+ * {@code THINKING} change how you chat with a model, and {@code WORD_TIMES} what a transcription gives, rather than add
+ * a way to call it, so they have none.
+ *
+ * <p>A Fornax4j Server older than a trait doesn't list it, so a trait's absence means "no, or not known" rather than
+ * "no".
  */
 public enum Capability {
     /** Reads text and answers in text: {@link Chat}. */
@@ -45,26 +49,34 @@ public enum Capability {
     THINKING(null, "fornax-llama"),
     /** Turns text into vectors: {@link Embedder}. */
     EMBEDDING(Embedder.class, "fornax-llama"),
-    /** Scores documents against a query. */
-    RERANK(null, "fornax-llama"),
+    /** Scores documents against a query: {@link Reranker}. */
+    RERANK(Reranker.class, "fornax-llama"),
     /** Writes down speech: {@link Transcriber}. */
     TRANSCRIPTION(Transcriber.class, "fornax-whisper"),
+    /**
+     * Times each word it writes down ({@link Transcription#words()}), as well as each segment: a whisper.cpp model (a
+     * catalogue Whisper set, or a whisper.cpp file by reference or path), listed with {@link #TRANSCRIPTION}. A model
+     * without it, Qwen3-ASR, gives text alone, and a Fornax4j Server refuses it a request for word times. A server
+     * older than this trait lists it for none of its models, so its absence means "no, or not known": with such a
+     * server only a transcription's words say, and no words is also what a clip with no speech gives.
+     */
+    WORD_TIMES(null, "fornax-whisper"),
     /** Speaks text: {@link Speaker}. */
     SPEECH(Speaker.class, "fornax-tts"),
     /** Draws an image from a prompt: {@link ImageMaker}. */
     IMAGE(ImageMaker.class, "fornax-sd"),
     /**
-     * Edits the images it is given, as its prompt says: an image set that takes reference images (Qwen-Image-Edit,
-     * which needs one, and FLUX.2 [klein], which draws from a prompt alone too). A Fornax4j Server runs it at
-     * {@code POST /v1/images/edits}; there is no interface for it here yet.
+     * Edits the images it is given, as its prompt says: {@link ImageEditor}. An image set that takes reference images
+     * (Qwen-Image-Edit, which needs one, and FLUX.2 [klein], which draws from a prompt alone too); a Fornax4j Server
+     * runs it at {@code POST /v1/images/edits}.
      */
-    IMAGE_EDIT(null, "fornax-sd"),
+    IMAGE_EDIT(ImageEditor.class, "fornax-sd"),
     /** Makes a clip. */
     VIDEO(null, "fornax-sd"),
-    /** Makes a song from a style and lyrics. */
-    SONG(null, "fornax-acestep"),
-    /** Separates a song into stems. */
-    STEMS(null, "fornax-demucs"),
+    /** Makes a song from a style and lyrics: {@link SongMaker}. */
+    SONG(SongMaker.class, "fornax-acestep"),
+    /** Separates a song into stems: {@link StemSeparator}. */
+    STEMS(StemSeparator.class, "fornax-demucs"),
     /** Finds what a text names in an image. */
     DETECTION(null, null),
     /** Masks what a box marks in an image. */

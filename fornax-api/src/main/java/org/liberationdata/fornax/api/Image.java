@@ -4,11 +4,12 @@ import java.nio.ByteBuffer;
 import java.util.Objects;
 
 /**
- * An image an {@link ImageMaker} drew: a PNG file's bytes, and its size in pixels. PNG rather than a
- * {@code java.awt.image.BufferedImage}, so fornax-api needs no {@code java.desktop}, and because a PNG is what a Fornax4j
- * Server sends: in-process and remote images are the same bytes. Write it to a file as it is, or read it with
- * {@code ImageIO.read(new ByteArrayInputStream(png))}. A chat shows a vision model images of this type too
- * ({@link Message#user(String, java.util.List)}): {@link #of} makes one from a PNG file's bytes.
+ * An image an {@link ImageMaker} drew or an {@link ImageEditor} made: a PNG file's bytes, and its size in pixels. PNG
+ * rather than a {@code java.awt.image.BufferedImage}, so fornax-api needs no {@code java.desktop}, and because a PNG is
+ * what a Fornax4j Server sends: in-process and remote images are the same bytes. Write it to a file as it is, or read
+ * it with {@code ImageIO.read(new ByteArrayInputStream(png))}. A chat shows a vision model images of this type too
+ * ({@link Message#user(String, java.util.List)}), and an {@link ImageEditor} is given them to edit
+ * ({@link ImageEditRequest}): {@link #of} makes one from a PNG file's bytes.
  */
 public record Image(byte[] png, int width, int height) {
     public Image {

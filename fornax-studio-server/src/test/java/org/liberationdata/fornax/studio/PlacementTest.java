@@ -43,19 +43,21 @@ class PlacementTest {
 
     /**
      * The features in server placement (fornax4j#417): what has a remote path goes there (loading models too, through
-     * the server's model routes), and the rest isn't supported.
+     * the server's model routes; images, songs and transcription since fornax-studio#143), and the rest (video, the hub
+     * token) isn't supported.
      */
     static final Map<String, Object> SERVER_FEATURES = Json.obj("chat", "server", "tools", "server", "inspect", "server",
-            "image", "unsupported", "song", "unsupported", "video", "unsupported", "transcription", "unsupported",
+            "image", "server", "song", "server", "video", "unsupported", "transcription", "server",
             "load", "server", "pull", "server", "hubToken", "unsupported");
 
     /** With no server, every feature runs here, and the table names each. */
     @Test void withNoServerEveryFeatureRunsHere() {
         try (var p = Placement.here()) {
-            var features = Features.of(p);
+            var features = Features.of(p, p.health());
             assertEquals(Features.Feature.values().length, features.size());
             features.forEach((k, v) -> assertEquals("local", v, k));
             assertEquals(features, p.status().get("features"));
+            assertFalse(p.status().containsKey("idleMinutes"), "no server, no idle timeout to say");
         }
     }
 
@@ -63,10 +65,11 @@ class PlacementTest {
     @Test void anUnusableSettingsServerIsStillServerPlacement() {
         try (var p = of("FORNAX_SERVER", "not a url", Placement.MARKER, "settings")) {
             assertTrue(p.onServer());
-            assertEquals(SERVER_FEATURES, Features.of(p));
-            var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.IMAGE));
+            assertEquals(SERVER_FEATURES, Features.of(p, p.health()));
+            var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.VIDEO));
             assertEquals(Features.NOT_SUPPORTED, e.getMessage());
             Features.require(p, Features.Feature.CHAT);   // chat goes to the placement, which says why it can't
+            Features.require(p, Features.Feature.IMAGE);   // and so does an image (fornax-studio#143)
         }
     }
 

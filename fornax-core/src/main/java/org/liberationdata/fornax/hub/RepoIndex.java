@@ -3,6 +3,7 @@ package org.liberationdata.fornax.hub;
 import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.hub.HubException.Reason;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -10,16 +11,23 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
  * A repo's file list from the Hub's API: what {@link FornaxHub#fetch} picks a model reference's files from, and
- * {@code fornax pull org/name}'s GGUF picker, tags and globs. Only the list: {@link FornaxHub} downloads the files.
+ * {@code fornax pull org/name}'s GGUF picker, tags and globs; and the start of a GGUF's header
+ * ({@link #ggufMetadata}), for what a model is before it is downloaded. Only those: {@link FornaxHub} downloads the files.
  */
 public final class RepoIndex {
     /** A file in a repo, with its size (-1 when the Hub didn't say). */
@@ -147,21 +155,8 @@ public final class RepoIndex {
     public RepoInfo info(String repo, String revision) throws IOException {
         if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": listing its files needs the Hub, and HF_HUB_OFFLINE "
                 + "is set. Unset it to download from " + repo + "; a model already in the cache is used without the Hub.");
-        URI endpoint = this.endpoint.get();
-        URI uri = URI.create(endpoint + "/api/models/" + repo + "/revision/" + encode(revision) + "?blobs=true");
-        HttpResponse<InputStream> r = null;
-        for (int hops = 0; hops < 10; hops++) {   // the Hub's own redirects (a renamed repo) keep the token; others don't get it
-            HttpRequest.Builder req = HttpRequest.newBuilder(uri).header("User-Agent", "fornax");
-            if (token != null && HubHttp.sendsToken(uri, endpoint)) HubHttp.authorize(req, token, tokenFrom);
-            try { r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream()); }
-            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted", e); }
-            if (r.statusCode() < 300 || r.statusCode() >= 400) break;
-            r.body().close();   // a redirect's body is never read
-            String loc = r.headers().firstValue("Location").orElseThrow(() ->
-                    new HubException(Reason.PROTOCOL, repo, repo + ": a redirect without a Location"));
-            uri = uri.resolve(loc);
-        }
-        if (r.statusCode() >= 300 && r.statusCode() < 400) throw new HubException(Reason.PROTOCOL, repo, repo + ": too many redirects");
+        HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/api/models/" + repo + "/revision/" + encode(revision)
+                + "?blobs=true"), repo, null, null);
         byte[] body;
         try (InputStream in = r.body()) {
             if (r.statusCode() != 200) throw failure(r.statusCode(), repo, revision);
@@ -182,6 +177,89 @@ public final class RepoIndex {
         if (!(Json.get(json, "sha") instanceof String commit) || !CacheLayout.isCommit(commit))
             throw new HubException(Reason.PROTOCOL, repo, repo + ": the Hub didn't say which commit " + revision + " is");
         return new RepoInfo(repo, commit, List.copyOf(files));
+    }
+
+    /**
+     * The most of a GGUF {@link #ggufMetadata} reads: 256 KiB, asked for with a {@code Range}. The keys before a header's
+     * tokenizer (its architecture, hyperparameters and pooling type) are a few KB; the tokenizer's arrays after them
+     * are megabytes, and aren't read.
+     */
+    static final int MAX_HEADER_BYTES = 256 << 10;
+
+    /**
+     * How long {@link #ggufMetadata} waits for the file's answer, and then for its bytes: what it reads only adds to a
+     * listing, which shouldn't wait on a Hub or CDN that never answers, or sends the bytes a few at a time.
+     */
+    static final Duration HEADER_TIMEOUT = Duration.ofSeconds(20);
+
+    /**
+     * The metadata at the start of a GGUF in the repo, up to the first key {@code stop} takes
+     * ({@link GgufHeader#readUntil}), read from its first {@link #MAX_HEADER_BYTES} at most, without downloading the
+     * file: a {@code Range} request to the Hub's {@code /<repo>/resolve/<commit>/<path>}, with the token, which goes to
+     * the Hub alone, never to the CDN it redirects to. Empty when those bytes aren't a GGUF, or end before {@code stop}
+     * or the metadata does.
+     *
+     * @throws HubException             as the Hub refuses the file ({@code NOT_FOUND}, {@code ACCESS_DENIED}, ...),
+     *                                  and offline
+     * @throws IOException              when the Hub can't be reached, or it or the CDN doesn't answer, or send the
+     *                                  bytes, within {@link #HEADER_TIMEOUT} ({@link HttpTimeoutException})
+     * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message, or a
+     *                                  redirect is to an address the client can't ask (not HTTP, or not an address)
+     */
+    public Optional<Map<String, Object>> ggufMetadata(String repo, String commit, String path, Predicate<String> stop)
+            throws IOException {
+        return ggufMetadata(repo, commit, path, stop, HEADER_TIMEOUT);
+    }
+
+    /**
+     * {@link #ggufMetadata(String, String, String, Predicate)}, waiting {@code timeout} for each answer and for the
+     * bytes after it. The client's request timeout ends at the answer's headers, so the bytes have their own: the body
+     * is closed when it passes, which wakes the read.
+     */
+    Optional<Map<String, Object>> ggufMetadata(String repo, String commit, String path, Predicate<String> stop, Duration timeout)
+            throws IOException {
+        if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": reading " + path + "'s header needs the Hub, and HF_HUB_OFFLINE is set.");
+        HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/" + repo + "/resolve/" + encode(commit) + "/"
+                + HubHttp.encodePath(path)), repo, "bytes=0-" + (MAX_HEADER_BYTES - 1), timeout);
+        byte[] head;
+        var late = new AtomicBoolean();
+        try (InputStream in = r.body()) {   // closing it read to the cap drops the rest, from a server that sent it all
+            if (r.statusCode() != 200 && r.statusCode() != 206) throw failure(r.statusCode(), repo, commit);
+            var deadline = CompletableFuture.runAsync(() -> {
+                late.set(true);
+                try { r.body().close(); } catch (IOException e) { /* closed is all it is for */ }
+            }, CompletableFuture.delayedExecutor(timeout.toNanos(), TimeUnit.NANOSECONDS));
+            try { head = in.readNBytes(MAX_HEADER_BYTES); }
+            finally { deadline.cancel(false); }
+        } catch (IOException e) {
+            if (late.get()) throw new HttpTimeoutException(repo + ": " + path + "'s header didn't arrive within " + timeout);
+            throw e;
+        }
+        return GgufHeader.readUntil(new ByteArrayInputStream(head), stop);
+    }
+
+    /**
+     * A GET of {@code uri} (with {@code range}, and waiting {@code timeout} for each answer, unless null), following
+     * redirects by hand: the Hub's own (a renamed repo) keep the token, others (the CDN) don't get it. A redirect's body
+     * is never read.
+     */
+    private HttpResponse<InputStream> get(URI uri, String repo, String range, Duration timeout) throws IOException {
+        URI endpoint = this.endpoint.get();
+        for (int hops = 0; hops < 10; hops++) {
+            HttpRequest.Builder req = HttpRequest.newBuilder(uri).header("User-Agent", "fornax");
+            if (range != null) req.header("Range", range);
+            if (timeout != null) req.timeout(timeout);
+            if (token != null && HubHttp.sendsToken(uri, endpoint)) HubHttp.authorize(req, token, tokenFrom);
+            HttpResponse<InputStream> r;
+            try { r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream()); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted", e); }
+            if (r.statusCode() < 300 || r.statusCode() >= 400) return r;
+            r.body().close();
+            String loc = r.headers().firstValue("Location").orElseThrow(() ->
+                    new HubException(Reason.PROTOCOL, repo, repo + ": a redirect without a Location"));
+            uri = uri.resolve(loc);
+        }
+        throw new HubException(Reason.PROTOCOL, repo, repo + ": too many redirects");
     }
 
     private HubException failure(int code, String repo, String revision) {

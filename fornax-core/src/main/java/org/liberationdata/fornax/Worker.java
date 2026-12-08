@@ -160,6 +160,7 @@ public final class Worker implements AutoCloseable {
     volatile Consumer<Byte> written = type -> {};           // for tests: each frame's type, as it is written
     volatile Runnable afterShared = () -> {};               // for tests: a big payload is in shared memory, its frame not yet made
     volatile Runnable afterConnect = () -> {};               // for tests: a start that takes long, or fails once connected
+    volatile Consumer<Path> madeFolder = folder -> {};      // for tests: each temporary folder a start makes, as it is made
     private Incarnation current;          // guarded by lock: the one new calls go to
     private final List<Incarnation> retiring = new ArrayList<>();   // guarded by lock: ones a model failed in, ended once their other calls return
     private int generation;               // guarded by lock: the number of workers started
@@ -439,13 +440,13 @@ public final class Worker implements AutoCloseable {
             Path dir = null, shared = null;
             Process p = null;
             try {
-                dir = Files.createTempDirectory("fornax-worker-");  // owner-only on POSIX file systems
+                dir = made(Files.createTempDirectory("fornax-worker-"));  // owner-only on POSIX file systems
                 Path dev = Path.of("/dev/shm");
-                shared = Files.isDirectory(dev) && Files.isWritable(dev) ? Files.createTempDirectory(dev, "fornax-worker-") : dir;
+                shared = Files.isDirectory(dev) && Files.isWritable(dev) ? made(Files.createTempDirectory(dev, "fornax-worker-")) : dir;
                 Path sock = dir.resolve("s");
                 if (sock.toString().length() > 100) {  // sun_path is 104 to 108 bytes
                     if (shared != dir) deleteQuietly(dir);
-                    dir = Files.createTempDirectory(Path.of("/tmp"), "fornax-worker-");
+                    dir = made(Files.createTempDirectory(Path.of("/tmp"), "fornax-worker-"));
                     sock = dir.resolve("s");
                 }
                 try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
@@ -486,6 +487,11 @@ public final class Worker implements AutoCloseable {
                 abandon(p, dir, shared);
                 throw e;
             }
+        }
+
+        private Path made(Path folder) {
+            madeFolder.accept(folder);
+            return folder;
         }
 
         /** What there is of a worker that couldn't be started. */

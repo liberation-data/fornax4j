@@ -204,6 +204,8 @@ public final class LocalRuntime implements AutoCloseable {
     private volatile java.util.function.Predicate<String> savedPinned = id -> false;
     /** The context each model its host keeps pinned was pinned with ({@link #savedPins}), by id; 0 for none. */
     private volatile java.util.function.ToIntFunction<String> savedContext = id -> 0;
+    /** Told of each model served as requested ({@link #requested}): nothing unless its host says. */
+    private volatile Consumer<String> onRequested = id -> {};
     /**
      * Each GGUF's facts ({@link ModelFacts}), by use, file and {@link LocalModels#stamp}: a file is read again only once
      * it changes.
@@ -211,14 +213,17 @@ public final class LocalRuntime implements AutoCloseable {
     private final Map<String, ModelFacts> facts = new ConcurrentHashMap<>();
     /**
      * For each use, how the providers that run it lease a model found for it, in the order registered: what
-     * {@link #warm} loads with. A use has one provider but songs, whose sets two engines run ({@link #leases(Capability,
-     * Set, Leases)}).
+     * {@link #warm} loads with. A use has one provider but songs and transcription, whose sets two engines run
+     * ({@link #leases(Capability, Set, Leases)}).
      */
     private final Map<Capability, List<Registered>> leases = new ConcurrentHashMap<>();
 
-    /** A provider's way to lease a use's models, for the catalogue engines it runs: all of them when empty. */
-    private record Registered(Set<String> engines, Leases leases) {
-        boolean runs(String engine) { return engines.isEmpty() || engine == null || engines.contains(engine); }
+    /**
+     * A provider's way to lease a use's models, for the catalogue engines it runs (all of them when empty), and for a
+     * model named by reference or path, which has no catalogue set, if {@code files}.
+     */
+    private record Registered(Set<String> engines, boolean files, Leases leases) {
+        boolean runs(String engine) { return engine == null ? files : engines.isEmpty() || engines.contains(engine); }
     }
 
     /**
@@ -375,10 +380,26 @@ public final class LocalRuntime implements AutoCloseable {
      * as {@code acestep.cpp}): a use two engine modules run, each its own sets, as songs are. The first provider made
      * for an engine keeps it; an empty set is every engine, as {@link #leases(Capability, Leases)} is.
      */
-    public void leases(Capability use, Set<String> engines, Leases lease) {
+    public void leases(Capability use, Set<String> engines, Leases lease) { leases(use, engines, true, lease); }
+
+    /**
+     * {@link #leases(Capability, Set, Leases)}, and for a model named by reference or path only if {@code files}: false
+     * for a provider that runs its engines' catalogue sets alone, as Qwen3-ASR's (llama.cpp) transcription does, so that
+     * a whisper.cpp file named for transcription goes to the provider that runs those.
+     */
+    public void leases(Capability use, Set<String> engines, boolean files, Leases lease) {
         Objects.requireNonNull(use, "use");
         Objects.requireNonNull(lease, "lease");
-        leases.computeIfAbsent(use, u -> new CopyOnWriteArrayList<>()).add(new Registered(Set.copyOf(engines), lease));
+        leases.computeIfAbsent(use, u -> new CopyOnWriteArrayList<>()).add(new Registered(Set.copyOf(engines), files, lease));
+    }
+
+    /**
+     * Whether some provider here has registered to lease {@code use}'s models of this catalogue engine ({@link #leases}),
+     * or, for a null engine, a model named by reference or path: so that a provider that doesn't run a model can tell
+     * whether one here does, whichever was made first.
+     */
+    public boolean runs(Capability use, String engine) {
+        return leases.getOrDefault(use, List.of()).stream().anyMatch(r -> r.runs(engine));
     }
 
     /** The uses some provider has registered a way to lease models for ({@link #leases}): the ones {@link #warm} loads. */
@@ -921,10 +942,27 @@ public final class LocalRuntime implements AutoCloseable {
     public Downloads.Download download(String name) throws IOException {
         ModelSet set = models.downloadable(name);
         // served once on disk, before the download ends: a client following it never finds the model gone in between
-        Downloads.Download d = downloads.start(set, settings.hub(), s -> models.requested(s.id()));
-        if (d == null) models.requested(set.id());
+        Downloads.Download d = downloads.start(set, settings.hub(), s -> requested(s.id()));
+        if (d == null) requested(set.id());
         return d;
     }
+
+    /**
+     * Serves a model on disk as one downloaded here when asked ({@link LocalModels#requested}): requests may name it,
+     * and it is listed, downloads allowed or not; then tells its host ({@link #onRequested}), which may keep it for its
+     * next start, as Fornax4j Server keeps a model named by reference in its data directory. What {@link #download}
+     * does once its model is on disk, and what a host does for a model it kept, or one loaded by its own route.
+     */
+    public void requested(String id) {
+        models.requested(id);
+        onRequested.accept(id.strip());
+    }
+
+    /**
+     * Who is told of each model served as requested ({@link #requested}), after it is: from a download's thread for one
+     * that just finished, so it must not throw or block for long. One listener, the last set; none unless set (in-process).
+     */
+    public void onRequested(Consumer<String> listener) { this.onRequested = Objects.requireNonNull(listener, "listener"); }
 
     /**
      * The id a download of this name goes by ({@link #download}'s set's), without asking the Hub: a catalogue alias's

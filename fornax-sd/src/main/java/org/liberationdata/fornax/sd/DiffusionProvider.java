@@ -5,6 +5,8 @@ import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.ImageEditRequest;
+import org.liberationdata.fornax.api.ImageEditor;
 import org.liberationdata.fornax.api.ImageMaker;
 import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Model;
@@ -28,8 +30,9 @@ import java.util.concurrent.CompletionException;
  * runs a catalogue image set ({@code flux2-klein}, {@code z-image-turbo}, ...) as an {@link ImageMaker}. Sets load, and
  * requests are drawn, as Fornax4j Server does it ({@link ImageGeneration}), so the two give the same PNGs; a set that
  * needs an image to edit (Qwen-Image-Edit) has no {@link Capability#IMAGE} trait here or there, only
- * {@link Capability#IMAGE_EDIT}, which fornax-api has no interface for yet: Fornax4j Server edits through this provider
- * ({@link ImageEdits}), in the same pool ({@link InProcessProvider} has the rest: names, downloads, the pool, closing).
+ * {@link Capability#IMAGE_EDIT}: an {@link ImageEditor}, as FLUX.2 [klein] is too. Fornax4j Server edits through this
+ * provider ({@link ImageEdits}), in the same pool ({@link InProcessProvider} has the rest: names, downloads, the pool,
+ * closing).
  *
  * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}; use it through {@code Fornax}.
  */
@@ -74,13 +77,19 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
      * under {@link Capability#IMAGE}: one model loaded draws and edits alike.
      */
     @Override public List<Image> edit(String model, ImageRequest request, List<BufferedImage> images) {
+        List<DiffusionModel.Request> requests = editRequests(model, request, images);
+        return call(model, Capability.IMAGE, (DiffusionModel m) -> draw(m, requests));
+    }
+
+    /** {@link #edit}'s requests, checked as it says, before anything loads. */
+    private static List<DiffusionModel.Request> editRequests(String model, ImageRequest request,
+                                                             List<BufferedImage> images) {
         List<DiffusionModel.Request> drawn = requests(model, request);
         ModelSet set = ModelCatalog.require(model);   // a catalogue set: requests() refused any other name
         ImageGeneration.checkEdits(set);
         ImageGeneration.checkRefImages(set, images.size());
         List<BufferedImage> refs = images.stream().map(ImageGeneration::reference).toList();
-        List<DiffusionModel.Request> requests = drawn.stream().map(r -> r.withRefImages(refs)).toList();
-        return call(model, Capability.IMAGE, (DiffusionModel m) -> draw(m, requests));
+        return drawn.stream().map(r -> r.withRefImages(refs)).toList();
     }
 
     /** The images, one after another, as PNGs; refused between them once closed: close() stops only the one running. */
@@ -99,8 +108,34 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         return out;
     }
 
-    /** A catalogue image set as an {@link ImageMaker}: its traits say whether it may be used as one. */
-    final class Handle extends InProcessProvider.Handle implements ImageMaker {
+    /**
+     * The images, one after another, as PNGs, off the calling thread: each image is the engine's own future, which
+     * cancelling the returned one cancels: the run stops at its next step, or never starts if it is still waiting for the
+     * model's thread; the images not yet begun aren't.
+     */
+    private CompletableFuture<List<Image>> drawAsync(String id, List<DiffusionModel.Request> requests) {
+        return callAsync(id, Capability.IMAGE, (DiffusionModel m, CompletableFuture<List<Image>> out) -> {
+            List<Image> images = new ArrayList<>();
+            for (var r : requests) {
+                if (out.isDone()) throw new CancellationException("cancelled");
+                checkOpen();   // closed between images: close() stopped only the one under way
+                CompletableFuture<List<BufferedImage>> engine = m.generateAsync(r);
+                out.whenComplete((x, e) -> { if (out.isCancelled()) engine.cancel(true); });
+                try { images.addAll(images(engine.join())); }
+                catch (CompletionException e) {
+                    if (e.getCause() instanceof RuntimeException re) throw re;
+                    throw e;
+                }
+            }
+            return images;
+        });
+    }
+
+    /**
+     * A catalogue image set as an {@link ImageMaker} and an {@link ImageEditor}: its traits say whether it may be used as
+     * each.
+     */
+    final class Handle extends InProcessProvider.Handle implements ImageMaker, ImageEditor {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
 
         @Override public List<Image> generate(ImageRequest request) {
@@ -109,28 +144,23 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
             return call(id(), Capability.IMAGE, (DiffusionModel m) -> draw(m, requests));
         }
 
-        /**
-         * Each image is the engine's own future, which cancelling the returned one cancels: the run stops at its next
-         * step, or never starts if it is still waiting for the model's thread; the images not yet begun aren't.
-         */
+        /** Cancelling the future stops the drawing ({@link #drawAsync}). */
         @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
             need(Capability.IMAGE);
-            List<DiffusionModel.Request> requests = requests(id(), request);
-            return callAsync(id(), Capability.IMAGE, (DiffusionModel m, CompletableFuture<List<Image>> out) -> {
-                List<Image> images = new ArrayList<>();
-                for (var r : requests) {
-                    if (out.isDone()) throw new CancellationException("cancelled");
-                    checkOpen();   // closed between images: close() stopped only the one under way
-                    CompletableFuture<List<BufferedImage>> engine = m.generateAsync(r);
-                    out.whenComplete((x, e) -> { if (out.isCancelled()) engine.cancel(true); });
-                    try { images.addAll(images(engine.join())); }
-                    catch (CompletionException e) {
-                        if (e.getCause() instanceof RuntimeException re) throw re;
-                        throw e;
-                    }
-                }
-                return images;
-            });
+            return drawAsync(id(), requests(id(), request));
+        }
+
+        @Override public List<Image> edit(ImageEditRequest request) {
+            need(Capability.IMAGE_EDIT);
+            return DiffusionProvider.this.edit(id(), request);
+        }
+
+        /** Checked and decoded as {@link #edit(ImageEditRequest)} is; cancelling the future stops the drawing. */
+        @Override public CompletableFuture<List<Image>> editAsync(ImageEditRequest request) {
+            need(Capability.IMAGE_EDIT);
+            Requests.imageEdit(request);
+            List<BufferedImage> images = ImageEdits.decode(request.images());
+            return drawAsync(id(), editRequests(id(), ImageEdits.request(request, images), images));
         }
     }
 }

@@ -153,8 +153,18 @@ interface Engines extends AutoCloseable {
      */
     Speech speak(String model, String text, String voice, float speed);
 
-    /** language null to detect it; prompt null for none. */
+    /**
+     * language null to detect it; prompt null for none. A model that gives text alone ({@link #textOnly}) gives a
+     * transcript with no segments and no language, and takes neither a language nor a prompt (the route refuses both).
+     */
     Transcript transcribe(String model, Audio audio, String language, String prompt);
+
+    /**
+     * Whether the transcription model gives text alone, with no times, and detects the language itself (Qwen3-ASR,
+     * through llama.cpp), rather than Whisper's segments and words: found as {@link #transcribe} finds it, with nothing
+     * downloaded or loaded, and refused as it refuses it.
+     */
+    boolean textOnly(String model);
 
     /**
      * The audio split into the model's stems, in the model's order, each stereo at the audio's rate and length. A model

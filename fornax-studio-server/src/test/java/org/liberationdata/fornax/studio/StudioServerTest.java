@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.acestep.AceStepModel;
@@ -21,6 +22,7 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -203,6 +205,53 @@ class StudioServerTest {
         assertEquals(false, model("video:ltx-2.5-dev").get("available"));
     }
 
+    /**
+     * Each model says what it can do, as a Fornax4j Server's {@code /v1/models} would (fornax4j#540): a catalogue chat
+     * model what the catalogue declares, {@code tools} among it, though its chat is a stub; a preset its set's; and Get
+     * models each set's declaration, the website's Tools segment's data.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void eachModelAndSetSaysWhatItCanDoToolsAmongIt() throws Exception {
+        assertEquals(List.of("chat", "tools", "thinking"), model("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf").get("capabilities"));
+        assertEquals(List.of("chat", "vision", "tools"), model("vision:qwen3-vl-4b").get("capabilities"));
+        assertEquals(List.of("image", "image_edit"), model("image:flux2-klein").get("capabilities"));
+        assertEquals(List.of("song"), model("song:acestep-turbo").get("capabilities"));
+        var sets = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
+                .map(o -> (Map<String, Object>) o).collect(java.util.stream.Collectors.toMap(m -> (String) m.get("id"), m -> m));
+        assertEquals(List.of("chat", "tools"), sets.get("qwen3-4b").get("capabilities"), "not downloaded, but declared");
+        assertEquals(List.of("speech"), sets.get("kokoro").get("capabilities"));
+    }
+
+    /**
+     * A transcription model says whether it times its words (#582), here as a server would, so the Transcribe window's
+     * Word times option knows before a run: Whisper's presets and sets {@code word_times}, Qwen3-ASR's not.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void eachTranscriptionModelAndSetSaysWhetherItTimesItsWords() throws Exception {
+        assertEquals(List.of("transcription", "word_times"), model("transcription:whisper-base.en").get("capabilities"));
+        assertEquals(List.of("transcription", "word_times"), model("transcription:whisper-large-v3-turbo").get("capabilities"));
+        assertEquals(List.of("transcription"), model("transcription:qwen3-asr-0.6b").get("capabilities"));
+        var sets = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
+                .map(o -> (Map<String, Object>) o).collect(java.util.stream.Collectors.toMap(m -> (String) m.get("id"), m -> m));
+        assertEquals(List.of("transcription", "word_times"), sets.get("whisper-base.en").get("capabilities"));
+        assertEquals(List.of("transcription"), sets.get("qwen3-asr-1.7b").get("capabilities"));
+    }
+
+    /**
+     * A chat model that isn't the catalogue's says what its template can do once it is here, as a server reads it
+     * ({@code LlamaModel.templateTraits}, a stand-in here): tools through the generic format, for one without a format.
+     */
+    @Test void aChatModelOutsideTheCatalogueSaysWhatItsTemplateCanDo() throws Exception {
+        put(dir.resolve("hub"), "acme/Plain-GGUF", "Plain-Q4.gguf");
+        try (var s = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("out2"),
+                (gguf, tokens) -> 0L, gguf -> gguf.toString().endsWith("Plain-Q4.gguf")
+                        ? Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS) : Set.of())) {
+            @SuppressWarnings("unchecked") var plain = Json.list(s.status(), "models").stream().map(o -> (Map<String, Object>) o)
+                    .filter(m -> m.get("id").equals("chat:acme/Plain-GGUF/Plain-Q4.gguf")).findFirst().orElseThrow();
+            assertEquals(List.of("chat", "tools", "generic_tools"), plain.get("capabilities"));
+        }
+    }
+
     @Test void loadAndUnload() throws Exception {
         String id = "chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf";
         assertEquals(200, call("POST", "/api/models/load", "{\"id\": \"" + id + "\"}").statusCode());
@@ -325,6 +374,7 @@ class StudioServerTest {
         assertEquals(3L, event(s, "progress").get("step"));
         var done = event(s, "done");
         assertEquals(7L, done.get("seed"));
+        assertEquals(Placement.THIS_COMPUTER, done.get("ranOn"));
         var png = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + done.get("url"))).build(),
                 HttpResponse.BodyHandlers.ofByteArray());
         assertEquals("image/png", png.headers().firstValue("Content-Type").orElse(""));
@@ -502,6 +552,7 @@ class StudioServerTest {
         var done = event(s, "done");
         assertEquals(2.0, done.get("audioSeconds"));
         assertEquals("country", ((Map<?, ?>) done.get("request")).get("caption"));
+        assertEquals(Placement.THIS_COMPUTER, done.get("ranOn"));
         var part = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + done.get("url")))
                 .header("Range", "bytes=0-43").build(), HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(206, part.statusCode());
@@ -946,6 +997,7 @@ class StudioServerTest {
         assertEquals("de", done.get("language"));
         assertEquals(2.0, done.get("audioSeconds"));
         assertEquals(true, done.get("stub"));
+        assertEquals(Placement.THIS_COMPUTER, done.get("ranOn"));
         assertTrue(Json.dbl(done, "realtime", 0) > 0, done.toString());
         @SuppressWarnings("unchecked") var first = (Map<String, Object>) Json.list(done, "words").getFirst();
         assertEquals("(stub)", first.get("text"));   // stripped of whisper's leading space
@@ -1285,11 +1337,27 @@ class StudioServerTest {
     void theStubSettingTakesOnlyKindsAStubAnswers() {
         assertEquals(EnumSet.of(Catalog.Kind.chat, Catalog.Kind.image), StudioServer.stubKinds(" chat, ,image "));
         assertEquals(EnumSet.noneOf(Catalog.Kind.class), StudioServer.stubKinds(""));
-        for (String bad : new String[] {"embedding", "chat,embedding", "imag"}) {
+        for (String bad : new String[] {"embedding", "chat,embedding", "speech", "stems", "rerank", "imag"}) {
             var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.stubKinds(bad));
             assertTrue(e.getMessage().contains("the kinds it takes are chat, image, song, video, vision, transcription"),
                     e.getMessage());
         }
+    }
+
+    /** FORNAX_STUDIO_PARENT_PID: a pid above 0, or none when unset or blank; anything else refused in one line naming it. */
+    @Test
+    void theParentSettingTakesAPidOrNothing() {
+        assertEquals(java.util.OptionalLong.of(4242), StudioServer.parentPid(" 4242\n"));
+        assertEquals(java.util.OptionalLong.empty(), StudioServer.parentPid(null));
+        assertEquals(java.util.OptionalLong.empty(), StudioServer.parentPid(" "));
+        for (String bad : new String[] {"the-app", "12 34", "0", "-5", "4242x", "99999999999999999999"}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.parentPid(bad));
+            assertEquals("FORNAX_STUDIO_PARENT_PID is \"" + bad.strip() + "\", not a process id; leave it unset to run without a"
+                    + " parent", e.getMessage());
+        }
+        var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.parentPid("1\n2"));
+        assertEquals("FORNAX_STUDIO_PARENT_PID is \"1?2\", not a process id; leave it unset to run without a parent", e.getMessage(),
+                "one line, whatever the value holds");
     }
 
     @Test void keepsTheHomeFromBeforeTheRenameWhenItIsTheOnlyOne() throws Exception {

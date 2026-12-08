@@ -6,18 +6,13 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -79,38 +74,19 @@ class CoreDumpsTest {
 
     /** Starts Studio's server in its own JVM, with no models and stub engines, then stops it; its limit as it ended. */
     String limitOf(Map<String, String> env) throws Exception {
-        var pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "--enable-native-access=ALL-UNNAMED",
-                "-cp", System.getProperty("java.class.path"), Limit.class.getName()).redirectErrorStream(true);
-        pb.environment().keySet().removeAll(List.of("FORNAX_CORE_DUMPS", "FORNAX_STUDIO_SECRET", "FORNAX_STUDIO_PARENT_PID", "FORNAX_LIBRARY_PATH",
-                "FORNAX_MODEL_DIRS", "FORNAX_STUDIO_MODEL_DIRS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"));
-        pb.environment().putAll(Map.of("FORNAX_STUDIO_PORT", "0", "FORNAX_STUDIO_STUB", "chat,image,song,video,vision,transcription",
-                "FORNAX_STUDIO_HOME", tmp.resolve("studio").toString(), "FORNAX_STUDIO_FFMPEG", tmp.resolve("no-ffmpeg").toString(),
-                "HF_HUB_CACHE", Files.createDirectories(tmp.resolve("hub")).toString(), "HF_HUB_OFFLINE", "1"));
-        pb.environment().putAll(env);
+        var pb = StudioProcess.of(Limit.class, tmp, env);
         Process p = pb.start();
-        StringBuffer out = new StringBuffer();
-        CompletableFuture<Void> up = new CompletableFuture<>();
-        Thread reader = Thread.ofVirtual().start(() -> {
-            try (var r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                for (String l; (l = r.readLine()) != null; ) {
-                    out.append(l).append('\n');
-                    if (l.contains("[fornax-studio] listening")) up.complete(null);
-                }
-            } catch (Exception ignored) {
-                // the process has gone
-            }
-            up.complete(null);
-        });
+        var out = new StudioProcess.Output(p);
         try {
-            up.get(2, TimeUnit.MINUTES);
-            assertTrue(p.isAlive(), out::toString);
+            out.listening.get(2, TimeUnit.MINUTES);
+            assertTrue(p.isAlive(), out::text);
             p.toHandle().destroy();   // SIGTERM, so the shutdown hooks run (Limit's among them); Process.destroy would close its output too
-            assertTrue(p.waitFor(1, TimeUnit.MINUTES), out::toString);
-            assertTrue(reader.join(java.time.Duration.ofMinutes(1)), out::toString);   // the last lines, the limit among them
+            assertTrue(p.waitFor(1, TimeUnit.MINUTES), out::text);
+            assertTrue(out.reader.join(java.time.Duration.ofMinutes(1)), out::text);   // the last lines, the limit among them
         } finally {
             p.destroyForcibly();
         }
-        String text = out.toString();
+        String text = out.text();
         return text.lines().filter(l -> l.startsWith("core=")).map(l -> l.substring(5)).findFirst().orElseThrow(() -> new AssertionError(text));
     }
 

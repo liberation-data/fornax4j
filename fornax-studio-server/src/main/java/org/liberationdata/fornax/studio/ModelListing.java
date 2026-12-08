@@ -16,6 +16,10 @@ interface ModelListing {
      * The models and the memory: {@code models} (each with {@code id}, {@code kind}, {@code name}, {@code engine},
      * {@code available}, {@code sizeBytes}, {@code parts}, {@code defaults}, {@code loaded}, {@code inUse},
      * {@code loading}, {@code lastUsed}, {@code loadSeconds}, {@code stub}, {@code license}, {@code pinned},
+     * {@code capabilities} (its traits, lower case, as a Fornax4j Server's {@code /v1/models} names them: {@code tools}
+     * for a chat model that calls tools, {@code image} and {@code image_edit} for an image model that draws and edits,
+     * {@code word_times} for a transcription model that times its words;
+     * on this computer's side {@link Catalog#traits}, on a server's what it lists),
      * {@code takesContext} (whether a load or pin may choose its context size), {@code contextLength} (the context it is
      * loaded or loading with, else what a load without a size would give; null where unknown) and
      * {@code maxContextLength} (the window it was trained for; null where unknown); on a
@@ -42,8 +46,8 @@ interface ModelListing {
      * {@code loadSeconds} where it was timed, and on a server's side {@code pinned}, {@code underway} (true when the
      * server hadn't answered in time, its load going on there) and {@code server}. Nothing is downloaded.
      *
-     * @throws IllegalArgumentException for an id this side can't know (on a server's side, one that isn't a chat,
-     *                                  vision or embedding model's)
+     * @throws IllegalArgumentException for an id this side can't know (on a server's side, one of a kind it doesn't
+     *                                  list, video)
      * @throws Placement.InvalidServer  on a server's side, for a model it doesn't list ready to load
      */
     default Map<String, Object> load(String id) { return load(id, 0); }

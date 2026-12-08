@@ -163,7 +163,8 @@ class ModelCatalogTest {
                 case CHAT -> assertTrue(c.contains(Capability.CHAT) && !c.contains(Capability.VISION), m.id() + " " + c);
                 case VISION -> assertTrue(c.containsAll(Set.of(Capability.CHAT, Capability.VISION)), m.id() + " " + c);
                 case SPEECH -> assertEquals(Set.of(Capability.SPEECH), c, m.id());
-                case TRANSCRIPTION -> assertEquals(Set.of(Capability.TRANSCRIPTION), c, m.id());
+                case TRANSCRIPTION -> assertEquals(m.engine().equals("whisper.cpp")
+                        ? Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES) : Set.of(Capability.TRANSCRIPTION), c, m.id());
                 case IMAGE -> assertEquals(ModelCatalog.needsRefImage(m) ? Set.of(Capability.IMAGE_EDIT)
                         : ModelCatalog.takesRefImages(m) ? Set.of(Capability.IMAGE, Capability.IMAGE_EDIT)
                         : Set.of(Capability.IMAGE), c, m.id());

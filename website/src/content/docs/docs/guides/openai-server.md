@@ -58,7 +58,7 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 
 Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `stems`, `song`). A reranker is
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `stems`, `song`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `max_context_length`, the
@@ -115,11 +115,23 @@ check, so the server's own JVM doesn't load the library to list models ([isolati
 `capabilities` are empty for a model this server lists but can't run a
 request on: a vision model with `--engine jitllm`. An image set that edits has `image_edit` (`/v1/images/edits`):
 `flux2-klein` with `image`, as it draws from a prompt alone too, and `qwen-image-edit` alone, as it needs a picture.
+A transcription model that times each word lists `word_times` beside `transcription`: Whisper's sets and any
+whisper.cpp file, whose `verbose_json` has `words`, but not Qwen3-ASR's, which give text alone and refuse a request for
+times ([below](#speech-and-transcription)). A server from before `word_times` lists it for no model, so a client should
+read its absence as "no, or not known", not "no".
 
-`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true}`: `load` is
+Fornax4j Studio lists these same `capabilities` for each model it shows from a server (its `GET /api/models`), and the
+same traits, worked out the same way, for the models on its own computer and the catalogue's sets, so its Tools segment
+holds the chat models that list `tools`, and its Word times option is offered for the transcription models that list
+`word_times`.
+
+`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
+"idle_minutes": 15}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
-whether a client may [download a model](#downloading-a-model), and `context_sizes` that a load or pin takes a
-[context size](#context-size) and the estimate route answers. A server from before each leaves it out. Errors are OpenAI's: the HTTP status and
+whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
+[context size](#context-size) and the estimate route answers, and `idle_minutes` how long a model stays loaded unused
+before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle). A
+server from before each leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
@@ -303,10 +315,23 @@ The reply is a WAV, so ask for `response_format: "wav"` (an OpenAI client asking
 `ffmpeg -i in.mp3 in.wav`) at 8 to 384 kHz, with `whisper-base.en` unless `model` names another (`whisper-large-v3-turbo` for 99
 languages), and `language` and `prompt`. `response_format` is `json` (the default), `text`, `srt`, `vtt` or
 `verbose_json`, which has the segments, each word's start and end, and the language spoken by its English name
-(`english`), as OpenAI gives it. The server transcribes with Whisper only: `qwen3-asr-0.6b` and `qwen3-asr-1.7b`, which
-give text without word times, are refused (`fornax transcribe --model qwen3-asr-0.6b` runs them). A `language`
-whisper doesn't know is a 400 naming `language`, and audio too long to resample to whisper's 16 kHz a 400 naming
-`file`, as fornax-api's in-process transcriber refuses them.
+(`english`), as OpenAI gives it. A `language` whisper doesn't know is a 400 naming `language`, and audio too long to
+resample to whisper's 16 kHz a 400 naming `file`, as fornax-api's in-process transcriber refuses them.
+
+`qwen3-asr-0.6b` and `qwen3-asr-1.7b` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
+faster, but with no times, and the language detected but not said. They are listed with `kind: transcription` and
+`capabilities: ["transcription"]`, where Whisper's sets list `["transcription", "word_times"]`, and load, pin and count against the memory budget as any model does (their GGUF,
+their audio mmproj and an 8192-token KV cache). For them `json` and `text` are as Whisper's, and `verbose_json` is
+OpenAI's shape without its optional `segments` and `words`, which a model with no times can't fill, and with
+`language: null`:
+
+```json
+{"task": "transcribe", "language": null, "duration": 4.2, "text": "Hello there."}
+```
+
+What needs times or what they don't take is a 400 naming why, before the audio is decoded: `response_format` `srt` or
+`vtt`, `timestamp_granularities`, `language` (they detect it themselves, as `fornax transcribe --language` is refused
+for them) and `prompt`.
 
 ### Stems
 
@@ -488,8 +513,9 @@ unloading one doesn't):
 fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
 the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)). Fornax4j Studio
 connected to a server, in server mode or as a workspace in a Desk host, loads, unloads and pins through them, from its
-Models window, the server's chat, vision and embedding models alike (an embedding model loaded there is for the
-server's other clients, such as the host's apps): it offers them when `GET /health` says how the server loads (`load`), as a server with these routes
+Models window, every kind of model the server lists alike: chat, vision, embedding, image, song, speech, transcription,
+stems and rerank (one loaded there that Studio doesn't run on a server yet, such as an embedding or speech model, is for
+the server's other clients, such as the host's apps): it offers them when `GET /health` says how the server loads (`load`), as a server with these routes
 does, and shows each refusal as the server's, under its name.
 
 ```sh
@@ -529,10 +555,26 @@ Each save writes a temporary file beside it and renames it into place, so a cras
 that fails (a read-only or full disk) is logged as a warning, and the route still answers `200`: the pin holds until
 the server stops, and the next pin or unpin saves the whole set again.
 
+Models named by Hub reference outlast a restart too. A catalogue model is listed whenever it is on disk, but a model
+named only by its `org/name:TAG` reference (a reranker, a stems model, any GGUF) is served because it was asked for:
+downloaded with [`POST /download`](#downloading-a-model), or loaded or pinned with `POST /load` or `/pin` (with
+`--allow-downloads`, which lets any reference on disk be). The server saves each such model in the same data
+directory, as `requested.json` (`{"requested": ["org/name:Q8_0"]}`, each by its id as `GET /v1/models` lists it),
+once its download has finished or its load has succeeded; a download that fails or is stopped, or a load that is
+refused, saves nothing, and neither does a model given with `-m`, which is served whenever it is given. At start,
+before the pins are restored and before it listens, the server serves each saved model again whose files are in the
+model cache, with either `--load` and without `--allow-downloads`: listed as `not_loaded`, and loadable by
+`POST /load` or `/pin` (or by a request, with `--load on-request`). An unload or an unpin doesn't remove a model from
+the file: it is still on disk. Deleting its files does: the server has no route that deletes a model, so a start that
+doesn't find a saved model's files drops it from the file, logs that it did, and doesn't list it, as a catalogue model
+that isn't on disk isn't listed. Download it again to bring it back. A `requested.json` that can't be read is logged,
+and the server starts without those models; the next one saved replaces the file. Saves are written as `pins.json`'s
+are, and one that fails is logged as a warning, with the model served until the server stops.
+
 The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else `fornax/server` in the platform's
 place for an application's data: `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, and
 `$XDG_DATA_HOME` (`~/.local/share`) on Linux. In Java, `.dataDir(path)` sets it; without one (the builder's default)
-nothing is saved, and pins last until the server stops.
+nothing is saved, and pins, and models named by reference, last until the server stops.
 
 ### Context size
 
@@ -609,7 +651,8 @@ anyone running `fornax pull` on the server's machine. It takes what `fornax pull
 reference pins too). Like the other model routes, it takes no body and needs the server's key. It answers `202` with
 the model as `GET /v1/models` lists it, downloading; a model on disk already is a `200`, and nothing is downloaded.
 `--allow-downloads` isn't needed: the route is an explicit, keyed action, not a request quietly fetching the model it
-names, and a model downloaded so is served after, as an `-m` model is (until the server stops). A catalogue model no
+names, and a model downloaded so is served after, as an `-m` model is, and after a restart too while its files are on
+disk, if the server has a data directory ([below the pins](#load-unload-and-pin)). A catalogue model no
 route here serves (a video model), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
 `404` (`model_not_found`), before anything is downloaded.
 
@@ -653,7 +696,12 @@ downloads to, is a `400`).
 A host that manages models another way starts the server with `--no-download-route` (`.downloadRoute(false)`): both
 routes are then a `404` (`download_route_off`), and `/health` says `"downloads": false` (else `true`), so a client
 can hide its "get this model" before anyone asks. fornax-api's `Fornax.download` calls this route when `fornax.server`
-names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-model)).
+names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-model)). A catalogue set of several files
+(an image model's diffusion model, VAE and text encoder; ACE-Step with its LM) is one download by its id: every part
+not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
+sets of every kind the server serves from its Get models (chat, vision, image, song, speech and transcription,
+Qwen3-ASR's among them; not video), and gets them through this route, with its progress, cancel and refusals as
+for a chat model.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/download
@@ -721,16 +769,16 @@ fornax server [-m MODEL]... [options]
   --keys FILE          take the named keys in FILE, made with fornax server keys add (default
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
-  --budget-gb N        memory for loaded models: their files and llama.cpp chat models' KV caches
-                       (default 24)
+  --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
+                       models and Qwen3-ASR (default 24)
   --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                        at most all of it)
   --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
                        it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                        client quietly loads a large one (the -m models still load at start)
-  --data-dir DIR       where the pinned models are saved, to be pinned again at the next start (default
-                       FORNAX_DATA_DIR, if set, else $XDG_DATA_HOME/fornax/server or
-                       ~/.local/share/fornax/server)
+  --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
+                       to come back at the next start (default FORNAX_DATA_DIR, if set, else
+                       $XDG_DATA_HOME/fornax/server or ~/.local/share/fornax/server)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)

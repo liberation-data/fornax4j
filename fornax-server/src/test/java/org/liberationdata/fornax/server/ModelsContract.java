@@ -12,14 +12,27 @@ import org.liberationdata.fornax.api.ContextEstimate;
 import org.liberationdata.fornax.api.ContextLengthException;
 import org.liberationdata.fornax.api.ContextMismatchException;
 import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.ImageEditRequest;
+import org.liberationdata.fornax.api.ImageEditor;
+import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
 import org.liberationdata.fornax.api.NoRoomException;
+import org.liberationdata.fornax.api.Ranking;
+import org.liberationdata.fornax.api.Song;
+import org.liberationdata.fornax.api.SongRequest;
+import org.liberationdata.fornax.api.Stems;
+import org.liberationdata.fornax.api.Track;
+import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.api.UnknownModelException;
+import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.internal.Songs;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,7 +46,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * What fornax-api's {@link Fornax#load}, {@link Fornax#unload}, {@link Fornax#pin}, {@link Fornax#unpin} and
- * {@link Fornax#models} do wherever the model runs: in-process ({@link InProcessModelsTest}) and on a Fornax4j Server
+ * {@link Fornax#models} do, and its calls of the kinds a server's own routes run (reranking, image edits, songs and
+ * stems), wherever the model runs: in-process ({@link InProcessModelsTest}) and on a Fornax4j Server
  * through fornax-api's client ({@link RemoteModelsTest}). Both run on the real runtime and pool, and on Fornax4j
  * Server's own routes for the remote side, with a provider that loads nothing ({@link ProviderEnginesTest.Fake}), so
  * that they run without models or natives. Four catalogue models are "downloaded" (files of a header, in a model folder
@@ -48,6 +62,8 @@ abstract class ModelsContract {
     static final String EDIT = "qwen-image-edit";
     /** A song set, on disk too. */
     static final String SONG = "ace-step-turbo";
+    /** Qwen3-ASR's sets, on disk too: transcription as text alone, through llama.cpp (#553). */
+    static final String ASR = "qwen3-asr-0.6b", ASR_LARGE = "qwen3-asr-1.7b";
     /**
      * The context the catalogue files' headers say their models were trained for ({@link ProviderEnginesTest#header}),
      * and so what a load without a size gives them here, where the settings' context is 0, the model's own.
@@ -77,24 +93,47 @@ abstract class ModelsContract {
         Path meminfo = dir.resolve("machine/proc/meminfo");
         Files.createDirectories(meminfo.getParent());
         Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (6L << 20) + " kB\n");
-        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT, SONG))
-            for (var p : ModelCatalog.require(id).parts()) {
-                Path f = dir.resolve("models").resolve(p.primary().file());
-                Files.createDirectories(f.getParent());
-                Files.write(f, ProviderEnginesTest.header(1024));
-            }
+        for (String id : List.of(CHAT, IMAGE, SPEECH, TRANSCRIPTION, EDIT, SONG, ASR, ASR_LARGE)) onDisk(id);
         Path odd = odd();
         Files.createDirectories(odd.getParent());
         Files.write(odd, ProviderEnginesTest.header(1024));
         Files.write(reranker(),
                 org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
         Files.write(separator(), org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "htdemucs", "stems.model", "htdemucs"));
+        Files.write(embedder(),
+                org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
+        fornax = open(settings(LocalRuntime.Loading.ON_REQUEST, null), MemoryReader.linux(dir.resolve("machine")));
+    }
+
+    /** A catalogue set's files, each a header, in the test's model folder: "downloaded". */
+    void onDisk(String id) throws java.io.IOException {
+        for (var p : ModelCatalog.require(id).parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, ProviderEnginesTest.header(1024));
+        }
+    }
+
+    /** The side's settings, its models loading as {@code loading} says. */
+    LocalRuntime.Settings settings(LocalRuntime.Loading loading) { return settings(loading, null); }
+
+    /** The contract's settings, with this idle timeout (null: never unload an idle model). */
+    LocalRuntime.Settings settings(java.time.Duration idleTimeout) { return settings(LocalRuntime.Loading.ON_REQUEST, idleTimeout); }
+
+    /** The side's settings, its models loading as {@code loading} says, with this idle timeout (null: never). */
+    LocalRuntime.Settings settings(LocalRuntime.Loading loading, java.time.Duration idleTimeout) {
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
-        var settings = new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 0, 1, List.of(odd.toString(), reranker().toString(), separator().toString()), false,
-                LocalRuntime.Loading.ON_REQUEST, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
+        return new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, idleTimeout, 0, 1,
+                List.of(odd().toString(), reranker().toString(), separator().toString(), embedder().toString()), false, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
                 PullListener.NONE, s -> logging.accept(s));
-        fornax = open(settings, MemoryReader.linux(dir.resolve("machine")));
+    }
+
+    /** The side closed and opened again, its models loading as {@code loading} says. */
+    void reopen(LocalRuntime.Loading loading) throws Exception {
+        try { fornax.close(); }
+        finally { closeSide(); }
+        fornax = open(settings(loading), MemoryReader.linux(dir.resolve("machine")));
     }
 
     /**
@@ -108,6 +147,9 @@ abstract class ModelsContract {
 
     /** A stems.cpp model (a GGUF whose header has {@code stems.model}), which the side is started with too. */
     Path separator() { return dir.resolve("separator.gguf"); }
+
+    /** An embedding model (a GGUF whose header's pooling is last-token), which the side is started with too. */
+    Path embedder() { return dir.resolve("embed.gguf"); }
 
     @AfterEach void stop() {
         try { if (fornax != null) fornax.close(); }
@@ -210,8 +252,8 @@ abstract class ModelsContract {
     }
 
     /**
-     * An image set that needs a picture to edit loads and pins as an image model, listed with IMAGE_EDIT alone: a
-     * server's /v1/images/edits runs it (fornax-api has no interface for it yet, as for songs and stems).
+     * An image set that needs a picture to edit loads and pins as an image model, listed with IMAGE_EDIT alone: an
+     * {@link ImageEditor}, which a server's /v1/images/edits runs.
      */
     @Test void anEditModelLoadsAndPins() {
         ModelInfo loaded = fornax.load(EDIT);
@@ -252,6 +294,26 @@ abstract class ModelsContract {
         assertEquals(List.of("CHAT:" + id), fake.loaded);
     }
 
+    /**
+     * Whether a chat model calls tools is listed the same in-process and on a server (fornax4j#540), from one place
+     * ({@link LocalModels#traits}): a catalogue model's {@code TOOLS} as the catalogue declares it, its template unread,
+     * as the website's Tools segment shows it; any other GGUF's (one by path, listed in-process once loaded) as its
+     * template says, read again on each listing.
+     */
+    @Test void whetherAChatModelCallsToolsIsListedTheSameWhereverItRuns() {
+        String id = odd().toString();
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), listed().get(CHAT).capabilities(),
+                "as the catalogue declares it");
+        assertEquals(Set.of(Capability.CHAT), fornax.load(id).capabilities(), "a template that says nothing: chat alone");
+        assertEquals(Set.of(Capability.CHAT), listed().get(id).capabilities());
+        fake.template = gguf -> Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS);
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS), listed().get(id).capabilities(),
+                "its template's");
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), listed().get(CHAT).capabilities(),
+                "still the catalogue's");
+        assertEquals(Set.of(Capability.SPEECH), listed().get(SPEECH).capabilities(), "no template to read");
+    }
+
     /** A reranker (a GGUF whose header's pooling is rank) loads and pins as its own use, listed with {@code RERANK} alone. */
     @Test void aRerankerLoadsAndPinsAsItsOwnUse() {
         String id = reranker().toString();
@@ -282,12 +344,40 @@ abstract class ModelsContract {
      * use for a reranker or a file of no set; loaded or not (a reranker's or stems file, listed in-process once loaded).
      */
     @Test void eachModelIsListedWithItsKind() {
-        var kinds = Map.of(CHAT, "chat", IMAGE, "image", SPEECH, "speech", TRANSCRIPTION, "transcription", SONG, "song");
+        var kinds = Map.of(CHAT, "chat", IMAGE, "image", SPEECH, "speech", TRANSCRIPTION, "transcription", SONG, "song",
+                ASR, "transcription", ASR_LARGE, "transcription");
         var listed = listed();
         kinds.forEach((id, kind) -> assertEquals(kind, listed.get(id) == null ? null : listed.get(id).kind(), id));
         assertEquals("chat", fornax.load(CHAT).kind(), "loaded too");
         assertEquals("rerank", fornax.load(reranker().toString()).kind());
         assertEquals("stems", fornax.load(separator().toString()).kind());
+    }
+
+    /**
+     * A vision set and YuE2's song set are listed with their kinds and capabilities as the catalogue and the engines'
+     * wiring give them, on both sides alike: qwen3-vl-4b a vision model, its chat taking images (and tools, as the
+     * catalogue declares), loaded for chat; YuE2 a song set, loaded for songs as ACE-Step's are. Loaded, each is listed
+     * as the load answers it, with the same kind and capabilities.
+     */
+    @Test void aVisionSetAndYue2AreListedWithTheirKindsAndCapabilities() throws Exception {
+        String vision = "qwen3-vl-4b", yue2 = "yue2";
+        onDisk(vision);
+        onDisk(yue2);
+        var expected = Map.of(vision, Map.entry("vision", Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS)),
+                yue2, Map.entry("song", Set.of(Capability.SONG)));
+        var listed = listed();
+        expected.forEach((id, kind) -> {
+            assertNotNull(listed.get(id), id + " listed");
+            assertEquals(kind.getKey(), listed.get(id).kind(), id);
+            assertEquals(kind.getValue(), listed.get(id).capabilities(), id);
+        });
+        for (String id : List.of(vision, yue2)) {
+            ModelInfo loaded = fornax.load(id);
+            assertEquals(expected.get(id).getKey(), loaded.kind(), id + " loaded");
+            assertEquals(expected.get(id).getValue(), loaded.capabilities(), id + " loaded");
+            assertEquals(loaded, listed().get(id));
+        }
+        assertEquals(List.of("CHAT:" + vision, "SONG:" + yue2), fake.loaded);
     }
 
     /** A song set loads and pins as its own use, listed with {@code SONG} alone. */
@@ -299,6 +389,149 @@ abstract class ModelsContract {
         assertEquals(ModelInfo.State.NOT_LOADED, fornax.unload(SONG).state());
         assertEquals(ModelInfo.State.LOADED, fornax.load(SONG).state());
         assertEquals(List.of("SONG:" + SONG, "SONG:" + SONG), fake.loaded);
+    }
+
+    /**
+     * Both Qwen3-ASR sets are listed as transcription models, with the transcription trait alone, sized as any model is
+     * (their GGUF and mmproj, and what their provider counts besides), and load and pin as their own use (#553).
+     */
+    @Test void qwen3AsrIsListedAsATranscriptionModelAndLoads() {
+        var listed = listed();
+        for (String id : List.of(ASR, ASR_LARGE))
+            assertEquals(new ModelInfo(id, Set.of(Capability.TRANSCRIPTION), ModelInfo.State.NOT_LOADED, 0, size(id), disk(id),
+                    false, null, -1, -1, "transcription"), listed.get(id), id);
+        ModelInfo pinned = fornax.pin(ASR);
+        assertEquals(new ModelInfo(ASR, Set.of(Capability.TRANSCRIPTION), ModelInfo.State.LOADED, size(ASR), size(ASR),
+                disk(ASR), true, null, -1, -1, "transcription"), pinned);
+        assertEquals(pinned, listed().get(ASR));
+        assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
+    }
+
+    /**
+     * Whether a transcription model times its words is listed the same in-process and on a server (#582), from one
+     * place ({@link LocalModels#traits}): a Whisper set has {@code WORD_TIMES}, before a load and after, and Qwen3-ASR's
+     * sets, which give text alone, haven't; so {@code models(WORD_TIMES)} finds Whisper's alone.
+     */
+    @Test void whetherATranscriptionModelTimesItsWordsIsListedTheSameWhereverItRuns() {
+        var timed = Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES);
+        assertEquals(timed, listed().get(TRANSCRIPTION).capabilities(), "a Whisper set, before a load");
+        for (String id : List.of(ASR, ASR_LARGE))
+            assertEquals(Set.of(Capability.TRANSCRIPTION), listed().get(id).capabilities(), id);
+        assertEquals(timed, fornax.load(TRANSCRIPTION).capabilities(), "loaded");
+        assertEquals(timed, listed().get(TRANSCRIPTION).capabilities());
+        assertEquals(List.of(TRANSCRIPTION), fornax.models(Capability.WORD_TIMES).stream().map(ModelInfo::id).toList());
+    }
+
+    // ---- calls ----
+
+    /**
+     * A Qwen3-ASR set transcribes through fornax-api's {@code Transcriber} as text alone, with no language: in-process
+     * its provider's handle is called, and on a server its route calls the same handle and answers verbose_json without
+     * one (#553).
+     */
+    @Test void qwen3AsrTranscribesAsTextAlone() {
+        var t = fornax.transcriber(ASR).transcribe(new float[16000], 16000);
+        assertEquals("Hi.", t.text());
+        assertNull(t.language());
+        assertEquals(List.of(), t.words(), "no times: no words, rather than an error");
+        assertEquals(List.of(ASR + "|16000|16000|null"), fake.heard);
+        assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
+    }
+
+    /**
+     * A Whisper model's transcription carries each word with its start and end, the same in-process as from a server
+     * (#579): in-process its provider's transcript is put into fornax-api's terms, and on a server its route sends the
+     * same words in verbose_json, which the client reads back, the word without the space whisper puts before it and
+     * the times as they were.
+     */
+    @Test void whisperTranscribesWithItsWordsTimed() {
+        var t = fornax.transcriber(TRANSCRIPTION).transcribe(new float[16000], 16000, "en");
+        assertEquals(new Transcription("Hi.", "en", List.of(new Transcription.Word("Hi.", 0.1, 0.7))), t);
+        assertEquals(List.of("TRANSCRIPTION:" + TRANSCRIPTION), fake.loaded);
+    }
+
+    /**
+     * A reranker scores each document, best first, with the tokens it read: the fake scores a document its index over
+     * 10, and counts the query's and the document's length and 5 for each pair.
+     */
+    @Test void aRerankerScoresEachDocumentBestFirst() {
+        Ranking r = fornax.reranker(reranker().toString()).rerank("q", List.of("a", "bb", "ccc"));
+        assertEquals(List.of(new Ranking.Score(2, 0.2f), new Ranking.Score(1, 0.1f), new Ranking.Score(0, 0f)), r.scores());
+        assertEquals((1 + 1 + 5) + (1 + 2 + 5) + (1 + 3 + 5), r.tokens());
+        assertThrows(IllegalArgumentException.class, () -> fornax.reranker(reranker().toString()).rerank(" ", List.of("a")),
+                "a blank query, refused before anything is sent or loaded");
+        assertEquals(List.of("RERANK:" + reranker()), fake.loaded);
+    }
+
+    /**
+     * An edit model edits the images it is given, at the first image's size where the request names none: the fake
+     * makes the n images asked for, each a 1x1 PNG, and says what it was given.
+     */
+    @Test void anEditModelEditsTheImagesItIsGiven() throws Exception {
+        Image picture = Image.of(FornaxServerTest.picture("png", 64, 48));
+        List<Image> images = fornax.imageEditor(EDIT).edit(ImageEditRequest.of("make it blue", List.of(picture)).withN(2));
+        assertEquals(2, images.size());
+        for (Image i : images) {
+            assertArrayEquals(ProviderEnginesTest.Fake.PNG, i.png());
+            assertEquals(1, i.width());
+        }
+        assertEquals(List.of(EDIT + "|1|64x48"), fake.edited);
+        assertThrows(UnsupportedCapabilityException.class, () -> fornax.imageEditor(SPEECH));
+        assertEquals(List.of("IMAGE:" + EDIT), fake.loaded);
+    }
+
+    /**
+     * A song set makes the song asked for, handed back with its seed through the WAV a server sends: the fake's is a
+     * second of silence at 48 kHz but its first sample, the seed in hundredths.
+     */
+    @Test void aSongSetMakesTheSongAskedFor() {
+        Song song = fornax.songMaker(SONG).song(SongRequest.of("lo-fi").withSeed(7).withSeconds(1));
+        assertEquals(7, song.seed());
+        assertEquals(48000, song.track().sampleRate());
+        assertEquals(48000, song.track().left().length);
+        assertEquals(Wav.sample16(Wav.pcm16(0.07f)), song.track().left()[0], "on the 16-bit grid, both sides alike");
+        assertEquals(song.track().left()[0], song.track().right()[0]);
+        assertThrows(IllegalArgumentException.class, () -> fornax.songMaker(SONG).song(SongRequest.of("x").withSeconds(601)),
+                "past 10 minutes, refused before anything is sent or loaded");
+        assertEquals(List.of("SONG:" + SONG), fake.loaded);
+    }
+
+    /**
+     * What an edit and a song ask for beside their defaults reaches the engine as it was asked, whichever side runs it:
+     * a client's form fields and JSON as a server reads them, and in-process as the provider makes them.
+     */
+    @Test void anEditAndASongReachTheEngineAsAsked() throws Exception {
+        Image picture = Image.of(FornaxServerTest.picture("png", 64, 48));
+        fornax.imageEditor(EDIT).edit(ImageEditRequest.of("make it blue", List.of(picture))
+                .withSize(128, 64).withN(2).withSteps(3).withCfgScale(1.5).withSeed(9));
+        assertEquals(List.of(new ImageRequest("make it blue", 128, 64, 2, 3, 1.5, 9L)), fake.editRequests);
+        fornax.songMaker(SONG).song(SongRequest.of("lo-fi").withLyrics("[verse]\nrain").withSeconds(2).withSeed(7).withSteps(4));
+        assertEquals(List.of(new Songs.Request("lo-fi", "[verse]\nrain", 2, 7, 4)), fake.sung);
+    }
+
+    /**
+     * A stems model splits a song into its stems, by name in the model's order, each at the song's rate and length: the
+     * fake's "a" is the song, "b" silence. The model separates the song as a client's WAV carries it to a server, and
+     * each stem comes back through the WAV a server sends: the same samples on both sides, a sample off the 16-bit grid
+     * (0.9) included.
+     */
+    @Test void aStemsModelSplitsASong() {
+        Track song = new Track(new float[] {0.5f, -0.25f, 0.9f}, new float[] {0.25f, 0, -0.9f}, 44100);
+        Stems stems = fornax.stemSeparator(separator().toString()).separate(song);
+        assertEquals(List.of("a", "b"), stems.names());
+        Track sent = Track.of(Track.of(song.wav()).wav());   // to the server in a WAV, and back in another
+        assertArrayEquals(sent.left(), stems.get("a").left());
+        assertArrayEquals(sent.right(), stems.get("a").right());
+        assertNotEquals(Track.of(song.wav()).left()[2], sent.left()[2], "a sample that moves a step on each WAV");
+        assertArrayEquals(new float[3], stems.get("b").left());
+        assertEquals(44100, stems.get("b").sampleRate());
+        assertThrows(IllegalArgumentException.class,
+                () -> fornax.stemSeparator(separator().toString()).separate(new Track(new float[0], new float[0], 44100)),
+                "no samples, refused before anything is sent or loaded");
+        assertThrows(IllegalArgumentException.class,
+                () -> fornax.stemSeparator(separator().toString()).separate(new Track(new float[1], new float[1], 4000)),
+                "a rate a server's form refuses, refused before anything is sent or loaded");
+        assertEquals(List.of("STEMS:" + separator()), fake.loaded);
     }
 
     /**
@@ -464,6 +697,20 @@ abstract class ModelsContract {
     @Test void contextSizesAreTaken() {
         assertTrue(fornax.takesContextSizes(CHAT));
         assertTrue(fornax.takesContextSizes(IMAGE));
+    }
+
+    /**
+     * How long an idle model stays loaded is said on both sides, alike (fornax4j#542): the runtime's idle timeout, in
+     * process as from a server's {@code /health}; empty for one that never unloads an idle model.
+     */
+    @Test void theIdleTimeoutIsSaid() throws Exception {
+        assertTrue(fornax.reportsIdleTimeout(CHAT));
+        assertEquals(java.util.Optional.empty(), fornax.idleTimeout(CHAT), "these settings never unload an idle model");
+        fornax.close();
+        closeSide();
+        fornax = open(settings(java.time.Duration.ofMinutes(7)), MemoryReader.linux(dir.resolve("machine")));
+        assertTrue(fornax.reportsIdleTimeout(IMAGE));
+        assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(7)), fornax.idleTimeout(IMAGE));
     }
 
     /** A size past the model's trained window is refused, naming the window; nothing is loaded for it. */

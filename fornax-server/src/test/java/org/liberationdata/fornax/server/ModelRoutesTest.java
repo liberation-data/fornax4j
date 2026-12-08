@@ -647,6 +647,14 @@ class ModelRoutesTest {
                 HttpResponse.BodyHandlers.ofString());
     }
 
+    /** A tenth of a second of audio at 16 kHz, sent to /v1/audio/transcriptions with the key. */
+    private HttpResponse<String> transcribe(String model) throws Exception {
+        var r = FornaxServerTest.multipartRequest("http://127.0.0.1:" + server.port() + "/v1/audio/transcriptions",
+                Map.of("model", model), FornaxServerTest.song(16000, 1600));
+        return http.send(HttpRequest.newBuilder(r, (name, value) -> true).header("Authorization", "Bearer " + KEY).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
     /**
      * /v1/audio/stems goes through the one seam every route's request does: found, admitted and leased from the pool as
      * a stems model (its own pool key), loaded on request, listed as one once loaded, and loaded, pinned and unloaded by
@@ -699,9 +707,7 @@ class ModelRoutesTest {
             assertEquals(400, res.statusCode(), q + ": " + res.body());
             assertEquals("model", get(json(res), "error", "param"), q.get(1));
         }
-        var transcription = http.send(HttpRequest.newBuilder(FornaxServerTest.multipartRequest("http://127.0.0.1:" + server.port()
-                + "/v1/audio/transcriptions", Map.of("model", demucs.toString()), FornaxServerTest.song(16000, 1600)), (n, v) -> true)
-                .header("Authorization", "Bearer " + KEY).build(), HttpResponse.BodyHandlers.ofString());
+        var transcription = transcribe(demucs.toString());
         assertEquals(400, transcription.statusCode(), transcription.body());
         assertEquals("model", get(json(transcription), "error", "param"));
         for (String other : List.of(CHAT, reranker.toString(), TRANSCRIPTION, IMAGE)) {
@@ -712,28 +718,6 @@ class ModelRoutesTest {
         var unknown = stems(dir.resolve("no-such.gguf").toString());
         assertEquals(404, unknown.statusCode(), unknown.body());
         assertEquals(List.of(), fake.loaded, "nothing loaded");
-    }
-
-    /**
-     * With models loaded only when told to, a stems request for a model not loaded is the 409 every request gets, saying
-     * its size, and loads nothing; once /load has loaded it, the request is served.
-     */
-    @Test void explicitRefusesAStemsRequestForAModelNotLoaded() throws Exception {
-        Path demucs = htdemucs();
-        start(LocalRuntime.Loading.EXPLICIT, List.of(demucs.toString()), false);   // started with it, so served
-        assertEquals(200, post("/v1/models/" + demucs + "/unload").statusCode(), "loaded at start: unloaded here");
-        fake.loaded.clear();
-        var r = stems(demucs.toString());
-        assertEquals(409, r.statusCode(), r.body());
-        assertEquals("model_not_loaded", get(json(r), "error", "code"));
-        assertEquals("model", get(json(r), "error", "param"));
-        long size = ((Number) get(json(r), "size_bytes")).longValue();
-        assertTrue(size > 0, r.body());
-        assertEquals(size, ((Number) get(listed(demucs.toString()), "size_bytes")).longValue(), "the listing said the same");
-        assertEquals(List.of(), fake.loaded, "nothing loaded");
-        assertEquals(200, post("/v1/models/" + demucs + "/load").statusCode());
-        assertEquals(200, stems(demucs.toString()).statusCode());
-        assertEquals(List.of("STEMS:" + demucs), fake.loaded, "loaded once, by the route");
     }
 
     /** A second of a song in a style, sent to /v1/audio/songs with the key. */
@@ -768,22 +752,6 @@ class ModelRoutesTest {
         var noKey = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/songs"))
                 .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(401, noKey.statusCode(), noKey.body());
-    }
-
-    /**
-     * With models loaded only when told to, a song request for a model not loaded is the 409 every request gets, and
-     * loads nothing; once /load has loaded it, the request is served.
-     */
-    @Test void explicitRefusesASongRequestForAModelNotLoaded() throws Exception {
-        explicit();
-        var r = song(SONG);
-        assertEquals(409, r.statusCode(), r.body());
-        assertEquals("model_not_loaded", get(json(r), "error", "code"));
-        assertEquals("model", get(json(r), "error", "param"));
-        assertEquals(List.of(), fake.loaded, "nothing loaded");
-        assertEquals(200, post("/v1/models/" + SONG + "/load").statusCode());
-        assertEquals(200, song(SONG).statusCode());
-        assertEquals(List.of("SONG:" + SONG), fake.loaded, "loaded once, by the route");
     }
 
     /**
@@ -866,44 +834,84 @@ class ModelRoutesTest {
         assertEquals(poolSize("CHAT:" + CHAT), ((Number) get(json(load), "resident_bytes")).longValue());
     }
 
+    /** A request for a model, and the pool key the model is loaded under for it: its kind and id. */
+    private record Request(String model, String key, java.util.concurrent.Callable<HttpResponse<String>> send) {}
+
     /**
-     * Every request that would load a model is refused alike: chat, embeddings, rerank, images, image edits, speech and
-     * songs over HTTP, and transcription through the engines the route runs.
+     * A server that loads models only when told to, with a model of every kind on disk and served, none loaded (an
+     * embedding model, a reranker and a stems model by path, started with them and unloaded again), and a request of
+     * each kind for its model, by the model's id: chat, embeddings, rerank, images, image edits, speech, transcription,
+     * songs and stems, each over HTTP as a client sends it.
      */
-    @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
+    private List<Request> explicitWithARequestOfEachKind() throws Exception {
         Path embedding = Files.write(dir.resolve("embed.gguf"),
                 org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
-        Path reranker = reranker();
+        Path reranker = reranker(), demucs = htdemucs();
         editSetOnDisk();
-        start(LocalRuntime.Loading.EXPLICIT, List.of(embedding.toString(), reranker.toString()), false);   // started with them, so served
-        for (Path p : List.of(embedding, reranker))
-            assertEquals(200, post("/v1/models/" + p + "/unload").statusCode(), "loaded at start: unloaded here");
+        var paths = List.of(embedding.toString(), reranker.toString(), demucs.toString());
+        start(LocalRuntime.Loading.EXPLICIT, paths, false);   // started with them, so served
+        for (String p : paths) assertEquals(200, post("/v1/models/" + p + "/unload").statusCode(), "loaded at start: unloaded here");
         fake.loaded.clear();
-        var requests = List.of(
-                List.of("/v1/chat/completions", "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
-                List.of("/v1/embeddings", "{\"model\": " + org.liberationdata.fornax.Json.quote(embedding.toString()) + ", \"input\": \"Hi\"}"),
-                List.of("/v1/rerank", "{\"model\": " + org.liberationdata.fornax.Json.quote(reranker.toString())
-                        + ", \"query\": \"Hi\", \"documents\": [\"Hello\"]}"),
-                List.of("/v1/images/generations", "{\"model\": \"" + IMAGE + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}"),
-                List.of("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}"),
-                List.of("/v1/audio/songs", "{\"model\": \"" + SONG + "\", \"prompt\": \"folk\", \"duration\": 1, \"seed\": 7}"));
-        List<java.util.Map.Entry<String, HttpResponse<String>>> answered = new java.util.ArrayList<>();
-        for (var q : requests) answered.add(java.util.Map.entry(q.get(0), post(q.get(0), q.get(1))));
-        answered.add(java.util.Map.entry("/v1/images/edits", edit(EDIT, true)));
-        for (var a : answered) {
-            var q = List.of(a.getKey());
-            var r = a.getValue();
-            assertEquals(409, r.statusCode(), q.get(0) + ": " + r.body());
-            assertEquals("model_not_loaded", get(json(r), "error", "code"), q.get(0));
-            long size = ((Number) get(json(r), "size_bytes")).longValue();
-            assertTrue(size > 0, r.body());
-            assertEquals(size, ((Number) get(listed((String) get(json(r), "id")), "size_bytes")).longValue(),
-                    q.get(0) + ": the listing said the same");
-        }
-        var e = assertThrows(org.liberationdata.fornax.NotLoadedException.class, () -> use(TRANSCRIPTION));
-        assertEquals("TRANSCRIPTION:" + TRANSCRIPTION, e.key());
-        assertEquals(409, ApiError.server(e).status);
+        String embedder = embedding.toString(), rank = reranker.toString(), stems = demucs.toString();
+        return List.of(
+                new Request(CHAT, "CHAT:" + CHAT, () -> chat(CHAT, false)),
+                new Request(embedder, "EMBEDDING:" + embedder, () -> post("/v1/embeddings", "{\"model\": "
+                        + org.liberationdata.fornax.Json.quote(embedder) + ", \"input\": \"Hi\"}")),
+                new Request(rank, "RERANK:" + rank, () -> rerank(reranker)),
+                new Request(IMAGE, "IMAGE:" + IMAGE, () -> post("/v1/images/generations",
+                        "{\"model\": \"" + IMAGE + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}")),
+                new Request(EDIT, "IMAGE:" + EDIT, () -> edit(EDIT, true)),
+                new Request(SPEECH, "SPEECH:" + SPEECH, () -> post("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}")),
+                new Request(TRANSCRIPTION, "TRANSCRIPTION:" + TRANSCRIPTION, () -> transcribe(TRANSCRIPTION)),
+                new Request(SONG, "SONG:" + SONG, () -> song(SONG)),
+                new Request(stems, "STEMS:" + stems, () -> stems(stems)));
+    }
+
+    /**
+     * The request for the model was refused as one not loaded: a 409 {@code model_not_loaded} on {@code model}, naming
+     * the model, not pinned, with what loading it takes, as the listing says it.
+     */
+    private void assertNotLoaded(String model, HttpResponse<String> r) throws Exception {
+        assertEquals(409, r.statusCode(), model + ": " + r.body());
+        assertEquals("model_not_loaded", get(json(r), "error", "code"), model);
+        assertEquals("model", get(json(r), "error", "param"), model);
+        assertEquals(model, get(json(r), "id"));
+        assertEquals(false, get(json(r), "pinned"), model);
+        long size = ((Number) get(json(r), "size_bytes")).longValue();
+        assertTrue(size > 0, r.body());
+        assertEquals(size, ((Number) get(listed(model), "size_bytes")).longValue(), model + ": the listing said the same");
+    }
+
+    /**
+     * Every request that would load a model is refused alike, over HTTP: chat, embeddings, rerank, images, image edits,
+     * speech, transcription, songs and stems ({@link #explicitWithARequestOfEachKind}); nothing is loaded for any.
+     */
+    @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
+        for (var q : explicitWithARequestOfEachKind()) assertNotLoaded(q.model(), q.send().call());
         assertEquals(List.of(), fake.loaded, "nothing loaded");
+        assertEquals(Set.of(), loaded());
+    }
+
+    /**
+     * With models loaded only when told to, a model of each kind loaded with /load serves its request, on the model
+     * /load loaded; once it is unloaded, a request for it is refused again, as before, and loads nothing.
+     */
+    @Test void explicitServesEachKindOnceLoadedAndRefusesItOnceUnloaded() throws Exception {
+        var each = explicitWithARequestOfEachKind();
+        for (var q : each) {
+            String model = q.model();
+            assertEquals(200, post("/v1/models/" + model + "/load").statusCode(), model);
+            int loads = fake.loaded.size();
+            assertEquals(q.key(), fake.loaded.getLast(), model + ": loaded by /load for its kind");
+            var served = q.send().call();
+            assertEquals(200, served.statusCode(), model + ": " + served.body());
+            assertEquals(Set.of(q.key()), loaded(), model + ": served by the model /load loaded");
+            assertEquals(200, post("/v1/models/" + model + "/unload").statusCode(), model);
+            assertNotLoaded(model, q.send().call());
+            assertEquals(loads, fake.loaded.size(), model + ": served by /load's model, and nothing loaded since");
+        }
+        assertEquals(each.size(), fake.loaded.size(), "each loaded once, by /load: " + fake.loaded);
+        assertEquals(Set.of(), loaded());
     }
 
     /**
@@ -1009,19 +1017,47 @@ class ModelRoutesTest {
     }
 
     /**
-     * With models loaded only when told to, a request never downloads, even with downloads allowed: a model not on disk
-     * is a 404 that says to download it (the Hub here is offline, so a download would fail otherwise).
+     * With models loaded only when told to, no request downloads, on any route, even with downloads allowed and a Hub that
+     * has the model: one not on disk is a 404 that says to download it, and nothing is downloaded or loaded. Each route
+     * names a model of its kind that isn't on disk: chat a catalogue model and a reference, rerank and stems references
+     * the Hub here would serve, and the others catalogue models (bge-m3 by name).
      */
     @Test void explicitNeverDownloadsForARequest() throws Exception {
-        start(LocalRuntime.Loading.EXPLICIT, List.of(), true);
-        for (String model : List.of("qwen3-4b", "someone/some-model-GGUF:Q4_K_M")) {
-            var r = chat(model, false);
-            assertEquals(404, r.statusCode(), model + ": " + r.body());
-            assertEquals("model_not_found", get(json(r), "error", "code"));
-            String message = (String) get(json(r), "error", "message");
-            assertTrue(message.contains("isn't downloaded") && message.contains("fornax pull"), message);
+        var api = hub(rankAndStems());
+        try {
+            hubEndpoint = URI.create("http://127.0.0.1:" + api.getAddress().getPort());
+            start(LocalRuntime.Loading.EXPLICIT, List.of(), true);
+            Map<String, java.util.concurrent.Callable<HttpResponse<String>>> each = new java.util.LinkedHashMap<>();
+            each.put("qwen3-4b", () -> chat("qwen3-4b", false));
+            each.put("someone/some-model-GGUF:Q4_K_M", () -> chat("someone/some-model-GGUF:Q4_K_M", false));
+            each.put("bge-m3", () -> post("/v1/embeddings", "{\"model\": \"bge-m3\", \"input\": \"Hi\"}"));
+            each.put(RANK_REF, () -> rerank(RANK_REF));
+            each.put("z-image-turbo", () -> post("/v1/images/generations",
+                    "{\"model\": \"z-image-turbo\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}"));
+            each.put(EDIT, () -> edit(EDIT, true));
+            each.put("voxcpm2", () -> post("/v1/audio/speech", "{\"model\": \"voxcpm2\", \"input\": \"Hi\"}"));
+            each.put("whisper-large-v3-turbo", () -> transcribe("whisper-large-v3-turbo"));
+            each.put("yue2", () -> song("yue2"));
+            each.put(STEMS_REF, () -> stems(STEMS_REF));
+            for (var q : each.entrySet()) {
+                var r = q.getValue().call();
+                assertEquals(404, r.statusCode(), q.getKey() + ": " + r.body());
+                assertEquals("model_not_found", get(json(r), "error", "code"), q.getKey());
+                String message = (String) get(json(r), "error", "message");
+                assertTrue(message.contains("isn't downloaded") && message.contains("fornax pull"), q.getKey() + ": " + message);
+            }
+            for (String ref : List.of(RANK_REF, STEMS_REF)) assertFalse(isListed(ref), ref + ": not downloaded");
+        } finally {
+            server.close();
+            api.stop(0);
+            hubEndpoint = null;
         }
         assertEquals(List.of(), fake.loaded);
+        Path cache = dir.resolve("hf");
+        if (Files.exists(cache))
+            try (var files = Files.walk(cache)) {
+                assertEquals(List.of(), files.filter(Files::isRegularFile).toList(), "nothing downloaded");
+            }
     }
 
     // ---- pins saved ----
@@ -1967,5 +2003,423 @@ class ModelRoutesTest {
         assertEquals(200, manage(CHAT, "load", 4096).statusCode());
         var after = estimate(CHAT, q);
         assertEquals(before.body(), after.body(), "its own counted as free");
+    }
+
+    // ---- models downloaded by reference, across a restart ----
+
+    /** A reranker and a stems model named by Hub reference, as a client adds them. */
+    static final String RANK_REF = "someone/tiny-reranker-GGUF:reranker-Q8_0.gguf",
+            STEMS_REF = "someone/demucs-GGUF:htdemucs.gguf";
+
+    /**
+     * The Hub the test downloads from, on loopback, answering for each repo's one file (the file itself, as
+     * huggingface.co does for a small one), by the file's name: {@code repo -> gguf}.
+     */
+    private com.sun.net.httpserver.HttpServer hub(Map<String, byte[]> files) throws Exception {
+        String commit = "c".repeat(40);
+        var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        api.createContext("/", x -> {
+            try (x) {
+                String path = x.getRequestURI().getPath();
+                boolean info = path.startsWith("/api/models/");
+                String[] parts = path.substring(info ? "/api/models/".length() : 1).split("/");
+                var file = files.entrySet().stream().filter(e -> e.getKey().startsWith(parts[0] + "/" + parts[1] + ":"))
+                        .findFirst().orElse(null);
+                if (file == null) { x.sendResponseHeaders(404, -1); return; }
+                byte[] gguf = file.getValue();
+                String name = file.getKey().substring(file.getKey().indexOf(':') + 1);
+                var blob = new java.io.ByteArrayOutputStream();
+                blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                blob.write(gguf);
+                String etag;
+                try {
+                    etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
+                } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+                byte[] body = info ? ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"" + name + "\",\"size\":"
+                        + gguf.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8) : gguf;
+                x.getResponseHeaders().set("X-Repo-Commit", commit);
+                x.getResponseHeaders().set("ETag", "\"" + etag + "\"");
+                if (x.getRequestMethod().equals("HEAD")) {
+                    x.getResponseHeaders().set("Content-Length", String.valueOf(body.length));
+                    x.sendResponseHeaders(200, -1);
+                } else {
+                    x.sendResponseHeaders(200, body.length);
+                    x.getResponseBody().write(body);
+                }
+            }
+        });
+        api.start();
+        return api;
+    }
+
+    /** The reranker's and the stems model's GGUFs, by reference: headers that say what each is. */
+    private static Map<String, byte[]> rankAndStems() {
+        return Map.of(
+                RANK_REF, org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L),
+                STEMS_REF, org.liberationdata.fornax.hub.GgufHeaderTest.gguf(
+                        "general.architecture", "htdemucs", "stems.model", "htdemucs", "stems.samplerate", 44100));
+    }
+
+    /** Downloads the model through the route, and waits until it is on disk: not_loaded, no longer downloading. */
+    private void download(String ref) throws Exception {
+        var r = post("/v1/models/" + ref + "/download");
+        assertTrue(r.statusCode() == 202 || r.statusCode() == 200, r.body());
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (!"not_loaded".equals(get(listed(ref), "state", "status"))) {
+            assertTrue(System.nanoTime() < until, "still " + get(listed(ref), "state"));
+            Thread.sleep(20);
+        }
+        assertNull(get(listed(ref), "state", "error"), "downloaded");
+    }
+
+    /**
+     * Downloads the reranker and the stems model through the route of a server on a Hub of the test's own, then stops
+     * that Hub: the servers after it are offline, so whatever they serve comes from the disk.
+     */
+    private void downloadRankAndStems() throws Exception {
+        var api = hub(rankAndStems());
+        try {
+            hubEndpoint = URI.create("http://127.0.0.1:" + api.getAddress().getPort());
+            start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+            download(RANK_REF);
+            download(STEMS_REF);
+        } finally {
+            server.close();
+            api.stop(0);
+            hubEndpoint = null;
+        }
+    }
+
+    private List<String> savedRequested() throws Exception { return SavedRequested.read(data.resolve(SavedRequested.FILE)); }
+
+    private HttpResponse<String> rerank(String model) throws Exception {
+        return post("/v1/rerank", "{\"model\": " + org.liberationdata.fornax.Json.quote(model)
+                + ", \"query\": \"a kiln\", \"documents\": [\"a furnace\", \"a tax return\"]}");
+    }
+
+    /** Whether /v1/models lists the model. */
+    private boolean isListed(String id) throws Exception {
+        return ((List<?>) get(json(send("GET", "/v1/models")), "data")).stream().anyMatch(m -> id.equals(get(m, "id")));
+    }
+
+    /**
+     * A reranker and a stems model downloaded by reference through the route are saved once on disk, and a new server
+     * on the same data directory, offline, without --allow-downloads and loading only when told to, lists both as not
+     * loaded, loads them through the routes, and serves them: for their own uses, read from their headers (#552).
+     */
+    @Test void modelsDownloadedByReferenceSurviveARestart() throws Exception {
+        downloadRankAndStems();
+        assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested());
+
+        logged.clear();
+        explicit();
+        for (String ref : List.of(RANK_REF, STEMS_REF)) {
+            assertTrue(isListed(ref), ref + " listed");
+            assertEquals("not_loaded", get(listed(ref), "state", "status"));
+        }
+        assertEquals("rerank", get(listed(RANK_REF), "kind"));
+        assertEquals("stems", get(listed(STEMS_REF), "kind"));
+        assertEquals(409, rerank(RANK_REF).statusCode(), "not loaded: --load explicit refuses it");
+
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + STEMS_REF + "/load").statusCode());
+        assertEquals(List.of("RERANK:" + RANK_REF, "STEMS:" + STEMS_REF), fake.loaded);
+        var ranked = rerank(RANK_REF);
+        assertEquals(200, ranked.statusCode(), ranked.body());
+        var split = stems(STEMS_REF);
+        assertEquals(200, split.statusCode(), split.body());
+        assertEquals(List.of("RERANK:" + RANK_REF, "STEMS:" + STEMS_REF), fake.loaded, "served by the loaded ones");
+
+        // an unload removes nothing: still on disk, still served, after the next restart too
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/unload").statusCode());
+        assertTrue(isListed(RANK_REF), "listed once unloaded");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested());
+        assertEquals(200, rerank(RANK_REF).statusCode(), "loaded by its request");
+    }
+
+    /**
+     * A saved pin of a model downloaded by reference is honoured at the next start, without --allow-downloads: the
+     * model is served again before the pins are restored.
+     */
+    @Test void aPinOfAModelDownloadedByReferenceSurvivesARestart() throws Exception {
+        downloadRankAndStems();
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/pin").statusCode());
+        assertEquals(List.of(RANK_REF), saved());
+
+        restart(LocalRuntime.Loading.EXPLICIT);
+        assertEquals(List.of("RERANK:" + RANK_REF), fake.loaded, "pinned again at start");
+        assertEquals(true, get(listed(RANK_REF), "pinned"));
+        assertEquals(200, rerank(RANK_REF).statusCode());
+    }
+
+    /**
+     * A model named by reference that a model route loads (here with --allow-downloads, which lets any one on disk be)
+     * is saved once loaded, and served after a restart without --allow-downloads; one the server was started with
+     * isn't saved by its load, as -m serves it whenever it is given. A refused load saves nothing.
+     */
+    @Test void aModelLoadedByReferenceIsSavedOnceLoaded() throws Exception {
+        Path keep = data;
+        data = null;   // downloaded without saving anything
+        downloadRankAndStems();
+        data = keep;
+
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(STEMS_REF), true);
+        assertFalse(Files.exists(data.resolve(SavedRequested.FILE)), "nothing saved by a download not through this one");
+        assertEquals(400, post("/v1/chat/completions", "{\"model\": \"" + RANK_REF
+                + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}").statusCode());
+        made = f -> f.loadFailure = new IllegalStateException("no room in the engine");
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), true);
+        assertNotEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertFalse(Files.exists(data.resolve(SavedRequested.FILE)), "a load that failed saves nothing");
+
+        made = f -> {};
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(STEMS_REF), true);
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + STEMS_REF + "/load").statusCode());
+        assertEquals(List.of(RANK_REF), savedRequested(), "the -m model isn't saved");
+
+        restart(LocalRuntime.Loading.EXPLICIT);
+        assertTrue(isListed(RANK_REF));
+        assertFalse(isListed(STEMS_REF), "not started with it now, nor saved");
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(200, rerank(RANK_REF).statusCode());
+        assertEquals(404, post("/v1/models/" + STEMS_REF + "/load").statusCode(), "not served without -m");
+    }
+
+    /** An unload doesn't remove a model from the file: its files are on disk and it is still served. */
+    @Test void anUnloadOfASavedModelKeepsItSaved() throws Exception {
+        downloadRankAndStems();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/unload").statusCode());
+        assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested());
+        assertTrue(isListed(RANK_REF));
+    }
+
+    /**
+     * A saved model whose files are gone from the cache when the server starts isn't listed or served, as a catalogue
+     * set not on disk isn't: it is dropped from the file, and the start says so. A download adds it again.
+     */
+    @Test void aSavedModelWhoseFilesAreGoneIsDropped() throws Exception {
+        downloadRankAndStems();
+        try (var files = Files.walk(dir.resolve("hf/models--someone--tiny-reranker-GGUF"))) {
+            for (Path p : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);
+        }
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertFalse(isListed(RANK_REF));
+        assertTrue(isListed(STEMS_REF));
+        assertEquals(404, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(404, rerank(RANK_REF).statusCode(), "not downloaded for a request either");
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not serving " + RANK_REF + " again, as saved in "
+                + data.resolve(SavedRequested.FILE) + ": its files aren't in the model cache now")), logged.toString());
+        assertEquals(List.of(STEMS_REF), savedRequested(), "dropped");
+    }
+
+    /**
+     * A file of these that can't be read, or isn't one, is logged, and the server starts serving none of them; it is
+     * left alone until the next model added replaces it.
+     */
+    @Test void aCorruptFileOfModelsDownloadedByReferenceIsLoggedAndTheServerStarts() throws Exception {
+        downloadRankAndStems();
+        Path file = data.resolve(SavedRequested.FILE);
+        for (String content : List.of("not json", "{\"requested\": \"" + RANK_REF + "\"}", "{\"requested\": [1]}", "[]")) {
+            Files.writeString(file, content);
+            restart(LocalRuntime.Loading.ON_REQUEST);
+            assertEquals(200, send("GET", "/health").statusCode(), content);
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("can't read the models downloaded by reference in " + file)),
+                    content + ": " + logged);
+            assertFalse(isListed(RANK_REF), content);
+            assertFalse(isListed(STEMS_REF), content);
+            assertEquals(content, Files.readString(file), "left alone");
+        }
+        download(RANK_REF);   // on disk: served at once, and saved
+        assertEquals(List.of(RANK_REF), savedRequested(), "replaced by the next save");
+        assertEquals("{\"requested\":[\"" + RANK_REF + "\"]}\n", Files.readString(file));
+    }
+
+    /**
+     * A download through the route of a model the server was started with (-m) saves nothing, as its load doesn't: -m
+     * serves it whenever it is given, and only then.
+     */
+    @Test void aDownloadOfAModelTheServerStartedWithIsntSaved() throws Exception {
+        Path keep = data;
+        data = null;   // downloaded without saving anything
+        downloadRankAndStems();
+        data = keep;
+
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(STEMS_REF), false);
+        assertEquals(200, post("/v1/models/" + STEMS_REF + "/download").statusCode(), "on disk already");
+        download(RANK_REF);
+        assertEquals(List.of(RANK_REF), savedRequested(), "the -m model isn't saved");
+    }
+
+    /**
+     * A saved entry that isn't a model named by reference (a path, a URL) is dropped at start and
+     * not served, the start saying so; one saved twice is served and saved again once.
+     */
+    @Test void aSavedEntryThatIsntAReferenceIsDroppedAndADuplicateSavedOnce() throws Exception {
+        downloadRankAndStems();
+        Path file = data.resolve(SavedRequested.FILE);
+        String path = dir.resolve("hf").toString();
+        Files.writeString(file, "{\"requested\": [" + org.liberationdata.fornax.Json.quote(RANK_REF) + ", "
+                + org.liberationdata.fornax.Json.quote(path) + ", \"https://huggingface.co/a/b\", "
+                + org.liberationdata.fornax.Json.quote(RANK_REF) + "]}");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        for (String bad : List.of(path, "https://huggingface.co/a/b"))
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("not serving " + bad + " again, as saved in " + file
+                    + ": it isn't a model named by org/name:TAG reference")), bad + ": " + logged);
+        assertTrue(isListed(RANK_REF));
+        assertFalse(isListed(STEMS_REF), "not saved now");
+        assertEquals(List.of(RANK_REF), savedRequested(), "dropped, and the duplicate saved once");
+    }
+
+    /** A save that fails is logged, and the model is served all the same; the next one added saves the whole set. */
+    @Test void aSaveOfModelsDownloadedByReferenceThatFailsIsLogged() throws Exception {
+        downloadRankAndStems();
+        data = dir.resolve("other-data");
+        Files.writeString(data, "a file where the data directory should be");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        download(RANK_REF);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("warning: couldn't save the models downloaded by reference in "
+                + data.resolve(SavedRequested.FILE))), logged.toString());
+        assertTrue(isListed(RANK_REF), "served all the same");
+
+        Files.delete(data);
+        download(RANK_REF);   // nothing new: saved again all the same, as the last save failed
+        assertEquals(List.of(RANK_REF), savedRequested(), "the retry");
+        download(STEMS_REF);
+        assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested(), "the whole set");
+    }
+
+    // ---- Qwen3-ASR (#553) ----
+
+    static final String ASR = "qwen3-asr-0.6b";
+
+    /**
+     * A transcription request with these fields: a tenth of a second of stereo at 16 kHz, its channels apart (as
+     * {@link FornaxServerTest#song}), so the route's mix down to mono shows.
+     */
+    private HttpResponse<String> transcribe(List<FornaxServerTest.FormPart> fields) throws Exception {
+        List<FornaxServerTest.FormPart> parts = new java.util.ArrayList<>(fields);
+        parts.add(new FornaxServerTest.FormPart("file", "a.wav", "audio/wav", FornaxServerTest.song(16000, 1600)));
+        var r = FornaxServerTest.multipartRequest("http://127.0.0.1:" + server.port() + "/v1/audio/transcriptions", parts);
+        return http.send(HttpRequest.newBuilder(r, (name, value) -> true).header("Authorization", "Bearer " + KEY).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** {@link #transcribe(List)} with the model and response_format, if not null, and nothing else. */
+    private HttpResponse<String> transcribe(String model, String format) throws Exception {
+        List<FornaxServerTest.FormPart> fields = new java.util.ArrayList<>(List.of(FornaxServerTest.FormPart.field("model", model)));
+        if (format != null) fields.add(FornaxServerTest.FormPart.field("response_format", format));
+        return transcribe(fields);
+    }
+
+    /**
+     * Qwen3-ASR transcribes over HTTP through the seam every route's request goes through: found and leased as a
+     * transcription model (its own pool key), its provider's {@code Transcriber} given the audio mixed down to mono,
+     * listed with {@code kind: transcription} and {@code capabilities: [transcription]}. It gives text alone: json and
+     * text as Whisper's, verbose_json OpenAI's shape without its segments and words, and with no language.
+     */
+    @Test void qwen3AsrTranscribesAsTextAlone() throws Exception {
+        onDisk(ASR);
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        Object before = listed(ASR);
+        assertEquals("transcription", get(before, "kind"));
+        assertEquals(List.of("transcription"), get(before, "capabilities"));
+
+        var r = transcribe(ASR, null);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(Map.of("text", "Hi."), json(r), "json, the default");
+        assertEquals(List.of(ASR + "|1600|16000|null"), fake.heard, "mono, at its own rate, with no language");
+        assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
+        assertTrue(logged.contains("loading " + ASR + " for transcription"), logged.toString());
+        assertEquals(true, get(listed(ASR), "loaded"));
+
+        var text = transcribe(ASR, "text");
+        assertEquals(200, text.statusCode(), text.body());
+        assertEquals("Hi.\n", text.body());
+        assertTrue(text.headers().firstValue("Content-Type").orElse("").startsWith("text/plain"), text.headers().toString());
+
+        var verbose = transcribe(ASR, "verbose_json");
+        assertEquals(200, verbose.statusCode(), verbose.body());
+        var v = (Map<?, ?>) json(verbose);
+        assertEquals(Set.of("task", "language", "duration", "text"), v.keySet(), "no segments or words: " + verbose.body());
+        assertEquals("transcribe", v.get("task"));
+        assertNull(v.get("language"), "Qwen3-ASR doesn't say the language");
+        assertEquals(0.1, ((Number) v.get("duration")).doubleValue(), 1e-9);
+        assertEquals("Hi.", v.get("text"));
+
+        // Whisper's verbose_json keeps its segments and words, beside it
+        var whisper = transcribe(TRANSCRIPTION, "verbose_json");
+        assertEquals(200, whisper.statusCode(), whisper.body());
+        assertTrue(((Map<?, ?>) json(whisper)).keySet().containsAll(Set.of("segments", "words")), whisper.body());
+        assertEquals(1, fake.loaded.stream().filter(k -> k.equals("TRANSCRIPTION:" + ASR)).count(), "loaded once");
+    }
+
+    /**
+     * What Qwen3-ASR can't give or take is a 400 naming why, on the field, before the audio is decoded or the model
+     * found with its files, loaded or called: subtitles and timestamp_granularities need times, it detects the
+     * language itself, and it takes no prompt. Whisper takes them all.
+     */
+    @Test void whatNeedsTimesOrAWhisperOptionIsRefusedForQwen3Asr() throws Exception {
+        onDisk(ASR);
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        Map<String, List<FornaxServerTest.FormPart>> refused = new java.util.LinkedHashMap<>();
+        refused.put("response_format", List.of(FornaxServerTest.FormPart.field("response_format", "srt")));
+        refused.put("response_format ", List.of(FornaxServerTest.FormPart.field("response_format", "vtt")));
+        refused.put("timestamp_granularities", List.of(FornaxServerTest.FormPart.field("response_format", "verbose_json"),
+                FornaxServerTest.FormPart.field("timestamp_granularities[]", "word")));
+        refused.put("timestamp_granularities ", List.of(FornaxServerTest.FormPart.field("timestamp_granularities", "segment")));
+        refused.put("language", List.of(FornaxServerTest.FormPart.field("language", "en")));
+        refused.put("prompt", List.of(FornaxServerTest.FormPart.field("prompt", "Fornax, ggml")));
+        String whisper = "a Whisper model (whisper-large-v3-turbo, whisper-base.en)";
+        Map<String, String> why = Map.of(
+                "response_format", ASR + " gives text alone, with no times: response_format srt needs " + whisper,
+                "response_format ", ASR + " gives text alone, with no times: response_format vtt needs " + whisper,
+                "timestamp_granularities", ASR + " gives text alone, with no times: timestamp_granularities needs " + whisper,
+                "timestamp_granularities ", ASR + " gives text alone, with no times: timestamp_granularities needs " + whisper,
+                "language", ASR + " detects the language itself and takes none: language is for " + whisper,
+                "prompt", ASR + " takes no prompt: prompt is for " + whisper);
+        for (var q : refused.entrySet()) {
+            List<FornaxServerTest.FormPart> fields = new java.util.ArrayList<>(List.of(FornaxServerTest.FormPart.field("model", ASR)));
+            fields.addAll(q.getValue());
+            var r = transcribe(fields);
+            assertEquals(400, r.statusCode(), q.getKey() + ": " + r.body());
+            assertEquals(q.getKey().strip(), get(json(r), "error", "param"), r.body());
+            assertTrue(((String) get(json(r), "error", "message")).startsWith(why.get(q.getKey())), r.body());
+        }
+        assertEquals(List.of(), fake.heard, "nothing transcribed");
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+
+        // Whisper takes each of them
+        for (String format : List.of("srt", "vtt")) assertEquals(200, transcribe(TRANSCRIPTION, format).statusCode(), format);
+        var w = transcribe(List.of(FornaxServerTest.FormPart.field("model", TRANSCRIPTION),
+                FornaxServerTest.FormPart.field("language", "en"), FornaxServerTest.FormPart.field("prompt", "Fornax"),
+                FornaxServerTest.FormPart.field("timestamp_granularities[]", "word")));
+        assertEquals(200, w.statusCode(), w.body());
+    }
+
+    /**
+     * With models loaded only when told to, a transcription with Qwen3-ASR not loaded is the 409 every request gets,
+     * saying its size as the listing does, and loads nothing; once /load has loaded it, the request is served.
+     */
+    @Test void explicitRefusesQwen3AsrNotLoadedAndNeverLoadsIt() throws Exception {
+        onDisk(ASR);
+        explicit();
+        var r = transcribe(ASR, "json");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("model_not_loaded", get(json(r), "error", "code"));
+        assertEquals(ASR, get(json(r), "id"));
+        long size = ((Number) get(json(r), "size_bytes")).longValue();
+        assertEquals(size, ((Number) get(listed(ASR), "size_bytes")).longValue(), "the listing says the same");
+        assertEquals(List.of(), fake.loaded, "nothing loaded");
+        assertEquals(List.of(), fake.heard);
+
+        assertEquals(200, post("/v1/models/" + ASR + "/load").statusCode());
+        var served = transcribe(ASR, "json");
+        assertEquals(200, served.statusCode(), served.body());
+        assertEquals(List.of("TRANSCRIPTION:" + ASR), fake.loaded);
     }
 }

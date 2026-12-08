@@ -227,7 +227,10 @@ class ServerDownloadsTest {
         assertEquals("MISSING", downloading.get("state"));
         assertEquals(true, downloading.get("downloading"));
         assertEquals(remote.url(), downloading.get("server"));
-        assertNull(catalogued("flux2-klein"), "an image set isn't offered: nothing here runs it on the server");
+        assertNull(catalogued("ltx-2.5-distilled"), "a video set isn't offered: no server serves video yet (#554)");
+        assertEquals(List.of("chat", "tools"), downloading.get("capabilities"),
+                "as the catalogue declares it, downloaded or not, as this computer's catalogue lists it (fornax4j#540)");
+        assertEquals(List.of("chat", "vision", "tools"), catalogued("qwen3-vl-4b").get("capabilities"));
     }
 
     /** A download goes to the server, says how far it has got from the server's listing, and downloads nothing here. */
@@ -458,12 +461,143 @@ class ServerDownloadsTest {
         assertEquals(1, remote.downloads.size(), "none of them reached the server");
     }
 
-    /** A set the studio doesn't run on a server, so doesn't offer there, isn't got there either. */
+    /**
+     * A set no server serves, so not offered there, isn't got there either: video (#554), detection, segmentation and
+     * a voice activity detector.
+     */
     @Test void aSetNothingRunsOnTheServerIsntGotThere() throws Exception {
-        for (String route : List.of("/api/models/pull", "/api/models/plan"))   // a pull that went would stream until it ended
-            assertEquals(400, assertTimeoutPreemptively(Duration.ofSeconds(10),
-                    () -> call("POST", route, "{\"id\": \"flux2-klein\"}")).statusCode(), route);
+        for (String id : List.of("ltx-2.5-distilled", "video:ltx-2.5-distilled", "grounding-dino-tiny", "sam2.1-tiny",
+                "silero-vad"))
+            // a pull that went would stream until it ended
+            for (String route : List.of("/api/models/pull", "/api/models/plan")) {
+                var r = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                        () -> call("POST", route, Json.write(Json.obj("id", id))));
+                assertEquals(400, r.statusCode(), id + " " + route);
+                assertTrue(r.body().contains("can't be downloaded to the server"), r.body());
+                assertNull(catalogued(id), id);
+            }
+        assertTrue(Json.object(call("POST", "/api/models/pull", "{\"id\": \"ltx-2.5-dev\"}").body()).toString()
+                .contains("a server runs no video models"));
         assertTrue(remote.downloads.isEmpty(), "nothing reached the server");
+    }
+
+    /** One catalogue set of each kind the server serves besides chat and vision, by its id or Studio's alias (#560). */
+    private static final Map<String, String> NEW_KINDS = Map.of(
+            "image:flux2-klein", "flux2-klein",                 // diffusion model, VAE and text encoder
+            "song:acestep-turbo-lm4b", "ace-step",              // ACE-Step with its 4B LM: four parts
+            "kokoro", "kokoro",
+            "transcription:whisper-base.en", "whisper-base.en",
+            "transcription:qwen3-asr-0.6b", "qwen3-asr-0.6b");   // a server transcribes with Qwen3-ASR too (#553)
+
+    /**
+     * Every kind the server serves is offered, as Studio lists the server's models (image, song, speech and transcription
+     * besides chat and vision), each set with all its parts, its licence and what the catalogue declares it does.
+     */
+    @Test void everyKindTheServerServesIsOffered() throws Exception {
+        remote.served = Map.of("flux2-klein", List.of("image", "image_edit"), "kokoro", List.of("speech"));
+        var image = catalogued("flux2-klein");
+        assertEquals("image", image.get("kind"));
+        assertEquals("PRESENT", image.get("state"), "as the server has it");
+        assertEquals(List.of("diffusion_model", "vae", "llm"),
+                ((List<?>) image.get("parts")).stream().map(p -> ((Map<?, ?>) p).get("role")).toList());
+        assertEquals(List.of("image", "image_edit"), image.get("capabilities"));
+        assertEquals(List.of("image:flux2-klein"), image.get("aliases"));
+        assertEquals(remote.url(), image.get("server"));
+        var song = catalogued("ace-step");
+        assertEquals("song", song.get("kind"));
+        assertEquals("MISSING", song.get("state"));
+        assertEquals(4, ((List<?>) song.get("parts")).size(), "the LM with the rest");
+        assertEquals("speech", catalogued("kokoro").get("kind"));
+        assertEquals("PRESENT", catalogued("kokoro").get("state"));
+        assertEquals("transcription", catalogued("whisper-base.en").get("kind"));
+        assertEquals("transcription", catalogued("qwen3-asr-0.6b").get("kind"), "offered on a server too (#553)");
+        assertEquals("transcription", catalogued("qwen3-asr-1.7b").get("kind"));
+        assertEquals(Catalog.YUE2_LICENSE, catalogued("yue2").get("license"), "a licence is said as for chat");
+        assertEquals(Catalog.YUE2_LICENSE, Json.object(call("POST", "/api/models/plan", "{\"id\": \"song:yue2-3b\"}").body())
+                .get("license"));
+        @SuppressWarnings("unchecked")
+        var kinds = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
+                .map(m -> ((Map<String, Object>) m).get("kind")).collect(java.util.stream.Collectors.toSet());
+        assertEquals(java.util.Set.of("chat", "vision", "image", "song", "speech", "transcription"), kinds,
+                "the catalogue has no embedding, stems or rerank sets: those are got by reference");
+        assertTrue(remote.downloads.isEmpty(), "listing downloads nothing");
+    }
+
+    /**
+     * A set of each new kind downloads on the server by its id, alias or not, as a chat set does: one download of the
+     * whole set (every part of an image or ACE-Step set with it), its progress the server's, and nothing here.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void aSetOfEachKindDownloadsOnTheServerByItsId() throws Exception {
+        for (var e : NEW_KINDS.entrySet()) {
+            String id = e.getValue();
+            var stream = pullAsync(e.getKey());
+            await(() -> remote.downloads.contains("POST " + id), "the download route for " + id);
+            remote.downloading.put(id, new long[] {400, 1000});
+            await(() -> {
+                try {
+                    var p = (Map<String, Object>) catalogued(id).get("progress");
+                    return p != null && Long.valueOf(400).equals(p.get("setBytesDone"));
+                } catch (Exception x) { throw new IllegalStateException(x); }
+            }, "the listing's progress for " + id);
+            assertEquals(true, catalogued(id).get("downloading"));
+            remote.finish(id, null, null);
+            String s = stream.get(10, TimeUnit.SECONDS);
+            var start = event(s, "start");
+            assertEquals(id, start.get("id"));
+            assertEquals(remote.url(), start.get("server"));
+            assertTrue(events(s, "progress").stream().anyMatch(p -> Long.valueOf(400).equals(p.get("setBytesDone"))
+                    && Long.valueOf(1000).equals(p.get("setBytesTotal"))), s);
+            assertEquals(id, event(s, "done").get("id"));
+            assertEquals("PRESENT", catalogued(id).get("state"), id);
+        }
+        assertEquals(NEW_KINDS.values().stream().map(id -> "POST " + id).sorted().toList(),
+                remote.downloads.stream().sorted().toList(), "each once, by its id, to the server");
+        assertFalse(Files.exists(dir.resolve("hub")) && Files.list(dir.resolve("hub")).findAny().isPresent(), "nothing here");
+    }
+
+    /** The server's refusals of a set of each new kind map as a chat set's do, naming the server. */
+    @Test void theServersRefusalsOfEachKindNameIt() throws Exception {
+        String access = ServerDownloads.SERVER_ACCESS;
+        Map<String, String> reasons = Map.of(
+                "{\"error\": {\"message\": \"needs 9 GB more\", \"code\": \"insufficient_disk\"}}", "DISK_SPACE",
+                "{\"error\": {\"message\": \"no such repo\", \"code\": \"model_not_found\"}}", "NOT_FOUND",
+                "{\"error\": {\"message\": \"access denied (HTTP 401)\", \"code\": \"hub_access_denied\"}}", access,
+                "{\"error\": {\"message\": \"nothing here runs it\", \"param\": \"model\", "
+                        + "\"code\": \"model_not_supported\"}}", "REFUSED");
+        Map<String, Integer> statuses = Map.of("DISK_SPACE", 409, "NOT_FOUND", 404, access, 502, "REFUSED", 400);
+        for (String name : NEW_KINDS.keySet())
+            for (var r : reasons.entrySet()) {
+                remote.downloadStatus = statuses.get(r.getValue());
+                remote.downloadBody = r.getKey();
+                var e = event(pullAsync(name).get(10, TimeUnit.SECONDS), "error");
+                assertEquals(r.getValue(), e.get("reason"), name + ": " + e);
+                assertEquals(NEW_KINDS.get(name), e.get("id"));
+                assertTrue(((String) e.get("message")).startsWith("The server (" + remote.url() + "): "), e.toString());
+            }
+        // a key the server refuses is the server's failure, for these as for chat
+        remote.downloadStatus = 403;
+        remote.downloadBody = "{\"error\": {\"message\": \"Forbidden\", \"code\": \"forbidden\"}}";
+        assertEquals("SERVER", event(pullAsync("image:flux2-klein").get(10, TimeUnit.SECONDS), "error").get("reason"));
+        // a server that doesn't download on request refuses them before anything is asked
+        remote.downloads.clear();
+        remote.health = "{\"status\": \"ok\", \"downloads\": false}";
+        for (String name : NEW_KINDS.keySet()) {
+            var r = call("POST", "/api/models/pull", Json.write(Json.obj("id", name)));
+            assertEquals(409, r.statusCode(), name);
+            assertEquals(Features.OFF_CODE, Json.object(r.body()).get("code"));
+        }
+        assertTrue(remote.downloads.isEmpty(), "nothing reached the server");
+    }
+
+    /** Cancel stops a set of a new kind on the server by its id, as a chat set's. */
+    @Test void cancelStopsASetOfANewKindOnTheServer() throws Exception {
+        var stream = pullAsync("song:acestep-turbo-lm4b");
+        await(() -> remote.downloads.contains("POST ace-step"), "the download route");
+        assertEquals(Json.obj("cancelled", true),
+                Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \"song:acestep-turbo-lm4b\"}").body()));
+        assertFalse(events(stream.get(10, TimeUnit.SECONDS), "cancelled").isEmpty());
+        assertEquals(List.of("POST ace-step", "DELETE ace-step"), remote.downloads);
     }
 
     /** The plan says what is known here (licence, gated) and leaves the size and room to the server. */

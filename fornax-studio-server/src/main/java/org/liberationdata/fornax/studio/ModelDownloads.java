@@ -25,7 +25,10 @@ interface ModelDownloads {
      */
     String id(String name);
 
-    /** The catalogue's sets as Get models lists them: what of each is here (or on the server), and what is downloading. */
+    /**
+     * The catalogue's sets as Get models lists them: what of each is here (or on the server), what it can do
+     * ({@code capabilities}, {@link Catalog#declared}), and what is downloading.
+     */
     List<Object> catalogue();
 
     /** What getting {@code name} would download, and the room for it where it goes; nothing is downloaded. */
