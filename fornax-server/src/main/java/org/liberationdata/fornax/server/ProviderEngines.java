@@ -300,13 +300,12 @@ final class ProviderEngines implements Engines {
     /**
      * A failure the request caused (rc 2: the prompt is longer than the context; 6: a bad schema; 7: bad input) as a
      * 400; a prompt too long has OpenAI's {@code context_length_exceeded} code, which clients check to trim a conversation.
+     * The codes are read once, by {@link EngineFailure#typed}, as an in-process caller gets them.
      */
     static RuntimeException engineError(IllegalStateException e) {
-        if (!EngineFailure.byRequest(e)) return e;
-        String msg = EngineFailure.withoutCode(e);
-        return EngineFailure.code(e).getAsInt() == EngineFailure.CONTEXT_EXCEEDED
-                ? ApiError.contextLengthExceeded(msg, "messages")
-                : ApiError.badRequest(msg, null);
+        RuntimeException typed = EngineFailure.typed(e);
+        if (typed instanceof ContextFullException) return ApiError.contextLengthExceeded(typed.getMessage(), "messages");
+        return typed instanceof IllegalArgumentException ? ApiError.badRequest(typed.getMessage(), null) : e;
     }
 
     // ---- embeddings ----
