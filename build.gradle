@@ -645,6 +645,55 @@ project(':fornax-studio-server') {
         environment.remove('FORNAX_LOCAL')
         environment.remove('FORNAX_STUDIO_PLACEMENT')
     }
+    // What the About window says the backend is built from (GET /api/health, BuildFacts): Fornax4j's commit, and each
+    // engine's upstream version (the tag in native/engines.properties' comment, else the commit) with the number of
+    // Fornax4j patches on it, fixed when the jar is built. Studio builds its natives from the same checkout as this jar
+    // (fornax.ref: its .github/workflows/fornax-backend.yml runs native/build.sh, then scripts/build-server.sh runs
+    // studioJar), so this commit's engines.properties and patches are the natives it ships.
+    def aboutDir = layout.buildDirectory.dir('generated/about')
+    def engineSources = rootProject.file('native/engines.properties')
+    def enginePatches = rootProject.file('native/patches')
+    def fornaxCommit = providers.provider {
+        try {
+            def git = providers.exec {
+                commandLine 'git', '-C', rootProject.projectDir.absolutePath, 'rev-parse', '--short', 'HEAD'
+                ignoreExitValue = true
+            }
+            git.result.get().exitValue == 0 ? git.standardOutput.asText.get().trim() : ''
+        } catch (Exception e) {
+            logger.warn("No git commit for the About window's facts: ${e.message}")
+            ''
+        }
+    }
+    def aboutFacts = tasks.register('aboutFacts') {
+        description = 'Writes what the backend is built from (commit, engine versions, patch counts) for /api/health'
+        inputs.file engineSources
+        inputs.dir enginePatches
+        inputs.property 'commit', fornaxCommit
+        outputs.dir aboutDir
+        doLast {
+            def lines = engineSources.readLines()
+            def engines = lines.findResults { (it =~ /^([\w.+-]+)\.commit=(\w+)\s*$/).with { m -> m.find() ? [m.group(1), m.group(2)] : null } }
+            // "# whisper.cpp v1.9.6" (and "# stems.cpp v0.1.8: what it is") names the upstream release the commit is.
+            def tags = lines.findResults { (it =~ /^#\s*([\w.+-]+)\s+(v?\d[\w.+-]*\w)/).with { m -> m.find() ? [m.group(1), m.group(2)] : null } }
+                    .collectEntries()
+            def facts = new Properties()
+            facts['fornax.commit'] = fornaxCommit.get()
+            facts['engines'] = engines.collect { it[0] }.join(',')
+            engines.each { name, commit ->
+                facts["${name}.upstream".toString()] = tags[name] ?: commit.take(7)
+                def patches = new File(enginePatches, name).listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)
+                facts["${name}.patches".toString()] = String.valueOf(patches == null ? 0 : patches.length)
+            }
+            def out = aboutDir.get().file('org/liberationdata/fornax/studio/about.properties').asFile
+            out.parentFile.mkdirs()
+            // Sorted and without store()'s date, so the same checkout builds the same jar.
+            def written = new StringWriter()
+            facts.store(written, null)
+            out.setText(written.toString().readLines().findAll { !it.startsWith('#') }.sort().join('\n') + '\n', 'UTF-8')
+        }
+    }
+    sourceSets.main.resources.srcDir(files(aboutDir).builtBy(aboutFacts))
     application {
         mainClass = 'org.liberationdata.fornax.studio.StudioServer'
         applicationDefaultJvmArgs = ['--enable-native-access=ALL-UNNAMED']
