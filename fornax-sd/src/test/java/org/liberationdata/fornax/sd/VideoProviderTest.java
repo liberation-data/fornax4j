@@ -329,6 +329,55 @@ class VideoProviderTest {
         }
     }
 
+    /**
+     * Two clips asked of one VideoMaker at once: the set loads once, the second waits for the first to give it back, and
+     * each caller is told its own clip's steps alone, so neither's stages are thrown off by the other's.
+     */
+    @Test
+    void twoClipsAtOnceTakeTurnsAndEachIsToldItsOwnSteps() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        downloaded(DISTILLED);
+        holding = new CountDownLatch(1);
+        try (var p = provider()) {
+            VideoMaker m = p.open(DISTILLED).as(VideoMaker.class);
+            var request = VideoRequest.of("a kiln").withSize(128, 128).withFrames(9).withFps(8);
+            List<VideoProgress> toldA = new CopyOnWriteArrayList<>(), toldB = new CopyOnWriteArrayList<>();
+            CompletableFuture<Video> a = m.videoAsync(request.withSeed(1), toldA::add);
+            assertTrue(firstStep.await(30, TimeUnit.SECONDS), "the first clip began");
+            CompletableFuture<Video> b = m.videoAsync(request.withSeed(2), toldB::add);
+            assertThrows(java.util.concurrent.TimeoutException.class, () -> b.get(500, TimeUnit.MILLISECONDS));
+            assertEquals(1, asked.size(), "the second waits for the set");
+            holding.countDown();
+            assertEquals(1, a.get(60, TimeUnit.SECONDS).seed());
+            assertEquals(2, b.get(60, TimeUnit.SECONDS).seed());
+            assertEquals(List.of(DISTILLED), loaded);
+            for (var told : List.of(toldA, toldB)) {
+                var steps = told.stream().filter(t -> t.phase() == Phase.GENERATING)
+                        .map(t -> t.stage() + ":" + t.step()).toList();
+                assertEquals(List.of("1:1", "1:2", "1:3", "1:4", "1:5", "1:6", "1:7", "1:8", "2:1", "2:2", "2:3"), steps);
+                assertEquals(Phase.ENCODING, told.getLast().phase());
+            }
+        }
+    }
+
+    /** A progress listener that throws fails the clip with its own exception, unwrapped, and the set is free after. */
+    @Test
+    void aProgressListenerThatThrowsFailsTheClipWithItsException() throws Exception {
+        downloaded(DEV);
+        try (var p = provider(() -> "/usr/bin/false")) {   // never reached: the clip fails at its first step
+            VideoMaker m = p.open(DEV).as(VideoMaker.class);
+            var request = VideoRequest.of("a kiln").withSize(128, 128).withFrames(9);
+            var boom = new IllegalStateException("the listener's");
+            var f = m.videoAsync(request, t -> { if (t.phase() == Phase.GENERATING) throw boom; });
+            var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> f.get(30, TimeUnit.SECONDS));
+            assertSame(boom, e.getCause());
+            var next = m.videoAsync(request, t -> {});
+            e = assertThrows(java.util.concurrent.ExecutionException.class, () -> next.get(30, TimeUnit.SECONDS));
+            assertTrue(e.getCause().getMessage().contains("ffmpeg"), "it got as far as the mp4: " + e.getCause());
+            assertEquals(List.of(DEV), loaded);
+        }
+    }
+
     /** What a clip's progress says from the engine's steps: each stage counted from 1 again. */
     @Test
     void stagesCountTheEnginesStepsAcrossTheDraftAndTheRefine() {

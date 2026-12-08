@@ -44,17 +44,9 @@ public final class Mp4 {
      * first, removed once the .mp4 is made and kept when it can't be, which the failure says.
      */
     public static void write(DiffusionModel.Video video, Path out, String ffmpeg) throws IOException {
-        write(video, out, ffmpeg, true);
-    }
-
-    /**
-     * {@link #write(DiffusionModel.Video, Path, String)}, with the soundtrack only if {@code audio}: without, a video
-     * that has one is written without it.
-     */
-    public static void write(DiffusionModel.Video video, Path out, String ffmpeg, boolean audio) throws IOException {
         String base = out.toString().replaceAll("\\.mp4$", "");
         Path frames = Files.createDirectories(Path.of(base + "-frames"));
-        Path wav = audio && video.audio() != null ? Path.of(base + ".wav") : null;
+        Path wav = video.audio() != null ? Path.of(base + ".wav") : null;
         writeParts(video, frames, wav);
         if (ffmpeg == null) {
             throw new IllegalStateException("making the .mp4 needs ffmpeg (on the PATH, or FORNAX_STUDIO_FFMPEG); the frames are in "
@@ -67,7 +59,7 @@ public final class Mp4 {
     }
 
     /**
-     * The .mp4 of the video, as {@link #write(DiffusionModel.Video, Path, String, boolean)} writes it, as bytes: its frames
+     * The .mp4 of the video, as {@link #write} writes it (with the soundtrack only if {@code audio}), as bytes: its frames
      * and sound written to a folder of their own first, which is deleted after, whether it was made or not.
      *
      * @throws IllegalStateException when ffmpeg fails, in its words
