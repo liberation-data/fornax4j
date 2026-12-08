@@ -15,6 +15,7 @@ import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageEditRequest;
 import org.liberationdata.fornax.api.ImageEditor;
+import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
 import org.liberationdata.fornax.api.NoRoomException;
@@ -30,6 +31,7 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.internal.Songs;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -389,6 +391,19 @@ abstract class ModelsContract {
         assertThrows(IllegalArgumentException.class, () -> fornax.songMaker(SONG).song(SongRequest.of("x").withSeconds(601)),
                 "past 10 minutes, refused before anything is sent or loaded");
         assertEquals(List.of("SONG:" + SONG), fake.loaded);
+    }
+
+    /**
+     * What an edit and a song ask for beside their defaults reaches the engine as it was asked, whichever side runs it:
+     * a client's form fields and JSON as a server reads them, and in-process as the provider makes them.
+     */
+    @Test void anEditAndASongReachTheEngineAsAsked() throws Exception {
+        Image picture = Image.of(FornaxServerTest.picture("png", 64, 48));
+        fornax.imageEditor(EDIT).edit(ImageEditRequest.of("make it blue", List.of(picture))
+                .withSize(128, 64).withN(2).withSteps(3).withCfgScale(1.5).withSeed(9));
+        assertEquals(List.of(new ImageRequest("make it blue", 128, 64, 2, 3, 1.5, 9L)), fake.editRequests);
+        fornax.songMaker(SONG).song(SongRequest.of("lo-fi").withLyrics("[verse]\nrain").withSeconds(2).withSeed(7).withSteps(4));
+        assertEquals(List.of(new Songs.Request("lo-fi", "[verse]\nrain", 2, 7, 4)), fake.sung);
     }
 
     /**

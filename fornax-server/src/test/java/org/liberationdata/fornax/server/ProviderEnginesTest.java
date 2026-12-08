@@ -1072,6 +1072,7 @@ class ProviderEnginesTest {
         /** A second of silence but its first sample, the request's seed in hundredths (within a WAV's range for a small seed). */
         @Override public Audio song(String model, Songs.Request r) {
             return call(model, Capability.SONG, (Engine e) -> {
+                sung.add(r);
                 float[] l = new float[48000];
                 l[0] = r.seed() / 100f;
                 return run(e, Audio.ofMono(l, 48000));
@@ -1080,6 +1081,10 @@ class ProviderEnginesTest {
 
         /** What edit was asked: "model|the number of images|their sizes". */
         final List<String> edited = new CopyOnWriteArrayList<>();
+        /** The requests edit was given, as the engine is: the size, n, steps, guidance and seed asked for. */
+        final List<ImageRequest> editRequests = new CopyOnWriteArrayList<>();
+        /** The requests song was given, as the engine is. */
+        final List<Songs.Request> sung = new CopyOnWriteArrayList<>();
 
         /** A 1x1 PNG: what an edit makes, a PNG as fornax-api's client reads it from a server. */
         static final byte[] PNG = java.util.Base64.getDecoder().decode(
@@ -1088,6 +1093,7 @@ class ProviderEnginesTest {
         /** The n images asked for, each a 1x1 PNG ({@link #PNG}). */
         @Override public List<Image> edit(String model, ImageRequest request, List<java.awt.image.BufferedImage> images) {
             return call(model, Capability.IMAGE, (Engine e) -> {
+                editRequests.add(request);
                 edited.add(model + "|" + images.size() + "|" + String.join(",", images.stream()
                         .map(i -> i.getWidth() + "x" + i.getHeight()).toList()));
                 return run(e, java.util.Collections.nCopies(request.n(), new Image(PNG, 1, 1)));
