@@ -21,7 +21,7 @@ import java.nio.file.Path;
  * </pre>
  * writes audio.words.tsv (start, end, word per line) and audio.srt. -Dmodel picks the weights: large-v3-turbo (default),
  * large-v3-turbo-q8_0, base.en, or a path to a ggml .bin (timed from whisper's timestamp tokens, without DTW).
- * --vad transcribes only the speech Silero VAD finds (default weights: hf download ggml-org/whisper-vad ggml-silero-v6.2.0.bin).
+ * --vad transcribes only the speech Silero VAD finds (default weights: fornax pull silero-vad).
  * --no-context stops prompting each 30 s window with the text before it.
  * Default model: {@code fornax pull whisper-large-v3-turbo} (or the command {@link org.liberationdata.fornax.HfCache#require} names when it's missing)
  */
