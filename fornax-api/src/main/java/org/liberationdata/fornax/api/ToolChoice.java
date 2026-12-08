@@ -19,7 +19,7 @@ public record ToolChoice(Mode mode, String tool) {
     public static final ToolChoice AUTO = new ToolChoice(Mode.AUTO, null);
     /** The model calls no tool, though they stay in its prompt (a conversation's earlier calls read as they were). */
     public static final ToolChoice NONE = new ToolChoice(Mode.NONE, null);
-    /** The model calls at least one of the tools. */
+    /** The model calls at least one of the tools; a request with none is refused. */
     public static final ToolChoice REQUIRED = new ToolChoice(Mode.REQUIRED, null);
 
     /**

@@ -92,6 +92,15 @@ class ChatRequestTest {
         assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": {\"type\":\"custom\",\"custom\":{\"name\":\"x\"}}}"));
         assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": {\"allowed_tools\":{\"mode\":\"none\",\"tools\":[]},\"type\":\"allowed_tools\"}}"));
         assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tools\": " + tools + ", \"parallel_tool_calls\": \"false\"}"));
+        Object twice = engine("{" + MSG + ", \"tools\": " + tools + ", \"tool_choice\": {\"type\":\"allowed_tools\",\"allowed_tools\":{\"mode\":\"auto\","
+                + "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_time\"}},{\"type\":\"function\",\"function\":{\"name\":\"get_time\"}}]}}}");
+        assertEquals(1, ((List<?>) get(twice, "tools")).size(), "a tool allowed twice goes to the engine once");
+        // with no tools the engine would drop the required call and answer in words: a 400, not a reply that breaks it
+        var noTools = assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tool_choice\": \"required\"}"));
+        assertTrue(noTools.getMessage().contains("required"), noTools.getMessage());
+        assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tools\": [], \"tool_choice\": \"required\"}"));
+        assertThrows(ApiError.class, () -> of("{" + MSG + ", \"tool_choice\": {\"type\":\"function\",\"function\":{\"name\":\"get_time\"}}}"));
+        assertEquals("none", get(engine("{" + MSG + ", \"tool_choice\": \"none\"}"), "tool_choice"), "auto and none need no tools");
         assertNull(get(engine("{" + MSG + ", \"tools\": " + tools + "}"), "parallel_tool_calls"), "left to the engine, which allows several");
     }
 

@@ -195,12 +195,16 @@ public final class Requests {
      * SDK (and so Spring AI) also writes, as its mode with those tools alone. Null leaves the tools and the engine's
      * default (#390).
      *
-     * @throws IllegalArgumentException for another value, or a tool named that isn't among {@code tools}
+     * @throws IllegalArgumentException for another value, a tool named that isn't among {@code tools}, or
+     *                                  {@code required} with no tools
      */
     public static ToolsChosen toolChoice(Object choice, List<Object> tools) {
         if (choice == null) return new ToolsChosen(tools, null);
         if (choice instanceof String s) {
             if (!CHOICES.contains(s)) throw new IllegalArgumentException(CHOICE_VALUES);
+            // the engine would answer in words, the required call dropped with no tools to call
+            if (s.equals("required") && (tools == null || tools.isEmpty()))
+                throw new IllegalArgumentException("tool_choice required needs tools to call");
             return new ToolsChosen(tools, s);
         }
         Object type = Json.get(choice, "type");
@@ -210,7 +214,8 @@ public final class Requests {
             if (!("auto".equals(mode) || "required".equals(mode)) || allowed == null || allowed.isEmpty())
                 throw new IllegalArgumentException("tool_choice's allowed_tools needs a mode, auto or required, and its tools");
             List<Object> kept = new ArrayList<>();
-            for (Object t : allowed) kept.addAll(named(Json.get(t, "function", "name"), tools));
+            for (Object t : allowed)   // each tool once, though allowed_tools names it twice
+                for (Object n : named(Json.get(t, "function", "name"), tools)) if (!kept.contains(n)) kept.add(n);
             return new ToolsChosen(kept, (String) mode);
         }
         if (type != null && !"function".equals(type)) throw new IllegalArgumentException(CHOICE_VALUES);

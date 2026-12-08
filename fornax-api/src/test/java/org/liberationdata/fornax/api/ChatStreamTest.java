@@ -188,6 +188,8 @@ class ChatStreamTest {
         assertEquals(List.of("get_time"), ((List<?>) engine.get("tools")).stream().map(t -> Json.get(t, "function", "name")).toList());
         var refused = assertThrows(IllegalArgumentException.class, () -> Requests.chat(r.withToolChoice(ToolChoice.of("get_news"))));
         assertTrue(refused.getMessage().contains("get_news"), refused.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> Requests.chat(ChatRequest.of(ASK).withToolChoice(ToolChoice.REQUIRED)),
+                "required with no tools, which the engine would drop");
         assertThrows(IllegalArgumentException.class, () -> new ToolChoice(ToolChoice.Mode.NONE, "get_time"));
         assertThrows(IllegalArgumentException.class, () -> ToolChoice.of(" "));
         ChatRequest kept = named.withTemperature(0.5).withMessages(ASK);
@@ -569,6 +571,24 @@ class ChatStreamTest {
 
             Reply async = fornax.chat("talk").chatAsync(ChatRequest.of(ASK), d -> {}).get(10, TimeUnit.SECONDS);
             assertEquals(r.text(), async.text());
+        }
+    }
+
+    /** A tool choice and parallel_tool_calls reach a server as OpenAI's; a named tool not among the tools never leaves (#390, #391). */
+    @Test
+    void sendsTheToolChoiceToAServer() {
+        Tool time = new Tool("time", null, "{\"type\":\"object\"}");
+        try (Fornax fornax = remote()) {
+            ChatRequest r = ChatRequest.of(ASK).withTools(List.of(WEATHER, time)).withParallelToolCalls(false);
+            fornax.chat("talk").chat(r.withToolChoice(ToolChoice.of("weather")), d -> {});
+            var body = Json.map(Json.parse(seen.remove("/v1/chat/completions")));
+            assertEquals("{\"type\":\"function\",\"function\":{\"name\":\"weather\"}}", Json.write(body.get("tool_choice")));
+            assertEquals(false, body.get("parallel_tool_calls"));
+            assertEquals(2, ((List<?>) body.get("tools")).size(), "every tool: the server keeps the named one alone");
+            fornax.chat("talk").chat(r.withToolChoice(ToolChoice.NONE), d -> {});
+            assertEquals("none", Json.get(Json.parse(seen.remove("/v1/chat/completions")), "tool_choice"));
+            assertThrows(IllegalArgumentException.class, () -> fornax.chat("talk").chat(r.withToolChoice(ToolChoice.of("news")), d -> {}));
+            assertNull(seen.get("/v1/chat/completions"), "refused before sending");
         }
     }
 
