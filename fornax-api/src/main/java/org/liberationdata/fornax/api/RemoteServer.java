@@ -426,12 +426,17 @@ final class RemoteServer {
     /** A size the server gave, or -1, not known, for none (or for something that isn't one), as {@link ModelInfo} says it. */
     private static long size(Object n) { return n instanceof Number b && b.longValue() >= 0 ? b.longValue() : -1; }
 
+    /**
+     * The traits the server lists that this client can call there: one it doesn't know is left out, as is one whose
+     * interface {@link RemoteModel} isn't (video, which this client makes in-process alone), so that {@code as} refuses
+     * it as a missing trait rather than casting.
+     */
     private static Set<Capability> traits(Map<String, Object> model) {
         Set<Capability> out = EnumSet.noneOf(Capability.class);
         List<Object> caps = model == null ? null : Json.list(model.get("capabilities"));
         if (caps != null) for (Object c : caps) {
             Capability t = c instanceof String s ? Capability.fromWire(s) : null;
-            if (t != null) out.add(t);
+            if (t != null && (t.api() == null || t.api().isAssignableFrom(RemoteModel.class))) out.add(t);
         }
         return out;
     }

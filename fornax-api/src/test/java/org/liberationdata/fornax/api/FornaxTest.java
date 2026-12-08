@@ -98,6 +98,7 @@ class FornaxTest {
                  "/v1/models/short-images", "/v1/models/extra-images" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"image\",\"speech\"]}");
             case "/v1/models/kokoro" -> send(ex, 200, "{\"id\":\"kokoro\",\"capabilities\":[\"speech\"]}");
+            case "/v1/models/ltx-2.5-distilled" -> send(ex, 200, "{\"id\":\"ltx-2.5-distilled\",\"capabilities\":[\"video\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
             case "/v1/models/garbled" -> send(ex, 200, "<html>");
             case "/v1/chat/completions" -> {
@@ -397,6 +398,21 @@ class FornaxTest {
             assertTrue(m.is(Embedder.class));
             assertFalse(m.is(Transcriber.class));
             assertFalse(seen.containsKey("/v1/chat/completions"));
+        }
+    }
+
+    /**
+     * A server that lists a set with {@code video}, as one with #554's route will: this client makes video in-process
+     * alone, so the server's set is refused as one without the trait, not cast to a VideoMaker its handle isn't.
+     */
+    @Test
+    void aServersVideoSetIsRefusedAsOneWithoutTheTrait() {
+        try (Fornax fornax = remote()) {
+            var e = assertThrows(UnsupportedCapabilityException.class, () -> fornax.videoMaker("ltx-2.5-distilled"));
+            assertEquals(Capability.VIDEO, e.asked());
+            Model m = fornax.open("ltx-2.5-distilled");
+            assertFalse(m.is(VideoMaker.class));
+            assertThrows(UnsupportedCapabilityException.class, () -> m.as(VideoMaker.class));
         }
     }
 

@@ -66,10 +66,12 @@ class VideoProviderTest {
     @AfterEach
     void closeShared() { shared.close(); }
 
-    VideoProvider provider(Supplier<String> ffmpeg) {
+    VideoProvider provider(Supplier<String> ffmpeg) { return provider(this::engine, ffmpeg); }
+
+    VideoProvider provider(java.util.function.Function<Found, VideoProvider.Engine> engines, Supplier<String> ffmpeg) {
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
         shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
-        return new VideoProvider(shared, this::engine, ffmpeg);
+        return new VideoProvider(shared, engines, ffmpeg);
     }
 
     VideoProvider provider() { return provider(() -> Mp4.find(null)); }
@@ -375,6 +377,26 @@ class VideoProviderTest {
             e = assertThrows(java.util.concurrent.ExecutionException.class, () -> next.get(30, TimeUnit.SECONDS));
             assertTrue(e.getCause().getMessage().contains("ffmpeg"), "it got as far as the mp4: " + e.getCause());
             assertEquals(List.of(DEV), loaded);
+        }
+    }
+
+    /** An engine that comes back with no frames fails the clip, saying so, rather than handing ffmpeg nothing. */
+    @Test
+    void aRunWithNoFramesFailsTheClip() throws Exception {
+        downloaded(DEV);
+        VideoProvider.Engine empty = new VideoProvider.Engine() {
+            @Override public CompletableFuture<DiffusionModel.Video> film(DiffusionModel.VideoRequest r, Sd.ProgressSink onStep) {
+                return CompletableFuture.completedFuture(new DiffusionModel.Video(List.of(), r.fps(), null));
+            }
+
+            @Override public void cancel() {}
+
+            @Override public void close() {}
+        };
+        try (var p = provider(f -> empty, () -> "/usr/bin/false")) {   // never reached
+            var e = assertThrows(IllegalStateException.class,
+                    () -> p.open(DEV).as(VideoMaker.class).video(VideoRequest.of("a kiln").withSize(128, 128).withFrames(9)));
+            assertEquals("the model made no frames", e.getMessage());
         }
     }
 
