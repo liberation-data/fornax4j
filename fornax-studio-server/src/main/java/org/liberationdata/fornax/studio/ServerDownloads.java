@@ -93,7 +93,8 @@ final class ServerDownloads implements ModelDownloads {
     }
 
     /**
-     * A catalogue set's id, for its id or alias, or a Hugging Face reference as written ({@code org/name[@revision][:TAG]}),
+     * A catalogue set's id, for its id or alias, an embedding model the server knows by name ({@link #embedding}), or a
+     * Hugging Face reference as written ({@code org/name[@revision][:TAG]}),
      * which the server resolves itself; never a path or a URL, nor a set the server doesn't serve ({@link #offered}),
      * which its download route would refuse and nothing there would use.
      */
