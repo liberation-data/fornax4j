@@ -41,6 +41,15 @@ public interface JsonChat {
     char REASONING_MARK = '\u0001';
 
     /**
+     * What starts a piece of a tool call that {@link #chatJson} gives {@code onContent} for a request with
+     * {@code "stream_tool_calls": true}, as the native engine's {@code TOOL_CALL_MARK}: then {@code {"index", "name",
+     * "arguments"}} for a call's first piece, once its name is whole, and {@code {"index", "arguments"}} for more of its
+     * arguments, one call's pieces all before the next call's (#392). The whole reply still has every call whole; an
+     * engine that doesn't stream them ignores it.
+     */
+    char TOOL_CALL_MARK = '\u0002';
+
+    /**
      * Refuses a chat or embedding model this engine can't run before anything is loaded or downloaded, so that a stream
      * can still answer with an error status: a model the engine doesn't run, or, for chat, images to a model that isn't
      * a vision model.

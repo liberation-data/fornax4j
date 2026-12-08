@@ -345,7 +345,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /**
      * The reply {@code engine} gives, its pieces streamed into {@code into} as it runs ({@link ChatRequests#demux}: the
-     * reasoning's apart from the answer's), then the rest of it from the engine's whole reply. A failure the request
+     * reasoning's and the tool calls' apart from the answer's), then the rest of it from the engine's whole reply. A failure the request
      * caused is an {@link IllegalArgumentException} (a prompt longer than the context a {@code ContextFullException}),
      * as {@link EngineFailure#typed} has it; one that the caller's callback threw is thrown as it is, rather than what
      * the engine made of it (a slot's chat ends with the text so far). A reply
@@ -359,7 +359,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         into.rethrow();
         if (into.cancelled()) throw new CancellationException("cancelled before it started");
         String json;
-        try { json = engine.apply(ChatRequests.demux(into::content, into::reasoning)); }
+        try { json = engine.apply(ChatRequests.demux(into::content, into::reasoning, into::enginePiece)); }
         catch (RuntimeException e) {
             into.rethrow();
             throw e instanceof IllegalStateException ise ? EngineFailure.typed(ise) : e;

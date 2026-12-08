@@ -161,7 +161,8 @@ public final class Requests {
     /**
      * The request as an engine's {@code chatJson} takes it in-process: what a Fornax4j Server makes of
      * {@link #chatCompletion}'s body ({@code json_schema}, {@code enable_thinking}), and the reasoning streamed apart
-     * from the answer ({@code stream_reasoning}), as the server streams it.
+     * from the answer ({@code stream_reasoning}), and the tool calls as they come ({@code stream_tool_calls}), as the
+     * server streams them.
      */
     public static Map<String, Object> engineChat(ChatRequest r) {
         Map<String, Object> req = new LinkedHashMap<>();
@@ -173,6 +174,7 @@ public final class Requests {
         sampling(r, req);
         if (r.thinking() != null) req.put("enable_thinking", r.thinking());
         req.put("stream_reasoning", true);
+        req.put("stream_tool_calls", true);
         return req;
     }
 

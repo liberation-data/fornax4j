@@ -134,15 +134,38 @@ public final class ChatAssembly {
 
     /**
      * A piece of tool call {@code index}, in OpenAI's shape ({@code {"id", "function": {"name", "arguments"}}}), as a
-     * stream's delta and an engine's whole reply both have it: its id and name, where this piece has them, and more of
-     * its arguments.
+     * stream's delta has it: its id and name, where this piece has them, and more of its arguments. It goes on to the
+     * callback as a {@link ChatDelta.Kind#TOOL_CALL} with the call so far. The call's id is its first piece's, or one of
+     * its own ({@link Requests#toolCallId}), kept from then on.
      */
     public synchronized void toolCall(int index, Object call) {
         String[] c = calls.computeIfAbsent(index, i -> new String[] {null, null, ""});
-        if (Json.get(call, "id") instanceof String id && !id.isEmpty()) c[0] = id;
-        if (Json.get(call, "function", "name") instanceof String name && !name.isEmpty()) c[1] = name;
+        boolean more = false;
+        if (Json.get(call, "function", "name") instanceof String name && !name.isEmpty() && !name.equals(c[1])) {
+            c[1] = name;
+            more = true;
+        }
         String arguments = arguments(Json.get(call, "function", "arguments"));
-        if (arguments != null) c[2] += arguments;
+        if (arguments != null && !arguments.isEmpty()) {
+            c[2] += arguments;
+            more = true;
+        }
+        if (c[0] == null) c[0] = Requests.toolCallId(Json.get(call, "id") instanceof String id ? id : null);
+        if (more && !cancelled) {
+            if (first == 0) first = System.nanoTime();
+            try { onDelta.accept(ChatDelta.toolCall(new ToolCall(c[0], c[1] == null ? "" : c[1], c[2]))); }
+            catch (RuntimeException | Error e) { failed = e; throw e; }
+        }
+    }
+
+    /**
+     * A piece of a tool call as the native engine streams it, after its mark ({@code JsonChat.TOOL_CALL_MARK}):
+     * {@code {"index", "name", "arguments"}} for a call's first, {@code {"index", "arguments"}} for the rest.
+     */
+    public synchronized void enginePiece(String json) {
+        Object p = Json.parse(json);
+        toolCall(Json.whole(Json.get(p, "index")), Json.obj("function", Json.obj("name", Json.get(p, "name"),
+                "arguments", Json.get(p, "arguments"))));
     }
 
     /** Why the reply ended, once known; null says nothing. */
@@ -165,7 +188,15 @@ public final class ChatAssembly {
             content(content.substring(text.length()));
         if (!reasoningStreamed() && Json.get(r, "message", "reasoning_content") instanceof String thought) reasoning(thought);
         List<Object> toolCalls = Json.list(Json.get(r, "message", "tool_calls"));
-        if (toolCalls != null) for (int i = 0; i < toolCalls.size(); i++) toolCall(i, toolCalls.get(i));
+        if (toolCalls != null) for (int i = 0; i < toolCalls.size(); i++) {
+            // a call streamed already gets the rest of its arguments, if any; one that wasn't, all of it
+            Object call = toolCalls.get(i);
+            String[] had = calls.get(i);
+            String whole = arguments(Json.get(call, "function", "arguments"));
+            if (had != null && whole != null)
+                call = Json.obj("function", Json.obj("arguments", whole.startsWith(had[2]) ? whole.substring(had[2].length()) : ""));
+            toolCall(i, call);
+        }
         finish(Json.get(r, "finish_reason") instanceof String f ? f : null);
         usage(Json.whole(Json.get(r, "usage", "prompt_tokens")), Json.whole(Json.get(r, "usage", "completion_tokens")));
     }

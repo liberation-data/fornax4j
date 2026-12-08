@@ -519,9 +519,12 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * {@code stream: true}: the content and the reasoning ({@code reasoning_content}) as they are generated, then the
-     * tool calls and the finish reason, then [DONE]. The engine marks a piece of reasoning
-     * ({@link JsonChat#REASONING_MARK}); one that doesn't stream it (jitllm) gives it whole, sent after the content.
+     * {@code stream: true}: the content, the reasoning ({@code reasoning_content}) and the tool calls as they are
+     * generated, then the finish reason, then [DONE]. The engine marks a piece of reasoning
+     * ({@link JsonChat#REASONING_MARK}) and of a tool call ({@link JsonChat#TOOL_CALL_MARK}); one that doesn't stream
+     * them (jitllm) gives them whole, sent after the content. A tool call goes as OpenAI streams one: its index, id,
+     * type and name first, then its {@code arguments} in pieces, each call's pieces before the next call's ({@link
+     * StreamedCalls}).
      *
      * <p>A request that loads its model says so first, in comments, which OpenAI's clients skip:
      * {@code : fornax loading} as the load begins and {@code : fornax loaded 3.214} (its seconds) once it is done,
@@ -546,10 +549,13 @@ public final class FornaxServer implements AutoCloseable {
         try {
             Stops stops = new Stops(req.stops(), piece -> delta.accept(Json.obj("content", piece)));
             boolean[] reasoned = {false};
+            StreamedCalls calls = new StreamedCalls(delta);
             String res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(), piece -> {
                 if (!piece.isEmpty() && piece.charAt(0) == JsonChat.REASONING_MARK) {
                     reasoned[0] = true;
                     delta.accept(Json.obj("reasoning_content", piece.substring(1)));
+                } else if (!piece.isEmpty() && piece.charAt(0) == JsonChat.TOOL_CALL_MARK) {
+                    calls.piece(piece.substring(1));
                 } else if (stops.accept(piece)) stopper.stop();
             }, stopper, LoadListener.of(() -> sse.comment(ChatAssembly.LOADING_COMMENT), took -> {
                 sse.comment(ChatAssembly.loadedComment(took));
@@ -563,17 +569,7 @@ public final class FornaxServer implements AutoCloseable {
             uniqueToolCallIds(message);
             if (!reasoned[0] && message.get("reasoning_content") instanceof String s && !s.isEmpty())
                 delta.accept(Json.obj("reasoning_content", s));
-            List<Object> calls = Json.list(message.get("tool_calls"));
-            if (calls != null && !calls.isEmpty()) {
-                List<Object> indexed = new ArrayList<>();
-                for (int i = 0; i < calls.size(); i++) {
-                    Map<String, Object> c = new java.util.LinkedHashMap<>();
-                    c.put("index", i);
-                    c.putAll(Json.map(calls.get(i)));
-                    indexed.add(c);
-                }
-                delta.accept(Json.obj("tool_calls", indexed));
-            }
+            calls.rest(Json.list(message.get("tool_calls")));
             if (!roleSent[0]) delta.accept(Json.obj("content", ""));
             sse.data(chunk(id, created, req.model(), Json.obj(), stops.stopped() ? "stop" : r.get("finish_reason")));
             if (req.includeUsage())

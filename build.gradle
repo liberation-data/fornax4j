@@ -454,6 +454,31 @@ project(':fornax-server') {
         implementation project(':fornax-acestep')
         implementation project(':fornax-yue2')
     }
+    // The server's streams, read by the OpenAI clients Java applications use (#392): OpenAI's SDK, Spring AI's and
+    // LangChain4j's. Their own source set, so their jars stay out of the library's and its tests' classpaths; the tests
+    // share the test source set's StubEngines. `check` runs them, so `./gradlew build` (CI) does.
+    sourceSets {
+        clientTest {
+            compileClasspath += sourceSets.main.output + sourceSets.test.output
+            runtimeClasspath += sourceSets.main.output + sourceSets.test.output
+        }
+    }
+    configurations {
+        clientTestImplementation.extendsFrom testImplementation
+        clientTestRuntimeOnly.extendsFrom testRuntimeOnly
+    }
+    dependencies {
+        clientTestImplementation 'com.openai:openai-java-client-okhttp:4.49.0'      // what Spring AI 2.0.1 uses
+        clientTestImplementation 'org.springframework.ai:spring-ai-openai:2.0.1'     // Embabel's
+        clientTestImplementation 'dev.langchain4j:langchain4j-open-ai:1.24.1'
+    }
+    def clientTest = tasks.register('clientTest', Test) {
+        group = 'verification'
+        description = "Reads the server's streams with OpenAI's, Spring AI's and LangChain4j's clients"
+        testClassesDirs = sourceSets.clientTest.output.classesDirs
+        classpath = sourceSets.clientTest.runtimeClasspath
+    }
+    tasks.named('check') { dependsOn clientTest }
 }
 
 project(':fornax-cli') {

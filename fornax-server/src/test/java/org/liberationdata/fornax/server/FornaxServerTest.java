@@ -287,7 +287,7 @@ class FornaxServerTest {
         assertNotEquals(id, again);
         assertEquals("weather", get(org.liberationdata.fornax.Json.parse(engines.requests.get(0)), "tools", 0, "function", "name"));
 
-        // streamed: the calls come in one delta, indexed, before the finish
+        // streamed, from an engine that doesn't stream its calls: each comes whole, indexed, before the finish
         var s = post("/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Weather?\"}], \"tools\": " + tools + "}");
         List<Object> ev = events(s.body());
         Object calls = ev.stream().filter(e -> get(e, "choices", 0, "delta", "tool_calls") != null).findFirst().orElseThrow();
@@ -295,6 +295,55 @@ class FornaxServerTest {
         assertTrue(((String) get(calls, "choices", 0, "delta", "tool_calls", 0, "id")).matches("call_[0-9a-f]{24}"));
         assertEquals("function", get(calls, "choices", 0, "delta", "tool_calls", 0, "type"));
         assertEquals("weather", get(calls, "choices", 0, "delta", "tool_calls", 0, "function", "name"));
+        assertEquals("tool_calls", get(ev.get(ev.size() - 1), "choices", 0, "finish_reason"));
+    }
+
+    @Test void toolCallsStreamAsTheyComeOneCallAtATime() throws Exception {
+        engines.pieces = List.of();
+        engines.finish = "tool_calls";
+        // the engine streams two calls, then ends the second's arguments only in its whole reply
+        engines.toolPieces = List.of(
+                "{\"index\": 0, \"name\": \"weather\", \"arguments\": \"{\\\"ci\"}",
+                "{\"index\": 0, \"arguments\": \"ty\\\":\\\"Oslo\\\"}\"}",
+                "{\"index\": 1, \"name\": \"time\", \"arguments\": \"{\\\"city\"}",
+                "{\"index\": 0, \"arguments\": \"late\"}");   // out of turn: the engine doesn't, and it isn't sent
+        engines.toolCalls = "[{\"id\": \"call_0\", \"type\": \"function\", \"function\": {\"name\": \"weather\", \"arguments\": \"{\\\"city\\\":\\\"Oslo\\\"}\"}},"
+                + " {\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"time\", \"arguments\": \"{\\\"city\\\":\\\"Tokyo\\\"}\"}},"
+                + " {\"id\": \"call_2\", \"type\": \"function\", \"function\": {\"name\": \"weather\", \"arguments\": \"{}\"}}]";
+        String tools = "[{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"parameters\": {\"type\": \"object\"}}},"
+                + " {\"type\": \"function\", \"function\": {\"name\": \"time\", \"parameters\": {\"type\": \"object\"}}}]";
+        var s = post("/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Weather and time?\"}], \"tools\": " + tools + "}");
+        assertEquals(Boolean.TRUE, get(org.liberationdata.fornax.Json.parse(engines.requests.get(0)), "stream_tool_calls"));
+        List<Object> deltas = new ArrayList<>();
+        for (Object e : events(s.body())) {
+            List<Object> calls = org.liberationdata.fornax.Json.list(get(e, "choices", 0, "delta", "tool_calls"));
+            if (calls != null) {
+                assertEquals(1, calls.size(), "one call a delta");
+                deltas.add(calls.get(0));
+            }
+        }
+        // OpenAI's order: a call's index, id, type and name with no arguments, then its arguments in pieces
+        List<Long> order = deltas.stream().map(d -> (Long) get(d, "index")).toList();
+        assertEquals(List.of(0L, 0L, 0L, 1L, 1L, 1L, 2L), order, "each call's deltas before the next call's");
+        String[] ids = new String[3], names = new String[3];
+        StringBuilder[] args = {new StringBuilder(), new StringBuilder(), new StringBuilder()};
+        for (Object d : deltas) {
+            int i = ((Long) get(d, "index")).intValue();
+            if (get(d, "id") instanceof String id) {
+                assertNull(ids[i], "an id only on a call's first delta");
+                ids[i] = id;
+                names[i] = (String) get(d, "function", "name");
+                assertEquals("function", get(d, "type"));
+            } else assertNull(get(d, "function", "name"), "a name only on a call's first delta");
+            args[i].append((String) get(d, "function", "arguments"));
+        }
+        for (String id : ids) assertTrue(id.matches("call_[0-9a-f]{24}"), id);
+        assertEquals(3, java.util.Set.of(ids).size());
+        assertArrayEquals(new String[] {"weather", "time", "weather"}, names);
+        assertEquals("{\"city\":\"Oslo\"}", args[0].toString());
+        assertEquals("{\"city\":\"Tokyo\"}", args[1].toString(), "the rest of the last streamed call from the whole reply");
+        assertEquals("{}", args[2].toString(), "a call the engine didn't stream, whole");
+        List<Object> ev = events(s.body());
         assertEquals("tool_calls", get(ev.get(ev.size() - 1), "choices", 0, "finish_reason"));
     }
 

@@ -177,9 +177,11 @@ has none). A request takes:
   of its own (which wins): for an OpenAI client that can't send `enable_thinking` or `chat_template_kwargs`
 
 A reasoning model's thinking comes back in `reasoning_content`, apart from `content`. When streaming, the content and
-the thinking (as `reasoning_content` deltas) arrive as they are generated; the tool calls (each call with its `index`)
-come at the end, before the finish reason. With jitllm as the language engine, the thinking comes whole after the
-content. A tool call's `id` is unique to it, for the `tool` message that answers it.
+the thinking (as `reasoning_content` deltas) arrive as they are generated, and so do the tool calls, as OpenAI streams
+them: a call's `index`, `id`, `type` and `name` first, then its `arguments` in pieces, one call's pieces all before the
+next call's (some clients, LangChain4j's among them, refuse calls whose pieces are interleaved). With jitllm as the
+language engine, or tools in the generic format, the thinking and the calls come whole after the content, each call
+in one delta. A tool call's `id` is unique to it, for the `tool` message that answers it.
 `n` must be 1, and there are no logprobs.
 
 A request that loads its model says so first, in comments, before any data: `: fornax loading` as the load begins

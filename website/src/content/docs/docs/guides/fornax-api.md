@@ -69,6 +69,7 @@ Reply r = chat.chat(ChatRequest.of(List.of(Message.user("Hello"))), d -> {
         case LOADED -> System.out.printf("loaded in %.1f s%n", d.load().toMillis() / 1000.0);
         case REASONING -> {}                     // the model thinking, shown apart or not at all
         case TEXT -> System.out.print(d.text());
+        case TOOL_CALL -> {}                     // a tool call taking shape: d.call() so far
     }
 });
 // r.load() is the wait for the model (zero once it is loaded); firstToken() and tokensPerSecond() start after it
@@ -124,7 +125,10 @@ System.out.println(reply.text());
 ```
 
 A call's arguments are the JSON the model wrote, as a string: parse them with the JSON library you use. Each call has
-an id of its own, unique in the conversation, for the `tool` message that answers it.
+an id of its own, unique in the conversation, for the `tool` message that answers it. A streamed reply shows the calls
+taking shape too, as `TOOL_CALL` deltas: each has the call so far (`d.call()`, its id and name, and its arguments as
+written up to then, perhaps not yet whole JSON), one call's deltas before the next call's, and the last one's call is
+the reply's. In the generic format, or with jitllm, each call comes in one delta at the end.
 
 A model that can call tools has `TOOLS` among its `capabilities()` (in `Fornax.models()` too): a catalogue model
 before it is downloaded, as the catalogue declares it, and any other once its GGUF is. Its chat template has a tool-call

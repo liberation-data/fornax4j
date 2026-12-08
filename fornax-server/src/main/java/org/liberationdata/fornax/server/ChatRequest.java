@@ -98,7 +98,10 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         }
 
         boolean stream = body.get("stream") instanceof Boolean b && b;
-        if (stream) req.put("stream_reasoning", true);   // the reasoning as it comes, marked apart (JsonChat.REASONING_MARK)
+        if (stream) {
+            req.put("stream_reasoning", true);   // the reasoning as it comes, marked apart (JsonChat.REASONING_MARK)
+            req.put("stream_tool_calls", true);  // and the tool calls (JsonChat.TOOL_CALL_MARK)
+        }
         boolean usage = Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(body.get("stream_options"), "include_usage"));
         boolean callsTools = req.get("tools") != null && !"none".equals(req.get("tool_choice"));
         return new ChatRequest(model, Json.write(req), stream, usage, stops(body.get("stop")), images, callsTools);
