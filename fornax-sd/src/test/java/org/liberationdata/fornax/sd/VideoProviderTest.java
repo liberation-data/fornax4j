@@ -184,7 +184,7 @@ class VideoProviderTest {
             long files = ModelCatalog.require(DISTILLED).parts().size();   // a byte a file
             assertEquals(files, m.diskBytes());
             assertEquals(files + VideoProvider.ACTIVATION_BYTES, m.sizeBytes());
-            assertTrue(VideoProvider.ACTIVATION_BYTES > 3L << 30, "" + VideoProvider.ACTIVATION_BYTES);
+            assertTrue(VideoProvider.ACTIVATION_BYTES > 5L << 30, "" + VideoProvider.ACTIVATION_BYTES);
         }
     }
 

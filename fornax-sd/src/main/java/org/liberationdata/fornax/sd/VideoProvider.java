@@ -51,12 +51,12 @@ public final class VideoProvider extends InProcessProvider {
     }
 
     /**
-     * What a clip takes besides the set's files, counted in its size in the pool's budget: the rise in memory above the
-     * files' size that Fornax4j's cross-backend benchmark measured for LTX-2.5 distilled's two-stage recipe (a 384x256
-     * draft refined at 768x512, 49 frames; its peak, 43.1 GB on Vulkan on a Strix Halo, less the set's 39.7 GB). A
-     * larger clip takes more: the default one, refined at 1344x896, hasn't been measured yet.
+     * What a clip takes besides the set's files, counted in its size in the pool's budget: the most memory (the GPU's
+     * and the process's, at one instant) that LTX-2.5 distilled's default clip took above the files' size, measured on
+     * Vulkan on a Strix Halo (a 672x448 draft refined at 1344x896, 49 frames, with sound: 45.4 GB, less the set's
+     * 39.7 GB). A larger clip takes more.
      */
-    static final long ACTIVATION_BYTES = 43_102_568_448L - 39_689_918_812L;
+    static final long ACTIVATION_BYTES = 45_420_232_704L - 39_689_918_812L;
 
     /**
      * A loaded set, as the provider calls it: stable-diffusion.cpp's model ({@link #engine}), or a test's stand-in, so
