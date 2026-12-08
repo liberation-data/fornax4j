@@ -473,11 +473,13 @@ class ServerDownloadsTest {
                 var r = assertTimeoutPreemptively(Duration.ofSeconds(10),
                         () -> call("POST", route, Json.write(Json.obj("id", id))));
                 assertEquals(400, r.statusCode(), id + " " + route);
-                assertTrue(r.body().contains("isn't got on a server"), r.body());
+                assertTrue(r.body().contains("can't be downloaded to the server"), r.body());
                 assertNull(catalogued(id), id);
             }
         assertTrue(Json.object(call("POST", "/api/models/pull", "{\"id\": \"ltx-2.5-dev\"}").body()).toString()
-                .contains("a server serves no video models yet"));
+                .contains("a server runs no video models"));
+        assertTrue(Json.object(call("POST", "/api/models/pull", "{\"id\": \"qwen3-asr-0.6b\"}").body()).toString()
+                .contains("a server doesn't run "), "a kind it serves, by an engine it doesn't run");
         assertTrue(remote.downloads.isEmpty(), "nothing reached the server");
     }
 

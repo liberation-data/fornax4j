@@ -100,9 +100,9 @@ final class ServerDownloads implements ModelDownloads {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("id is required");
         ModelSet s = set(name);
         if (s != null && !offered(s))
-            throw new IllegalArgumentException(s.id() + " isn't got on a server: "
+            throw new IllegalArgumentException(s.id() + " can't be downloaded to the server: "
                     + (ModelCatalog.hasServerEndpoint(s.kind()) ? "a server doesn't run " + s.title() + " (" + s.engine() + ")"
-                            : "a server serves no " + s.kind().noun() + "s yet"));
+                            : "a server runs no " + s.kind().noun() + "s"));
         if (s != null) return s.id();
         return Pulls.reference(name).toString();
     }
