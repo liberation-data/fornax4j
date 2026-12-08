@@ -21,7 +21,6 @@ import org.liberationdata.fornax.api.UnexpectedReplyException;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.api.UnsupportedByServerException;
 import org.liberationdata.fornax.hub.GgufFiles;
-import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
 
@@ -815,19 +814,11 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * The catalogue's names for {@code m}: the set its id names ({@code vision:qwen3-vl-4b} is the set
-     * {@code qwen3-vl-4b}'s alias), else the set whose GGUF it is (a chat model the studio found in the cache by its
-     * file), each by its id, then its aliases.
+     * The catalogue's names for {@code m}: its set's ({@link Catalog#set}), by its id, then its aliases.
      */
     static List<String> names(Catalog.Model m) {
         List<String> out = new ArrayList<>();
-        ModelSet set = ModelCatalog.byName(m.id()).orElse(null);
-        if (set == null) {
-            Catalog.Part gguf = m.parts().stream().filter(p -> p.role().equals("gguf")).findFirst().orElse(null);
-            if (gguf != null) set = ModelCatalog.all().stream().filter(s -> s.part("gguf").map(p -> p.sources().stream()
-                    .anyMatch(f -> f.repo().equalsIgnoreCase(gguf.repo()) && f.file().equals(gguf.file()))).orElse(false))
-                    .findFirst().orElse(null);
-        }
+        ModelSet set = Catalog.set(m);
         if (set != null) {
             out.add(set.id());
             out.addAll(set.aliases());

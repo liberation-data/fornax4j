@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.acestep.AceStepModel;
@@ -21,6 +22,7 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -201,6 +203,38 @@ class StudioServerTest {
         assertNull(model("song:acestep-turbo").get("license"));
         assertEquals(true, model("video:ltx-2.5-distilled").get("available"));
         assertEquals(false, model("video:ltx-2.5-dev").get("available"));
+    }
+
+    /**
+     * Each model says what it can do, as a Fornax4j Server's {@code /v1/models} would (fornax4j#540): a catalogue chat
+     * model what the catalogue declares, {@code tools} among it, though its chat is a stub; a preset its set's; and Get
+     * models each set's declaration, the website's Tools segment's data.
+     */
+    @SuppressWarnings("unchecked")
+    @Test void eachModelAndSetSaysWhatItCanDoToolsAmongIt() throws Exception {
+        assertEquals(List.of("chat", "tools", "thinking"), model("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf").get("capabilities"));
+        assertEquals(List.of("chat", "vision", "tools"), model("vision:qwen3-vl-4b").get("capabilities"));
+        assertEquals(List.of("image", "image_edit"), model("image:flux2-klein").get("capabilities"));
+        assertEquals(List.of("song"), model("song:acestep-turbo").get("capabilities"));
+        var sets = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
+                .map(o -> (Map<String, Object>) o).collect(java.util.stream.Collectors.toMap(m -> (String) m.get("id"), m -> m));
+        assertEquals(List.of("chat", "tools"), sets.get("qwen3-4b").get("capabilities"), "not downloaded, but declared");
+        assertEquals(List.of("speech"), sets.get("kokoro").get("capabilities"));
+    }
+
+    /**
+     * A chat model that isn't the catalogue's says what its template can do once it is here, as a server reads it
+     * ({@code LlamaModel.templateTraits}, a stand-in here): tools through the generic format, for one without a format.
+     */
+    @Test void aChatModelOutsideTheCatalogueSaysWhatItsTemplateCanDo() throws Exception {
+        put(dir.resolve("hub"), "acme/Plain-GGUF", "Plain-Q4.gguf");
+        try (var s = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("out2"),
+                (gguf, tokens) -> 0L, gguf -> gguf.toString().endsWith("Plain-Q4.gguf")
+                        ? Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS) : Set.of())) {
+            @SuppressWarnings("unchecked") var plain = Json.list(s.status(), "models").stream().map(o -> (Map<String, Object>) o)
+                    .filter(m -> m.get("id").equals("chat:acme/Plain-GGUF/Plain-Q4.gguf")).findFirst().orElseThrow();
+            assertEquals(List.of("chat", "tools", "generic_tools"), plain.get("capabilities"));
+        }
     }
 
     @Test void loadAndUnload() throws Exception {

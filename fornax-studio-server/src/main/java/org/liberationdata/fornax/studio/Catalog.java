@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelFolders;
@@ -19,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -42,7 +45,24 @@ final class Catalog {
      * What a model does. An {@code embedding} model is only ever a Fornax4j Server's ({@link ServerModels}): Studio lists
      * the server's embedders for the person to load, unload and pin there, for the apps that use the server, and runs none.
      */
-    enum Kind { chat, image, song, video, vision, transcription, embedding }
+    enum Kind {
+        chat, image, song, video, vision, transcription, embedding;
+
+        /**
+         * What a model of this kind is used for, as {@link LocalModels#traits} takes it: chat for a vision model too, whose
+         * catalogue set then adds {@code VISION}.
+         */
+        Capability use() {
+            return switch (this) {
+                case chat, vision -> Capability.CHAT;
+                case image -> Capability.IMAGE;
+                case song -> Capability.SONG;
+                case video -> Capability.VIDEO;   // a use of Studio's own: no Fornax4j provider serves it
+                case transcription -> Capability.TRANSCRIPTION;
+                case embedding -> Capability.EMBEDDING;
+            };
+        }
+    }
 
     /** One file a model needs: which part it is, where on the Hub it comes from, and where it is now (or null). */
     record Part(String role, String repo, String file, Path path) {
@@ -78,6 +98,52 @@ final class Catalog {
             return parts.stream().filter(p -> p.role().equals(role)).findFirst().map(Part::path).orElse(null);
         }
     }
+
+    /**
+     * The catalogue set {@code m} is: the one its id names ({@code vision:qwen3-vl-4b} is the set {@code qwen3-vl-4b}'s
+     * alias), else the one whose GGUF it is (a chat model the studio found in the cache by its file); null for neither.
+     */
+    static ModelSet set(Model m) {
+        ModelSet set = ModelCatalog.byName(m.id()).orElse(null);
+        if (set != null) return set;
+        Part gguf = m.parts().stream().filter(p -> p.role().equals("gguf")).findFirst().orElse(null);
+        if (gguf == null) return null;
+        return ModelCatalog.all().stream().filter(s -> s.part("gguf").map(p -> p.sources().stream()
+                .anyMatch(f -> f.repo().equalsIgnoreCase(gguf.repo()) && f.file().equals(gguf.file()))).orElse(false))
+                .findFirst().orElse(null);
+    }
+
+    /**
+     * What {@code m} can do, as a Fornax4j Server's {@code /v1/models} and {@code Fornax.models()} say it, through the
+     * same mapping ({@link LocalModels#traits}): a catalogue chat model's traits are what the catalogue declares for it
+     * ({@code TOOLS} among them where it calls tools, as the website's Tools segment shows), downloaded or not; any other
+     * chat model's are what {@code template} reads from its GGUF's chat template once it is here
+     * ({@link LlamaModel#templateTraits}), so one not downloaded yet isn't known to call tools. The template is read only
+     * for such a model. A kind no Fornax4j provider serves, which Studio runs itself (video), has its kind's trait alone.
+     */
+    static Set<Capability> traits(Model m, Function<Path, Set<Capability>> template) {
+        Capability use = m.kind().use();
+        if (!LocalModels.USES.contains(use)) return Set.of(use);
+        ModelSet set = set(m);
+        if (use != Capability.CHAT || LocalModels.declares(use, set)) return LocalModels.traits(use, set, Set.of());
+        Path gguf = m.path("gguf");
+        return LocalModels.traits(use, set, gguf == null ? Set.of() : template.apply(gguf));
+    }
+
+    /**
+     * Traits as Studio's routes list them, as {@code capabilities}: each lower case, in {@link Capability}'s order, as a
+     * Fornax4j Server's {@code /v1/models} names them ({@code ["chat", "tools", "thinking"]}).
+     */
+    static List<String> wire(Set<Capability> traits) {
+        return traits.stream().sorted().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
+    }
+
+    /**
+     * What the catalogue declares a set can do ({@link ModelCatalog#declared}), as Get models lists it, here or with a
+     * server: known before it is downloaded, and the data the website's model picker segments by ({@code tools} for a
+     * chat model that calls tools).
+     */
+    static List<String> declared(ModelSet s) { return wire(ModelCatalog.declared(s)); }
 
     static final String YUE2 = "Serveurperso/YuE2-GGUF";
     /** YuE2's weights' license, as Fornax's README and website say it. */

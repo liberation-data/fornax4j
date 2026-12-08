@@ -263,6 +263,27 @@ class CatalogPageTest {
         assertTrue(stale.isEmpty(), "stale, from ModelCatalog: " + stale + ". Run ./gradlew syncCatalog");
     }
 
+    /**
+     * The website's Tools segment holds exactly the models the catalogue declares {@code TOOLS} for
+     * ({@link ModelCatalog#declared}), each listing its capabilities as declared: the declaration a Fornax4j Server's
+     * {@code /v1/models}, {@code Fornax.models()} and Studio's routes list too (fornax4j#540), so the picker and Studio
+     * can't disagree on which chat models call tools.
+     */
+    @Test
+    void theWebsitesToolsSegmentIsTheCataloguesDeclaration() throws Exception {
+        JsonNode catalog = JSON.readTree(repo().resolve(CatalogPage.CATALOG).toFile());
+        int tools = 0;
+        for (JsonNode n : catalog.path("models")) {
+            String id = n.path("id").asText();
+            var declared = ModelCatalog.declared(ModelCatalog.require(id));
+            assertEquals(declared.stream().sorted().map(c -> c.name().toLowerCase(java.util.Locale.ROOT)).toList(),
+                    strings(n.path("capabilities")), id);
+            assertEquals(declared.contains(Capability.TOOLS), strings(n.path("segments")).contains("tools"), id);
+            if (declared.contains(Capability.TOOLS)) tools++;
+        }
+        assertTrue(tools > 0, "no model in the Tools segment");
+    }
+
     @Test
     void aStaleListIsCaught() throws Exception {
         Path root = repo();

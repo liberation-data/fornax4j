@@ -190,7 +190,8 @@ final class Pulls implements ModelDownloads {
                         "state", p.state().name(), "bytesOnDisk", p.bytesOnDisk(), "size", p.size()));
             Pull pull = active.get(s.id());
             out.add(Json.obj("id", s.id(), "aliases", s.aliases(), "kind", s.kind().name().toLowerCase(java.util.Locale.ROOT),
-                    "title", s.title(), "engine", s.engine(), "license", s.license(), "gated", s.gated(),
+                    "title", s.title(), "engine", s.engine(), "capabilities", Catalog.declared(s),
+                    "license", s.license(), "gated", s.gated(),
                     "termsUrl", s.gated() ? termsUrl(s.parts().getFirst().primary().repo()) : null,
                     "state", st.state().name(), "bytesOnDisk", st.bytesOnDisk(), "parts", parts,
                     "downloading", pull != null, "progress", pull == null || pull.last == null ? null : progress(pull.last)));

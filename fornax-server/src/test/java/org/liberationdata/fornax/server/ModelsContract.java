@@ -252,6 +252,26 @@ abstract class ModelsContract {
         assertEquals(List.of("CHAT:" + id), fake.loaded);
     }
 
+    /**
+     * Whether a chat model calls tools is listed the same in-process and on a server (fornax4j#540), from one place
+     * ({@link LocalModels#traits}): a catalogue model's {@code TOOLS} as the catalogue declares it, its template unread,
+     * as the website's Tools segment shows it; any other GGUF's (one by path, listed in-process once loaded) as its
+     * template says, read again on each listing.
+     */
+    @Test void whetherAChatModelCallsToolsIsListedTheSameWhereverItRuns() {
+        String id = odd().toString();
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), listed().get(CHAT).capabilities(),
+                "as the catalogue declares it");
+        assertEquals(Set.of(Capability.CHAT), fornax.load(id).capabilities(), "a template that says nothing: chat alone");
+        assertEquals(Set.of(Capability.CHAT), listed().get(id).capabilities());
+        fake.template = gguf -> Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS);
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS), listed().get(id).capabilities(),
+                "its template's");
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), listed().get(CHAT).capabilities(),
+                "still the catalogue's");
+        assertEquals(Set.of(Capability.SPEECH), listed().get(SPEECH).capabilities(), "no template to read");
+    }
+
     /** A reranker (a GGUF whose header's pooling is rank) loads and pins as its own use, listed with {@code RERANK} alone. */
     @Test void aRerankerLoadsAndPinsAsItsOwnUse() {
         String id = reranker().toString();
