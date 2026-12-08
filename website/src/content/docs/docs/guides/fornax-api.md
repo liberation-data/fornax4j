@@ -232,7 +232,12 @@ and `pin(id, contextLength)` load it with another, its KV cache counted in what 
 `estimate(id, contextLengths...)` says, before any load, what each size would take (`memoryBytes()`), the budget
 (`budgetBytes()`) and what is free of it (`availableBytes()`, the model's own memory counted as free if it is loaded),
 and whether it `fits()`, with the `reason()` where it doesn't (`CONTEXT_TOO_LARGE`, `INSUFFICIENT_MEMORY`), each by
-the code a load would be refused with. A size past the trained window, or one for a model that takes none (an
+the code a load would be refused with. `pinFits()` says whether a pin with that size would be let in, by the pin's own
+check: as a load that fits, and within the pin cap (`pinCapBytes()`) beside what the other pinned models hold
+(`pinnedBytes()`, the model's own pin counted as free if it is pinned), with the `pinReason()` where it wouldn't
+(`CONTEXT_TOO_LARGE`, `PIN_CAP_EXCEEDED`, `INSUFFICIENT_MEMORY`, in the order the pin checks), so an app can offer a
+size for a load but not for a pin. A pin refused for the pin cap is a `NoRoomException` whose `pinCapBytes()` says
+the cap (-1 for any other refusal), and whose `available()` is what is left of it. A size past the trained window, or one for a model that takes none (an
 embedding model, a reranker, or one that isn't a language model), is a `ContextLengthException`, its `reason()`
 saying which (`CONTEXT_TOO_LARGE`, `CONTEXT_LENGTH_UNSUPPORTED`) and `maxContextLength()` the window where it is known;
 a size for a model loaded with another is a `ContextMismatchException` (its

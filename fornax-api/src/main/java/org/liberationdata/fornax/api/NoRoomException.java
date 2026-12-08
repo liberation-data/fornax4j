@@ -32,6 +32,7 @@ public class NoRoomException extends IllegalStateException {
     private final String model;
     private final long needed, available, budgetBytes;
     private final int maxContextLength;
+    private final long pinCapBytes;
     /** An array, not a List, so that the exception stays serializable as an exception should. */
     private final Holder[] holders;
 
@@ -59,7 +60,17 @@ public class NoRoomException extends IllegalStateException {
      */
     public NoRoomException(String message, String model, long needed, long available, long budgetBytes,
                            int maxContextLength, List<Holder> holders, Throwable cause) {
+        this(message, model, needed, available, budgetBytes, maxContextLength, -1, holders, cause);
+    }
+
+    /**
+     * @param pinCapBytes the pin cap, for a pin refused because the pinned models with it would be over that cap
+     *                    (then {@code available} is what is left of the cap); -1 for a refusal that isn't the pin cap's
+     */
+    public NoRoomException(String message, String model, long needed, long available, long budgetBytes,
+                           int maxContextLength, long pinCapBytes, List<Holder> holders, Throwable cause) {
         super(message, cause);
+        this.pinCapBytes = pinCapBytes;
         this.model = model;
         this.needed = needed;
         this.available = available;
@@ -85,6 +96,14 @@ public class NoRoomException extends IllegalStateException {
      * ({@code max_context_length} from a server); -1 where not known, or for a model that takes no context size.
      */
     public int maxContextLength() { return maxContextLength; }
+
+    /**
+     * The pin cap, in bytes, where this is a pin refused because the pinned models with it would be over the cap
+     * ({@code pin_cap_bytes} from a server), so that a caller can tell that refusal from one for the budget: unpinning
+     * a model, not unloading one, is what makes room for it, and {@link #available()} is what is left of the cap. -1
+     * for any other refusal, or from a server that didn't say.
+     */
+    public long pinCapBytes() { return pinCapBytes; }
 
     /** The models holding the memory, largest first, pinned ones included; none from a server that didn't say. */
     public List<Holder> holders() { return List.of(holders); }

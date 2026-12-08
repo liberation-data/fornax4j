@@ -655,11 +655,11 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * What loading the model by this name with each context size would claim of the budget, and whether each would be
-     * let in now, as {@link #manage(String, LocalProvider.Action, int, Consumer)} would load or refuse it: sized by the
-     * provider a load goes to ({@link Leases#sizeBytes(Found, Context)}) and weighed by the pool as a strict load is
-     * ({@link ModelPool#room}), the model's own memory counted as free if it is loaded. A size past its window doesn't
-     * fit, for that reason. Only a model on disk that something here runs ({@code check} first, as for a load); nothing
-     * is loaded or downloaded.
+     * let in now, as a load and as a pin, as {@link #manage(String, LocalProvider.Action, int, Consumer)} would load,
+     * pin or refuse it: sized by the provider a load goes to ({@link Leases#sizeBytes(Found, Context)}) and weighed by
+     * the pool as a strict load and a pin are ({@link ModelPool#room}), the model's own memory counted as free if it is
+     * loaded, and its own pin if it is pinned. A size past its window doesn't fit, for that reason. Only a model on
+     * disk that something here runs ({@code check} first, as for a load); nothing is loaded or downloaded.
      *
      * @throws UnknownModelException  for a name that names nothing here, or a model not on disk
      * @throws ModelRefusedException  as {@link #manage(String, LocalProvider.Action, int, Consumer)} refuses a model, and
@@ -694,7 +694,12 @@ public final class LocalRuntime implements AutoCloseable {
             ModelPool.Room room = pool.room(f.key(), Math.max(0, bytes));
             ContextEstimate.Reason why = tooLarge ? ContextEstimate.Reason.CONTEXT_TOO_LARGE
                     : room.fits() ? null : ContextEstimate.Reason.INSUFFICIENT_MEMORY;
-            out.add(new ContextEstimate(n, bytes, why == null, room.budgetBytes(), room.freeBytes(), why));
+            // in the order a pin checks: its size (manage), then the pin cap, then the memory (ModelPool#pin)
+            ContextEstimate.Reason pinWhy = tooLarge ? ContextEstimate.Reason.CONTEXT_TOO_LARGE
+                    : !room.inPinCap() ? ContextEstimate.Reason.PIN_CAP_EXCEEDED
+                    : room.fits() ? null : ContextEstimate.Reason.INSUFFICIENT_MEMORY;
+            out.add(new ContextEstimate(n, bytes, why == null, room.budgetBytes(), room.freeBytes(), why,
+                    pinWhy == null, pinWhy, room.pinCapBytes(), room.pinnedBytes()));
         }
         return List.copyOf(out);
     }

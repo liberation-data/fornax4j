@@ -618,11 +618,13 @@ abstract class ModelsContract {
         fake.kv = (f, c) -> c.size() * 10_000L;   // 10 kB a token
         var e = fornax.estimate(CHAT, 4096, WINDOW, WINDOW * 2);
         assertEquals(List.of(4096, WINDOW, WINDOW * 2), e.stream().map(ContextEstimate::contextLength).toList(), "in order");
-        assertEquals(new ContextEstimate(4096, size(CHAT) + 4096 * 10_000L, true, 1L << 30, 1L << 30, null), e.get(0),
-                "nothing loaded: the whole budget free");
-        assertEquals(new ContextEstimate(WINDOW, size(CHAT) + WINDOW * 10_000L, true, 1L << 30, 1L << 30, null), e.get(1));
+        assertEquals(new ContextEstimate(4096, size(CHAT) + 4096 * 10_000L, true, 1L << 30, 1L << 30, null,
+                true, null, 1L << 29, 0), e.get(0), "nothing loaded: the whole budget free");
+        assertEquals(new ContextEstimate(WINDOW, size(CHAT) + WINDOW * 10_000L, true, 1L << 30, 1L << 30, null,
+                false, ContextEstimate.Reason.PIN_CAP_EXCEEDED, 1L << 29, 0), e.get(1));
         assertEquals(new ContextEstimate(WINDOW * 2, size(CHAT) + WINDOW * 2 * 10_000L, false, 1L << 30,
-                1L << 30, ContextEstimate.Reason.CONTEXT_TOO_LARGE), e.get(2));
+                1L << 30, ContextEstimate.Reason.CONTEXT_TOO_LARGE, false, ContextEstimate.Reason.CONTEXT_TOO_LARGE,
+                1L << 29, 0), e.get(2));
 
         long image = fornax.load(IMAGE).residentBytes();
         assertEquals((1L << 30) - image, fornax.estimate(CHAT, 4096).getFirst().availableBytes(), "less what the image holds");
@@ -635,6 +637,74 @@ abstract class ModelsContract {
         assertEquals(over.memoryBytes(), assertThrows(NoRoomException.class, () -> fornax.load(CHAT, 4096)).needed(),
                 "the load's own figure");
         assertEquals(List.of("IMAGE:" + IMAGE), fake.loaded, "nothing loaded for an estimate");
+    }
+
+    /**
+     * An estimate says whether a pin at each size would be let in, by the pin's own check (#539), and the pin agrees: a
+     * size within the budget but over the pin cap is refused as a pin with the cap ({@link NoRoomException#pinCapBytes})
+     * though it would load; one past the window is refused as too large; one within the cap is pinned.
+     */
+    @Test void anEstimateSaysWhetherAPinFitsAndThePinAgrees() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 10_000L;   // 10 kB a token: the window is 312.5 MB, over the 512 MB cap with the files
+        var e = fornax.estimate(CHAT, 4096, WINDOW, WINDOW * 2);
+        ContextEstimate over = e.get(1);
+        assertTrue(over.fits(), "it would load");
+        assertFalse(over.pinFits(), "but not pin");
+        assertEquals(ContextEstimate.Reason.PIN_CAP_EXCEEDED, over.pinReason());
+        assertEquals(1L << 29, over.pinCapBytes());
+        assertEquals(0, over.pinnedBytes(), "nothing pinned");
+        var refused = assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, WINDOW));
+        assertEquals(1L << 29, refused.pinCapBytes(), "the pin cap's refusal says the cap");
+        assertEquals(over.memoryBytes(), refused.needed(), "the pin's own figure");
+        assertEquals(ContextEstimate.Reason.CONTEXT_TOO_LARGE, e.get(2).pinReason());
+        assertEquals(ContextLengthException.Reason.CONTEXT_TOO_LARGE,
+                assertThrows(ContextLengthException.class, () -> fornax.pin(CHAT, WINDOW * 2)).reason());
+        assertEquals(List.of(), fake.loaded, "neither refused pin loaded it");
+
+        assertTrue(e.get(0).pinFits());
+        assertNull(e.get(0).pinReason());
+        assertTrue(fornax.pin(CHAT, 4096).pinned(), "what fits is pinned");
+    }
+
+    /**
+     * A pinned model's own pin counts as free for its estimate, as its memory does, and pinning it again is let in;
+     * another model's pin holds the cap ({@code pinnedBytes}), and a pin it leaves no room for is refused with the cap.
+     */
+    @Test void aPinnedModelsOwnPinIsFreeForItsEstimateAndAnothersIsNot() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 10_000L;
+        fornax.pin(CHAT, 4096);
+        assertEquals(new ContextEstimate(4096, size(CHAT) + 4096 * 10_000L, true, 1L << 30, 1L << 30, null, true, null,
+                1L << 29, 0), fornax.estimate(CHAT, 4096).getFirst());
+        assertTrue(fornax.pin(CHAT, 4096).pinned(), "pinned already: let in");
+
+        fornax.unload(CHAT);
+        fornax.pin(IMAGE);
+        ContextEstimate beside = fornax.estimate(CHAT, 4096).getFirst();
+        assertEquals(size(IMAGE), beside.pinnedBytes(), "the image's pin");
+        assertTrue(beside.fits());
+        assertFalse(beside.pinFits());
+        assertEquals(ContextEstimate.Reason.PIN_CAP_EXCEEDED, beside.pinReason());
+        assertEquals(1L << 29, assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, 4096)).pinCapBytes());
+    }
+
+    /**
+     * A size that doesn't fit the memory free, though within the pin cap, says so for the pin too, and the pin is
+     * refused for the budget, not the cap: its refusal has no pin cap.
+     */
+    @Test void aPinShortOfMemoryIsRefusedForTheBudgetNotTheCap() {
+        fornax.models();
+        fake.kv = (f, c) -> c.size() * 10_000L;
+        for (String m : List.of(IMAGE, SPEECH, TRANSCRIPTION)) fornax.load(m);   // 900 MB of the 1 GB budget
+        ContextEstimate e = fornax.estimate(CHAT, 1024).getFirst();
+        assertFalse(e.fits());
+        assertFalse(e.pinFits());
+        assertEquals(ContextEstimate.Reason.INSUFFICIENT_MEMORY, e.pinReason());
+        assertEquals(0, e.pinnedBytes());
+        var refused = assertThrows(NoRoomException.class, () -> fornax.pin(CHAT, 1024));
+        assertEquals(-1, refused.pinCapBytes(), "the budget's refusal");
+        assertEquals(e.memoryBytes(), refused.needed());
     }
 
     /** A loaded model's own memory counts as free for its estimate: a client weighing another size unloads it first. */

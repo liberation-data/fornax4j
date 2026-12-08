@@ -157,6 +157,9 @@ class ManageModelsTest {
                 + "\"available_bytes\":1073741824,\"budget_bytes\":25769803776,\"max_context_length\":32768,\"holders\":[{\"id\":\"a\",\"resident_bytes\":21474836480,\"pinned\":true,"
                 + "\"in_use\":false},{\"id\":\"b\",\"resident_bytes\":3221225472,\"pinned\":false,\"in_use\":true}]}");
         reply("POST /v1/models/bare/pin", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"}}");
+        reply("POST /v1/models/capped/pin", 409, "{\"error\":{\"message\":\"capped can't be pinned\","
+                + "\"code\":\"insufficient_memory\"},\"needed_bytes\":600,\"available_bytes\":512,\"budget_bytes\":1024,"
+                + "\"pin_cap_bytes\":512}");
         reply("POST /v1/models/odd/load", 404, "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}");
         reply("POST /v1/chat/completions", 409, "{\"error\":{\"message\":\"qwen3-4b is not loaded; load it first (it needs 2.5 GB)\","
                 + "\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":\"model_not_loaded\"},\"id\":\"qwen3-4b\","
@@ -182,6 +185,11 @@ class ManageModelsTest {
             assertEquals(List.of(), bare.holders());
             assertEquals(-1, bare.budgetBytes(), "a server that doesn't say");
             assertEquals(-1, bare.maxContextLength());
+            assertEquals(-1, bare.pinCapBytes(), "not the pin cap's, or a server that doesn't say");
+            assertEquals(-1, noRoom.pinCapBytes(), "the budget's refusal");
+            var capped = assertThrows(NoRoomException.class, () -> fornax.pin("capped"));
+            assertEquals(512, capped.pinCapBytes(), "the pin cap's refusal");
+            assertEquals(512, capped.available(), "what is left of the cap");
 
             var odd = assertThrows(IllegalArgumentException.class, () -> fornax.load("odd"));
             assertFalse(odd instanceof UnknownModelException, "a 404 without model_not_found isn't a model's");
@@ -217,16 +225,23 @@ class ManageModelsTest {
 
     /**
      * An estimate's answer is read only as one entry for each size, in the order asked, each saying whether it fits:
-     * anything else is the server's fault, not an estimate to show. A reason this client doesn't know is null, as is one
-     * beside an estimate that fits, which has none.
+     * and whether a pin of it would (#539): anything else is the server's fault, not an estimate to show. A reason
+     * this client doesn't know is null, as is one beside an estimate that fits, which has none; the pin's alike.
      */
     @Test
     void anEstimateThatIsntOneForEachSizeIsTheServersFault() {
         String fits = "{\"context_length\":4096,\"memory_bytes\":10,\"fits\":true,\"budget_bytes\":100,"
-                + "\"available_bytes\":50}";
+                + "\"available_bytes\":50,\"pin_fits\":true,\"pin_cap_bytes\":50,\"pinned_bytes\":20}";
         reply("GET /v1/models/a/estimate", 200, "[" + fits + "]");
         reply("GET /v1/models/odd/estimate", 200, "[{\"context_length\":4096,\"memory_bytes\":10,\"fits\":false,"
-                + "\"budget_bytes\":100,\"available_bytes\":5,\"reason\":\"something_new\"}]");
+                + "\"budget_bytes\":100,\"available_bytes\":5,\"reason\":\"something_new\",\"pin_fits\":false,"
+                + "\"pin_reason\":\"something_newer\",\"pin_cap_bytes\":50,\"pinned_bytes\":20}]");
+        reply("GET /v1/models/capped/estimate", 200, "[" + fits.replace("\"pin_fits\":true",
+                "\"pin_fits\":false,\"pin_reason\":\"pin_cap_exceeded\"").replace("\"pinned_bytes\":20",
+                "\"pinned_bytes\":45") + "]");
+        reply("GET /v1/models/nopinfits/estimate", 200, "[" + fits.replace("\"pin_fits\":true,", "") + "]");
+        reply("GET /v1/models/pinfitswhy/estimate", 200,
+                "[" + fits.replace("}", ",\"pin_reason\":\"pin_cap_exceeded\"}") + "]");
         reply("GET /v1/models/short/estimate", 200, "[" + fits + "]");
         reply("GET /v1/models/reordered/estimate", 200, "[" + fits.replace("4096", "8192") + "," + fits + "]");
         reply("GET /v1/models/nofits/estimate", 200, "[" + fits.replace("\"fits\":true,", "") + "]");
@@ -234,16 +249,28 @@ class ManageModelsTest {
         reply("GET /v1/models/fitswhy/estimate", 200,
                 "[" + fits.replace("}", ",\"reason\":\"insufficient_memory\"}") + "]");
         try (Fornax fornax = remote()) {
-            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null)), fornax.estimate("a", 4096));
-            assertEquals(List.of(new ContextEstimate(4096, 10, false, 100, 5, null)), fornax.estimate("odd", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20)),
+                    fornax.estimate("a", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, false, 100, 5, null, false, null, 50, 20)),
+                    fornax.estimate("odd", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, false,
+                    ContextEstimate.Reason.PIN_CAP_EXCEEDED, 50, 45)), fornax.estimate("capped", 4096));
+            assertThrows(IllegalStateException.class, () -> fornax.estimate("nopinfits", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20)),
+                    fornax.estimate("pinfitswhy", 4096));
             assertThrows(IllegalStateException.class, () -> fornax.estimate("short", 4096, 8192));
             assertThrows(IllegalStateException.class, () -> fornax.estimate("reordered", 4096, 8192));
             assertThrows(IllegalStateException.class, () -> fornax.estimate("nofits", 4096));
             assertThrows(IllegalStateException.class, () -> fornax.estimate("object", 4096));
-            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null)), fornax.estimate("fitswhy", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20)),
+                    fornax.estimate("fitswhy", 4096));
         }
-        assertThrows(IllegalArgumentException.class,
-                () -> new ContextEstimate(4096, 10, true, 100, 50, ContextEstimate.Reason.INSUFFICIENT_MEMORY));
+        assertThrows(IllegalArgumentException.class, () -> new ContextEstimate(4096, 10, true, 100, 50,
+                ContextEstimate.Reason.INSUFFICIENT_MEMORY, true, null, 50, 20));
+        assertThrows(IllegalArgumentException.class, () -> new ContextEstimate(4096, 10, true, 100, 50, null, true,
+                ContextEstimate.Reason.PIN_CAP_EXCEEDED, 50, 20));
+        assertEquals("pin_cap_exceeded", ContextEstimate.Reason.PIN_CAP_EXCEEDED.code());
+        assertEquals(ContextEstimate.Reason.PIN_CAP_EXCEEDED, ContextEstimate.Reason.of("pin_cap_exceeded"));
         assertTrue(requests.contains("GET /v1/models/short/estimate Bearer k1"), requests.toString());
     }
 
@@ -307,7 +334,7 @@ class ManageModelsTest {
         reply("POST /v1/models/a/load", 200, model("a", "loaded", 300, false));
         reply("POST /v1/models/a/pin", 200, model("a", "loaded", 300, true));
         reply("GET /v1/models/a/estimate", 200, "[{\"context_length\":4096,\"memory_bytes\":10,\"fits\":true,"
-                + "\"budget_bytes\":100,\"available_bytes\":50}]");
+                + "\"budget_bytes\":100,\"available_bytes\":50,\"pin_fits\":true,\"pin_cap_bytes\":50,\"pinned_bytes\":0}]");
         try (Fornax fornax = remote()) {
             fornax.load("a");
             assertFalse(requests.stream().anyMatch(r -> r.startsWith("GET /health")),

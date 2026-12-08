@@ -460,7 +460,8 @@ class LlamaProviderTest {
 
     /**
      * An estimate of a size past the window, so large that its slots together hold more tokens than an engine takes, says
-     * it is too large, as a load of it is refused, rather than refusing the model as one that can't be sized.
+     * it is too large, for a load and a pin alike, as a load of it is refused, rather than refusing the model as one that
+     * can't be sized.
      */
     @Test
     void anEstimateOfASizeTooLargeToSizeSaysItIsTooLarge() throws Exception {
@@ -470,7 +471,9 @@ class LlamaProviderTest {
             var e = p.estimate(chat, List.of(4096, Integer.MAX_VALUE));
             assertEquals(new org.liberationdata.fornax.api.ContextEstimate(Integer.MAX_VALUE, -1, false,
                     e.get(1).budgetBytes(), e.get(1).availableBytes(),
-                    org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE), e.get(1));
+                    org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE, false,
+                    org.liberationdata.fornax.api.ContextEstimate.Reason.CONTEXT_TOO_LARGE, e.get(1).pinCapBytes(),
+                    e.get(1).pinnedBytes()), e.get(1));
             assertTrue(e.get(0).fits(), e.toString());
             assertEquals(32768, assertThrows(org.liberationdata.fornax.api.ContextLengthException.class,
                     () -> p.manage(chat, org.liberationdata.fornax.api.spi.LocalProvider.Action.LOAD, Integer.MAX_VALUE))

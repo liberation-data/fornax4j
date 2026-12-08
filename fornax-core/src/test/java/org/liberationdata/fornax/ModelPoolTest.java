@@ -511,6 +511,7 @@ class ModelPoolTest {
             var e = assertThrows(NoRoomException.class, () -> pool.pin("b", 50, () -> new Fake("b", log)));
             assertEquals(List.of(new NoRoomException.Holder("idle", 60, false, false)), e.holders());
             assertTrue(e.getMessage().contains("Nothing is unloaded"), e.getMessage());
+            assertEquals(-1, e.pinCapBytes(), "the budget's refusal, not the pin cap's");
             machine.free = 520L;   // 40 fits in the budget, but would leave 480 of the machine free
             var floor = assertThrows(NoRoomException.class, () -> pool.pin("c", 40, () -> new Fake("c", log)));
             assertTrue(floor.getMessage().contains("It fits in the budget, but loading it would leave"), floor.getMessage());
@@ -531,12 +532,44 @@ class ModelPoolTest {
             assertTrue(e.getMessage().startsWith("b can't be pinned: it needs "), e.getMessage());
             assertTrue(e.getMessage().contains(" pin cap is free: a (pinned, "), e.getMessage());
             assertEquals(20, e.available());
+            assertEquals(50, e.pinCapBytes(), "the pin cap's refusal says the cap");
             assertEquals(List.of("load a"), log, "b isn't loaded for a pin refused");
             pool.acquire("c", 30, () -> new Fake("c", log)).close();
             assertThrows(NoRoomException.class, () -> pool.pin("c", 30, () -> new Fake("c", log)));
             var c = pool.entries().stream().filter(x -> x.key().equals("c")).findFirst().orElseThrow();
             assertTrue(c.loaded() && !c.pinned(), "a loaded model refused a pin stays loaded, unpinned");
             assertTrue(pool.pin("d", 20, () -> new Fake("d", log)), "what fits under the cap is pinned");
+        }
+    }
+
+    /**
+     * {@link ModelPool#room} weighs a pin as {@link ModelPool#pin} does: within the budget and the floor, and within the
+     * pin cap beside the other pinned models, a model's own pin counted as free. Where it says a pin fits, the pin is
+     * let in; where it says the pin cap is exceeded, the pin is refused, saying the cap.
+     */
+    @Test
+    void roomWeighsAPinAgainstThePinCapAsThePinDoes() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(1000L), 100, 50, null)) {
+            assertEquals(new ModelPool.Room(100, 100, true, 50, 0, true), pool.room("a", 30));
+            var over = pool.room("a", 60);   // within the budget, over the pin cap
+            assertTrue(over.fits());
+            assertFalse(over.inPinCap());
+            assertFalse(over.pinFits());
+            assertEquals(50, assertThrows(NoRoomException.class, () -> pool.pin("a", 60, () -> new Fake("a", log)))
+                    .pinCapBytes());
+            assertFalse(pool.room("a", 120).pinFits(), "over the budget: no pin either");
+
+            assertTrue(pool.pin("a", 30, () -> new Fake("a", log)));
+            assertEquals(new ModelPool.Room(100, 100, true, 50, 0, true), pool.room("a", 30),
+                    "its own memory and pin count as free");
+            var b = pool.room("b", 30);
+            assertEquals(new ModelPool.Room(100, 70, true, 50, 30, false), b, "a's pin holds 30 of the cap");
+            assertEquals(50, assertThrows(NoRoomException.class, () -> pool.pin("b", 30, () -> new Fake("b", log)))
+                    .pinCapBytes());
+            assertTrue(pool.room("b", 20).pinFits());
+            assertTrue(pool.pin("b", 20, () -> new Fake("b", log)));
+            assertEquals(List.of("load a", "load b"), log);
         }
     }
 

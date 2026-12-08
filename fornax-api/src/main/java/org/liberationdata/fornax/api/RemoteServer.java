@@ -168,7 +168,8 @@ final class RemoteServer {
     /**
      * What the server says loading the model with each size would take ({@code GET /v1/models/{id}/estimate}, each size
      * a {@code context_length} parameter), in the order asked, of a server that says it takes sizes
-     * ({@link #needContextSizes}). An answer that isn't one estimate a size, in order, is the server's fault.
+     * ({@link #needContextSizes}). An answer that isn't one estimate a size, in order, each saying whether a load and a
+     * pin fit, is the server's fault.
      */
     List<ContextEstimate> estimate(String id, List<Integer> contextLengths) {
         needContextSizes();
@@ -181,13 +182,19 @@ final class RemoteServer {
         for (int i = 0; i < answer.size(); i++) {
             Map<String, Object> e = Json.map(answer.get(i));
             if (e == null || !(e.get("context_length") instanceof Number n) || n.intValue() != contextLengths.get(i)
-                    || !(e.get("fits") instanceof Boolean fits))
+                    || !(e.get("fits") instanceof Boolean fits) || !(e.get("pin_fits") instanceof Boolean pinFits))
                 throw new IllegalStateException(shown + " answered with something that isn't an estimate for each size");
             out.add(new ContextEstimate(n.intValue(), size(e.get("memory_bytes")), fits, bytes(e.get("budget_bytes")),
-                    bytes(e.get("available_bytes")),
-                    fits ? null : ContextEstimate.Reason.of(e.get("reason") instanceof String r ? r : "")));
+                    bytes(e.get("available_bytes")), fits ? null : reason(e.get("reason")), pinFits,
+                    pinFits ? null : reason(e.get("pin_reason")), bytes(e.get("pin_cap_bytes")),
+                    bytes(e.get("pinned_bytes"))));
         }
         return List.copyOf(out);
+    }
+
+    /** An estimate's reason by the code a server gave, or null for one this client doesn't know (or none). */
+    private static ContextEstimate.Reason reason(Object code) {
+        return code instanceof String c ? ContextEstimate.Reason.of(c) : null;
     }
 
     /**
@@ -592,7 +599,8 @@ final class RemoteServer {
     /**
      * A 409 {@code insufficient_memory} as {@link NoRoomException}: the model ({@code id}), what it needs and what is
      * free ({@code needed_bytes}, {@code available_bytes}), the budget ({@code budget_bytes}), the model's trained
-     * window for a language model's load ({@code max_context_length}), and the models holding the memory ({@code holders}, each
+     * window for a language model's load ({@code max_context_length}), the pin cap for a pin refused by it
+     * ({@code pin_cap_bytes}), and the models holding the memory ({@code holders}, each
      * with its {@code id}, {@code resident_bytes}, {@code pinned} and {@code in_use}) from the body beside the error,
      * where the server gives them; never read from the message.
      */
@@ -607,7 +615,8 @@ final class RemoteServer {
         }
         return new NoRoomException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("needed_bytes")),
                 bytes(reply.get("available_bytes")), reply.get("budget_bytes") instanceof Number b ? b.longValue() : -1,
-                tokens(reply.get("max_context_length")), holders, null);
+                tokens(reply.get("max_context_length")),
+                reply.get("pin_cap_bytes") instanceof Number c && c.longValue() >= 0 ? c.longValue() : -1, holders, null);
     }
 
     // ---- the capabilities ----

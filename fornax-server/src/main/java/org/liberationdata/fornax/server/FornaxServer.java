@@ -696,8 +696,9 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * What loading a language model with each size asked about would take ({@link Engines#estimate}): an array, in the
-     * order asked, of {@code {"context_length", "memory_bytes", "fits", "budget_bytes", "available_bytes"}}, with
-     * {@code "reason"} ({@code context_too_large}, {@code insufficient_memory}) where it doesn't fit. Each size is a
+     * order asked, of {@code {"context_length", "memory_bytes", "fits", "budget_bytes", "available_bytes", "pin_fits",
+     * "pin_cap_bytes", "pinned_bytes"}}, with {@code "reason"} ({@code context_too_large}, {@code insufficient_memory})
+     * where a load doesn't fit, and {@code "pin_reason"} (those, or {@code pin_cap_exceeded}) where a pin wouldn't. Each size is a
      * {@code context_length} parameter, given at least once and at most {@link Requests#MAX_CONTEXT_ESTIMATES} times,
      * each a whole number of 1 or more; other parameters are left alone. A model not on disk is a 404; one that takes
      * no context size a 400 on {@code context_length}, as a load with a size is.
@@ -708,8 +709,10 @@ public final class FornaxServer implements AutoCloseable {
         List<Object> out = new ArrayList<>();
         for (var e : engines.estimate(id, sizes)) {
             Map<String, Object> o = Json.obj("context_length", e.contextLength(), "memory_bytes", e.memoryBytes(),
-                    "fits", e.fits(), "budget_bytes", e.budgetBytes(), "available_bytes", e.availableBytes());
+                    "fits", e.fits(), "budget_bytes", e.budgetBytes(), "available_bytes", e.availableBytes(),
+                    "pin_fits", e.pinFits(), "pin_cap_bytes", e.pinCapBytes(), "pinned_bytes", e.pinnedBytes());
             if (e.reason() != null) o.put("reason", e.reason().code());
+            if (e.pinReason() != null) o.put("pin_reason", e.pinReason().code());
             out.add(o);
         }
         json(ex, 200, out);

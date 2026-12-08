@@ -473,12 +473,15 @@ them beside OpenAI's `error`. An `insufficient_memory` 409, from these routes or
 there, so a client needn't read them from the message: `needed_bytes`, `budget_bytes` (the whole budget),
 `available_bytes` (of the budget, or of the pin
 cap for a pin refused by that) and the `holders`, largest first, each with its `id`, `resident_bytes`, `pinned` and
-`in_use`:
+`in_use`. A pin refused for the pin cap has `pin_cap_bytes` too, the cap, which no other refusal has: its code is
+still `insufficient_memory`, and that field is how a client tells it apart (unpinning a model makes room for it,
+unloading one doesn't):
 
 ```json
 {"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",
   "type": "invalid_request_error", "param": "model", "code": "insufficient_memory"},
  "id": "flux2-klein", "pinned": false, "needed_bytes": 8160437862, "available_bytes": 3758096384,
+ "budget_bytes": 25769803776, "pin_cap_bytes": 12884901888,
  "holders": [{"id": "qwen3-4b", "resident_bytes": 9126805504, "pinned": true, "in_use": false}]}
 ```
 
@@ -561,7 +564,7 @@ dropped without a word. So a client checks first that `GET /health` says `"conte
 only then; fornax-api does, and refuses a sized load, pin or estimate against a server that doesn't say it
 ([`UnsupportedByServerException`](/docs/guides/fornax-api/#loading-unloading-and-pinning)) rather than send it.
 
-Before a load, a client can ask what each size would take:
+Before a load or pin, a client can ask what each size would take:
 
 ```sh
 curl -H "Authorization: Bearer $KEY" \
@@ -570,11 +573,14 @@ curl -H "Authorization: Bearer $KEY" \
 
 ```json
 [{"context_length": 8192, "memory_bytes": 3833856000, "fits": true, "budget_bytes": 25769803776,
-  "available_bytes": 5368709120},
+  "available_bytes": 5368709120, "pin_fits": false, "pin_reason": "pin_cap_exceeded",
+  "pin_cap_bytes": 12884901888, "pinned_bytes": 9126805504},
  {"context_length": 32768, "memory_bytes": 7054548992, "fits": false, "budget_bytes": 25769803776,
-  "available_bytes": 5368709120, "reason": "insufficient_memory"},
+  "available_bytes": 5368709120, "reason": "insufficient_memory", "pin_fits": false,
+  "pin_reason": "pin_cap_exceeded", "pin_cap_bytes": 12884901888, "pinned_bytes": 9126805504},
  {"context_length": 65536, "memory_bytes": 10275241984, "fits": false, "budget_bytes": 25769803776,
-  "available_bytes": 5368709120, "reason": "context_too_large"}]
+  "available_bytes": 5368709120, "reason": "context_too_large", "pin_fits": false,
+  "pin_reason": "context_too_large", "pin_cap_bytes": 12884901888, "pinned_bytes": 9126805504}]
 ```
 
 One entry for each `context_length` asked, in order: at least one, at most 16, each a whole number of 1 or more, or the
@@ -584,6 +590,13 @@ sized at all. `budget_bytes` is the whole budget and `available_bytes` what
 is free of it now, as an `insufficient_memory` 409 names them, the model's own memory counted as free if it is loaded
 (as it would be unloaded before a load with another size). `fits` says whether a load would be let in now: past the
 window it isn't, else as a load is held (`memory_bytes` within `available_bytes`, and the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
+`insufficient_memory`.
+
+`pin_fits` says the same for a pin, by the pin's own check: a load that fits, and `memory_bytes` beside
+`pinned_bytes` (what the other pinned models hold) within `pin_cap_bytes` (the pin cap, `--pin-cap-gb`), the model's
+own pin counted as free if it is pinned. So a size may fit for a load and not for a pin, as 8192 tokens don't above,
+beside an 8.5 GB pinned model. `pin_reason` says why a pin wouldn't be let in, as the pin checks, in this order:
+`context_too_large`, `pin_cap_exceeded` (its refusal is the `insufficient_memory` 409 with `pin_cap_bytes`), then
 `insufficient_memory`. A model not on disk is a `404`, and one that takes no size a `400`, as for a load. Nothing is
 loaded or unloaded.
 
