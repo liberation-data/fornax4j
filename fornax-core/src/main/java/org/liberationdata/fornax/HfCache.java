@@ -2,6 +2,9 @@ package org.liberationdata.fornax;
 
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.ModelSet.Part;
 import org.liberationdata.fornax.hub.ModelSet.Source;
 
 import java.io.IOException;
@@ -17,7 +20,8 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
- * Finds files already downloaded into a Hugging Face hub cache (for example with {@code hf download}).
+ * Finds files already downloaded into a Hugging Face hub cache (for example with {@code fornax pull} or
+ * {@code hf download}).
  * To download them too, or find them in a ComfyUI models folder, see {@link org.liberationdata.fornax.hub.FornaxHub}.
  *
  * <p>Cache location: {@code HF_HUB_CACHE}, else {@code $HF_HOME/hub}, else {@code $XDG_CACHE_HOME/huggingface/hub},
@@ -84,21 +88,82 @@ public final class HfCache {
     public static Optional<Path> find(Path root, Source source) { return source.in(root); }
 
     /**
-     * Like {@link #find} but fails with the {@code hf download} command that would fetch the file: at the commit the
-     * catalogue pins it to, since another version at that path isn't it.
+     * Like {@link #find} but fails with the command that fetches the file ({@link #fetchCommand(String, String...)}):
+     * {@code fornax pull} for a catalogue model's, else {@code hf download} at the commit the catalogue pins it to,
+     * since another version at that path isn't it.
      */
-    public static Path require(String repo, String path) {
-        return find(repo, path).orElseThrow(() -> missing(repo, path, downloadCommand(repo, path)));
+    public static Path require(String repo, String path) { return require(root(), ModelFolders.configured(), repo, path); }
+
+    /** {@link #require(String, String)} in the cache at {@code root}, with these model folders, for tests. */
+    static Path require(Path root, ModelFolders folders, String repo, String path) {
+        return find(root, repo, path).orElseThrow(() -> missing(root, repo, path, fetchCommand(root, folders, repo, path)));
     }
 
-    /** Like {@link #find(Source)} but fails with the {@code hf download} command that fetches it, at its revision. */
-    public static Path require(Source source) {
-        return find(source).orElseThrow(() -> missing(source.repo(), source.file(), downloadCommand(source)));
+    /**
+     * Like {@link #find(Source)} but fails with the command that fetches it ({@link #fetchCommand(Source, Source...)}).
+     */
+    public static Path require(Source source) { return require(root(), ModelFolders.configured(), source); }
+
+    /** {@link #require(Source)} in the cache at {@code root}, with these model folders, for tests. */
+    static Path require(Path root, ModelFolders folders, Source source) {
+        return find(root, source).orElseThrow(() -> missing(root, source.repo(), source.file(),
+                fetchCommand(root, folders, List.of(source))));
     }
 
-    private static IllegalStateException missing(String repo, String path, String command) {
-        return new IllegalStateException("Not in the Hugging Face cache (" + root() + "): " + repo + " " + path
+    private static IllegalStateException missing(Path root, String repo, String path, String command) {
+        return new IllegalStateException("Not in the Hugging Face cache (" + root + "): " + repo + " " + path
                 + "\n  fetch it with: " + command);
+    }
+
+    /**
+     * The command that fetches files of {@code repo}, for a message that tells someone how to get a missing model:
+     * {@code fornax pull <name>} when a {@link ModelCatalog} set pulls them all ({@link ModelCatalog#pulling}), the
+     * name a user of Fornax4j knows the model by, else {@link #downloadCommand(String, String...)}. Both fetch the file
+     * {@link #find} looks for, into the same cache. A part already on disk as another copy (another repo's, or one in a
+     * {@link ModelFolders model folder}) is what a pull takes instead of downloading, so for its file it's
+     * {@code hf download}.
+     */
+    public static String fetchCommand(String repo, String... paths) {
+        return fetchCommand(root(), ModelFolders.configured(), repo, paths);
+    }
+
+    /** {@link #fetchCommand(String, String...)} in the cache at {@code root}, with these model folders, for tests. */
+    static String fetchCommand(Path root, ModelFolders folders, String repo, String... paths) {
+        List<Source> files = Stream.of(paths)
+                .map(p -> ModelCatalog.source(repo, p).orElseGet(() -> new Source(repo, p))).toList();
+        return pullCommand(root, folders, files).orElseGet(() -> downloadCommand(repo, paths));
+    }
+
+    /**
+     * {@link #fetchCommand(String, String...)} for files by their {@link Source}: {@code fornax pull <name>} when a
+     * catalogue set pulls them at their revision, else {@link #downloadCommand(Source, Source...)}.
+     */
+    public static String fetchCommand(Source first, Source... more) {
+        List<Source> files = new ArrayList<>(List.of(first));
+        files.addAll(List.of(more));
+        return fetchCommand(root(), ModelFolders.configured(), files);
+    }
+
+    private static String fetchCommand(Path root, ModelFolders folders, List<Source> files) {
+        return pullCommand(root, folders, files)
+                .orElseGet(() -> downloadCommand(files.getFirst(), files.subList(1, files.size()).toArray(Source[]::new)));
+    }
+
+    private static Optional<String> pullCommand(Path root, ModelFolders folders, List<Source> files) {
+        return ModelCatalog.pulling(files).filter(m -> files.stream().allMatch(f -> pullFetches(root, folders, m, f)))
+                .map(m -> "fornax pull " + m.id());
+    }
+
+    /**
+     * Whether pulling {@code set} leaves {@code file} where {@link #find} looks: not when the file isn't there but its
+     * part is, as another repo's copy or in a model folder, which {@link FornaxHub#pull} takes and downloads nothing.
+     */
+    private static boolean pullFetches(Path root, ModelFolders folders, ModelSet set, Source file) {
+        if (file.in(root).isPresent()) return true;
+        Part part = set.parts().stream()
+                .filter(p -> p.primary().repo().equals(file.repo()) && p.primary().file().equals(file.file()))
+                .findFirst().orElseThrow();
+        return part.sources().stream().allMatch(s -> s.in(root).isEmpty()) && folders.find(part).isEmpty();
     }
 
     /**

@@ -3,6 +3,7 @@ package org.liberationdata.fornax;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelSet.Source;
 
 import java.nio.file.Files;
@@ -72,6 +73,61 @@ class HfCacheTest {
         assertEquals("hf download " + pinned.repo() + " " + pinned.file() + " --revision " + pinned.revision(),
                 HfCache.downloadCommand(pinned.repo(), pinned.file()), "main may have another version at that path");
         assertEquals("hf download org/Model-GGUF a.gguf", HfCache.downloadCommand("org/Model-GGUF", "a.gguf"));
+    }
+
+    /** A catalogue model's files are fetched by its name; any other file, or a catalogue file at another commit, by hf. */
+    @Test
+    void theFetchCommandNamesFornaxPullForACatalogueModel() {
+        var vl = ModelCatalog.require("qwen3-vl-4b");
+        Source gguf = vl.part("gguf").orElseThrow().primary(), mmproj = vl.part("mmproj").orElseThrow().primary();
+        assertEquals("fornax pull qwen3-vl-4b", HfCache.fetchCommand(gguf.repo(), gguf.file()));
+        assertEquals("fornax pull qwen3-vl-4b", HfCache.fetchCommand(gguf.repo(), gguf.file(), mmproj.file()));
+        assertEquals("fornax pull qwen3-vl-4b", HfCache.fetchCommand(gguf, mmproj));
+        assertEquals("hf download org/Model-GGUF a.gguf", HfCache.fetchCommand("org/Model-GGUF", "a.gguf"));
+        assertEquals("hf download " + gguf.repo() + " " + gguf.file() + " other.gguf --revision " + gguf.revision(),
+                HfCache.fetchCommand(gguf.repo(), gguf.file(), "other.gguf"), "no set pulls both: hf, at the pin");
+        String commit = "a".repeat(40);
+        assertEquals("hf download " + gguf.repo() + " " + gguf.file() + " --revision " + commit,
+                HfCache.fetchCommand(new Source(gguf.repo(), gguf.file(), commit)), "another commit is another file");
+        assertEquals("hf download org/Model-GGUF a.gguf --revision " + commit,
+                HfCache.fetchCommand(new Source("org/Model-GGUF", "a.gguf", commit)));
+    }
+
+    /** require's failure, in an empty cache, names the command that fetches the file: fornax pull for a catalogue model's. */
+    @Test
+    void requireFailsWithFornaxPullForACatalogueFile() {
+        Source file = ModelCatalog.require("qwen3-4b").part("gguf").orElseThrow().primary();
+        String pull = "fetch it with: fornax pull qwen3-4b";
+        var e = assertThrows(IllegalStateException.class, () -> HfCache.require(root, ModelFolders.none(), file.repo(), file.file()));
+        assertTrue(e.getMessage().endsWith(root + "): " + file.repo() + " " + file.file() + "\n  " + pull), e.getMessage());
+        e = assertThrows(IllegalStateException.class, () -> HfCache.require(root, ModelFolders.none(), file));
+        assertTrue(e.getMessage().endsWith(pull), e.getMessage());
+        e = assertThrows(IllegalStateException.class, () -> HfCache.require(root, ModelFolders.none(), "org/No-Such-GGUF", "a.gguf"));
+        assertTrue(e.getMessage().endsWith("fetch it with: hf download org/No-Such-GGUF a.gguf"), e.getMessage());
+    }
+
+    /**
+     * A pull takes a part's copy already on disk, another repo's or one in a model folder, and downloads nothing; so for
+     * a file find can't see that way, the command is hf download, which fetches the file itself.
+     */
+    @Test
+    void aPartOnDiskAsAnotherCopyIsFetchedWithHf(@TempDir Path folder) throws Exception {
+        var llm = ModelCatalog.require("qwen-image").part("llm").orElseThrow();
+        Source primary = llm.primary(), copy = llm.sources().get(1);
+        String hf = "hf download " + primary.repo() + " " + primary.file() + " --revision " + primary.revision();
+        assertTrue(HfCache.fetchCommand(root, ModelFolders.none(), primary.repo(), primary.file()).startsWith("fornax pull "));
+        link(copy.repo(), copy.revision(), copy.file(), copy.sha256());   // the HunyuanVideo repo's copy
+        assertEquals(hf, HfCache.fetchCommand(root, ModelFolders.none(), primary.repo(), primary.file()));
+        var e = assertThrows(IllegalStateException.class, () -> HfCache.require(root, ModelFolders.none(), primary));
+        assertTrue(e.getMessage().endsWith("fetch it with: " + hf), e.getMessage());
+
+        Source gguf = ModelCatalog.require("qwen3-4b").part("gguf").orElseThrow().primary();
+        Files.writeString(folder.resolve(gguf.file()), "a ComfyUI folder's copy");
+        assertEquals("hf download " + gguf.repo() + " " + gguf.file() + " --revision " + gguf.revision(),
+                HfCache.fetchCommand(root, new ModelFolders(List.of(folder)), gguf.repo(), gguf.file()));
+        link(gguf.repo(), gguf.revision(), gguf.file(), gguf.sha256());
+        assertEquals("fornax pull qwen3-4b", HfCache.fetchCommand(root, new ModelFolders(List.of(folder)), gguf.repo(), gguf.file()),
+                "downloaded where find looks: the pull and find agree");
     }
 
     /**

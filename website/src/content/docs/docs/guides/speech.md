@@ -40,7 +40,7 @@ lists them.
 
 `TtsModel.Weights` names the models Fornax4j has been tried with, with their Hugging Face repository and files.
 `new TtsModel(Weights)` finds both files in the Hugging Face cache; if they aren't there, it fails with the
-`hf download` command that fetches them. `Weights.named("zonos3")` finds one by name, and `downloaded()` says whether
+command that fetches them: `fornax pull <name>` for a catalogue model, else `hf download`. `Weights.named("zonos3")` finds one by name, and `downloaded()` says whether
 its files are there.
 
 | `Weights` | Voices | Licence | Notes |

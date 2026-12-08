@@ -45,16 +45,12 @@ class VisionWeightsTest {
         assertThrows(IllegalArgumentException.class, () -> VisionWeights.named("owlv2"));
     }
 
-    /** One command fetches every file of the set, at the commit the catalogue pins, as {@code LlamaModel.Weights}' does. */
+    /** One command fetches every file of the set, at the commit the catalogue pins: a pull of the set by its id. */
     @Test
-    void theDownloadCommandFetchesTheWholeSetAtItsPin() {
-        assertEquals("hf download onnx-community/sam2.1-hiera-tiny-ONNX onnx/vision_encoder.onnx onnx/vision_encoder.onnx_data"
-                        + " onnx/prompt_encoder_mask_decoder.onnx onnx/prompt_encoder_mask_decoder.onnx_data"
-                        + " --revision b9034919d2d898944252ac8984061e0efa48ed21",
-                VisionWeights.SAM2_1_TINY.downloadCommand());
-        assertEquals("hf download onnx-community/grounding-dino-tiny-ONNX onnx/model.onnx tokenizer.json"
-                        + " --revision ff690b0a8050566c290287545bd059350f3e9096",
-                VisionWeights.GROUNDING_DINO_TINY.downloadCommand());
+    void theDownloadCommandPullsTheWholeSet() {
+        assertEquals("fornax pull sam2.1-tiny", VisionWeights.SAM2_1_TINY.downloadCommand());
+        assertEquals("fornax pull sam2.1-small", VisionWeights.SAM2_1_SMALL.downloadCommand());
+        assertEquals("fornax pull grounding-dino-tiny", VisionWeights.GROUNDING_DINO_TINY.downloadCommand());
     }
 
     /** A part with a {@code "<role> data"} part opens with it as its sibling; one without, alone. Needs the files. */

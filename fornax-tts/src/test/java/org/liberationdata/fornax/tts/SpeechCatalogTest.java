@@ -22,6 +22,13 @@ class SpeechCatalogTest {
             assertEquals(w.modelFile, gguf.file(), id);
             assertEquals(w.repo, mmproj.repo(), id);
             assertEquals(w.mmprojFile, mmproj.file(), id);
+            assertEquals("fornax pull " + id, w.downloadCommand(), id);
         });
+    }
+
+    /** Weights outside the catalogue are fetched with hf, model and mmproj in one command. */
+    @Test void weightsOutsideTheCatalogueAreFetchedWithHf() {
+        var w = TtsModel.Weights.LFM3_AUDIO;
+        assertEquals("hf download " + w.repo + " " + w.modelFile + " " + w.mmprojFile, w.downloadCommand());
     }
 }
