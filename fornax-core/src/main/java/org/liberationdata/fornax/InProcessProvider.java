@@ -402,6 +402,9 @@ public abstract class InProcessProvider implements LocalProvider {
         return runtime.estimate(id, contextLengths, found -> {});
     }
 
+    /** The pool's ({@link LocalRuntime.Settings#idleTimeout}), which a Fornax4j Server's {@code /health} says too. */
+    @Override public final Optional<Duration> idleTimeout() { return Optional.ofNullable(runtime.settings().idleTimeout()); }
+
     /**
      * Cuts off the calls under way, as a server's connections are; the pool, and the models in it, close with the
      * {@code Fornax}, after every provider. Calls after it, and those it cut off, fail with "this Fornax is closed".

@@ -648,7 +648,11 @@ words naming the models that hold the memory.
 A model the catalogue doesn't name is added by its Hugging Face reference (fornax-studio#87). `/api/models/lookup`
 `{name}` says what the Hub has for it before anything downloads: the files the reference picks and their sizes, the
 licence as the model's card states it (`null` when it doesn't), the card's link, whether the repo is gated, and its
-architecture. A card that can't be read states no licence, and `cardUnreadable` says why: Studio reads at most
+architecture. From the first 256 KiB of the model's GGUF (a range request, up to its tokenizer's keys) it says
+`poolingType`, the GGUF's `<arch>.pooling_type` (`none`, `mean`, `cls`, `last` or `rank`; `null` when the header has
+none, as a chat model's hasn't), and `kind`, what Fornax4j Server's `/v1/models` will say the model is once it is
+downloaded, worked out by the same code (`chat`, `embedding`, `rerank`, ...); both are `null` when the header can't be
+read. A card that can't be read states no licence, and `cardUnreadable` says why: Studio reads at most
 512 KiB of a card, and one longer is too large to read. A file list over 4 MiB is refused (`502`). It refuses a gated
 repo the token can't read (`403`, with where its terms are), a token the Hub refuses for a repo whose public card
 says it isn't gated (`403`, `reason` `TOKEN_REFUSED`: the token is mistyped, expired or revoked, so it is to be

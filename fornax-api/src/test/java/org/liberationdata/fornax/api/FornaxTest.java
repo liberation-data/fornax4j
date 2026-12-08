@@ -626,6 +626,10 @@ class FornaxTest {
                         e.getMessage());
                 var c = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
                 assertTrue(c.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper"), c.getMessage());
+                // the idle timeout is the engines' pool's: with none here it is that, not a timeout made up
+                assertTrue(fornax.reportsIdleTimeout("echo"));
+                var i = assertThrows(IllegalStateException.class, () -> fornax.idleTimeout("echo"));
+                assertTrue(i.getMessage().startsWith("No engine here to run a model in-process"), i.getMessage());
             }
         } finally { t.setContextClassLoader(old); }
     }

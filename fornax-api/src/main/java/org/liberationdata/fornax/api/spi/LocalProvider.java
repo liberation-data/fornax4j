@@ -128,6 +128,13 @@ public interface LocalProvider extends AutoCloseable {
             java.util.function.Consumer<org.liberationdata.fornax.api.DownloadProgress> progress) { return null; }
 
     /**
+     * How long a model it loaded stays loaded unused before it is unloaded; empty for never. The providers of one
+     * {@code Fornax} keep their models in one pool, so they give the same answer, the pool's. By default empty: a
+     * provider that keeps no models in a pool unloads none for being idle.
+     */
+    default java.util.Optional<java.time.Duration> idleTimeout() { return java.util.Optional.empty(); }
+
+    /**
      * Cuts off its calls under way and frees what it holds itself; models it keeps in its {@link Shared} state (the
      * pool) are unloaded when {@code Fornax.close()} closes that, after every provider.
      */

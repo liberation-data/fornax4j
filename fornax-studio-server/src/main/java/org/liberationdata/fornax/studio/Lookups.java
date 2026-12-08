@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.studio;
 
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.RepoIndex;
@@ -29,7 +31,8 @@ import java.util.stream.Collectors;
  * GGUF. Studio shows this before a person accepts the licence and downloads.
  *
  * <p>The card is read without a token, and no redirect is followed: a gated repo's card is public, and nothing the
- * person gave goes anywhere but the Hub's file list. A card that can't be read leaves the licence not stated, never
+ * person gave goes anywhere but the Hub's file list, and the start of the model's GGUF, which the Hub's own address is
+ * asked for with the token a download would send, and the CDN it redirects to without it ({@link RepoIndex}). A card that can't be read leaves the licence not stated, never
  * guessed. A repo with no GGUF is refused ({@link #NOT_GGUF}): Studio runs GGUF models, so it would download nothing it
  * could run, and so is one whose card names an architecture llama.cpp doesn't run ({@link #ARCHITECTURE}).
  */
@@ -118,8 +121,12 @@ final class Lookups {
      * {@code revision}, {@code commit}, {@code files} ({@code path}, {@code size}), {@code bytesTotal} (-1 when the Hub
      * didn't give a size), {@code cardUrl}, {@code license} (the card's {@code license}, or for {@code other} its
      * {@code license_name}; null when the card doesn't state one), {@code licenseLink} ({@link #licenseLink}), {@code gated} and
-     * {@code architecture} (null when not stated), and {@code cardUnreadable}: why the card couldn't be read, in words
-     * (too large, over {@link #MAX_CARD_BYTES}, included), or null when it was.
+     * {@code architecture} (null when not stated); from the start of the model's GGUF ({@link #header}), {@code kind}
+     * (what a Fornax4j Server's {@code /v1/models} will say of it once downloaded, worked out by the same code,
+     * {@link LocalModels#kind}: {@code chat}, {@code embedding}, {@code rerank}, ...) and {@code poolingType} (its
+     * {@code <arch>.pooling_type}: {@code none}, {@code mean}, {@code cls}, {@code last} or {@code rank}; null when the
+     * header has none), both null when the header can't be read; and {@code cardUnreadable}: why the card couldn't be
+     * read, in words (too large, over {@link #MAX_CARD_BYTES}, included), or null when it was.
      *
      * @throws IllegalArgumentException for a name that isn't a reference, or a tag that matches several models (naming
      *                                  them), or with an unusable Hub address
@@ -131,8 +138,9 @@ final class Lookups {
     Map<String, Object> lookup(String name, String token) throws IOException {
         ModelRef ref = Pulls.reference(name);
         if (endpoint == null) throw new IllegalArgumentException("the Hub's address (HF_ENDPOINT) isn't usable");
+        RepoIndex index = indexes.apply(endpoint, token);
         RepoIndex.RepoInfo info;
-        try { info = indexes.apply(endpoint, token).info(ref.repo(), ref.revision() == null ? "main" : ref.revision()); }
+        try { info = index.info(ref.repo(), ref.revision() == null ? "main" : ref.revision()); }
         catch (HubException e) {
             // The Hub answers a name it has no public repo for as it does a gated one (401). A gated repo's card is
             // public, so one that can't be read either is no model anybody can get here: it is said as not found.
@@ -150,7 +158,8 @@ final class Lookups {
             throw new Refused(NOT_GGUF, ref.repo() + " has no GGUF model: Studio runs GGUF models, so there is nothing in it to get.");
         List<Object> files = new ArrayList<>();
         long total = 0;
-        for (String path : ref.pick(paths)) {
+        List<String> picked = ref.pick(paths);
+        for (String path : picked) {
             long size = info.file(path).map(RepoIndex.RepoFile::size).orElse(-1L);
             total = total < 0 || size < 0 ? -1 : total + size;
             files.add(Json.obj("path", path, "size", size));
@@ -166,13 +175,31 @@ final class Lookups {
         // clip is a vision projector, which the Hub may report for a repo with one: the model beside it is what runs
         if (architecture instanceof String a && !a.equals("clip") && !ARCHITECTURES.contains(a))
             throw new Refused(ARCHITECTURE, ref.repo() + "'s model is a " + a + " model, which Fornax's engine (llama.cpp) doesn't run.");
+        Map<String, Object> header = header(index, ref, info.commit(), picked);
         return Json.obj("id", ref.toString(), "repo", ref.repo(), "revision", ref.revision(), "commit", info.commit(),
                 "files", files, "bytesTotal", total, "cardUrl", endpoint + "/" + ref.repo(),
                 "license", license instanceof String s && !s.isBlank() ? s : null,
                 "licenseLink", link instanceof String s ? licenseLink(s, ref.repo(), info.commit()) : null,
                 "gated", gated instanceof String || Boolean.TRUE.equals(gated),
                 "architecture", architecture instanceof String a ? a : null,
+                "kind", header == null ? null : LocalModels.kind(ref.toString(), LocalModels.use(ref.toString(), header)),
+                "poolingType", header == null ? null : GgufHeader.poolingType(header).orElse(null),
                 "cardUnreadable", read.unreadable());
+    }
+
+    /**
+     * The metadata at the start of the model's GGUF on the Hub (its first file, of a model in parts), up to its
+     * tokenizer's keys ({@link RepoIndex#ggufMetadata}): its architecture, hyperparameters and pooling type, which
+     * llama.cpp's converter writes before the tokenizer, whose arrays are most of a header's megabytes and aren't
+     * fetched. Null when it can't be read (the Hub refuses or can't be reached, or the bytes aren't a GGUF's, or the
+     * tokenizer doesn't start within them): the lookup then says no kind and no pooling type rather than guess, and is
+     * answered all the same.
+     */
+    private static Map<String, Object> header(RepoIndex index, ModelRef ref, String commit, List<String> picked) {
+        String model = picked.stream().filter(p -> GgufFiles.isGguf(p) && !GgufFiles.isAuxiliary(p)).sorted().findFirst().orElse(null);
+        if (model == null) return null;
+        try { return index.ggufMetadata(ref.repo(), commit, model, key -> key.startsWith("tokenizer.")).orElse(null); }
+        catch (IOException | IllegalArgumentException e) { return null; }
     }
 
     /**

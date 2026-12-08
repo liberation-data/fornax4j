@@ -219,6 +219,16 @@ public final class LocalModels {
      * GGUF, whose header has no pooling type and would otherwise be taken for a chat model's.
      */
     public static Capability use(String name, Optional<Path> gguf) {
+        if (ModelCatalog.byName(name).isPresent()) return use(name, Map.of());   // its header isn't read
+        return use(name, gguf.map(GgufHeader::read).orElse(Map.of()));   // read once, for every question
+    }
+
+    /**
+     * {@link #use(String, Optional)} for a GGUF's metadata already read ({@link GgufHeader#read}; empty for none): as
+     * Fornax4j Studio's lookup of a reference has it from the start of the file on the Hub, before it is downloaded, so
+     * that it says the kind the listing will once it is.
+     */
+    public static Capability use(String name, Map<String, Object> header) {
         var set = ModelCatalog.byName(name);
         if (set.isPresent()) return switch (set.get().kind()) {
             case IMAGE -> Capability.IMAGE;
@@ -227,16 +237,15 @@ public final class LocalModels {
             case SONG -> Capability.SONG;
             default -> Capability.CHAT;
         };
-        var header = gguf.map(GgufHeader::read);   // read once, for both questions
-        if (header.isPresent() && GgufHeader.stems(header.get())) return Capability.STEMS;
-        if (header.isPresent() && GgufHeader.reranker(header.get())) return Capability.RERANK;
-        var embedding = header.flatMap(GgufHeader::embedding);
+        if (GgufHeader.stems(header)) return Capability.STEMS;
+        if (GgufHeader.reranker(header)) return Capability.RERANK;
+        var embedding = GgufHeader.embedding(header);
         if (embedding.isPresent()) return embedding.get() ? Capability.EMBEDDING : Capability.CHAT;
         String lower = name.toLowerCase(Locale.ROOT);
         // only with no header to read: llama.cpp reranks only by a header's rank pooling, and stems.cpp separates only
         // what its header says it can, so a GGUF here without either is neither, whatever its name; and only the
         // model's own name, not a path's folders or a reference's org
-        if (header.map(Map::isEmpty).orElse(true)) {
+        if (header.isEmpty()) {
             String own = ownName(name);
             if (own.contains("demucs")) return Capability.STEMS;
             if (own.contains("rerank")) return Capability.RERANK;

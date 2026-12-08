@@ -224,6 +224,14 @@ load of a loaded model, a pin of a pinned one and an unload of one not loaded do
 unpins it without asking: a UI that wants to ask ("qwen3-4b is pinned. Unload it anyway?") checks `pinned()` first. A
 call that comes while its model is being unloaded waits, and then loads it again.
 
+`idleTimeout(id)` says how long a model stays loaded unused, where the config puts it, before it is unloaded: an
+`Optional<Duration>`, empty where idle models are never unloaded (only to make room, or by `unload`); a pinned model
+stays loaded however long it is idle. In-process it is the pool's (15 minutes for `Fornax.open()`); on a Fornax4j
+Server it is the server's `--idle-minutes`, as its `/health` says it (`idle_minutes`, `null` for `--idle-minutes 0`),
+asked once for each server. A server from before that leaves it out, and there `idleTimeout(id)` throws
+`UnsupportedByServerException` (its `feature()` is `idle_minutes`): `reportsIdleTimeout(id)` asks first, always true
+in-process.
+
 A chat model's context is much of what it takes, as its KV cache grows with it. `contextLength()` in `models()` is
 the context a model has (each slot's): the one it was loaded with, or, not loaded, what a load would give it (a saved
 pin's size on a server, else the context size setting, never past what it was trained for); `maxContextLength()` is

@@ -44,8 +44,9 @@ class ManageModelsTest {
         reply("GET /health", 200, HEALTH);
     }
 
-    /** A server's health that says it takes context sizes, as FornaxServer's does. */
-    static final String HEALTH = "{\"status\":\"ok\",\"load\":\"on-request\",\"downloads\":true,\"context_sizes\":true}";
+    /** A server's health that says it takes context sizes, and its idle timeout, as FornaxServer's does. */
+    static final String HEALTH = "{\"status\":\"ok\",\"load\":\"on-request\",\"downloads\":true,\"context_sizes\":true,"
+            + "\"idle_minutes\":15}";
 
     @AfterEach
     void stop() { server.stop(0); }
@@ -447,5 +448,98 @@ class ManageModelsTest {
         Fornax remote = remote();
         remote.close();
         assertThrows(IllegalStateException.class, () -> remote.takesContextSizes("a"));
+    }
+
+    /**
+     * A server's idle timeout is its health's {@code idle_minutes}: a number of minutes (a fraction too), or null for a
+     * server that never unloads an idle model. The health is asked once for that and for sizes alike.
+     */
+    @Test
+    void theIdleTimeoutIsTheServersHealthSays() {
+        try (Fornax fornax = remote()) {
+            assertTrue(fornax.reportsIdleTimeout("a"));
+            assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(15)), fornax.idleTimeout("a"));
+            assertTrue(fornax.takesContextSizes("a"));
+        }
+        assertEquals(List.of("GET /health Bearer k1"), requests, "asked once, for both");
+        reply("GET /health", 200, "{\"status\":\"ok\",\"context_sizes\":true,\"idle_minutes\":null}");
+        try (Fornax fornax = remote()) {
+            assertTrue(fornax.reportsIdleTimeout("a"), "null says never: it is said");
+            assertEquals(java.util.Optional.empty(), fornax.idleTimeout("a"));
+        }
+        reply("GET /health", 200, "{\"status\":\"ok\",\"idle_minutes\":0.5}");
+        try (Fornax fornax = remote()) {
+            assertEquals(java.util.Optional.of(java.time.Duration.ofSeconds(30)), fornax.idleTimeout("a"));
+        }
+        for (String bad : List.of("\"15\"", "0", "-1", "true", "{}")) {
+            reply("GET /health", 200, "{\"status\":\"ok\",\"idle_minutes\":" + bad + "}");
+            try (Fornax fornax = remote()) {
+                assertTrue(fornax.reportsIdleTimeout("a"), bad);
+                assertThrows(UnexpectedReplyException.class, () -> fornax.idleTimeout("a"), bad);
+            }
+        }
+    }
+
+    /**
+     * A server from before idle timeouts were said (its health without {@code idle_minutes}, or no health at all)
+     * doesn't report one: {@code idleTimeout} is {@link UnsupportedByServerException}, naming the server and the
+     * missing field, and the answer is kept.
+     */
+    @Test
+    void aServerThatDoesntSayItsIdleTimeoutDoesntReportOne() {
+        reply("GET /health", 200, "{\"status\":\"ok\",\"load\":\"on-request\",\"downloads\":true,\"context_sizes\":true}");
+        try (Fornax fornax = remote()) {
+            assertFalse(fornax.reportsIdleTimeout("a"));
+            var e = assertThrows(UnsupportedByServerException.class, () -> fornax.idleTimeout("a"));
+            assertEquals(url + "/v1", e.server());
+            assertEquals("idle_minutes", e.feature());
+            assertTrue(e.getMessage().startsWith(url + "/v1 doesn't say how long it keeps an idle model loaded"), e.getMessage());
+            assertTrue(fornax.takesContextSizes("a"), "the rest of its health stands");
+        }
+        assertEquals(List.of("GET /health Bearer k1"), requests);
+        replies.remove("GET /health");   // older than its health route: a 404
+        try (Fornax fornax = remote()) {
+            assertFalse(fornax.reportsIdleTimeout("a"));
+            assertEquals("idle_minutes", assertThrows(UnsupportedByServerException.class, () -> fornax.idleTimeout("a")).feature());
+        }
+    }
+
+    /**
+     * In-process the idle timeout is always reported, and is the providers' pool's; a health refused for the key, or
+     * one that fails, is that, not kept; a closed Fornax answers nothing.
+     */
+    @Test
+    void theIdleTimeoutInProcessIsThePoolsAndFailuresArentKept() {
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            assertTrue(fornax.reportsIdleTimeout("echo"));
+            assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(7)), fornax.idleTimeout("echo"));
+        }
+        assertTrue(requests.isEmpty());
+        reply("GET /health", 401, "{\"error\":{\"message\":\"no key\",\"code\":\"invalid_api_key\"}}");
+        try (Fornax fornax = remote()) {
+            assertEquals(401, assertThrows(ServerRefusedException.class, () -> fornax.idleTimeout("a")).status());
+            reply("GET /health", 500, "{\"error\":{\"message\":\"boom\"}}");
+            var e = assertThrows(IllegalStateException.class, () -> fornax.reportsIdleTimeout("a"));
+            assertFalse(e instanceof UnsupportedByServerException, e.toString());
+            reply("GET /health", 200, HEALTH);
+            assertTrue(fornax.reportsIdleTimeout("a"), "a failure isn't kept: asked again");
+        }
+        // a health that is JSON but not an object is the server's fault, for sizes too, and isn't kept either
+        reply("GET /health", 200, "[\"ok\"]");
+        try (Fornax fornax = remote()) {
+            assertThrows(UnexpectedReplyException.class, () -> fornax.takesContextSizes("a"));
+            assertThrows(UnexpectedReplyException.class, () -> fornax.reportsIdleTimeout("a"));
+            reply("GET /health", 200, HEALTH);
+            assertTrue(fornax.takesContextSizes("a"), "asked again");
+        }
+        // as many minutes as a JSON number holds is as long a timeout as a Duration of milliseconds holds, not a failure
+        reply("GET /health", 200, "{\"idle_minutes\":1e300}");
+        try (Fornax fornax = remote()) {
+            assertEquals(java.util.Optional.of(java.time.Duration.ofMillis(Long.MAX_VALUE)), fornax.idleTimeout("a"));
+        }
+        Fornax local = Fornax.open(FornaxConfig.local());
+        local.close();
+        assertThrows(IllegalStateException.class, () -> local.reportsIdleTimeout("echo"));
+        assertThrows(IllegalStateException.class, () -> local.idleTimeout("echo"));
     }
 }
