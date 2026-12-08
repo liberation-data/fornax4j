@@ -64,7 +64,7 @@ final class StubFornaxServer implements AutoCloseable {
     /** Every request's path, as sent (not decoded), in order. */
     final List<String> paths = new CopyOnWriteArrayList<>();
     /** {@code /health}'s body, or null for a server without one (a 404). */
-    volatile String health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true}";
+    volatile String health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"context_sizes\": true}";
     /** Downloads under way, by model: the bytes it has and needs. A test moves them on, or ends them ({@link #finish}). */
     final Map<String, long[]> downloading = new java.util.concurrent.ConcurrentHashMap<>();
     /** A model's last download failure, as its listing gives it: {@code {"code", "message"}}. */
@@ -79,13 +79,30 @@ final class StubFornaxServer implements AutoCloseable {
     final java.util.Set<String> pinned = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** What a model holds of the server's memory while loaded, listed as {@code resident_bytes}; none listed for one absent. */
     final Map<String, Long> resident = new java.util.concurrent.ConcurrentHashMap<>();
-    /** The model routes' refusal in place of the action: its status, and {@link #manageBody}; 0 for none. */
+    /** The model routes' refusal in place of the action, and the estimate's: its status, and {@link #manageBody}; 0 for none. */
     volatile int manageStatus;
     volatile String manageBody;
     /** Held until counted down before a model route answers, when set: a load that takes its time. */
     volatile CountDownLatch manageGate;
     /** Each model route's request, as decoded, in order: "load id", "unload id", "pin id" or "unpin id". */
     final List<String> manages = new CopyOnWriteArrayList<>();
+    /** Each model route's {@code context_length}, in order, 0 where it gave none. */
+    final List<Integer> manageContexts = new CopyOnWriteArrayList<>();
+    /** A chat model's trained window, as the listing gives it; a load past it is a 400 {@code context_too_large}. */
+    volatile int window = 40960;
+    /** What a load without a size gives a chat model, as the listing gives it while it isn't loaded. */
+    volatile int defaultContext = 8192;
+    /** The context each loaded model was loaded with. */
+    final Map<String, Integer> contexts = new java.util.concurrent.ConcurrentHashMap<>();
+    /** The budget, and what of it is free, as an estimate gives them: a size whose memory is past it won't fit. */
+    volatile long budgetBytes = 24L << 30, availableBytes = 6L << 30;
+    /** The pin cap, and what the other pinned models hold of it, as an estimate gives them: a pin past it won't be let in. */
+    volatile long pinCapBytes = 12L << 30, pinnedBytes = 0;
+    /** Each estimate asked, its sizes. */
+    final List<List<Integer>> estimates = new CopyOnWriteArrayList<>();
+
+    /** An estimate's memory for {@code n} tokens: the weights, a GB, and 64 KB a token of KV cache. */
+    static long memory(int n) { return (1L << 30) + 65536L * n; }
     private final HttpServer http;
 
     StubFornaxServer() throws IOException {
@@ -113,6 +130,11 @@ final class StubFornaxServer implements AutoCloseable {
                 return;
             }
             String raw = ex.getRequestURI().getRawPath();
+            if (raw.startsWith("/v1/models/") && raw.endsWith("/estimate") && ex.getRequestMethod().equals("GET")) {
+                estimate(ex, java.net.URLDecoder.decode(raw.substring("/v1/models/".length(), raw.length() - "/estimate".length()),
+                        StandardCharsets.UTF_8));
+                return;
+            }
             if (raw.startsWith("/v1/models/") && raw.endsWith("/download")) {
                 download(ex, java.net.URLDecoder.decode(raw.substring("/v1/models/".length(), raw.length() - "/download".length()),
                         StandardCharsets.UTF_8));
@@ -176,10 +198,14 @@ final class StubFornaxServer implements AutoCloseable {
                 ? Json.obj("status", "downloading", "progress", d[1] > 0 ? (double) d[0] / d[1] : 0.0, "downloaded_bytes", d[0], "total_bytes", d[1])
                 : downloadErrors.containsKey(id) ? Json.obj("status", "not_loaded", "error", downloadErrors.get(id))
                 : Json.obj("status", loaded.contains(id) ? "loaded" : "not_loaded");
-        Map<String, Object> model = Json.obj("id", id, "object", "model", "capabilities", served.getOrDefault(id, List.of("chat")), "state", state,
+        var out = Json.obj("id", id, "object", "model", "capabilities", served.getOrDefault(id, List.of("chat")), "state", state,
                 "pinned", pinned.contains(id));
-        if (resident.containsKey(id)) model.put("resident_bytes", loaded.contains(id) ? resident.get(id) : 0L);
-        return model;
+        if (served.getOrDefault(id, List.of("chat")).contains("chat")) {
+            out.put("context_length", contexts.getOrDefault(id, Math.min(defaultContext, window)));
+            out.put("max_context_length", window);
+        }
+        if (resident.containsKey(id)) out.put("resident_bytes", loaded.contains(id) ? resident.get(id) : 0L);
+        return out;
     }
 
     /** The model route a request is, or null: "load", "unload", "pin" (POST) or "unpin" (DELETE .../pin). */
@@ -198,6 +224,9 @@ final class StubFornaxServer implements AutoCloseable {
     /** A model route: a refusal the test set, a 404 for a model not served, else the action, answered with the model. */
     private void manage(HttpExchange ex, String action, String id) throws IOException {
         manages.add(action + " " + id);
+        String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        int asked = body.isBlank() ? 0 : (int) Json.num(Json.object(body), "context_length", 0);
+        manageContexts.add(asked);
         CountDownLatch gate = manageGate;
         if (gate != null) {
             try { gate.await(30, TimeUnit.SECONDS); }
@@ -211,13 +240,71 @@ final class StubFornaxServer implements AutoCloseable {
             send(ex, 404, "{\"error\": {\"message\": \"no model " + id + "\", \"code\": \"model_not_found\"}}");
             return;
         }
+        if (asked > 0 && !served.get(id).contains("chat")) {
+            send(ex, 400, Json.write(Json.obj("error", Json.obj("message", id + " takes no context size", "code",
+                    "context_length_unsupported", "param", "context_length"))));
+            return;
+        }
+        if (asked > window) {
+            send(ex, 400, Json.write(Json.obj("error", Json.obj("message", id + " was trained for at most " + window + " tokens",
+                    "code", "context_too_large", "param", "context_length"), "max_context_length", window)));
+            return;
+        }
+        if (asked > 0 && loaded.contains(id) && contexts.getOrDefault(id, defaultContext) != asked) {
+            send(ex, 409, Json.write(Json.obj("error", Json.obj("message", id + " is loaded with " + contexts.getOrDefault(id, defaultContext)
+                    + " tokens: unload it first", "code", "context_mismatch"), "id", id, "context_length", contexts.getOrDefault(id, defaultContext))));
+            return;
+        }
+        if ((action.equals("load") || action.equals("pin")) && !loaded.contains(id) && memory(asked > 0 ? asked : defaultContext) > availableBytes) {
+            send(ex, 409, Json.write(Json.obj("error", Json.obj("message", "no room for " + id, "code", "insufficient_memory"),
+                    "needed_bytes", memory(asked > 0 ? asked : defaultContext), "available_bytes", availableBytes,
+                    "budget_bytes", budgetBytes, "max_context_length", window)));
+            return;
+        }
         switch (action) {
-            case "load" -> loaded.add(id);
-            case "unload" -> { loaded.remove(id); pinned.remove(id); }
-            case "pin" -> { loaded.add(id); pinned.add(id); }
+            case "load" -> { if (loaded.add(id)) contexts.put(id, asked > 0 ? asked : defaultContext); }
+            case "unload" -> { loaded.remove(id); pinned.remove(id); contexts.remove(id); }
+            case "pin" -> { if (loaded.add(id)) contexts.put(id, asked > 0 ? asked : defaultContext); pinned.add(id); }
             default -> pinned.remove(id);
         }
         send(ex, 200, Json.write(listed(id)));
+    }
+
+    /** The estimate route: each {@code context_length} asked, its memory ({@link #memory}) weighed against what is free. */
+    private void estimate(HttpExchange ex, String id) throws IOException {
+        List<Integer> sizes = new ArrayList<>();
+        String query = ex.getRequestURI().getRawQuery();
+        for (String pair : query == null ? new String[0] : query.split("&"))
+            if (pair.startsWith("context_length=")) sizes.add(Integer.parseInt(pair.substring("context_length=".length())));
+        estimates.add(List.copyOf(sizes));
+        if (manageStatus != 0) {
+            send(ex, manageStatus, manageBody);
+            return;
+        }
+        if (!served.containsKey(id)) {
+            send(ex, 404, "{\"error\": {\"message\": \"no model " + id + "\", \"code\": \"model_not_found\"}}");
+            return;
+        }
+        if (!served.get(id).contains("chat")) {
+            send(ex, 400, Json.write(Json.obj("error", Json.obj("message", id + " takes no context size", "code",
+                    "context_length_unsupported", "param", "context_length"))));
+            return;
+        }
+        List<Object> out = new ArrayList<>();
+        for (int n : sizes) {
+            boolean tooLarge = n > window, fits = !tooLarge && memory(n) <= availableBytes;
+            var e = Json.obj("context_length", n, "memory_bytes", memory(n), "fits", fits, "budget_bytes", budgetBytes,
+                    "available_bytes", availableBytes);
+            if (!fits) e.put("reason", tooLarge ? "context_too_large" : "insufficient_memory");
+            // a pin checks the window, then the cap, then the budget, as a real one does
+            boolean overCap = !tooLarge && pinnedBytes + memory(n) > pinCapBytes;
+            e.put("pin_fits", fits && !overCap);
+            if (tooLarge || overCap || !fits) e.put("pin_reason", tooLarge ? "context_too_large" : overCap ? "pin_cap_exceeded" : "insufficient_memory");
+            e.put("pin_cap_bytes", pinCapBytes);
+            e.put("pinned_bytes", pinnedBytes);
+            out.add(e);
+        }
+        send(ex, 200, Json.write(out));
     }
 
     /** The download route: a refusal the test set, else a download started (or joined), or stopped. */

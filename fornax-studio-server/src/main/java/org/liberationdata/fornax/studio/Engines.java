@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
@@ -104,10 +105,14 @@ final class Engines {
         return new Chat() {
             @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
                                                     Consumer<String> onReasoning) {
-                return llm.chat(messages, o, onPiece, onReasoning);
+                try { return llm.chat(messages, o, onPiece, onReasoning); }
+                catch (IllegalStateException e) { throw EngineFailure.typed(e); }
             }
 
-            @Override public String chatJson(String requestJson, Consumer<String> onContent) { return llm.chatJson(requestJson, onContent); }
+            @Override public String chatJson(String requestJson, Consumer<String> onContent) {
+                try { return llm.chatJson(requestJson, onContent); }
+                catch (IllegalStateException e) { throw EngineFailure.typed(e); }
+            }
 
             @Override public void close() { llm.close(); }
         };
@@ -118,7 +123,8 @@ final class Engines {
         var llm = new LlamaModel(m.path("gguf").toString(), m.path("mmproj").toString(), -1, contextSize);
         return new Seer() {
             @Override public String look(String requestJson, List<LlamaModel.Image> images, Consumer<String> onContent) {
-                return llm.chatJson(requestJson, images, onContent);
+                try { return llm.chatJson(requestJson, images, onContent); }
+                catch (IllegalStateException e) { throw EngineFailure.typed(e); }
             }
 
             @Override public void close() { llm.close(); }
