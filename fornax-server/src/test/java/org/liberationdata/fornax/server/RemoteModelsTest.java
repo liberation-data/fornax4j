@@ -3,12 +3,23 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.MemoryReader;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.NotLoadedException;
+import org.liberationdata.fornax.api.SongRequest;
+import org.liberationdata.fornax.api.Track;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.net.URI;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * {@link ModelsContract} on a Fornax4j Server in this process, over its own engines and pool, through fornax-api's
@@ -36,6 +47,27 @@ class RemoteModelsTest extends ModelsContract {
     }
 
     @Override LocalModels.Wording wording() { return ProviderEngines.WORDING; }
+
+    /**
+     * On a server that loads models only when told to ({@code --load explicit}), a call of each kind the server's own
+     * routes run on a model not loaded is its 409 {@code model_not_loaded}: {@link NotLoadedException}, naming the
+     * model, and nothing is loaded for it. (In-process, fornax-api loads a model on its first call.)
+     */
+    @Test void eachKindIsRefusedForAModelNotLoadedWhereModelsLoadOnlyWhenTold() throws Exception {
+        reopen(LocalRuntime.Loading.EXPLICIT);
+        String reranker = reranker().toString(), separator = separator().toString();
+        Image picture = Image.of(FornaxServerTest.picture("png", 64, 48));
+        Map<String, Executable> calls = new LinkedHashMap<>();
+        calls.put(reranker, () -> fornax.reranker(reranker).rerank("q", List.of("a")));
+        calls.put(EDIT, () -> fornax.imageEditor(EDIT).edit("make it blue", picture));
+        calls.put(SONG, () -> fornax.songMaker(SONG).song(SongRequest.of("lo-fi").withSeconds(1)));
+        calls.put(separator, () -> fornax.stemSeparator(separator).separate(new Track(new float[1], new float[1], 44100)));
+        calls.forEach((id, call) -> {
+            var e = assertThrows(NotLoadedException.class, call, id);
+            assertEquals(id, e.model(), e.getMessage());
+        });
+        assertEquals(List.of(), fake == null ? List.of() : fake.loaded, "nothing loaded");
+    }
 
     @Override void closeSide() { if (server != null) server.close(); }
 }

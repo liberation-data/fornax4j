@@ -517,6 +517,26 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
+     * {@link #callAsync(String, Capability, BiFunction)} for an engine call that has no future of its own to cancel (a
+     * song's): cancelling the future stops the model ({@link #stop}) while {@code work} runs on it, and only then, so a
+     * cancel that comes as it returns can't stop the next call's work on the model.
+     *
+     * @throws IllegalStateException if this provider is closed
+     */
+    protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsyncStopping(String id, Capability use,
+            Function<? super M, ? extends R> work) {
+        return callAsync(id, use, (M m, CompletableFuture<R> out) -> {
+            Object lock = new Object();
+            boolean[] running = {true};
+            out.whenComplete((r, e) -> {
+                if (out.isCancelled()) synchronized (lock) { if (running[0]) stop(m); }
+            });
+            try { return work.apply(m); }
+            finally { synchronized (lock) { running[0] = false; } }
+        });
+    }
+
+    /**
      * A failed model as fornax-api's callers are told it, in-process as by a server: the short fixed message of
      * {@link org.liberationdata.fornax.api.ModelFailedException#of}, with the engine's (which may name a path or a
      * worker's pid) as its cause; a refusal for want of memory with the models named by id ({@link NoRoomException#told}),

@@ -991,7 +991,7 @@ class ProviderEnginesTest {
 
         Fake(Shared shared) {
             this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
-                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG));
+                    Capability.IMAGE_EDIT, Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG));
         }
 
         Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
@@ -1081,12 +1081,16 @@ class ProviderEnginesTest {
         /** What edit was asked: "model|the number of images|their sizes". */
         final List<String> edited = new CopyOnWriteArrayList<>();
 
-        /** The n images asked for, each 1x1, as generate gives them. */
+        /** A 1x1 PNG: what an edit makes, a PNG as fornax-api's client reads it from a server. */
+        static final byte[] PNG = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==");
+
+        /** The n images asked for, each a 1x1 PNG ({@link #PNG}). */
         @Override public List<Image> edit(String model, ImageRequest request, List<java.awt.image.BufferedImage> images) {
             return call(model, Capability.IMAGE, (Engine e) -> {
                 edited.add(model + "|" + images.size() + "|" + String.join(",", images.stream()
                         .map(i -> i.getWidth() + "x" + i.getHeight()).toList()));
-                return run(e, java.util.Collections.nCopies(request.n(), new Image(new byte[] {1}, 1, 1)));
+                return run(e, java.util.Collections.nCopies(request.n(), new Image(PNG, 1, 1)));
             });
         }
 
@@ -1132,8 +1136,45 @@ class ProviderEnginesTest {
             return call(model, Capability.RERANK, (Engine e) -> run(e, new Ranking(scores, counted)));
         }
 
-        final class Handle extends InProcessProvider.Handle implements ImageMaker, Speaker {
+        /**
+         * A model as fornax-api's interfaces, through the provider's own calls as the engines' handles go through theirs:
+         * its reranking, edits, songs and stems by the internal interfaces' fornax-api defaults, which the engines'
+         * handles call too.
+         */
+        final class Handle extends InProcessProvider.Handle implements ImageMaker, Speaker,
+                org.liberationdata.fornax.api.Reranker, org.liberationdata.fornax.api.ImageEditor,
+                org.liberationdata.fornax.api.SongMaker, org.liberationdata.fornax.api.StemSeparator {
             Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+            @Override public org.liberationdata.fornax.api.Ranking rerank(String query, List<String> documents) {
+                need(Capability.RERANK);
+                return ranking(id(), query, documents);
+            }
+
+            @Override public List<Image> edit(org.liberationdata.fornax.api.ImageEditRequest request) {
+                need(Capability.IMAGE_EDIT);
+                return Fake.this.edit(id(), request);
+            }
+
+            @Override public CompletableFuture<List<Image>> editAsync(
+                    org.liberationdata.fornax.api.ImageEditRequest request) {
+                throw new UnsupportedOperationException("the server edits on its own thread");
+            }
+
+            @Override public org.liberationdata.fornax.api.Song song(org.liberationdata.fornax.api.SongRequest request) {
+                need(Capability.SONG);
+                return Fake.this.song(id(), request);
+            }
+
+            @Override public CompletableFuture<org.liberationdata.fornax.api.Song> songAsync(
+                    org.liberationdata.fornax.api.SongRequest request) {
+                throw new UnsupportedOperationException("the server makes songs on its own thread");
+            }
+
+            @Override public org.liberationdata.fornax.api.Stems separate(org.liberationdata.fornax.api.Track song) {
+                need(Capability.STEMS);
+                return stems(id(), song);
+            }
 
             @Override public List<Image> generate(ImageRequest request) {
                 need(Capability.IMAGE);

@@ -3,10 +3,13 @@ package org.liberationdata.fornax.api.internal;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatRequest;
 import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.ImageEditRequest;
 import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.ToolCall;
+import org.liberationdata.fornax.api.Track;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -231,6 +234,53 @@ public final class Requests {
         return List.copyOf(texts);
     }
 
+    // ---- reranking ----
+
+    /**
+     * The most documents one reranking scores: Cohere's cap, so a client written for Cohere never meets this one. Fewer
+     * than a server's embedding inputs, as each document is read with the query, so costs more than a text to embed.
+     */
+    public static final int MAX_RERANK_DOCUMENTS = 1000;
+
+    /**
+     * The longest query a reranking takes, in characters (UTF-16 units). It bounds the work done before the engine's
+     * own check against the context, which needs the query tokenized first: a byte-level BPE vocab (Qwen3-Reranker's)
+     * makes at most 3 tokens of a UTF-16 unit, so the engine tokenizes at most about 98k tokens of query. It isn't tied
+     * to the context: a query is a question or a passage, read with every document, and this is about 8k tokens of
+     * English, so with a context raised far past that a longer query that would fit is still refused, and is to be
+     * shortened.
+     */
+    public static final int MAX_RERANK_QUERY = 32768;
+
+    /**
+     * A reranking's query, refused as a Fornax4j Server refuses its {@code query}.
+     *
+     * @throws IllegalArgumentException for a blank query (null too), one longer than {@link #MAX_RERANK_QUERY}, or one
+     *         with a NUL in it
+     */
+    public static String rerankQuery(String query) {
+        if (query == null || query.isBlank()) throw new IllegalArgumentException("query must be a non-empty string");
+        if (query.length() > MAX_RERANK_QUERY)
+            throw new IllegalArgumentException("query can be at most " + MAX_RERANK_QUERY + " characters");
+        noNul(query, "query");
+        return query;
+    }
+
+    /**
+     * A reranking's documents, refused as a Fornax4j Server refuses its {@code documents}: an empty one is scored (its
+     * pair with the query has tokens to read), a NUL would cut the engine's C string short.
+     *
+     * @throws IllegalArgumentException for no documents, more than {@link #MAX_RERANK_DOCUMENTS}, or one with a NUL in it
+     */
+    public static List<String> documents(List<String> documents) {
+        if (documents.isEmpty()) throw new IllegalArgumentException("documents can't be empty");
+        if (documents.size() > MAX_RERANK_DOCUMENTS)
+            throw new IllegalArgumentException("documents can have at most " + MAX_RERANK_DOCUMENTS
+                    + " items; split it into several requests");
+        for (String d : documents) noNul(d, "documents");
+        return List.copyOf(documents);
+    }
+
     /**
      * Audio to transcribe, refused before it is sent or resampled. A sample no sound has (NaN, infinite, or past 2^32,
      * the engines' own bound) is refused here: in-process the engine refuses it, while the client's 16-bit WAV would
@@ -372,6 +422,70 @@ public final class Requests {
         if (seed < 0) throw new IllegalArgumentException("seed must be a whole number (0 or more)");
     }
 
+    // ---- image edits ----
+
+    /**
+     * The largest image to edit, in bytes: OpenAI's own limit for an image to edit, so a client written for OpenAI never
+     * meets a Fornax4j Server's first.
+     */
+    public static final int MAX_EDIT_IMAGE_BYTES = 50 << 20;
+
+    /**
+     * The most pixels an image to edit may have: 16 megapixels (4096 x 4096), read from its header before it is decoded,
+     * as the bytes don't bound it: a PNG of one colour is a few KB at any size. Past {@link #MAX_IMAGE_PIXELS} it is
+     * scaled down to that before the engine encodes it, as the models make nothing larger.
+     */
+    public static final long MAX_EDIT_IMAGE_PIXELS = 4096L * 4096;
+
+    /**
+     * An image edit's request, checked as a server checks it: the prompt first, as a server checks it before it reads any
+     * image; then each image, at least one; then the rest as {@link #image} checks a draw's, a size of 0 by 0 (the first
+     * image's) aside. How many images the model takes is the model's to check.
+     *
+     * @throws IllegalArgumentException for the first value refused
+     */
+    public static ImageEditRequest imageEdit(ImageEditRequest r) {
+        imagePrompt(r.prompt());
+        if (r.images().isEmpty()) throw new IllegalArgumentException("image is required: the image to edit");
+        for (Image i : r.images()) {
+            editImageBytes("image", i.png().length);
+            Image header;
+            try { header = Image.of(i.png()); }
+            catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("an image must be a PNG's bytes (Image.of reads one)");
+            }
+            editImagePixels("image", header.width(), header.height());
+        }
+        if (r.width() != 0 || r.height() != 0) imageSize(r.width(), r.height());
+        imageCount(r.n());
+        if (r.steps() != null) steps(r.steps());
+        if (r.cfgScale() != null) cfgScale(r.cfgScale());
+        if (r.seed() != null) seed(r.seed());
+        return r;
+    }
+
+    /**
+     * An image file to edit of this many bytes, named {@code name} in the message.
+     *
+     * @throws IllegalArgumentException for more than {@link #MAX_EDIT_IMAGE_BYTES}
+     */
+    public static void editImageBytes(String name, long bytes) {
+        if (bytes > MAX_EDIT_IMAGE_BYTES)
+            throw new IllegalArgumentException(name + " is " + bytes + " bytes; an image to edit can be at most "
+                    + MAX_EDIT_IMAGE_BYTES / (1 << 20) + " MB");
+    }
+
+    /**
+     * An image to edit of this size, as its header gives it, named {@code name} in the message.
+     *
+     * @throws IllegalArgumentException for more than {@link #MAX_EDIT_IMAGE_PIXELS}
+     */
+    public static void editImagePixels(String name, int width, int height) {
+        if ((long) width * height > MAX_EDIT_IMAGE_PIXELS)
+            throw new IllegalArgumentException(name + " is " + width + "x" + height + "; an image to edit can have at most "
+                    + MAX_EDIT_IMAGE_PIXELS / 1_000_000 + " megapixels (4096x4096): scale it down first");
+    }
+
     // ---- speech ----
 
     /** The most characters one request speaks, as OpenAI's: speech is one request's text, not a book's. */
@@ -433,6 +547,140 @@ public final class Requests {
         if (!voices.contains(v))
             throw new IllegalArgumentException(model + " has no voice " + v + "; its voices: " + String.join(", ", voices));
         return voice(v);
+    }
+
+    // ---- songs ----
+
+    /**
+     * The longest song a request asks for, in seconds: 10 minutes, acestep.cpp's own limit. The song providers size a
+     * set's working memory for a song this long.
+     */
+    public static final int MAX_SONG_SECONDS = 600;
+
+    /**
+     * The most lyrics a song takes, in characters ({@link String#length}: UTF-16 units): a long song's words several
+     * times over. The ACE-Step provider sizes its lyric encoder's working memory for lyrics this long.
+     */
+    public static final int MAX_LYRICS = 8192;
+
+    /**
+     * The longest style a song takes, in characters ({@link String#length}: UTF-16 units): a style several paragraphs
+     * long. The song providers' working memory is sized for every text that feeds an encoder: ACE-Step's text encoder
+     * (Qwen3-Embedding: 1024 wide, a 3072-wide feed-forward) takes the caption whole, and its tokenizer, byte-level BPE,
+     * makes at most 3 tokens of a UTF-16 unit, so at most 6144 tokens and the template around them, a few hundred MiB of
+     * the encoder's working memory. YuE2 puts the style in its LM's prompt, inside the LM's 24576-token context.
+     */
+    public static final int MAX_SONG_PROMPT = 2048;
+
+    /** The largest song seed: yue2.cpp seeds its noise with 32 bits of it, so a larger one would make another's song. */
+    public static final long MAX_SONG_SEED = 0xffff_ffffL;
+
+    /**
+     * A song request, checked as a server checks it: the prompt ({@link #songPrompt}), the lyrics ({@link #lyrics}), and
+     * the length, seed and steps, each named as the server's field ({@code duration}, {@code seed}, {@code steps}).
+     *
+     * @throws IllegalArgumentException for the first value refused
+     */
+    public static SongRequest song(SongRequest r) {
+        songPrompt(r.prompt());
+        lyrics(r.lyrics());
+        songSeconds(r.seconds());
+        if (r.seed() != null) {
+            seed(r.seed());
+            if (r.seed() > MAX_SONG_SEED) throw new IllegalArgumentException("seed can be at most " + MAX_SONG_SEED);
+        }
+        if (r.steps() != null) steps(r.steps());
+        return r;
+    }
+
+    /**
+     * A song's style: a {@link #prompt}, at most {@link #MAX_SONG_PROMPT} characters long.
+     *
+     * @throws IllegalArgumentException {@link #prompt}'s, or "prompt can be at most 2048 characters"
+     */
+    public static String songPrompt(String prompt) {
+        prompt(prompt);
+        if (prompt.length() > MAX_SONG_PROMPT)
+            throw new IllegalArgumentException("prompt can be at most " + MAX_SONG_PROMPT + " characters");
+        return prompt;
+    }
+
+    /**
+     * A song's lyrics, refused as the prompt is; null, the set's own, is taken.
+     *
+     * @throws IllegalArgumentException "lyrics can be at most 8192 characters", or "lyrics has a NUL character in it"
+     */
+    public static String lyrics(String lyrics) {
+        if (lyrics == null) return null;
+        if (lyrics.length() > MAX_LYRICS)
+            throw new IllegalArgumentException("lyrics can be at most " + MAX_LYRICS + " characters");
+        noNul(lyrics, "lyrics");
+        return lyrics;
+    }
+
+    /**
+     * A song's length in seconds, named as the server's field, {@code duration}.
+     *
+     * @throws IllegalArgumentException for a length outside 1 to {@link #MAX_SONG_SECONDS}
+     */
+    public static int songSeconds(long seconds) {
+        if (seconds < 1) throw new IllegalArgumentException("duration must be a whole number (1 or more)");
+        if (seconds > MAX_SONG_SECONDS) throw new IllegalArgumentException("duration can be at most " + MAX_SONG_SECONDS);
+        return (int) seconds;
+    }
+
+    /** A seed for a song that asks for none: from 0 to {@link #MAX_SONG_SEED}, as a server picks one. */
+    public static long randomSongSeed() { return ThreadLocalRandom.current().nextLong(MAX_SONG_SEED + 1); }
+
+    // ---- stems ----
+
+    /**
+     * The longest song separated into stems, in seconds: 15 minutes. A song's stems are held whole (as floats: a
+     * 15-minute stereo song's four are about 1.3 GB at 44.1 kHz) until they are handed back, and a server's are sent as
+     * base64 WAVs over 5 times the 16-bit input's size, so the bound is on what a request makes, not only what it sends.
+     * A longer one is split first.
+     */
+    public static final int MAX_STEMS_SECONDS = 15 * 60;
+
+    /**
+     * The most frames (samples a side) separated into stems: {@link #MAX_STEMS_SECONDS} at 48 kHz. The stems come back
+     * at the song's rate, so what a song makes grows with its frames, not its seconds: a song above 48 kHz is bounded as
+     * one at 48 kHz is, by its frames.
+     */
+    public static final long MAX_STEMS_FRAMES = MAX_STEMS_SECONDS * 48_000L;
+
+    /**
+     * A song to separate into stems, refused before it is sent or loaded: no samples, one no sound has (as for
+     * {@link #audio}), or past {@link #MAX_STEMS_SECONDS} or {@link #MAX_STEMS_FRAMES}.
+     *
+     * @throws IllegalArgumentException for the first refused
+     */
+    public static Track stems(Track song) {
+        stemsLength(song.left().length, song.sampleRate());
+        for (float[] side : List.of(song.left(), song.right()))
+            for (int i = 0; i < side.length; i++)
+                if (!(Math.abs(side[i]) <= 0x1p32f))   // false of NaN
+                    throw new IllegalArgumentException("sample " + i + " of the song is " + side[i]
+                            + ", which is no sound: samples are numbers, from -1 to 1");
+        return song;
+    }
+
+    /**
+     * A song of this many frames at this rate to separate into stems: as a Fornax4j Server checks its {@code file}.
+     *
+     * @throws IllegalArgumentException for none, longer than {@link #MAX_STEMS_SECONDS}, or more frames than
+     *         {@link #MAX_STEMS_FRAMES}, naming the limit
+     */
+    public static void stemsLength(long frames, int rate) {
+        if (frames == 0) throw new IllegalArgumentException("the song has no samples to separate");
+        double seconds = (double) frames / rate;
+        if (seconds > MAX_STEMS_SECONDS)
+            throw new IllegalArgumentException(String.format(Locale.ROOT, "the song is %.1f minutes long; stems are "
+                    + "separated from at most %d minutes of audio: split it first", seconds / 60, MAX_STEMS_SECONDS / 60));
+        if (frames > MAX_STEMS_FRAMES)
+            throw new IllegalArgumentException(String.format(Locale.ROOT, "the song has %d samples a side; stems are "
+                    + "separated from at most %d (%d minutes at 48 kHz): split it, or resample it to 48 kHz first", frames,
+                    MAX_STEMS_FRAMES, MAX_STEMS_SECONDS / 60));
     }
 
     // ---- context sizes ----

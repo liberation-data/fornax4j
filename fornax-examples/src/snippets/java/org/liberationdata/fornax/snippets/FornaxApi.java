@@ -23,6 +23,13 @@ import org.liberationdata.fornax.api.Image;
 import java.nio.file.Files;
 import java.nio.file.Path;
 // --8<-- [end:image]
+// --8<-- [start:others]
+import org.liberationdata.fornax.api.Ranking;
+import org.liberationdata.fornax.api.Song;
+import org.liberationdata.fornax.api.SongRequest;
+import org.liberationdata.fornax.api.Stems;
+import org.liberationdata.fornax.api.Track;
+// --8<-- [end:others]
 // --8<-- [start:models]
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.NoRoomException;
@@ -113,6 +120,26 @@ class FornaxApi {
         var request = ChatRequest.of(List.of(Message.user("What is the total?", List.of(invoice))));
         System.out.println(fornax.chat("qwen3-vl-4b").chat(request, piece -> {}).text());
         // --8<-- [end:image]
+    }
+
+    void others(Fornax fornax) throws Exception {
+        // --8<-- [start:others]
+        Ranking ranking = fornax.reranker("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF:qwen3-reranker-0.6b-q8_0.gguf")
+                .rerank("Which glaze is food-safe?", List.of("Raw lead glazes leach.", "Celadon over stoneware is fine."));
+        int best = ranking.scores().getFirst().index();          // the document that answers it best
+
+        Image photo = Image.of(Files.readAllBytes(Path.of("vase.png")));
+        Image blue = fornax.imageEditor("flux2-klein").edit("make the vase cobalt blue", photo);
+        Files.write(Path.of("vase-blue.png"), blue.png());
+
+        Song song = fornax.songMaker("ace-step-turbo").songAsync(SongRequest.of("lo-fi piano, rain").withSeconds(60)).get();
+        Files.write(Path.of("song.wav"), song.track().wav());   // song.seed() makes it again
+
+        Stems stems = fornax.stemSeparator("thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf")
+                .separate(Track.of(Files.readAllBytes(Path.of("song.wav"))));
+        Files.write(Path.of("vocals.wav"), stems.get("vocals").wav());
+        // --8<-- [end:others]
+        System.out.println(best);   // --8<-- [skip]
     }
 
     void models(Fornax fornax) {

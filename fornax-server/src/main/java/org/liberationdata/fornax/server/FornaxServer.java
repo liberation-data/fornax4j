@@ -865,23 +865,11 @@ public final class FornaxServer implements AutoCloseable {
 
     // ---- /v1/rerank ----
 
-    /**
-     * The most documents {@code /v1/rerank} scores in one request: Cohere's cap, so a client written for Cohere never
-     * meets this one. Fewer than {@link #MAX_EMBEDDING_INPUTS}, as each document is read with the query, so costs more
-     * than an input to embed.
-     */
-    static final int MAX_RERANK_DOCUMENTS = 1000;
+    /** The most documents {@code /v1/rerank} scores in one request ({@link Requests#MAX_RERANK_DOCUMENTS}). */
+    static final int MAX_RERANK_DOCUMENTS = Requests.MAX_RERANK_DOCUMENTS;
 
-    /**
-     * The longest {@code query} {@code /v1/rerank} takes, in characters (UTF-16 units, as Java counts them). It bounds
-     * the work done before the engine's own check against the context, which needs the query tokenized first: a
-     * body-sized query is refused here without that. A byte-level BPE vocab (Qwen3-Reranker's) makes at most 3 tokens
-     * of a UTF-16 unit (one a UTF-8 byte, and a unit is at most 3 bytes), so whatever its text the engine tokenizes at
-     * most about 98k tokens of query. It isn't tied to the context ({@code --ctx}): a query is a question or a passage,
-     * read with every document, and this is about 8k tokens of English, so with a context raised far past that a
-     * longer query that would fit is still refused here, and is to be shortened.
-     */
-    static final int MAX_RERANK_QUERY = 32768;
+    /** The longest {@code query} {@code /v1/rerank} takes, in characters ({@link Requests#MAX_RERANK_QUERY}). */
+    static final int MAX_RERANK_QUERY = Requests.MAX_RERANK_QUERY;
 
     /**
      * Scores each document against the query, in the shape llama-server, Jina and Cohere use, so their clients work
@@ -890,16 +878,14 @@ public final class FornaxServer implements AutoCloseable {
      * an object with a {@code text} string, as Cohere's and Jina's are. No model by default: the first reranker the
      * server was started with, if any, else a request names one (none is downloaded by default). An empty document is
      * scored (its pair with the query has tokens to read); an empty query is refused, as is one longer than
-     * {@link #MAX_RERANK_QUERY}.
+     * {@link #MAX_RERANK_QUERY}, as fornax-api's clients and in-process rerankers refuse them ({@link Requests}).
      */
     private void rerank(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.RERANK));
-        if (!(body.get("query") instanceof String query) || query.isBlank())
-            throw ApiError.badRequest("query must be a non-empty string", "query");
-        if (query.length() > MAX_RERANK_QUERY)
-            throw ApiError.badRequest("query can be at most " + MAX_RERANK_QUERY + " characters", "query");
-        Texts.noNul(query, "query");
+        Object q = body.get("query");
+        // as fornax-api's clients and in-process rerankers check it
+        String query = ProviderEngines.checkedField("query", () -> Requests.rerankQuery(q instanceof String t ? t : null));
         List<String> documents = Texts.of(body.get("documents"), "documents", MAX_RERANK_DOCUMENTS,
                 "documents must be a non-empty array of strings, or of objects with a text string", FornaxServer::documentText);
         Object n = body.get("top_n");
@@ -994,18 +980,16 @@ public final class FornaxServer implements AutoCloseable {
     // ---- /v1/images/edits ----
 
     /**
-     * The largest image file {@code /v1/images/edits} takes, in bytes: OpenAI's own limit for an image to edit, so a
-     * client written for OpenAI never meets this one first. The body limit ({@link Builder#maxBodyBytes}, 64 MB by
-     * default) bounds a request's files together.
+     * The largest image file {@code /v1/images/edits} takes, in bytes ({@link Requests#MAX_EDIT_IMAGE_BYTES}). The body
+     * limit ({@link Builder#maxBodyBytes}, 64 MB by default) bounds a request's files together.
      */
-    static final int MAX_EDIT_IMAGE_BYTES = 50 << 20;
+    static final int MAX_EDIT_IMAGE_BYTES = Requests.MAX_EDIT_IMAGE_BYTES;
     /**
-     * The most pixels an image to edit may have: 16 megapixels (4096 x 4096), read from its header before it is decoded,
-     * as the bytes don't bound it: a PNG of one colour is a few KB at any size. Decoded, an image is up to 8 bytes a
-     * pixel (a 16-bit PNG with alpha), 128 MB at this size, held until its edit is done; past {@link #MAX_IMAGE_PIXELS} it is scaled down to that
-     * before the engine encodes it, as the models make nothing larger.
+     * The most pixels an image to edit may have ({@link Requests#MAX_EDIT_IMAGE_PIXELS}), read from its header before it
+     * is decoded. Decoded, an image is up to 8 bytes a pixel (a 16-bit PNG with alpha), 128 MB at this size, held until
+     * its edit is done.
      */
-    static final long MAX_EDIT_IMAGE_PIXELS = 4096L * 4096;
+    static final long MAX_EDIT_IMAGE_PIXELS = Requests.MAX_EDIT_IMAGE_PIXELS;
     /** The form fields that are numbers, sent as text, read as JSON numbers: as {@link #imageJob} takes them. */
     private static final Set<String> NUMBER_FIELDS = Set.of("n", "steps", "seed", "cfg_scale");
     /** The form's file fields, read as images ({@link ImageFile}): every other part without a file name is a field. */
@@ -1132,23 +1116,14 @@ public final class FornaxServer implements AutoCloseable {
         }
     }
 
-    /**
-     * The longest song {@code /v1/audio/stems} separates, in seconds: 15 minutes. A song's stems are held whole (as
-     * floats: a 15-minute stereo song's four are about 1.3 GB at 44.1 kHz) until they are sent, and their WAVs as base64
-     * are over 5 times the 16-bit input's size, so the bound is on what a request makes, not only what it sends: a WAV
-     * at a low rate or in 8 bits is long for its size. A longer one is split first.
-     */
-    static final int MAX_STEMS_SECONDS = 15 * 60;
+    /** The longest song {@code /v1/audio/stems} separates, in seconds ({@link Requests#MAX_STEMS_SECONDS}). */
+    static final int MAX_STEMS_SECONDS = Requests.MAX_STEMS_SECONDS;
 
     /**
-     * The most frames (samples a side) {@code /v1/audio/stems} separates: {@link #MAX_STEMS_SECONDS} at 48 kHz. The stems
-     * come back at the file's rate, so what a song makes (its stems as floats, held whole in the engine and again here,
-     * and resampled from the model's 44.1 kHz) grows with its frames, not its seconds: an 8-bit mono WAV at 384 kHz
-     * fills the 64 MB body with 64M frames in under 3 minutes, whose four stereo stems are 2 GB of floats, more than a
-     * 15-minute song's at 48 kHz, and a larger body limit would allow more. So a file above 48 kHz is bounded as one at
-     * 48 kHz is, by its frames.
+     * The most frames (samples a side) {@code /v1/audio/stems} separates ({@link Requests#MAX_STEMS_FRAMES}): a file above
+     * 48 kHz is bounded as one at 48 kHz is, by its frames, as its stems come back at its rate.
      */
-    static final long MAX_STEMS_FRAMES = MAX_STEMS_SECONDS * 48_000L;
+    static final long MAX_STEMS_FRAMES = Requests.MAX_STEMS_FRAMES;
 
     /**
      * Splits a song into its stems: the multipart form {@code /v1/audio/transcriptions} takes ({@link AudioForm}), a
@@ -1193,8 +1168,8 @@ public final class FornaxServer implements AutoCloseable {
     static final int MAX_LYRICS = Songs.MAX_LYRICS;
     /** The most characters of a song's {@code prompt}: {@link Songs#MAX_PROMPT}, which an ACE-Step set is sized for. */
     static final int MAX_SONG_PROMPT = Songs.MAX_PROMPT;
-    /** The largest seed: yue2.cpp seeds its noise with 32 bits of it, so a larger one would make another's song. */
-    static final long MAX_SONG_SEED = 0xffff_ffffL;
+    /** The largest seed: yue2.cpp seeds its noise with 32 bits of it ({@link Requests#MAX_SONG_SEED}). */
+    static final long MAX_SONG_SEED = Requests.MAX_SONG_SEED;
 
     /**
      * Makes a song: {@code model}, a catalogue song set ({@code ace-step-turbo}, {@code ace-step}, {@code yue2}, ...; no
@@ -1238,27 +1213,20 @@ public final class FornaxServer implements AutoCloseable {
         int seconds = body.get("duration") == null ? SONG_SECONDS
                 : (int) ChatRequest.whole(body.get("duration"), "duration", 1, MAX_SONG_SECONDS);
         Integer steps = body.get("steps") == null ? null : (int) ChatRequest.whole(body.get("steps"), "steps", 1, MAX_STEPS);
-        long seed = body.get("seed") == null ? java.util.concurrent.ThreadLocalRandom.current().nextLong(MAX_SONG_SEED + 1)
+        long seed = body.get("seed") == null ? Requests.randomSongSeed()
                 : ChatRequest.whole(body.get("seed"), "seed", 0, MAX_SONG_SEED);
         return new Songs.Request(prompt, lyrics, seconds, seed, steps);
     }
 
     /**
      * Refuses a song of this many frames at this rate that {@code /v1/audio/stems} doesn't separate: none, longer than
-     * {@link #MAX_STEMS_SECONDS}, or more frames than {@link #MAX_STEMS_FRAMES}.
+     * {@link #MAX_STEMS_SECONDS}, or more frames than {@link #MAX_STEMS_FRAMES}, as fornax-api's clients and in-process
+     * separators refuse it ({@link Requests#stemsLength}).
      *
      * @throws ApiError a 400 on {@code file} that names the limit
      */
     static void checkSong(long frames, int rate) {
-        if (frames == 0) throw ApiError.badRequest("file has no samples to separate", "file");
-        double seconds = (double) frames / rate;
-        if (seconds > MAX_STEMS_SECONDS)
-            throw ApiError.badRequest(String.format(Locale.ROOT, "file is %.1f minutes long; /v1/audio/stems separates at "
-                    + "most %d minutes of audio: split it first", seconds / 60, MAX_STEMS_SECONDS / 60), "file");
-        if (frames > MAX_STEMS_FRAMES)
-            throw ApiError.badRequest(String.format(Locale.ROOT, "file has %d samples a side; /v1/audio/stems separates at "
-                    + "most %d (%d minutes at 48 kHz): split it, or resample it to 48 kHz first", frames, MAX_STEMS_FRAMES,
-                    MAX_STEMS_SECONDS / 60), "file");
+        ProviderEngines.checkField("file", () -> Requests.stemsLength(frames, rate));
     }
 
     /**
