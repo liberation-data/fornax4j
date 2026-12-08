@@ -3,6 +3,7 @@ package org.liberationdata.fornax.studio;
 import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.VariantMismatchException;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.llama.LlamaModel;
 
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.ToLongBiFunction;
 
 /**
@@ -39,6 +41,11 @@ final class Studio implements AutoCloseable, ModelListing {
     private final Map<String, Long> kvBytes = new ConcurrentHashMap<>();
     /** The KV cache's size (GGUF, context tokens): the engine's ({@link LlamaModel#kvCacheBytes}), but in tests. */
     private final ToLongBiFunction<String, Integer> kvCache;
+    /**
+     * What a chat model's template can do ({@link LlamaModel#templateTraits}), for the traits the status lists of a chat
+     * model that isn't the catalogue's ({@link Catalog#traits}); none while chat is stubbed, but in tests.
+     */
+    private final Function<Path, Set<Capability>> templates;
 
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs) throws IOException {
         this(catalog, budgetBytes, idleTimeout, stubs, outputs, LlamaModel::kvCacheBytes);
@@ -47,7 +54,19 @@ final class Studio implements AutoCloseable, ModelListing {
     /** {@link #Studio(Catalog, long, Duration, Set, Path)}, with the KV cache sized by {@code kvCache}: a test's. */
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
            ToLongBiFunction<String, Integer> kvCache) throws IOException {
+        // a stub chats with no template: nothing is read, and the engine library isn't loaded to list models
+        this(catalog, budgetBytes, idleTimeout, stubs, outputs, kvCache,
+                stubs.contains(Catalog.Kind.chat) ? gguf -> Set.of() : LlamaModel::templateTraits);
+    }
+
+    /**
+     * {@link #Studio(Catalog, long, Duration, Set, Path, ToLongBiFunction)}, with a chat model's template read by
+     * {@code templates}: a test's.
+     */
+    Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
+           ToLongBiFunction<String, Integer> kvCache, Function<Path, Set<Capability>> templates) throws IOException {
         this.kvCache = kvCache;
+        this.templates = templates;
         this.catalog = catalog;
         this.budgetBytes = budgetBytes;
         this.pool = new ModelPool(budgetBytes, idleTimeout);
@@ -297,7 +316,8 @@ final class Studio implements AutoCloseable, ModelListing {
                     "available", m.available(), "sizeBytes", m.sizeBytes(), "parts", parts, "defaults", m.defaults(),
                     "loaded", loaded, "inUse", e != null && e.inUse() && loaded, "loading", loading.contains(m.id()),
                     "lastUsed", e == null ? null : e.lastUsed().toString(), "loadSeconds", loadSeconds.get(m.id()),
-                    "stub", stubbed(m.kind()), "license", m.license(), "takesContext", takesContext(m),
+                    "stub", stubbed(m.kind()), "license", m.license(),
+                    "capabilities", Catalog.wire(Catalog.traits(m, templates)), "takesContext", takesContext(m),
                     "contextLength", takesContext(m) ? (e != null && e.variant() instanceof Integer n ? n : defaultContext(m)) : null,
                     "maxContextLength", takesContext(m) && window(m) > 0 ? window(m) : null));
         }

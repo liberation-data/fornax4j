@@ -588,10 +588,18 @@ and each that also sees, as `vision:<name>` too, and each it serves for embeddin
 reranking as `image:`, `song:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
 ([#558](https://github.com/liberation-data/fornax4j/issues/558); video isn't served yet), where `<name>` is the id of
 Studio's preset or the catalogue's set it serves (`qwen3-4b`, `qwen3-vl-4b`, `qwen-image-2512`, `whisper-base.en`,
-whatever its spelling) and else the server's own name. Each has its `capabilities` as the server says them (an image
-model's `image`, `image_edit` or both); `"server"` is set and `cacheRoot` null. Studio runs chat and vision models
-there; the rest it loads, unloads and pins there for the server's other clients, while its Image, Song and Transcribe
-windows say "Not supported in server mode yet" (#417), never running them here instead. Each listing asks the server, waiting at most five
+whatever its spelling) and else the server's own name; `"server"` is set and `cacheRoot` null. Studio runs chat and
+vision models there; the rest it loads, unloads and pins there for the server's other clients, while its Image, Song
+and Transcribe windows say "Not supported in server mode yet" (#417), never running them here instead. Each model,
+here or on a server, and each set in
+`/api/catalogue` is listed with `capabilities` (fornax4j#540), its traits as a server's `GET /v1/models` names them:
+`"tools"` for a chat model that calls tools (with `"generic_tools"` where it calls them through Fornax4j's generic
+format), so Studio can offer a Tools segment, and `"image"`, `"image_edit"` or both for an image model. They come from one place: what Fornax4j's catalogue declares for its sets
+(`ModelCatalog.declared`, the data the website's Tools segment shows), and for any other GGUF what llama.cpp reads from
+its chat template once it is downloaded (`LlamaModel.templateTraits`), through the mapping the server and `Fornax.models()`
+use (`LocalModels.traits`); a server's models list what the server says. Reading such a template, once a file until
+it changes, loads the llama engine library into Studio's backend, though it starts no GPU backend; with
+`-Dfornax.isolation=process` a short-lived helper process reads it instead, as for a server. Each listing asks the server, waiting at most five
 seconds; Load, Unload, Pin and Unpin act on the server's models there (`/api/models/load`, `unload`, `pin`,
 `unpin`). A language model can be loaded with the context it needs (fornax-studio#103), here or on a server: each
 model is listed with `takesContext`, `contextLength` (what it has, or a load without a size would give it) and

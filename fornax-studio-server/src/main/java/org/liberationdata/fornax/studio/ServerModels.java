@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -177,17 +176,13 @@ final class ServerModels implements ModelListing {
                 "defaults", model.defaults(), "loaded", m.state() == ModelInfo.State.LOADED, "inUse", false,
                 "loading", m.state() == ModelInfo.State.LOADING, "lastUsed", null, "loadSeconds", null, "stub", false,
                 "license", model.license(), "pinned", m.pinned(), "residentBytes", m.residentBytes(), "download", download,
+                // the server's own traits for it, as its /v1/models lists them: tools for a chat model that calls them,
+                // image and image_edit for an image model that draws and edits
+                "capabilities", Catalog.wire(m.capabilities()),
                 // a chat model's context is the caller's to choose, a vision one's too; no other kind's is
                 "takesContext", languageModel && (m.maxContextLength() > 0 || m.contextLength() > 0),
                 "contextLength", m.contextLength() > 0 ? m.contextLength() : null,
-                "maxContextLength", m.maxContextLength() > 0 ? m.maxContextLength() : null,
-                // what the server says it can do there, in its spelling ("image" and "image_edit" for an image model)
-                "capabilities", capabilities(m));
-    }
-
-    /** {@code m}'s capabilities as the server's listing spells them (lower case), in fornax-api's order. */
-    static List<String> capabilities(ModelInfo m) {
-        return m.capabilities().stream().sorted().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
+                "maxContextLength", m.maxContextLength() > 0 ? m.maxContextLength() : null);
     }
 
     /**

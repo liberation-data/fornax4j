@@ -279,6 +279,28 @@ class ServerModelsTest {
         assertEquals("Qwen3-0.6B", remote.chats.getLast().get("model"));
     }
 
+    /**
+     * Each model lists the server's traits for it, as its {@code /v1/models} names them (fornax4j#540): {@code tools} for
+     * a chat model that calls them, so Studio's Tools segment can hold it; one the server doesn't say calls them doesn't.
+     */
+    @Test void eachModelListsWhatTheServerSaysItCanDoToolsAmongIt() throws Exception {
+        remote.listBody = Json.write(Json.obj("object", "list", "data", List.of(
+                Json.obj("id", "Qwen3-0.6B", "object", "model", "capabilities", List.of("chat", "tools", "thinking"),
+                        "state", Json.obj("status", "not_loaded")),
+                Json.obj("id", "Qwen3-VL-4B", "object", "model", "capabilities", List.of("chat", "vision", "tools"),
+                        "state", Json.obj("status", "not_loaded")),
+                Json.obj("id", SERVER_ONLY, "object", "model", "capabilities", List.of("chat", "a_trait_from_a_newer_server"),
+                        "state", Json.obj("status", "not_loaded")),
+                Json.obj("id", "some-embedder", "object", "model", "capabilities", List.of("embedding"),
+                        "state", Json.obj("status", "not_loaded")))));
+        assertEquals(List.of("chat", "tools", "thinking"), listed("chat:qwen3-0.6b").get("capabilities"));
+        assertEquals(List.of("chat", "vision", "tools"), listed("chat:qwen3-vl-4b").get("capabilities"));
+        assertEquals(List.of("chat", "vision", "tools"), listed("vision:qwen3-vl-4b").get("capabilities"), "the same model's");
+        assertEquals(List.of("chat"), listed("chat:" + SERVER_ONLY).get("capabilities"),
+                "no tools, and a trait this version doesn't know left out, as fornax-api reads it");
+        assertEquals(List.of("embedding"), listed("embedding:some-embedder").get("capabilities"));
+    }
+
     /** A server set in Settings that can't be used lists nothing, saying why and where to change it, and isn't asked. */
     @Test void aSettingsServerThatCantBeUsedListsNothingWithWhy() throws Exception {
         Map<String, String> env = Map.of("FORNAX_SERVER", remote.url() + "/?k=fxk_secret", Placement.MARKER, "settings");

@@ -16,12 +16,14 @@ interface ModelListing {
      * The models and the memory: {@code models} (each with {@code id}, {@code kind}, {@code name}, {@code engine},
      * {@code available}, {@code sizeBytes}, {@code parts}, {@code defaults}, {@code loaded}, {@code inUse},
      * {@code loading}, {@code lastUsed}, {@code loadSeconds}, {@code stub}, {@code license}, {@code pinned},
+     * {@code capabilities} (its traits, lower case, as a Fornax4j Server's {@code /v1/models} names them: {@code tools}
+     * for a chat model that calls tools, {@code image} and {@code image_edit} for an image model that draws and edits;
+     * on this computer's side {@link Catalog#traits}, on a server's what it lists),
      * {@code takesContext} (whether a load or pin may choose its context size), {@code contextLength} (the context it is
      * loaded or loading with, else what a load without a size would give; null where unknown) and
      * {@code maxContextLength} (the window it was trained for; null where unknown); on a
      * server's side also {@code residentBytes}, what it holds of the server's memory while loading or loaded, KV cache
-     * included (0 when it holds nothing, and from a server that doesn't say), {@code capabilities}, what the server says
-     * the model can do there, in its spelling ({@code ["image", "image_edit"]}), and {@code download}: null,
+     * included (0 when it holds nothing, and from a server that doesn't say), and {@code download}: null,
      * {@code {state: downloading, progress}} or {@code {state: failed, code,
      * message, failure}}, failure in a download's error event's shape), with this computer's {@code budgetBytes},
      * {@code loadedBytes}, {@code gpu} and {@code stubs};

@@ -116,6 +116,10 @@ check, so the server's own JVM doesn't load the library to list models ([isolati
 request on: a vision model with `--engine jitllm`. An image set that edits has `image_edit` (`/v1/images/edits`):
 `flux2-klein` with `image`, as it draws from a prompt alone too, and `qwen-image-edit` alone, as it needs a picture.
 
+Fornax4j Studio lists these same `capabilities` for each model it shows from a server (its `GET /api/models`), and the
+same traits, worked out the same way, for the models on its own computer and the catalogue's sets, so its Tools segment
+holds the chat models that list `tools`.
+
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), and `context_sizes` that a load or pin takes a
