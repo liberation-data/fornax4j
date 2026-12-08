@@ -77,7 +77,10 @@ interface ModelListing {
      * What loading the model {@code id} with each of {@code contextLengths} tokens would take, in the order asked: each
      * {@code contextLength}, {@code memoryBytes} (-1 where it can't be told), {@code fits}, {@code budgetBytes} (the
      * whole), {@code availableBytes} (what is free of it for this model, counting it unloaded) and, where it doesn't fit,
-     * {@code reason}: {@code context_too_large} or {@code insufficient_memory}. Nothing is loaded.
+     * {@code reason}: {@code context_too_large} or {@code insufficient_memory}. A server's also says how a pin with the
+     * size is weighed, its pin cap with it: {@code pinFits}, {@code pinReason} ({@code pin_cap_exceeded} too),
+     * {@code pinCapBytes} and {@code pinnedBytes}; this computer's says none, as Studio pins on a server alone. Nothing
+     * is loaded.
      *
      * @throws IllegalArgumentException for an id this side can't know, no size, more than {@link #MAX_ESTIMATES}, or one
      *                                  below 1

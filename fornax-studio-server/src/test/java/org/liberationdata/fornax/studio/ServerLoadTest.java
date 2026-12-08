@@ -541,6 +541,7 @@ class ServerLoadTest {
         assertEquals(2L << 30, ((Number) body.get("availableBytes")).longValue());
         assertEquals(24L << 30, ((Number) body.get("budgetBytes")).longValue());
         assertEquals(40960, ((Number) body.get("maxContextLength")).intValue());
+        assertNull(body.get("pinCapBytes"), "a refusal for the budget, not the pin cap");
     }
 
     @Test void aContextLengthThatIsntAWholeNumberOfTokensIsRefusedBeforeTheServerIsAsked() throws Exception {
@@ -562,11 +563,40 @@ class ServerLoadTest {
         var out = (List<Map<String, Object>>) Json.object(r.body()).get("estimates");
         assertEquals(List.of(32768, 8192, 65536, 40960), out.stream().map(e -> ((Number) e.get("contextLength")).intValue()).toList());
         assertEquals(Json.obj("contextLength", 8192, "memoryBytes", StubFornaxServer.memory(8192), "fits", true,
-                "budgetBytes", 24L << 30, "availableBytes", 3L << 30, "reason", null), normalised(out.get(1)));
+                "budgetBytes", 24L << 30, "availableBytes", 3L << 30, "reason", null,
+                "pinFits", true, "pinReason", null, "pinCapBytes", 12L << 30, "pinnedBytes", 0L), normalised(out.get(1)));
         assertEquals(true, out.get(0).get("fits"));
         assertEquals("context_too_large", out.get(2).get("reason"));
         assertEquals(false, out.get(3).get("fits"));
         assertEquals("insufficient_memory", out.get(3).get("reason"));
+    }
+
+    /** A pin is weighed by its own check, the server's pin cap with it: a size a load fits may be over the cap. */
+    @Test void anEstimateSaysWhetherAPinFitsThePinCap() throws Exception {
+        remote.pinCapBytes = 4L << 30;     // 32K's 3 GB is within it beside nothing, not beside 2 GB pinned
+        remote.pinnedBytes = 2L << 30;
+        var r = post("/api/models/estimate", Json.write(Json.obj("id", "chat:qwen3-0.6b", "contextLengths", List.of(8192, 32768))));
+        assertEquals(200, r.statusCode(), r.body());
+        var out = (List<Map<String, Object>>) Json.object(r.body()).get("estimates");
+        assertEquals(true, out.get(1).get("fits"), "a load fits");
+        assertEquals(false, out.get(1).get("pinFits"));
+        assertEquals("pin_cap_exceeded", out.get(1).get("pinReason"));
+        assertEquals(4L << 30, ((Number) out.get(1).get("pinCapBytes")).longValue());
+        assertEquals(2L << 30, ((Number) out.get(1).get("pinnedBytes")).longValue());
+        assertEquals(true, out.get(0).get("pinFits"));
+        assertNull(out.get(0).get("pinReason"));
+    }
+
+    /** A pin refused for the server's pin cap says the cap, so the page can tell it from a budget it hasn't room in. */
+    @Test void aPinRefusedForThePinCapSaysTheCap() throws Exception {
+        remote.manageStatus = 409;
+        remote.manageBody = "{\"error\": {\"message\": \"pins would be over the cap\", \"code\": \"insufficient_memory\"}, "
+                + "\"id\": \"qwen3-0.6b\", \"needed_bytes\": 9, \"available_bytes\": 4, \"pin_cap_bytes\": 12}";
+        var r = sized("/api/models/pin", "chat:qwen3-0.6b", 32768);
+        assertEquals(409, r.statusCode(), r.body());
+        var body = Json.object(r.body());
+        assertEquals(Placement.REFUSED_NO_ROOM, body.get("code"));
+        assertEquals(12L, ((Number) body.get("pinCapBytes")).longValue());
     }
 
     @Test void anEstimateNeedsOneToSixteenSizesAndAModelThatTakesOne() throws Exception {

@@ -602,6 +602,8 @@ final class Placement implements AutoCloseable {
             case NoRoomException x -> {
                 var figures = Json.obj("neededBytes", x.needed(), "availableBytes", x.available());
                 if (x.budgetBytes() > 0) figures.put("budgetBytes", x.budgetBytes());
+                // a pin refused for the server's pin cap, not the budget, says the cap
+                if (x.pinCapBytes() >= 0) figures.put("pinCapBytes", x.pinCapBytes());
                 if (x.maxContextLength() > 0) figures.put("maxContextLength", x.maxContextLength());
                 return new ServerRefusal(attributed(said), REFUSED_NO_ROOM, 409, figures, e);
             }

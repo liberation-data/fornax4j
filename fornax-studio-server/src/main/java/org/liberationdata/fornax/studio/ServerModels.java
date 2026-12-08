@@ -201,7 +201,10 @@ final class ServerModels implements ModelListing {
         for (ContextEstimate e : placement.estimate(name, sizes))
             out.add(Json.obj("contextLength", e.contextLength(), "memoryBytes", e.memoryBytes(), "fits", e.fits(),
                     "budgetBytes", e.budgetBytes(), "availableBytes", e.availableBytes(),
-                    "reason", e.reason() == null ? null : e.reason().code()));
+                    "reason", e.reason() == null ? null : e.reason().code(),
+                    // a pin's own check, the server's pin cap with it, for the picker's Pin
+                    "pinFits", e.pinFits(), "pinReason", e.pinReason() == null ? null : e.pinReason().code(),
+                    "pinCapBytes", e.pinCapBytes(), "pinnedBytes", e.pinnedBytes()));
         return out;
     }
 

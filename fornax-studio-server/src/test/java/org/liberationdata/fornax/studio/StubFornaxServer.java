@@ -94,6 +94,8 @@ final class StubFornaxServer implements AutoCloseable {
     final Map<String, Integer> contexts = new java.util.concurrent.ConcurrentHashMap<>();
     /** The budget, and what of it is free, as an estimate gives them: a size whose memory is past it won't fit. */
     volatile long budgetBytes = 24L << 30, availableBytes = 6L << 30;
+    /** The pin cap, and what the other pinned models hold of it, as an estimate gives them: a pin past it won't be let in. */
+    volatile long pinCapBytes = 12L << 30, pinnedBytes = 0;
     /** Each estimate asked, its sizes. */
     final List<List<Integer>> estimates = new CopyOnWriteArrayList<>();
 
@@ -291,6 +293,12 @@ final class StubFornaxServer implements AutoCloseable {
             var e = Json.obj("context_length", n, "memory_bytes", memory(n), "fits", fits, "budget_bytes", budgetBytes,
                     "available_bytes", availableBytes);
             if (!fits) e.put("reason", tooLarge ? "context_too_large" : "insufficient_memory");
+            // a pin checks the window, then the cap, then the budget, as a real one does
+            boolean overCap = !tooLarge && pinnedBytes + memory(n) > pinCapBytes;
+            e.put("pin_fits", fits && !overCap);
+            if (tooLarge || overCap || !fits) e.put("pin_reason", tooLarge ? "context_too_large" : overCap ? "pin_cap_exceeded" : "insufficient_memory");
+            e.put("pin_cap_bytes", pinCapBytes);
+            e.put("pinned_bytes", pinnedBytes);
             out.add(e);
         }
         send(ex, 200, Json.write(out));

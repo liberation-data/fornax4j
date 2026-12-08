@@ -592,10 +592,11 @@ seconds; Load, Unload, Pin and Unpin act on the server's models there (`/api/mod
 model is listed with `takesContext`, `contextLength` (what it has, or a load without a size would give it) and
 `maxContextLength` (its trained window), `/api/models/load` and `/pin` take an optional `contextLength`, and `POST
 /api/models/estimate` (`{"id", "contextLengths": [...]}`, up to 16) says what each size would take and whether it
-fits now. A size past the window is a `400 context_too_large` with `maxContextLength`, one for a model that takes
+fits now; with a server, also whether a pin would (`pinFits`, `pinReason` such as `pin_cap_exceeded`, `pinCapBytes`
+and `pinnedBytes`). A size past the window is a `400 context_too_large` with `maxContextLength`, one for a model that takes
 none (or for a server older than context sizes, before anything is sent) a `400 context_length_unsupported`, one
 other than the model has a `409 context_mismatch` with its `contextLength`; with a server, its `insufficient_memory`
-409 carries its figures. A prompt longer than the model's context ends a chat's stream with an `error` event whose
+409 carries its figures, `pinCapBytes` among them for a pin refused for the server's pin cap. A prompt longer than the model's context ends a chat's stream with an `error` event whose
 `code` is `context_length_exceeded`, here or on a server, for the page to offer a larger context. A model downloading there is listed with `"download": {"state": "downloading", "progress"}` (the progress while Studio follows the download, else
 null), one whose last download failed with `{"state": "failed", "code", "message"}`, the server's, and neither is
 `available`; chat and Inspect refuse them (`409`, `model_not_served`, saying which). A model the server has and this
