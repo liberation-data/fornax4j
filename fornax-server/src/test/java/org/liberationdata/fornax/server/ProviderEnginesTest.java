@@ -1847,6 +1847,22 @@ class ProviderEnginesTest {
     }
 
     /**
+     * Started with a GGUF that is an encoder for another model to use (-m, by path), the start fails as a request for it
+     * would: a 400 on model saying what it is, before anything loads (#590).
+     */
+    @Test void warmRefusesAnEncoder() throws Exception {
+        String umt5 = gguf("umt5-xxl-encoder-Q8_0.gguf", "general.architecture", "t5encoder").toString();
+        try (var e = faked(List.of(umt5), s -> {})) {
+            ApiError x = assertThrows(ApiError.class, e::warm);
+            assertEquals(400, x.status);
+            assertEquals("model", x.param);
+            assertEquals(umt5 + " is a text encoder that image and video models use (t5encoder), not a model to run on its own",
+                    x.getMessage());
+            assertEquals(List.of(), fake.loaded);
+        }
+    }
+
+    /**
      * close() closes the providers before the runtime, so a chat, an embedding, an image, a speech, a transcription, a
      * separation or a song under way is stopped rather than waited for, and its call fails; then the runtime and its pool
      * close.
