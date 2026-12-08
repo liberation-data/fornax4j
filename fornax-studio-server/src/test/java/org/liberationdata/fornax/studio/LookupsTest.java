@@ -677,7 +677,8 @@ class LookupsTest {
     /**
      * A repo that mixes encoders and models is asked to have one named: the Hub's card gives a model's architecture, or
      * gives none, or gives t5encoder, the Hub's reading of one of its files, and the first model's header is a model's
-     * (#594). A card that gives an architecture as no header spells it (empty, or another case) refuses nothing.
+     * (#594). A card that gives an architecture as no header spells it (empty, or another case) refuses nothing. A card
+     * that gives a model's architecture, or one no header spells, spares the header read; any other card doesn't.
      */
     @Test void aRepoMixingEncodersAndModelsIsAskedToNameOne() throws Exception {
         byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"});
@@ -686,11 +687,15 @@ class LookupsTest {
                 Map.<String, Object>of("gguf", Map.of("architecture", "t5encoder")), Map.<String, Object>of("gguf", Map.of("architecture", "")),
                 Map.<String, Object>of("gguf", Map.of("architecture", "T5Encoder")))) {
             cards.put("acme/mixed-GGUF", card);
+            fileGets.clear();
             var r = lookup("acme/mixed-GGUF");
             assertEquals(400, r.statusCode(), card + ": " + r.body());
             assertNull(Json.object(r.body()).get("reason"), r.body());
             String error = Json.object(r.body()).get("error").toString();
             assertTrue(error.contains("name one") && error.contains("a-model-Q8_0") && error.contains("umt5-xxl-encoder-Q8_0"), error);
+            boolean spared = Json.get(card, "gguf", "architecture") instanceof String a && !a.equals("t5encoder");
+            assertEquals(spared ? List.of() : List.of("/acme/mixed-GGUF/resolve/" + COMMIT + "/a-model-Q8_0.gguf"),
+                    fileGets.stream().map(g -> g.substring(0, g.indexOf(' '))).toList(), card.toString());
         }
     }
 
@@ -705,11 +710,17 @@ class LookupsTest {
         // the card's architecture is the repo's, a model's here or the encoders', never the tag's matches'
         for (String arch : List.of("qwen3", "t5encoder")) {
             cards.put("acme/mixed-GGUF", Map.of("gguf", Map.of("architecture", arch)));
+            fileGets.clear();
+            apiAuth.clear();
             var r = lookup("acme/mixed-GGUF:umt5");
             assertEquals(422, r.statusCode(), arch + ": " + r.body());
             assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
             assertEquals("acme/mixed-GGUF:umt5 matches text encoders that image and video models use (t5encoder), not models to run on"
                     + " their own.", Json.object(r.body()).get("error"));
+            // one header, the first match's, and the file list alone of the API: the card isn't read
+            assertEquals(List.of("/acme/mixed-GGUF/resolve/" + COMMIT + "/umt5-xxl-encoder-F16.gguf"),
+                    fileGets.stream().map(g -> g.substring(0, g.indexOf(' '))).toList(), arch);
+            assertEquals(1, apiAuth.size(), apiAuth.toString());
         }
         var r = lookup("acme/mixed-GGUF:Q8_0");   // a model, and an encoder
         assertEquals(400, r.statusCode(), r.body());
@@ -730,6 +741,35 @@ class LookupsTest {
         assertEquals("acme/tiny-GGUF has several GGUF models; name one:\n  acme/tiny-GGUF:tiny-Q4_K_M.gguf\n"
                 + "  acme/tiny-GGUF:tiny-Q8_0.gguf", Json.object(r.body()).get("error"));
         assertEquals(1, fileGets.size(), "one header tried: " + fileGets);
+        fileGets.clear();
+        r = lookup("acme/tiny-GGUF:tiny");   // a tag matching both: the same, worded for the tag
+        assertEquals(400, r.statusCode(), r.body());
+        assertNull(Json.object(r.body()).get("reason"), r.body());
+        assertEquals("tiny matches several models in acme/tiny-GGUF; name one:\n  acme/tiny-GGUF:tiny-Q4_K_M.gguf\n"
+                + "  acme/tiny-GGUF:tiny-Q8_0.gguf", Json.object(r.body()).get("error"));
+        assertEquals(1, fileGets.size(), "one header tried: " + fileGets);
+    }
+
+    /**
+     * A repo of encoders in parts, several quantizations of them, is refused as encoders by the header of the first
+     * part of its first model, the one header read, named without a tag or with one that matches several (#594).
+     */
+    @Test void aRepoOfEncodersInPartsIsRefusedByItsFirstPartsHeader() throws Exception {
+        String repo = "acme/umt5-split-GGUF";
+        repos.put(repo, Map.of("Q8_0/umt5-Q8_0-00001-of-00002.gguf", file(T5ENCODER), "Q8_0/umt5-Q8_0-00002-of-00002.gguf",
+                PullsTest.bytes(500, 4), "F16/umt5-F16-00001-of-00002.gguf", file(T5ENCODER), "F16/umt5-F16-00002-of-00002.gguf",
+                PullsTest.bytes(500, 5)));
+        cards.put(repo, Map.of("gguf", Map.of("architecture", "t5encoder")));
+        for (String name : List.of(repo, repo + ":umt5")) {
+            fileGets.clear();
+            var r = lookup(name);
+            assertEquals(422, r.statusCode(), name + ": " + r.body());
+            assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
+            assertEquals(name + (name.equals(repo) ? " holds" : " matches") + " text encoders that image and video models use"
+                    + " (t5encoder), not models to run on their own.", Json.object(r.body()).get("error"));
+            assertEquals(List.of("/" + repo + "/resolve/" + COMMIT + "/F16/umt5-F16-00001-of-00002.gguf"),
+                    fileGets.stream().map(g -> g.substring(0, g.indexOf(' '))).toList(), name);
+        }
     }
 
     @Test void aRepoTheHubDoesntHaveIsNotFound() throws Exception {
