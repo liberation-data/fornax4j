@@ -144,7 +144,8 @@ final class Lookups {
      * @throws Refused                  for a repo without a GGUF model ({@link #NOT_GGUF}), a card naming an
      *                                  architecture llama.cpp doesn't run ({@link #ARCHITECTURE}), or a GGUF whose header
      *                                  says it is an encoder for another model to use ({@link #ENCODER}), or a repo
-     *                                  of several GGUFs, none named, that are all encoders ({@link #encoders})
+     *                                  of several GGUFs, or a tag matching several, that are all encoders
+     *                                  ({@link #encoders})
      */
     Map<String, Object> lookup(String name, String token) throws IOException {
         ModelRef ref = Pulls.reference(name);
@@ -172,9 +173,13 @@ final class Lookups {
         List<String> picked;
         try { picked = ref.pick(paths); }
         catch (IllegalArgumentException several) {
-            // several to choose from, but none worth choosing when the repo holds only encoders (#594)
-            var encoders = encoders(index, ref, info.commit(), paths);
-            if (encoders.isPresent()) throw new Refused(ENCODER, ref.repo() + " holds " + encoders.get() + ".");
+            // several to choose from, but none worth choosing when they are all encoders (#594): the models the
+            // reference matches, as pick matches them (none for a file name that is ambiguous)
+            Map<String, List<String>> models = GgufFiles.models(paths);
+            List<String> hits = ref.tag() == null ? List.copyOf(models.keySet()) : GgufFiles.match(models, ref.tag());
+            var encoders = hits.isEmpty() ? Optional.<String>empty() : encoders(index, ref, info.commit(), hits.get(0));
+            if (encoders.isPresent())
+                throw new Refused(ENCODER, ref + (ref.tag() == null ? " holds " : " matches ") + encoders.get() + ".");
             throw several;
         }
         for (String path : picked) {
@@ -224,19 +229,18 @@ final class Lookups {
     }
 
     /**
-     * What a repo of several GGUF models is, as a refusal says it, when they are all encoders for another model to use
-     * ({@link LocalModels#encoders}), so that a lookup naming none of them is refused rather than asked to choose one
-     * (#594). A repo's GGUFs are taken to share one architecture, as its quantizations do, so one answer decides for
-     * them all: the architecture the Hub's card gives for the repo, one request (the card a lookup of one model reads
-     * too); else, when the card gives none or gives {@code clip} (which may be a vision model's mmproj beside the
-     * model), the header of its first model, mmproj skipped as {@link ModelRef#pick} skips it, read as
-     * {@link #header} reads one. Empty for a repo of models, or mixed, as that answer finds it, and when the header
-     * can't be read: the lookup then asks for one to be named, as before.
+     * What several GGUF models a reference matches are, as a refusal says it, when they are all encoders for another
+     * model to use ({@link LocalModels#encoders}), so that a lookup naming none of them is refused rather than asked to
+     * choose one (#594). They are taken to share one architecture, as a repo's quantizations do, so the header of the
+     * first of them ({@code first}), read as {@link #header} reads one, decides for them all. The architecture the Hub's
+     * card gives for the repo only spares that read when it is a model's: an encoder's there is the Hub's reading of one
+     * of the repo's files, which needn't be one of these, so a refusal rests on a header that was read. Empty for models,
+     * or a mix, as that answer finds them, and when the header can't be read: the lookup then asks for one to be named,
+     * as before.
      */
-    private Optional<String> encoders(RepoIndex index, ModelRef ref, String commit, List<String> paths) {
-        if (Json.get(card(ref).json(), "gguf", "architecture") instanceof String a && !a.equals("clip"))
-            return LocalModels.encoders(Map.of("general.architecture", a));
-        String first = GgufFiles.models(paths).keySet().iterator().next();   // the repo has a GGUF model: checked above
+    private Optional<String> encoders(RepoIndex index, ModelRef ref, String commit, String first) {
+        if (Json.get(card(ref).json(), "gguf", "architecture") instanceof String a && !GgufHeader.ENCODER_ARCHITECTURES.contains(a))
+            return Optional.empty();
         Map<String, Object> header = header(index, ref, commit, List.of(first));
         return header == null ? Optional.empty() : LocalModels.encoders(header);
     }
