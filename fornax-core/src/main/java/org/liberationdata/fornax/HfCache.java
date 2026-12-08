@@ -17,7 +17,8 @@ import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
- * Finds files already downloaded into a Hugging Face hub cache (for example with {@code hf download}).
+ * Finds files already downloaded into a Hugging Face hub cache (for example with {@code fornax pull} or
+ * {@code hf download}).
  * To download them too, or find them in a ComfyUI models folder, see {@link org.liberationdata.fornax.hub.FornaxHub}.
  *
  * <p>Cache location: {@code HF_HUB_CACHE}, else {@code $HF_HOME/hub}, else {@code $XDG_CACHE_HOME/huggingface/hub},
@@ -84,21 +85,50 @@ public final class HfCache {
     public static Optional<Path> find(Path root, Source source) { return source.in(root); }
 
     /**
-     * Like {@link #find} but fails with the {@code hf download} command that would fetch the file: at the commit the
-     * catalogue pins it to, since another version at that path isn't it.
+     * Like {@link #find} but fails with the command that fetches the file ({@link #fetchCommand(String, String...)}):
+     * {@code fornax pull} for a catalogue model's, else {@code hf download} at the commit the catalogue pins it to,
+     * since another version at that path isn't it.
      */
     public static Path require(String repo, String path) {
-        return find(repo, path).orElseThrow(() -> missing(repo, path, downloadCommand(repo, path)));
+        return find(repo, path).orElseThrow(() -> missing(repo, path, fetchCommand(repo, path)));
     }
 
-    /** Like {@link #find(Source)} but fails with the {@code hf download} command that fetches it, at its revision. */
+    /**
+     * Like {@link #find(Source)} but fails with the command that fetches it ({@link #fetchCommand(Source, Source...)}).
+     */
     public static Path require(Source source) {
-        return find(source).orElseThrow(() -> missing(source.repo(), source.file(), downloadCommand(source)));
+        return find(source).orElseThrow(() -> missing(source.repo(), source.file(), fetchCommand(source)));
     }
 
     private static IllegalStateException missing(String repo, String path, String command) {
         return new IllegalStateException("Not in the Hugging Face cache (" + root() + "): " + repo + " " + path
                 + "\n  fetch it with: " + command);
+    }
+
+    /**
+     * The command that fetches files of {@code repo}, for a message that tells someone how to get a missing model:
+     * {@code fornax pull <name>} when a {@link ModelCatalog} set pulls them all ({@link ModelCatalog#pulling}), the
+     * name a user of Fornax4j knows the model by, else {@link #downloadCommand(String, String...)}. Both fetch the file
+     * {@link #find} looks for, into the same cache.
+     */
+    public static String fetchCommand(String repo, String... paths) {
+        List<Source> files = Stream.of(paths)
+                .map(p -> ModelCatalog.source(repo, p).orElseGet(() -> new Source(repo, p))).toList();
+        return pullCommand(files).orElseGet(() -> downloadCommand(repo, paths));
+    }
+
+    /**
+     * {@link #fetchCommand(String, String...)} for files by their {@link Source}: {@code fornax pull <name>} when a
+     * catalogue set pulls them at their revision, else {@link #downloadCommand(Source, Source...)}.
+     */
+    public static String fetchCommand(Source first, Source... more) {
+        List<Source> files = new ArrayList<>(List.of(first));
+        files.addAll(List.of(more));
+        return pullCommand(files).orElseGet(() -> downloadCommand(first, more));
+    }
+
+    private static Optional<String> pullCommand(List<Source> files) {
+        return ModelCatalog.pulling(files).map(m -> "fornax pull " + m.id());
     }
 
     /**

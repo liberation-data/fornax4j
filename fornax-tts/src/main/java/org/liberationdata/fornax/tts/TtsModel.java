@@ -95,7 +95,8 @@ public final class TtsModel implements FailableModel {
 
     /**
      * TTS weights on Hugging Face that Fornax knows by name (all run through this one engine). Fetch one with the
-     * {@code hf download} command that {@link #model()} prints when it's missing.
+     * command that {@link #model()} prints when it's missing: {@code fornax pull <name>} for a catalogue model, else
+     * {@code hf download}.
      */
     public enum Weights {
         /** Kokoro-82M: 54 voices (American and British English, plus 7 other languages). Apache-2.0. */
@@ -133,8 +134,11 @@ public final class TtsModel implements FailableModel {
         public String mmproj() { return HfCache.require(repo, mmprojFile).toString(); }
         public boolean downloaded() { return HfCache.find(repo, modelFile).isPresent() && HfCache.find(repo, mmprojFile).isPresent(); }
 
-        /** The {@code hf download} command that fetches these weights: at the commit the catalogue pins, for its models. */
-        public String downloadCommand() { return HfCache.downloadCommand(repo, modelFile, mmprojFile); }
+        /**
+         * The command that fetches these weights: {@code fornax pull <name>} for a catalogue model's, else
+         * {@code hf download}.
+         */
+        public String downloadCommand() { return HfCache.fetchCommand(repo, modelFile, mmprojFile); }
 
         /**
          * By name, ignoring case and '-' vs '_': "kokoro", "zonos3", "lfm3-audio", "tiny-voca", "chatterbox-turbo", ...
