@@ -29,7 +29,8 @@ import java.util.stream.Stream;
  * What in the Hugging Face cache Fornax can run, as the studio offers it:
  * <ul>
  *   <li><b>chat</b>: every GGUF language model in the cache (llama.cpp), found by scanning it, but the speech-only models
- *       (whose mmproj makes or transcribes audio, and doesn't also chat);</li>
+ *       (whose mmproj makes or transcribes audio, and doesn't also chat), embedders, rerankers, stem-separation models
+ *       and the text encoders image and video models use;</li>
  *   <li><b>image</b>, <b>song</b> and <b>video</b>: the presets the Fornax examples use (stable-diffusion.cpp, ACE-Step,
  *       YuE2, LTX-2.5), each a set of files, available when all of them are downloaded;</li>
  *   <li><b>vision</b>: the vision language models Fornax knows by name ({@link LlamaModel.Weights}), each a GGUF and its
@@ -169,6 +170,9 @@ final class Catalog {
             LlamaModel.Weights.OCRIA_1.repo, LlamaModel.Weights.GLM_OCR.repo, LlamaModel.Weights.LIGHTONOCR_2_1B.repo,
             LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_1_7B.repo);
     private static final Pattern NOT_CHAT_FILE = Pattern.compile("(?i).*(embed|vae|mmproj|reranker).*");
+    // A text encoder that an image or video model uses (UMT5-XXL's t5encoder, a CLIP text encoder) is a GGUF with no
+    // decoder: nothing to chat with, whatever its name (fornax-studio#152, #589).
+    private static final Set<String> ENCODER_ARCHITECTURES = Set.of("t5encoder", "clip");
     // Of a split GGUF, the first shard names the model (llama.cpp loads the rest beside it).
     private static final Pattern SHARD = Pattern.compile("(?i)(.*)-(\\d{5})-of-(\\d{5})\\.gguf");
 
@@ -239,9 +243,12 @@ final class Catalog {
                     String file = e.getKey();
                     String base = Path.of(file).getFileName().toString();
                     // an embedder or reranker by its name, or by its header's pooling type, which no chat model has; a
-                    // stem-separation model (HTDemucs) by its stems.cpp header, which has no pooling type
+                    // stem-separation model (HTDemucs) by its stems.cpp header, which has no pooling type; a text encoder
+                    // by its architecture
                     if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(header(e.getValue())).isPresent()
-                            || GgufHeader.stems(header(e.getValue()))) continue;
+                            || GgufHeader.stems(header(e.getValue()))
+                            || header(e.getValue()).get("general.architecture") instanceof String arch
+                                    && ENCODER_ARCHITECTURES.contains(arch)) continue;
                     var shard = SHARD.matcher(base);
                     List<Part> parts = new ArrayList<>();
                     if (shard.matches()) {
