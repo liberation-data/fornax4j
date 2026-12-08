@@ -233,13 +233,15 @@ final class Lookups {
      * model to use ({@link LocalModels#encoders}), so that a lookup naming none of them is refused rather than asked to
      * choose one (#594). They are taken to share one architecture, as a repo's quantizations do, so the header of the
      * first of them ({@code first}), read as {@link #header} reads one, decides for them all. The architecture the Hub's
-     * card gives for the repo only spares that read when it is a model's: an encoder's there is the Hub's reading of one
-     * of the repo's files, which needn't be one of these, so a refusal rests on a header that was read. Empty for models,
+     * card gives for the repo only spares that read for the whole repo, and when it is a model's: it is the Hub's reading
+     * of one of the repo's files, which needn't be one of a tag's matches, nor an encoder's one of these, so a refusal
+     * rests on a header that was read. Empty for models,
      * or a mix, as that answer finds them, and when the header can't be read: the lookup then asks for one to be named,
      * as before.
      */
     private Optional<String> encoders(RepoIndex index, ModelRef ref, String commit, String first) {
-        if (Json.get(card(ref).json(), "gguf", "architecture") instanceof String a && !GgufHeader.ENCODER_ARCHITECTURES.contains(a))
+        if (ref.tag() == null && Json.get(card(ref).json(), "gguf", "architecture") instanceof String a
+                && !GgufHeader.ENCODER_ARCHITECTURES.contains(a))
             return Optional.empty();
         Map<String, Object> header = header(index, ref, commit, List.of(first));
         return header == null ? Optional.empty() : LocalModels.encoders(header);

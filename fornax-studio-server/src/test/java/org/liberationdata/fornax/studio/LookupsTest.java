@@ -696,19 +696,22 @@ class LookupsTest {
 
     /**
      * A tag that matches several models is refused as encoders, worded for the tag, when the models it matches are
-     * encoders, whatever else the repo holds, and asked to have one named when they aren't all (#594).
+     * encoders, whatever else the repo holds or its card gives, and asked to have one named when they aren't all (#594).
      */
     @Test void aTagMatchingSeveralEncodersIsRefusedAsEncoders() throws Exception {
         byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"});
         repos.put("acme/mixed-GGUF", Map.of("a-model-Q8_0.gguf", file(model), "umt5-xxl-encoder-Q8_0.gguf", file(T5ENCODER),
                 "umt5-xxl-encoder-F16.gguf", file(T5ENCODER)));
-        cards.put("acme/mixed-GGUF", Map.of("gguf", Map.of("architecture", "t5encoder")));
-        var r = lookup("acme/mixed-GGUF:umt5");
-        assertEquals(422, r.statusCode(), r.body());
-        assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
-        assertEquals("acme/mixed-GGUF:umt5 matches text encoders that image and video models use (t5encoder), not models to run on"
-                + " their own.", Json.object(r.body()).get("error"));
-        r = lookup("acme/mixed-GGUF:Q8_0");   // a model, and an encoder
+        // the card's architecture is the repo's, a model's here or the encoders', never the tag's matches'
+        for (String arch : List.of("qwen3", "t5encoder")) {
+            cards.put("acme/mixed-GGUF", Map.of("gguf", Map.of("architecture", arch)));
+            var r = lookup("acme/mixed-GGUF:umt5");
+            assertEquals(422, r.statusCode(), arch + ": " + r.body());
+            assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
+            assertEquals("acme/mixed-GGUF:umt5 matches text encoders that image and video models use (t5encoder), not models to run on"
+                    + " their own.", Json.object(r.body()).get("error"));
+        }
+        var r = lookup("acme/mixed-GGUF:Q8_0");   // a model, and an encoder
         assertEquals(400, r.statusCode(), r.body());
         assertNull(Json.object(r.body()).get("reason"), r.body());
         assertEquals("Q8_0 matches several models in acme/mixed-GGUF; name one:\n  acme/mixed-GGUF:a-model-Q8_0.gguf\n"
