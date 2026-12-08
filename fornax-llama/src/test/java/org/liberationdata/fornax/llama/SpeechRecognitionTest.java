@@ -2,13 +2,20 @@ package org.liberationdata.fornax.llama;
 
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.llama.LlamaModel.Message;
+import org.liberationdata.fornax.llama.LlamaModel.Weights;
+import org.liberationdata.fornax.llama.SpeechRecognition.Recogniser;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** How fornax transcribe and Fornax Studio hear audio with Qwen3-ASR, without the model: the pieces and the joining. */
+/**
+ * How fornax transcribe and Fornax Studio hear audio with Qwen3-ASR and LFM3-Audio, without the model: each model's
+ * prompt and lead-in, the pieces and the joining.
+ */
 class SpeechRecognitionTest {
 
     @Test void piecesAreMonoAtTheEncodersRateAndCutPastTheLongest() {
@@ -48,5 +55,73 @@ class SpeechRecognitionTest {
         assertTrue(SpeechRecognition.cutShort(new LlamaModel.Result("…", 10, SpeechRecognition.OPTIONS.maxTokens())));
         assertFalse(SpeechRecognition.cutShort(new LlamaModel.Result("done.", 10, 3)));
         assertEquals(0f, SpeechRecognition.OPTIONS.temperature());
+    }
+
+    /** Qwen3-ASR is asked as it always was: ASK after the audio, no system turn, the piece as given, no language. */
+    @Test void qwen3AsrIsAskedAsLlamaServerAsks() {
+        Audio piece = Audio.ofMono(new float[] {0.1f, 0.2f}, 16000);
+        assertEquals(List.of(Message.user("Transcribe audio to text", piece)), Recogniser.DEFAULT.ask(piece, null));
+        assertSame(piece, Recogniser.DEFAULT.ask(piece, null).getFirst().audio().getFirst(), "no lead-in");
+        assertEquals(0, Recogniser.DEFAULT.leadInSeconds());
+        assertFalse(Recogniser.DEFAULT.takesLanguage());
+        var e = assertThrows(IllegalArgumentException.class, () -> Recogniser.DEFAULT.ask(piece, "de"));
+        assertTrue(e.getMessage().contains("detects the language itself"), e.getMessage());
+    }
+
+    /**
+     * LFM3-Audio as llama.cpp's common_chat_get_asr_prompt asks it: "Perform ASR." as the system turn (naming a language
+     * when given one), the audio alone in the user turn, after half a second of silence.
+     */
+    @Test void lfm3IsAskedInItsSystemTurnWithTheAudioAloneAfterALeadIn() {
+        Audio piece = Audio.ofMono(new float[] {0.1f, 0.2f}, 16000);
+        var asked = Recogniser.LFM3.ask(piece, null);
+        assertEquals(2, asked.size());
+        assertEquals(Message.system("Perform ASR."), asked.get(0));
+        assertEquals("user", asked.get(1).role());
+        assertEquals("", asked.get(1).content());
+        Audio heard = asked.get(1).audio().getFirst();
+        assertEquals(16000, heard.sampleRate());
+        assertEquals(8002, heard.left().length, "0.5 s at 16 kHz, then the piece");
+        for (int i = 0; i < 8000; i++) assertEquals(0f, heard.left()[i]);
+        assertArrayEquals(new float[] {0.1f, 0.2f}, java.util.Arrays.copyOfRange(heard.left(), 8000, 8002));
+        assertArrayEquals(heard.left(), heard.right());
+
+        assertEquals("Perform ASR in German.", Recogniser.LFM3.ask(piece, "de").getFirst().content());
+        assertEquals("Perform ASR in English.", Recogniser.LFM3.ask(piece, "EN").getFirst().content());
+        assertEquals("Perform ASR in Welsh.", Recogniser.LFM3.ask(piece, "Welsh").getFirst().content(), "a name as given");
+        assertTrue(Recogniser.LFM3.takesLanguage());
+    }
+
+    /** The lead-in is at the piece's own rate, and a time read from the padded piece is leadInSeconds late. */
+    @Test void theLeadInIsAtThePiecesRateAndItsLengthIsWhatTimesAreShiftedBy() {
+        Audio at24k = Audio.ofMono(new float[24000], 24000);
+        Audio padded = Recogniser.LFM3.leadIn(at24k);
+        assertEquals(1.5, padded.seconds(), 1e-9);
+        assertEquals(Recogniser.LFM3.leadInSeconds(), padded.seconds() - at24k.seconds(), 1e-9);
+        assertSame(at24k, Recogniser.DEFAULT.leadIn(at24k));
+    }
+
+    /** The prompt is the weights': LFM3-Audio's its own, every other model's llama-server's. */
+    @Test void eachWeightsAndSetHasItsRecogniser() {
+        assertEquals(Recogniser.LFM3, Weights.LFM3_AUDIO.recogniser());
+        for (Weights w : List.of(Weights.QWEN3_ASR_0_6B, Weights.QWEN3_ASR_1_7B, Weights.GEMMA4_E4B, Weights.QWEN3_4B))
+            assertEquals(Recogniser.DEFAULT, w.recogniser(), w.name());
+        assertEquals(Recogniser.LFM3, Recogniser.of(ModelCatalog.require("lfm3-audio-asr")));
+        assertEquals(Recogniser.LFM3, Recogniser.of(ModelCatalog.require("transcription:lfm3-audio")));
+        assertEquals(Recogniser.DEFAULT, Recogniser.of(ModelCatalog.require("qwen3-asr-0.6b")));
+        assertEquals(Recogniser.DEFAULT, Recogniser.of(ModelCatalog.require("whisper-base.en")), "no gguf part");
+        assertEquals(Recogniser.DEFAULT, Recogniser.of(null));
+        assertEquals("whisper-large-v3-turbo, whisper-base.en, lfm3-audio-asr", SpeechRecognition.languageIds());
+    }
+
+    /** A language the model doesn't take is refused before the model is asked, even for audio too short to hear. */
+    @Test void aLanguageIsRefusedBeforeTheModelIsAsked() {
+        var e = assertThrows(IllegalArgumentException.class, () ->
+                SpeechRecognition.transcribe(null, Recogniser.DEFAULT, Audio.ofMono(new float[16000], 16000), "de", null));
+        assertTrue(e.getMessage().contains("detects the language itself"), e.getMessage());
+        assertThrows(IllegalArgumentException.class, () ->
+                SpeechRecognition.transcribe(null, Recogniser.DEFAULT, Audio.ofMono(new float[10], 16000), "de", null));
+        assertEquals(new SpeechRecognition.Transcript("", 0),
+                SpeechRecognition.transcribe(null, Recogniser.LFM3, Audio.ofMono(new float[10], 16000), "de", null));
     }
 }

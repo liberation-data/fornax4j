@@ -2,7 +2,6 @@ package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.InProcessProvider;
-import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.api.Capability;
@@ -12,6 +11,7 @@ import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.hub.ModelCatalog;
 
 import java.util.EnumSet;
 import java.util.Locale;
@@ -19,13 +19,15 @@ import java.util.Set;
 import java.util.function.ToLongBiFunction;
 
 /**
- * fornax-api's transcription in-process with the catalogue's Qwen3-ASR sets ({@code qwen3-asr-0.6b},
- * {@code qwen3-asr-1.7b}), through llama.cpp's audio input, as {@link SpeechRecognition} runs them for
- * {@code fornax transcribe} and Fornax Studio: the model loaded with its audio mmproj and {@link SpeechRecognition#CONTEXT},
- * each piece of the audio heard in a chat of its own, the transcripts joined. Text alone: Qwen3-ASR times no words and
- * detects the language itself, so a {@link Transcription} from it has no language, and a language asked for is refused
- * (as {@code fornax transcribe --language} is for it). Fornax4j Server transcribes with it through the same
- * {@link Transcriber}. Whisper's sets, and models named by reference or path, are fornax-whisper's.
+ * fornax-api's transcription in-process with the catalogue's llama.cpp transcription sets (Qwen3-ASR's
+ * {@code qwen3-asr-0.6b} and {@code qwen3-asr-1.7b}, LFM3-Audio's {@code lfm3-audio-asr}), through llama.cpp's audio
+ * input, as {@link SpeechRecognition} runs them for {@code fornax transcribe} and Fornax Studio: the model loaded with
+ * its audio mmproj and {@link SpeechRecognition#CONTEXT}, each piece of the audio heard in a chat of its own, asked as
+ * its weights' {@link SpeechRecognition.Recogniser} asks, the transcripts joined. Text alone, with no word times, and a
+ * {@link Transcription} from it has no language: Qwen3-ASR detects the language itself, so a language asked for is
+ * refused (as {@code fornax transcribe --language} is for it); LFM3-Audio takes one into its prompt. Fornax4j Server
+ * transcribes with it through the same {@link Transcriber}. Whisper's sets, and models named by reference or path, are
+ * fornax-whisper's.
  *
  * <p>Its size in the pool's budget is its two files' and the KV cache of that context ({@link ChatSlots#kvBytes}, as a
  * chat model's is counted): the CLI's memory check counts the same.
@@ -70,25 +72,32 @@ public final class SpeechRecognitionProvider extends InProcessProvider {
     /** The KV cache it is loaded with, besides its files (the GGUF and the mmproj), which the pool counts. */
     @Override protected long extraBytes(Found f) { return kv.kvBytes(f, 1, new LocalRuntime.Context(SpeechRecognition.CONTEXT)); }
 
-    /** A Qwen3-ASR set as a {@link Transcriber}. */
+    /** A Qwen3-ASR or LFM3-Audio set as a {@link Transcriber}, asked as its weights' recogniser asks. */
     final class Handle extends InProcessProvider.Handle implements Transcriber {
-        Handle(String id, Set<Capability> traits) { super(id, traits); }
+        private final SpeechRecognition.Recogniser recogniser;
+
+        Handle(String id, Set<Capability> traits) {
+            super(id, traits);
+            this.recogniser = SpeechRecognition.Recogniser.of(ModelCatalog.byName(id).orElse(null));
+        }
 
         /**
          * The text it hears, with no language (it doesn't say one). Audio under {@link SpeechRecognition#MIN_SECONDS}
          * is the empty transcript, as Whisper gives it.
          *
-         * @throws IllegalArgumentException for a language: Qwen3-ASR detects it itself, and takes none
+         * @param language the language spoken, or null: for a model whose prompt takes one (LFM3-Audio's)
+         * @throws IllegalArgumentException for a language, to a model that detects it itself and takes none (Qwen3-ASR)
          */
         @Override public Transcription transcribe(float[] samples, int sampleRate, String language) {
             need(Capability.TRANSCRIPTION);
             Requests.audio(samples, sampleRate);
-            if (Requests.language(language) != null)
+            String spoken = Requests.language(language);
+            if (spoken != null && !recogniser.takesLanguage())
                 throw new IllegalArgumentException(id() + " detects the language itself and takes none: a language is "
-                        + "for a Whisper model (" + LocalModels.transcriptionIds(false) + ")");
+                        + "for " + SpeechRecognition.languageIds());
             Audio audio = Audio.ofMono(samples, sampleRate);
             return call(id(), Capability.TRANSCRIPTION, (LlamaModel m) -> new Transcription(
-                    SpeechRecognition.transcribe(m, audio, pieces(id())).text(), null));
+                    SpeechRecognition.transcribe(m, recogniser, audio, spoken, pieces(id())).text(), null));
         }
     }
 

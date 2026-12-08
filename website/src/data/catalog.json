@@ -24,7 +24,7 @@
   }, {
     "id" : "audio",
     "label" : "Audio",
-    "count" : 13
+    "count" : 15
   }, {
     "id" : "embeddings",
     "label" : "Embeddings",
@@ -1022,6 +1022,48 @@
       "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
     }
   }, {
+    "id" : "lfm3-audio",
+    "aliases" : [ ],
+    "title" : "LFM3-Audio 2B",
+    "kind" : "speech",
+    "engine" : {
+      "id" : "llama.cpp",
+      "name" : "llama.cpp",
+      "module" : "fornax-tts"
+    },
+    "line" : "LiquidAI's audio model speaking, in a female or a male voice. Read its license.",
+    "capabilities" : [ "speech" ],
+    "segments" : [ "audio" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "lfm1.0",
+      "note" : "LFM Open License v1.0 (not open source): no commercial use by an organisation with US$10M or more in annual revenue"
+    },
+    "hf" : {
+      "repo" : "LiquidAI/LFM3-Audio-2B-GGUF",
+      "revision" : "39670cb5c42e9c4bfe046519ba7ffbe47f9552ad"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "LiquidAI/LFM3-Audio-2B-GGUF",
+      "file" : "LFM3-Audio-2B-Q8_0.gguf",
+      "revision" : "39670cb5c42e9c4bfe046519ba7ffbe47f9552ad",
+      "bytes" : 1846236704
+    }, {
+      "role" : "mmproj",
+      "repo" : "LiquidAI/LFM3-Audio-2B-GGUF",
+      "file" : "mmproj-LFM3-Audio-2B-F16.gguf",
+      "revision" : "39670cb5c42e9c4bfe046519ba7ffbe47f9552ad",
+      "bytes" : 570846400
+    } ],
+    "downloadBytes" : 2417083104,
+    "memory" : {
+      "bytes" : 2900499725,
+      "basis" : "estimate",
+      "note" : "estimate: 1.2 × the download"
+    }
+  }, {
     "id" : "whisper-large-v3-turbo",
     "aliases" : [ "transcription:whisper-large-v3-turbo" ],
     "title" : "Whisper large-v3-turbo (5-bit)",
@@ -1176,6 +1218,48 @@
       "bytes" : 4821100790,
       "basis" : "measured",
       "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "lfm3-audio-asr",
+    "aliases" : [ "transcription:lfm3-audio" ],
+    "title" : "LFM3-Audio 2B (speech to text)",
+    "kind" : "transcription",
+    "engine" : {
+      "id" : "llama.cpp",
+      "name" : "llama.cpp",
+      "module" : "fornax-llama"
+    },
+    "line" : "LiquidAI's audio model hearing: speech to text. Read its license.",
+    "capabilities" : [ "transcription" ],
+    "segments" : [ "audio" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "lfm1.0",
+      "note" : "LFM Open License v1.0 (not open source): no commercial use by an organisation with US$10M or more in annual revenue"
+    },
+    "hf" : {
+      "repo" : "LiquidAI/LFM3-Audio-2B-GGUF",
+      "revision" : "39670cb5c42e9c4bfe046519ba7ffbe47f9552ad"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "LiquidAI/LFM3-Audio-2B-GGUF",
+      "file" : "LFM3-Audio-2B-Q8_0.gguf",
+      "revision" : "39670cb5c42e9c4bfe046519ba7ffbe47f9552ad",
+      "bytes" : 1846236704
+    }, {
+      "role" : "mmproj",
+      "repo" : "LiquidAI/LFM3-Audio-2B-GGUF",
+      "file" : "mmproj-LFM3-Audio-2B-F16.gguf",
+      "revision" : "39670cb5c42e9c4bfe046519ba7ffbe47f9552ad",
+      "bytes" : 570846400
+    } ],
+    "downloadBytes" : 2417083104,
+    "memory" : {
+      "bytes" : 2900499725,
+      "basis" : "estimate",
+      "note" : "estimate: 1.2 × the download"
     }
   }, {
     "id" : "flux2-klein",
@@ -2008,6 +2092,13 @@
         "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors" : 15372969374,
         "vae/ltx-2.5-audio-vae-bf16.safetensors" : 364866540,
         "vae/ltx-2.5-video-vae-conv-bf16.safetensors" : 1452269922
+      }
+    },
+    "LiquidAI/LFM3-Audio-2B-GGUF@39670cb5c42e9c4bfe046519ba7ffbe47f9552ad" : {
+      "license" : "lfm1.0",
+      "files" : {
+        "LFM3-Audio-2B-Q8_0.gguf" : 1846236704,
+        "mmproj-LFM3-Audio-2B-F16.gguf" : 570846400
       }
     },
     "PaddlePaddle/PaddleOCR-VL-1.6-GGUF@511b09642bb324401f15f97cc23bc67e8f0a291d" : {

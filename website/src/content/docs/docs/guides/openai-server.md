@@ -344,7 +344,7 @@ languages), and `language` and `prompt`. `response_format` is `json` (the defaul
 (`english`), as OpenAI gives it. A `language` whisper doesn't know is a 400 naming `language`, and audio too long to
 resample to whisper's 16 kHz a 400 naming `file`, as fornax-api's in-process transcriber refuses them.
 
-`qwen3-asr-0.6b` and `qwen3-asr-1.7b` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
+`qwen3-asr-0.6b`, `qwen3-asr-1.7b` and `lfm3-audio-asr` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
 faster, but with no times, and the language detected but not said. They are listed with `kind: transcription` and
 `capabilities: ["transcription"]`, where Whisper's sets list `["transcription", "word_times"]`, and load, pin and count against the memory budget as any model does (their GGUF,
 their audio mmproj and an 8192-token KV cache). For them `json` and `text` are as Whisper's, and `verbose_json` is

@@ -47,7 +47,7 @@ finds one by name, and `downloaded()` says whether its files are there.
 |---|---|---|---|
 | `KOKORO` | 54: American and British English, plus Spanish, French, Hindi, Italian, Japanese, Brazilian Portuguese and Chinese | Apache-2.0 | small (82M) and fast: about 17× real time on the 8060S. The author grades the voices: `af_heart` A, `af_bella` A- |
 | `ZONOS3` | 27: American, British and Irish English, plus other languages | Apache-2.0 | 44.1 kHz, about 8× real time; British, Irish and announcer male voices |
-| `LFM3_AUDIO` | `female` (default), `male`; US English | LFM Open License v1.0 | free below US$10M annual revenue; a licence is needed above that |
+| `LFM3_AUDIO` | `female` (default), `male`; US English | LFM Open License v1.0 | free below US$10M annual revenue; a licence is needed above that. The catalogue's `lfm3-audio`; the same files transcribe as `lfm3-audio-asr` ([Speech to text](/docs/guides/speech-to-text/#lfm3-audio-through-llamacpp)) |
 | `CHATTERBOX_TURBO` | `default` | MIT | |
 | `SOPRANO` | one fixed voice | Apache-2.0 | 80M, very fast, 32 kHz |
 | `TINY_VOCA` | `M2` (default), `F2` | Apache-2.0 | 4.5M parameters; a toy, and sounds robotic |
@@ -56,7 +56,7 @@ finds one by name, and `downloaded()` says whether its files are there.
 
 Any other TTS GGUF that llama.cpp runs works too: pass both paths. Either can be a
 [model reference](/docs/guides/models/#by-reference) instead, downloaded on first use, and the catalogue aliases
-`kokoro`, `zonos3-mini` and `voxcpm2` bring both files:
+`kokoro`, `zonos3-mini`, `voxcpm2` and `lfm3-audio` bring both files:
 
 <!-- snippet: Speech#files -->
 ```java

@@ -933,14 +933,15 @@ public final class LocalModels {
     }
 
     /**
-     * Whether a set transcribes as text alone, with no times: Qwen3-ASR's, through llama.cpp, which also detects the
-     * language itself and takes no prompt. Whisper's (whisper.cpp) time each segment and word, for verbose_json, srt
+     * Whether a set transcribes as text alone, with no times: Qwen3-ASR's and LFM3-Audio's, through llama.cpp, which take
+     * no prompt (Qwen3-ASR detects the language itself; LFM3-Audio may be told it). Whisper's (whisper.cpp) time each segment and word, for verbose_json, srt
      * and vtt. One test, so that {@code fornax transcribe} and the server's route tell them apart alike.
      */
     public static boolean textOnly(ModelSet m) { return m.kind() == Kind.TRANSCRIPTION && !m.engine().equals("whisper.cpp"); }
 
     /**
-     * The catalogue's transcription sets that give text alone ({@link #textOnly}: "qwen3-asr-0.6b, qwen3-asr-1.7b"), or
+     * The catalogue's transcription sets that give text alone ({@link #textOnly}: "qwen3-asr-0.6b, qwen3-asr-1.7b,
+     * lfm3-audio-asr"), or
      * those that time their words (Whisper's), for a refusal that names what to use instead.
      */
     public static String transcriptionIds(boolean textOnly) {

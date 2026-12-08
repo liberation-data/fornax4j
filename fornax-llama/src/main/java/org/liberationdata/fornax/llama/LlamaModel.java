@@ -465,7 +465,16 @@ public final class LlamaModel implements FailableModel {
          */
         QWEN3_ASR_0_6B("ggml-org/Qwen3-ASR-0.6B-GGUF", "Qwen3-ASR-0.6B-Q8_0.gguf", "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", false, true),
         /** Qwen3-ASR 1.7B (Q8_0): {@link #QWEN3_ASR_0_6B}'s larger sibling. Apache-2.0. */
-        QWEN3_ASR_1_7B("ggml-org/Qwen3-ASR-1.7B-GGUF", "Qwen3-ASR-1.7B-Q8_0.gguf", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf", false, true);
+        QWEN3_ASR_1_7B("ggml-org/Qwen3-ASR-1.7B-GGUF", "Qwen3-ASR-1.7B-Q8_0.gguf", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf", false, true),
+        /**
+         * LiquidAI LFM3-Audio 2B (Q8_0, with its F16 mmproj): speech recognition from {@link Audio} in a user message,
+         * asked as {@link SpeechRecognition.Recogniser#LFM3} asks (a system turn, {@code "Perform ASR."}, and the audio
+         * alone), with 0.5 s of silence before the audio, as its streaming encoder drops the first word without it. The
+         * same files speak, through fornax-tts. Not open source: the LFM Open License v1.0 allows no commercial use to an
+         * organisation with US$10M or more in annual revenue.
+         */
+        LFM3_AUDIO("LiquidAI/LFM3-Audio-2B-GGUF", "LFM3-Audio-2B-Q8_0.gguf", "mmproj-LFM3-Audio-2B-F16.gguf",
+                SpeechRecognition.Recogniser.LFM3);
 
         public final String repo, modelFile, mmprojFile;
         /**
@@ -474,18 +483,30 @@ public final class LlamaModel implements FailableModel {
          */
         public final String revision, sha256;
         private final boolean vision, audio;
+        private final SpeechRecognition.Recogniser recogniser;
 
         /** A text model (mmprojFile null) or a vision language model. */
         Weights(String repo, String modelFile, String mmprojFile) { this(repo, modelFile, mmprojFile, mmprojFile != null, false); }
 
         Weights(String repo, String modelFile, String mmprojFile, boolean vision, boolean audio) {
-            this(repo, modelFile, mmprojFile, vision, audio, null, null);
+            this(repo, modelFile, mmprojFile, vision, audio, null, null, SpeechRecognition.Recogniser.DEFAULT);
+        }
+
+        /** A speech recognition model asked its own way: audio, no images. */
+        Weights(String repo, String modelFile, String mmprojFile, SpeechRecognition.Recogniser recogniser) {
+            this(repo, modelFile, mmprojFile, false, true, null, null, recogniser);
         }
 
         Weights(String repo, String modelFile, String mmprojFile, boolean vision, boolean audio, String revision, String sha256) {
+            this(repo, modelFile, mmprojFile, vision, audio, revision, sha256, SpeechRecognition.Recogniser.DEFAULT);
+        }
+
+        Weights(String repo, String modelFile, String mmprojFile, boolean vision, boolean audio, String revision, String sha256,
+                SpeechRecognition.Recogniser recogniser) {
             this.repo = repo; this.modelFile = modelFile; this.mmprojFile = mmprojFile;
             this.vision = vision; this.audio = audio;
             this.revision = revision; this.sha256 = sha256;
+            this.recogniser = recogniser;
         }
 
         /** Whether these weights take images (their mmproj has a vision encoder). */
@@ -493,6 +514,12 @@ public final class LlamaModel implements FailableModel {
 
         /** Whether these weights take audio (their mmproj has an audio encoder). */
         public boolean audio() { return audio; }
+
+        /**
+         * How {@link SpeechRecognition} asks these weights for a transcript: {@link SpeechRecognition.Recogniser#LFM3}
+         * for {@link #LFM3_AUDIO}, else {@link SpeechRecognition.Recogniser#DEFAULT} (Qwen3-ASR's, llama-server's).
+         */
+        public SpeechRecognition.Recogniser recogniser() { return recogniser; }
 
         public String model() { return require(modelFile).toString(); }
 

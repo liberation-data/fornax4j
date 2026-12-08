@@ -1,6 +1,6 @@
 ---
 title: Speech to text
-description: Transcribe audio from Java or the fornax command with Whisper through whisper.cpp, with a start, end and probability for every word, and write word timings, SRT or WebVTT subtitles; or with Qwen3-ASR through llama.cpp, faster, as text alone.
+description: Transcribe audio from Java or the fornax command with Whisper through whisper.cpp, with a start, end and probability for every word, and write word timings, SRT or WebVTT subtitles; or with Qwen3-ASR or LFM3-Audio through llama.cpp, faster, as text alone.
 ---
 
 `fornax-whisper` turns speech into text through [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Every word comes
@@ -328,6 +328,32 @@ $J whisper large-v3-turbo        # beam 5; add 1 for greedy
 $J llama qwen3-asr-0.6b          # or qwen3-asr-1.7b
 ```
 
+## LFM3-Audio through llama.cpp
+
+LiquidAI's LFM3-Audio 2B (`LlamaModel.Weights.LFM3_AUDIO`, Q8_0 with its F16 mmproj) is an audio chat model that both
+hears and speaks; the catalogue offers its hearing as `lfm3-audio-asr` (Fornax4j Studio's `transcription:lfm3-audio`),
+and its voice as the speech set `lfm3-audio` ([Text to speech](/docs/guides/speech/)), from the same two files. Like
+Qwen3-ASR it gives text alone, with no word times. Its weights are under the LFM Open License v1.0, which isn't open
+source: no commercial use by an organisation with US$10M or more in annual revenue.
+
+```sh
+fornax pull lfm3-audio-asr                                  # the model and its mmproj
+fornax transcribe talk.wav --model lfm3-audio-asr
+fornax transcribe talk.wav --model lfm3-audio-asr --language de
+```
+
+It isn't asked as Qwen3-ASR is. Asked "Transcribe audio to text", it answers "Sure! Please provide the audio you'd like
+me to transcribe." Its own prompt, the one llama.cpp's `common_chat_get_asr_prompt` builds for it, is a system turn,
+"Perform ASR." (or "Perform ASR in German." when it is told the language), with the audio alone in the user turn. Its
+audio encoder streams, and drops the first word of a clip that starts with speech, so each piece is heard after half a
+second of silence. Both belong to the model rather than to the caller: each `LlamaModel.Weights` has a
+`SpeechRecognition.Recogniser` (`recogniser()`), `LFM3` for LFM3-Audio and `DEFAULT` (Qwen3-ASR's, as above) for the
+rest, and `Recogniser.of(set)` finds a catalogue set's. `SpeechRecognition.transcribe(asr, recogniser, talk, language,
+null)` asks each piece as its recogniser does, and `recogniser.ask(piece, language)` gives the messages for one piece,
+its lead-in included. A language is a code (`de`) or a name; `takesLanguage()` says whether a recogniser takes one, and
+Qwen3-ASR's refuses it. `leadInSeconds()` is how much later a time read from a padded piece is than in the audio given;
+nothing here reads times from it yet, as it gives text alone.
+
 ## Gemma 4 E4B: chat about a recording
 
 Gemma 4 E4B (`LlamaModel.Weights.GEMMA4_E4B`, the catalogue's `gemma4-e4b`) is a chat model whose mmproj has an audio
@@ -351,12 +377,13 @@ second there. Like Qwen3-ASR, it takes the whole clip into its context, so give 
 
 ## Which to use
 
-| | Whisper | Qwen3-ASR |
-|---|---|---|
-| Gives | text, each word's start, end and probability, segments, SRT and WebVTT | text alone |
-| Speed (above) | large-v3-turbo: 1.2 s a clip, 16× real time | 0.6B: 0.59 s a clip, 32× real time |
-| Languages | 99 (large-v3-turbo), or English (base.en); give one or it's detected | 30, always detected |
-| Long audio | any length, in 30 s windows | cut at pauses into pieces of up to 4 minutes |
+| | Whisper | Qwen3-ASR | LFM3-Audio |
+|---|---|---|---|
+| Gives | text, each word's start, end and probability, segments, SRT and WebVTT | text alone | text alone |
+| Speed (above) | large-v3-turbo: 1.2 s a clip, 16× real time | 0.6B: 0.59 s a clip, 32× real time | not measured here |
+| Languages | 99 (large-v3-turbo), or English (base.en); give one or it's detected | 30, always detected | give one or it's detected |
+| Long audio | any length, in 30 s windows | cut at pauses into pieces of up to 4 minutes | as Qwen3-ASR |
+| License | MIT | Apache-2.0 | LFM Open License v1.0, not open source |
 
 Whisper is the default everywhere: it is as accurate, and it times every word, which captions, subtitles and editing
 need. Take Qwen3-ASR 0.6B when only the words matter and speed does, such as a quick transcript to read or search.
@@ -368,6 +395,7 @@ From the command line, `fornax transcribe` takes either, Whisper by default
 fornax transcribe talk.wav                                     # whisper-base.en
 fornax transcribe talk.wav --model whisper-large-v3-turbo --words
 fornax transcribe talk.wav --model qwen3-asr-0.6b              # text only: --words, --language and --vad are refused
+fornax transcribe talk.wav --model lfm3-audio-asr --language en # text only: --words and --vad are refused
 ```
 
 Fornax4j Studio's backend transcribes with the same four models and the same limits (`POST /api/transcribe`, a WAV in):
@@ -385,14 +413,15 @@ Qwen3-ASR answers `json`, `text` and `verbose_json` with the text alone (no `seg
 and refuses `srt`, `vtt`, `timestamp_granularities`, `language` and `prompt` with a 400 that says why. Through fornax-api,
 `Fornax.open().transcriber("qwen3-asr-0.6b")` transcribes with it in-process (fornax-llama on the classpath) or on a
 server alike: a `Transcription` whose `language` is null and whose `words` are empty, and a language asked for is
-refused. A Whisper model's `Transcription` has each word in `words()`, a `Transcription.Word` with its `text`, `start`
+refused. `lfm3-audio-asr` answers alike, but takes a language in-process (`transcriber("lfm3-audio-asr")`) and with
+`fornax transcribe --language`; the server's route still refuses `language` for it, as for Qwen3-ASR. A Whisper model's `Transcription` has each word in `words()`, a `Transcription.Word` with its `text`, `start`
 and `end` in seconds: in-process the words `WhisperModel` gives, on a server those of its `verbose_json`, so the two
 are the same.
 
 To know before a run whether a model times its words, look for its `WORD_TIMES` trait rather than at its name:
 `fornax.models(Capability.WORD_TIMES)` lists the transcription models that do, in-process or on a server, and a
 server's `GET /v1/models` lists `word_times` in their `capabilities`. Whisper's sets and any whisper.cpp file have it;
-Qwen3-ASR's haven't. An empty `words()` after a run doesn't tell you, as a clip with no speech gives none too. A server
+Qwen3-ASR's and LFM3-Audio's haven't. An empty `words()` after a run doesn't tell you, as a clip with no speech gives none too. A server
 from before the trait lists it for no model, so its absence means "no, or not known": there, only a run's words say.
 
 ## Try it

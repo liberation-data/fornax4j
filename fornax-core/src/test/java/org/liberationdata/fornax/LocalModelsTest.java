@@ -605,10 +605,11 @@ class LocalModelsTest {
         assertTrue(LocalModels.textOnly(ModelCatalog.require("qwen3-asr-1.7b")));
         assertFalse(LocalModels.textOnly(ModelCatalog.require("whisper-base.en")));
         assertFalse(LocalModels.textOnly(ModelCatalog.require("qwen3-4b")), "a chat model isn't a transcription model");
-        assertEquals("qwen3-asr-0.6b, qwen3-asr-1.7b", LocalModels.transcriptionIds(true));
+        assertTrue(LocalModels.textOnly(ModelCatalog.require("lfm3-audio-asr")));
+        assertEquals("qwen3-asr-0.6b, qwen3-asr-1.7b, lfm3-audio-asr", LocalModels.transcriptionIds(true));
         assertEquals("whisper-large-v3-turbo, whisper-base.en", LocalModels.transcriptionIds(false));
         assertTrue(badRequest(() -> m.find("kokoro", Capability.TRANSCRIPTION, false))
-                .contains("transcription takes whisper-large-v3-turbo, whisper-base.en, qwen3-asr-0.6b, qwen3-asr-1.7b"));
+                .contains("transcription takes whisper-large-v3-turbo, whisper-base.en, qwen3-asr-0.6b, qwen3-asr-1.7b, lfm3-audio-asr"));
         assertTrue(LocalModels.ids(ModelSet.Kind.CHAT).contains("qwen3-vl-4b"), "chat's with vision's");
     }
 
