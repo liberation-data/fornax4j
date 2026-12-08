@@ -294,4 +294,32 @@ class RepoIndexTest {
             released.countDown();
         }
     }
+
+    /**
+     * A body that trickles in a byte at a time fails the header's read in time too: the timeout bounds the read of the
+     * bytes, not only the wait for the answer's headers, so a lookup that reads them is answered in bounded time.
+     */
+    @Test void aGgufsHeaderThatTricklesInTimesOut() throws IOException {
+        var released = new java.util.concurrent.CountDownLatch(1);
+        hub.createContext("/trickle/m/resolve/", x -> {
+            x.sendResponseHeaders(206, RepoIndex.MAX_HEADER_BYTES);
+            try {
+                x.getResponseBody().write("GGUF".getBytes(StandardCharsets.US_ASCII));
+                x.getResponseBody().flush();
+                for (int i = 0; i < 1000 && !released.await(50, java.util.concurrent.TimeUnit.MILLISECONDS); i++) {
+                    x.getResponseBody().write(0);
+                    x.getResponseBody().flush();
+                }
+            } catch (InterruptedException | IOException e) {
+                // the client gave up
+            }
+            x.close();
+        });
+        try {
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> assertThrows(java.net.http.HttpTimeoutException.class,
+                    () -> index().ggufMetadata("trickle/m", "main", "m.gguf", k -> false, java.time.Duration.ofMillis(500))));
+        } finally {
+            released.countDown();
+        }
+    }
 }
