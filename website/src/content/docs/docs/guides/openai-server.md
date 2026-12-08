@@ -678,7 +678,11 @@ downloads to, is a `400`).
 A host that manages models another way starts the server with `--no-download-route` (`.downloadRoute(false)`): both
 routes are then a `404` (`download_route_off`), and `/health` says `"downloads": false` (else `true`), so a client
 can hide its "get this model" before anyone asks. fornax-api's `Fornax.download` calls this route when `fornax.server`
-names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-model)).
+names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-model)). A catalogue set of several files
+(an image model's diffusion model, VAE and text encoder; ACE-Step with its LM) is one download by its id: every part
+not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
+sets of every kind the server serves from its Get models (chat, vision, image, song, speech and transcription; not
+video), and gets them through this route, with its progress, cancel and refusals as for a chat model.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/download
