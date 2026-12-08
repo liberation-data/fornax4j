@@ -184,6 +184,26 @@ class ServerRunsTest {
         assertTrue(remote.work.isEmpty(), "nothing asked to draw");
     }
 
+    /**
+     * A server's model with no preset here takes reference images as its traits there say: one that draws and edits
+     * may have them or not, one that only draws refuses them, and one the server doesn't list is left to the placement.
+     */
+    @Test void aServerModelsTraitsSayWhatItTakesOfReferenceImages() throws Exception {
+        remote.served = Map.of("acme/both", List.of("image", "image_edit"), "acme/drawer", List.of("image"));
+        var drawn = post("/api/image", Json.obj("model", "image:acme/both", "prompt", "a fox", "width", 256, "height", 256));
+        assertEquals("/v1/images/generations", remote.work.getLast().get("path"), drawn.body());
+        var edited = post("/api/image", Json.obj("model", "image:acme/both", "prompt", "night", "image", png(256, 256)));
+        assertEquals("/v1/images/edits", remote.work.getLast().get("path"), edited.body());
+        assertEquals(2, remote.work.size());
+        var unwanted = post("/api/image", Json.obj("model", "image:acme/drawer", "prompt", "night", "image", png(64, 64)));
+        assertEquals(400, unwanted.statusCode(), unwanted.body());
+        assertTrue(unwanted.body().contains("takes no reference image"), unwanted.body());
+        var unlisted = post("/api/image", Json.obj("model", "image:acme/ghost", "prompt", "night", "image", png(64, 64)));
+        assertEquals(409, unlisted.statusCode(), unlisted.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(unlisted.body()).get("code"));
+        assertEquals(2, remote.work.size(), "nothing more asked to draw");
+    }
+
     @Test void aModelTheServerDoesntServeIsRefusedNamingIt() throws Exception {
         var r = post("/api/image", Json.obj("model", "image:z-image-turbo", "prompt", "a fox"));
         assertEquals(409, r.statusCode(), r.body());
