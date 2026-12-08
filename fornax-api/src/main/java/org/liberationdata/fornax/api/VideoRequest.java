@@ -15,8 +15,9 @@ import java.util.Objects;
  * <p>The values are checked when it is sent, before anything is loaded, as a server checks them, so the two refuse a
  * request alike: see {@link VideoMaker#video(VideoRequest)}.
  *
- * @param width    the draft's width: a multiple of 16, from 128 to 1536
- * @param height   the draft's height: a multiple of 16, from 128 to 1536
+ * @param width    the draft's width: a multiple of 16, from 128 to 1536. LTX's sides are multiples of 32, so one that
+ *                 isn't is rounded to one, halves up (144 is drafted at 160)
+ * @param height   the draft's height: a multiple of 16, from 128 to 1536, rounded as the width is
  * @param frames   how many frames: 8n + 1, from 9 up (LTX's latent packs 8 frames after the first)
  * @param fps      frames a second, from 1 to 60
  * @param steps    the sampling steps, from 1 to 100, or null for the set's own: dev's 20. The distilled set's two-stage

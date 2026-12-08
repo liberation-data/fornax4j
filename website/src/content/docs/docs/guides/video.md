@@ -41,11 +41,12 @@ import org.liberationdata.fornax.api.VideoMaker;
 import org.liberationdata.fornax.api.VideoRequest;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
 
 try (Fornax fornax = Fornax.open()) {
     VideoMaker maker = fornax.videoMaker("ltx-2.5-distilled");
     var request = VideoRequest.of("a potter at a wheel, warm light, the hum of the wheel")
-            .withSize(336, 224)                  // the draft's: the distilled set's clip is twice it, 672x448
+            .withSize(384, 256)                  // the draft's: the distilled set's clip is twice it, 768x512
             .withSeed(7)
             .withImage(Image.of(Files.readAllBytes(Path.of("first.png"))));   // optional
     var video = maker.videoAsync(request, p -> System.out.printf("%s stage %d/%d step %d/%d (%.0f%%)%n",
@@ -58,7 +59,8 @@ try (Fornax fornax = Fornax.open()) {
   two seconds), the set's own steps and guidance, a random seed, with sound. Sides are multiples of 16 from 128 to
   1536, frames are 8n + 1 from 9 up, and fps is from 1 to 60. These are checked before anything loads.
 - **The size is the draft's.** `ltx-2.5-distilled` refines its draft at twice the size, so its clip is twice the
-  request's; `ltx-2.5-dev` renders at the request's size. The `Video` says the clip's `width()` and `height()`.
+  request's; `ltx-2.5-dev` renders at the request's size. LTX's sides are multiples of 32, so a side that isn't is
+  rounded to one, halves up (a 144 draft is 160). The `Video` says the clip's `width()` and `height()`.
 - **Guidance.** The distilled set takes a cfg scale of 1 alone; dev's is 3 unless you ask for another. Its steps are
   fixed by the two-stage recipe's sigmas (8 for the draft, 3 for the refine); dev takes 20 unless you ask.
 - **A first frame** (`withImage`, a PNG) is cropped about its centre to the clip's shape and scaled to its size, and for

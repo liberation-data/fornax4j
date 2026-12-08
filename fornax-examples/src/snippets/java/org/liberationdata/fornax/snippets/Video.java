@@ -10,9 +10,6 @@ import java.util.Map;
 import javax.imageio.ImageIO;
 import java.io.File;
 // --8<-- [end:keyframes]
-// --8<-- [start:audio]
-import java.nio.file.Path;
-// --8<-- [end:audio]
 // --8<-- [start:hires]
 import java.util.HashMap;
 // --8<-- [end:hires]
@@ -23,6 +20,9 @@ import org.liberationdata.fornax.api.VideoMaker;
 import org.liberationdata.fornax.api.VideoRequest;
 
 import java.nio.file.Files;
+// --8<-- [start:audio]
+import java.nio.file.Path;
+// --8<-- [end:audio]
 // --8<-- [end:videoMaker]
 
 /** The snippets of website/src/content/docs/docs/guides/video.md: compiled, never run. */
@@ -94,7 +94,7 @@ class Video {
         try (Fornax fornax = Fornax.open()) {
             VideoMaker maker = fornax.videoMaker("ltx-2.5-distilled");
             var request = VideoRequest.of("a potter at a wheel, warm light, the hum of the wheel")
-                    .withSize(336, 224)                  // the draft's: the distilled set's clip is twice it, 672x448
+                    .withSize(384, 256)                  // the draft's: the distilled set's clip is twice it, 768x512
                     .withSeed(7)
                     .withImage(Image.of(Files.readAllBytes(Path.of("first.png"))));   // optional
             var video = maker.videoAsync(request, p -> System.out.printf("%s stage %d/%d step %d/%d (%.0f%%)%n",
