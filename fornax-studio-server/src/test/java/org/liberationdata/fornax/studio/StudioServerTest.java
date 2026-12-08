@@ -1326,6 +1326,22 @@ class StudioServerTest {
         }
     }
 
+    /** FORNAX_STUDIO_PARENT_PID: a pid above 0, or none when unset or blank; anything else refused in one line naming it. */
+    @Test
+    void theParentSettingTakesAPidOrNothing() {
+        assertEquals(java.util.OptionalLong.of(4242), StudioServer.parentPid(" 4242\n"));
+        assertEquals(java.util.OptionalLong.empty(), StudioServer.parentPid(null));
+        assertEquals(java.util.OptionalLong.empty(), StudioServer.parentPid(" "));
+        for (String bad : new String[] {"the-app", "12 34", "0", "-5", "4242x", "99999999999999999999"}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.parentPid(bad));
+            assertEquals("FORNAX_STUDIO_PARENT_PID is \"" + bad.strip() + "\", not a process id; leave it unset to run without a"
+                    + " parent", e.getMessage());
+        }
+        var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.parentPid("1\n2"));
+        assertEquals("FORNAX_STUDIO_PARENT_PID is \"1?2\", not a process id; leave it unset to run without a parent", e.getMessage(),
+                "one line, whatever the value holds");
+    }
+
     @Test void keepsTheHomeFromBeforeTheRenameWhenItIsTheOnlyOne() throws Exception {
         Path user = Files.createDirectories(dir.resolve("user"));
         assertEquals(user.resolve(".fornax-studio"), StudioServer.defaultHome(user));
