@@ -116,7 +116,7 @@ class ModelPoolTest {
             Thread b = Thread.ofPlatform().start(() -> {
                 try (var l = pool.acquire("b", 40, () -> {
                     bLoading.countDown();
-                    try { release.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                    released(release);
                     return new Fake("b", log);
                 })) { assertNotNull(l.model()); }
             });
@@ -181,8 +181,8 @@ class ModelPoolTest {
                     try (var l = pool.acquire("a", 10, 3, () -> { loads.incrementAndGet(); sleep(50); return new Fake("a", log); })) {
                         assertFalse(l.model().closed);
                         held.countDown();
-                        release.await();
-                    } catch (InterruptedException e) { throw new RuntimeException(e); }
+                        released(release);
+                    }
                 }));
             }
             assertTrue(held.await(5, TimeUnit.SECONDS), "three users at once");
@@ -251,7 +251,7 @@ class ModelPoolTest {
             CountDownLatch loading = new CountDownLatch(1), finish = new CountDownLatch(1);
             var a = Thread.ofPlatform().start(() -> pool.acquire("a", 40, 4, () -> {
                 loading.countDown();
-                try { finish.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                released(finish);
                 return new Fake("a", log);
             }).close());
             assertTrue(loading.await(5, TimeUnit.SECONDS));
@@ -270,7 +270,7 @@ class ModelPoolTest {
             CountDownLatch loading = new CountDownLatch(1), fail = new CountDownLatch(1);
             var first = Thread.ofPlatform().start(() -> assertThrows(IllegalStateException.class, () -> pool.acquire("a", 10, 2, () -> {
                 loading.countDown();
-                try { fail.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                released(fail);
                 throw new IllegalStateException("no such file");
             })));
             assertTrue(loading.await(5, TimeUnit.SECONDS));
@@ -303,7 +303,7 @@ class ModelPoolTest {
                     // as an engine's native load does: it writes the fraction to the float it was given
                     LoadProgress.current().orElseThrow().fraction().set(java.lang.foreign.ValueLayout.JAVA_FLOAT, 0, 0.25f);
                     reported.countDown();
-                    try { finish.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                    released(finish);
                     return new Fake("a", log);
                 })) { }
             });
@@ -326,7 +326,7 @@ class ModelPoolTest {
             var silent = new Thread(() -> {
                 try (var l = pool.acquire("b", 10, () -> {
                     started.countDown();   // an engine that says nothing of its progress
-                    try { done.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                    released(done);
                     return new Fake("b", log);
                 })) { }
             });
@@ -392,7 +392,7 @@ class ModelPoolTest {
         List<String> log = new ArrayList<>();
         try (var pool = on(new Machine(550L), 100)) {   // a's 50 leaves the floor; b's 60 wouldn't
             pool.pin("a", 50, () -> new Fake("a", log));
-            var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 60, () -> new Fake("b", log)));
+            var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 60, () -> new Fake("b", log)).close());
             assertEquals(List.of("load a"), log, "a stays, and b isn't loaded");
             assertEquals(List.of(new NoRoomException.Holder("a", 50, true, false)), e.holders());
             assertTrue(e.getMessage().contains("a (pinned, "), e.getMessage());
@@ -421,7 +421,7 @@ class ModelPoolTest {
             pool.acquire("idle", 20, () -> new Fake("idle", log)).close();
             try (var held = pool.acquire("a", 70, () -> new Fake("a", log))) {
                 // 100 held, 20 of it idle: even with idle gone, 80 + 40 is over the budget, and 515 + 20 - 40 < 500
-                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", log)));
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", log)).close());
                 assertEquals(List.of("load p", "load idle", "load a"), log, "idle isn't unloaded for a load refused");
                 assertEquals(40, e.needed());
                 assertEquals(20, e.available(), "what idle holds counts as free: a request's load would unload it");
@@ -445,7 +445,7 @@ class ModelPoolTest {
             pool.pin("llama-8b", 9 * g, () -> new Fake("llama-8b", new ArrayList<>()));
             machine.free = 20 * g;
             try (var flux = pool.acquire("flux2", 9 * g, () -> new Fake("flux2", new ArrayList<>()))) {
-                var e = assertThrows(NoRoomException.class, () -> pool.acquire("qwen3-30b", (long) (19.2 * g), () -> new Fake("q", new ArrayList<>())));
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("qwen3-30b", (long) (19.2 * g), () -> new Fake("q", new ArrayList<>())).close());
                 assertEquals("qwen3-30b needs 19.2 GB; 6 GB of the 24 GB budget is free: llama-8b (pinned, 9 GB), flux2 (in use, 9 GB)"
                         + " hold it. Going over the budget would leave 0.8 GB of the machine's memory free, under the 16 GB kept"
                         + " for the rest of it", e.getMessage());
@@ -459,7 +459,7 @@ class ModelPoolTest {
     void unreadableFreeMemoryKeepsARequestsLoadWithinTheBudget() {
         try (var pool = on(new Machine(null), 100)) {
             try (var held = pool.acquire("a", 80, () -> new Fake("a", new ArrayList<>()))) {
-                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", new ArrayList<>())));
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", new ArrayList<>())).close());
                 assertTrue(e.getMessage().endsWith("The machine's free memory can't be read, so the pool doesn't go over its budget"),
                         e.getMessage());
                 pool.acquire("c", 20, () -> new Fake("c", new ArrayList<>())).close();   // within it, as ever
@@ -628,7 +628,7 @@ class ModelPoolTest {
         try (var pool = on(machine, 100)) {
             pool.pin("a", 60, () -> new Fake("a", log));
             machine.free = 0L;   // b can't go over the budget: it waits for a to be let go
-            assertThrows(NoRoomException.class, () -> pool.acquire("b", 50, () -> new Fake("b", log)));
+            assertThrows(NoRoomException.class, () -> pool.acquire("b", 50, () -> new Fake("b", log)).close());
             assertTrue(pool.unpin("a"));
             assertFalse(pool.unpin("a"), "unpinned already");
             assertFalse(pool.unpin("never"), "nothing there");
@@ -865,7 +865,7 @@ class ModelPoolTest {
             pool.acquire("idle", 20, () -> new Fake("idle", log)).close();
             try (var held = pool.acquire("a", 70, () -> new Fake("a", log))) {
                 // 520 + 20 - 40 keeps the 500 floor, so idle is unloaded; then 520 - 40 doesn't
-                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", log)));
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", log)).close());
                 assertEquals(List.of("load idle", "load a", "close idle"), log);
                 assertEquals(30, e.available());
                 assertEquals(List.of(new NoRoomException.Holder("a", 70, false, true)), e.holders());
@@ -881,7 +881,7 @@ class ModelPoolTest {
         try (var pool = on(machine, 100)) {
             pool.acquire("idle", 20, () -> () -> machine.free = null).close();   // unloading it, the reading goes
             try (var held = pool.acquire("a", 70, () -> new Fake("a", new ArrayList<>()))) {
-                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", new ArrayList<>())));
+                var e = assertThrows(NoRoomException.class, () -> pool.acquire("b", 40, () -> new Fake("b", new ArrayList<>())).close());
                 assertTrue(e.getMessage().endsWith("The machine's free memory can't be read, so the pool doesn't go over its budget"),
                         e.getMessage());
                 assertEquals(70, pool.loadedBytes(), "idle was unloaded before the check");
@@ -1175,5 +1175,16 @@ class ModelPoolTest {
 
     static void sleep(long ms) {
         try { Thread.sleep(ms); } catch (InterruptedException e) { throw new RuntimeException(e); }
+    }
+
+    /**
+     * Waits, as a load or a lease held open by a test does, for the test to count {@code latch} down; at most 10 s, then
+     * throws. A test that fails before its count-down then still ends with its own failure: the load fails or the lease
+     * closes, where an unbounded wait would hold {@code pool.close()} (which can't be interrupted) and hang the run.
+     */
+    static void released(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("the test never counted its latch down");
+        } catch (InterruptedException e) { throw new RuntimeException(e); }
     }
 }
