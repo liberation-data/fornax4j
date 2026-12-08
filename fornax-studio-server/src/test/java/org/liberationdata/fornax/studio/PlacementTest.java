@@ -52,10 +52,11 @@ class PlacementTest {
     /** With no server, every feature runs here, and the table names each. */
     @Test void withNoServerEveryFeatureRunsHere() {
         try (var p = Placement.here()) {
-            var features = Features.of(p);
+            var features = Features.of(p, p.health());
             assertEquals(Features.Feature.values().length, features.size());
             features.forEach((k, v) -> assertEquals("local", v, k));
             assertEquals(features, p.status().get("features"));
+            assertFalse(p.status().containsKey("idleMinutes"), "no server, no idle timeout to say");
         }
     }
 
@@ -63,7 +64,7 @@ class PlacementTest {
     @Test void anUnusableSettingsServerIsStillServerPlacement() {
         try (var p = of("FORNAX_SERVER", "not a url", Placement.MARKER, "settings")) {
             assertTrue(p.onServer());
-            assertEquals(SERVER_FEATURES, Features.of(p));
+            assertEquals(SERVER_FEATURES, Features.of(p, p.health()));
             var e = assertThrows(Features.NotSupported.class, () -> Features.require(p, Features.Feature.IMAGE));
             assertEquals(Features.NOT_SUPPORTED, e.getMessage());
             Features.require(p, Features.Feature.CHAT);   // chat goes to the placement, which says why it can't

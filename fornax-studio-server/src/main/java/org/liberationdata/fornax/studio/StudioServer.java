@@ -74,12 +74,12 @@ import java.util.regex.Pattern;
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 502 for another answer from the Hub
- * POST /api/models/lookup  {name, token?}   a Hugging Face reference's files, size, licence (as its card states it, or null), gated, architecture and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 422 (reason NOT_GGUF or ARCHITECTURE) one Studio wouldn't run, 400 not a reference or a tag that matches several models
+ * POST /api/models/lookup  {name, token?}   a Hugging Face reference's files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 422 (reason NOT_GGUF or ARCHITECTURE) one Studio wouldn't run, 400 not a reference or a tag that matches several models
  * POST /api/models/pull  {id, token?}   downloads it (id: a set's, or a Hugging Face reference, org/name[@revision][:TAG]) (start, progress, done | cancelled | error), or watches its download
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features"} ({@link Placement#status}, {@link Features})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features", and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
  * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
  *
@@ -95,7 +95,8 @@ import java.util.regex.Pattern;
  * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
  * server, usable or not, what has no remote path yet (images, songs, video, transcription, setting the hub token) is
  * refused at its route as {@linkplain Features not supported}, a 409, and never runs here instead. Loading, unloading
- * and pinning a model go to the server's model routes ({@link ServerModels}); a refusal there is a 409 with the server's
+ * and pinning a model of any kind the server lists (#558: its image, song, speech, transcription, stems and rerank
+ * models too, which Studio's windows don't run there yet) go to the server's model routes ({@link ServerModels}); a refusal there is a 409 with the server's
  * words under its name and a {@code code} ({@code insufficient_memory}, {@code model_not_found}, {@code model_refused},
  * {@code server_refused}; {@link Placement#refusal}), a model it lists downloading or failed a 409
  * {@code model_not_ready}, and a server older than those routes a 409 {@code off_on_server}.
@@ -114,8 +115,9 @@ import java.util.regex.Pattern;
  * {@code FORNAX_STUDIO_HOME} (~/.fornax-studio, where outputs are kept), {@code FORNAX_STUDIO_IDLE_MINUTES} (15),
  * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
  * or request under way before it exits anyway, naming the model; 10),
- * {@code FORNAX_STUDIO_PARENT_PID}: the app that started it, whose exit ends the server too, so a model never stays on
- * the GPU after the app has gone, and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
+ * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
+ * gone already), so a model never stays on the GPU after the app has gone; blank is none, and another value fails the
+ * start, and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
  * core dumps are off, unless {@code FORNAX_CORE_DUMPS=on} ({@link CoreDumps#offForThisServer}).
  *
  * <p>Who may call it. Listening on loopback alone doesn't keep out the web pages open in the user's browser: a page can
@@ -328,8 +330,12 @@ public final class StudioServer {
             err.println("[fornax-studio] " + StoppedWaiting.words(e.key(), e.loading(), timeout));
     }
 
-    /** The kinds of work a stub can answer: each one Studio runs itself. An embedder only ever runs on a server. */
-    static final Set<Catalog.Kind> STUBBABLE = EnumSet.complementOf(EnumSet.of(Catalog.Kind.embedding));
+    /**
+     * The kinds of work a stub can answer: each one Studio runs itself. An embedder, a speech, stems or rerank model only
+     * ever runs on a server.
+     */
+    static final Set<Catalog.Kind> STUBBABLE = EnumSet.complementOf(
+            EnumSet.of(Catalog.Kind.embedding, Catalog.Kind.speech, Catalog.Kind.stems, Catalog.Kind.rerank));
 
     /**
      * The kinds {@code FORNAX_STUDIO_STUB} names, as {@code image,song,video}. A kind no stub answers is refused with

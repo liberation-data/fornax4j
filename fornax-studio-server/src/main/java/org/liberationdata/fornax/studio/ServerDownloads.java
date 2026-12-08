@@ -29,7 +29,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <p>The catalogue is the server's: a set is downloaded when the server lists it ready (not downloading, its last
  * download not failed), and downloading while its listing says so, whoever started it. Only the kinds the studio runs
- * on a server are offered (chat and vision): a song or video set on the server's disk is one nothing here can use.
+ * on a server are offered (chat and vision): getting the other kinds a server lists and manages (#558) isn't offered yet.
  * Progress is the server's listing, polled by fornax-api's client: the bytes it has of the bytes it needs, the rate
  * worked out here. A refusal names the server, as every other failure of
  * the server does ({@link Placement#failure}), with a {@code reason} for the page: {@code DISK_SPACE} (no room on the
@@ -72,7 +72,7 @@ final class ServerDownloads implements ModelDownloads {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("id is required");
         ModelSet s = set(name);
         if (s != null && !KINDS.contains(s.kind()))
-            throw new IllegalArgumentException(s.id() + " isn't got on a server: Studio runs only chat and vision models there");
+            throw new IllegalArgumentException(s.id() + " isn't got on a server: Studio gets only chat and vision models there");
         if (s != null) return s.id();
         return Pulls.reference(name).toString();
     }

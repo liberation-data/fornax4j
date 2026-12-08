@@ -128,6 +128,11 @@ anything runs. So is a `duration` over 1,000,000 seconds, or a `cfg_scale`, `sou
 for a float (1e39), with the engine's own messages. A model loaded with a smaller `maxSeq` refuses one past that the
 same way. Every stream YuE2 writes is within them.
 
+Replays of a resolved request match each other sample for sample on the same machine and backend. They are close to
+the first render but not bit for bit (about 34 dB of signal to difference on Vulkan): the first render fills the
+model's attention cache a token at a time as it goes, a replay fills it in one pass, and the GPU sums those in another
+order.
+
 ## Over HTTP
 
 [Fornax4j Server](/docs/guides/openai-server/#songs) makes songs too: `POST /v1/audio/songs` with a catalogue song set

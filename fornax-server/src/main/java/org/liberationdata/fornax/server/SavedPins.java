@@ -3,16 +3,8 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -58,7 +50,7 @@ final class SavedPins {
     /** The file's name in the data directory. */
     static final String FILE = "pins.json";
     /** The most of the file read: far more than any set of pins takes, so a huge one is refused, not read whole. */
-    static final int MAX_BYTES = 1 << 20;
+    static final int MAX_BYTES = DataFiles.MAX_BYTES;
 
     private final Path file;
     private final Consumer<String> log;
@@ -86,8 +78,8 @@ final class SavedPins {
         try { saved = load(file); }
         catch (NoSuchFileException e) { return; }   // nothing pinned yet
         catch (IOException | RuntimeException e) {
-            log.accept("can't read the saved pins in " + file + " (" + reason(e) + "): starting with no model pinned; the "
-                    + "next pin or unpin replaces the file");
+            log.accept("can't read the saved pins in " + file + " (" + DataFiles.reason(e) + "): starting with no "
+                    + "model pinned; the next pin or unpin replaces the file");
             return;
         }
         boolean changed = false;
@@ -223,13 +215,9 @@ final class SavedPins {
     private void save() {
         try { write(file, ids, contexts); }
         catch (IOException | RuntimeException e) {
-            log.accept("warning: couldn't save the pins in " + file + " (" + reason(e) + "): they hold until the server "
-                    + "stops, and the next pin or unpin saves them again");
+            log.accept("warning: couldn't save the pins in " + file + " (" + DataFiles.reason(e) + "): they hold "
+                    + "until the server stops, and the next pin or unpin saves them again");
         }
-    }
-
-    private static String reason(Exception e) {
-        return e.getMessage() != null ? e.getClass().getSimpleName() + ": " + e.getMessage() : e.toString();
     }
 
     /** The ids a pins file holds ({@link #load}). */
@@ -247,12 +235,7 @@ final class SavedPins {
      *     regular file: a FIFO no one writes would hold the open, and the start, for ever
      */
     static Saved load(Path file) throws IOException {
-        if (!Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class).isRegularFile())
-            throw new IllegalArgumentException("it " + ApiKeys.NOT_REGULAR);
-        byte[] content;
-        try (InputStream in = Files.newInputStream(file)) { content = in.readNBytes(MAX_BYTES + 1); }
-        if (content.length > MAX_BYTES) throw new IllegalArgumentException("it is over 1 MiB, too big to be a pins file");
-        Object json = org.liberationdata.fornax.Json.parse(new String(content, StandardCharsets.UTF_8));
+        Object json = DataFiles.read(file, "a pins file");
         if (!(json instanceof Map<?, ?> m) || !(m.get("pinned") instanceof List<?> pinned))
             throw new IllegalArgumentException("it isn't a pins file: {\"pinned\": [\"model\", ...]}");
         List<String> out = new ArrayList<>();
@@ -278,30 +261,12 @@ final class SavedPins {
     static final String CONTEXTS = "context_lengths";
 
     /**
-     * Writes the ids, and the sizes of those pinned with one, to the file at once: a temporary file beside it, flushed to disk, renamed over it, and the directory
-     * flushed. Atomic where the platform renames atomically; where it doesn't, a plain replace. The directory is made if
-     * need be; the temporary file is gone afterwards, whether or not the write worked.
+     * Writes the ids, and the sizes of those pinned with one, to the file at once ({@link DataFiles#write}): the old
+     * file or the new, never half of one.
      */
     static void write(Path file, Set<String> ids, Map<String, Integer> contexts) throws IOException {
-        Path dir = file.toAbsolutePath().getParent();
-        Files.createDirectories(dir);
-        Path tmp = Files.createTempFile(dir, "." + file.getFileName() + ".", ".tmp");
-        try {
-            try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                Map<String, Object> saved = Json.obj("pinned", List.copyOf(ids));
-                if (!contexts.isEmpty()) saved.put(CONTEXTS, new java.util.LinkedHashMap<>(contexts));
-                ByteBuffer b = ByteBuffer.wrap((Json.write(saved) + "\n").getBytes(StandardCharsets.UTF_8));
-                while (b.hasRemaining()) ch.write(b);
-                ch.force(true);
-            }
-            try {
-                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-            ApiKeys.syncDirectory(dir);
-        } finally {
-            Files.deleteIfExists(tmp);
-        }
+        Map<String, Object> saved = Json.obj("pinned", List.copyOf(ids));
+        if (!contexts.isEmpty()) saved.put(CONTEXTS, new java.util.LinkedHashMap<>(contexts));
+        DataFiles.write(file, saved);
     }
 }

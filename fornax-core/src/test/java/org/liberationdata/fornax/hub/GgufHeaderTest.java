@@ -3,6 +3,7 @@ package org.liberationdata.fornax.hub;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -10,8 +11,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -98,6 +101,83 @@ public class GgufHeaderTest {
         assertFalse(GgufHeader.reranker(write("odd.gguf", gguf("general.architecture", "qwen3", "bert.pooling_type", 4L))));
         assertFalse(GgufHeader.reranker(write("text.gguf", "not a gguf".getBytes(StandardCharsets.US_ASCII))));
         assertFalse(GgufHeader.reranker(dir.resolve("missing.gguf")));
+    }
+
+    /** The pooling type by llama.h's name for it, of the header's own architecture; none for one it hasn't, or doesn't name. */
+    @Test void thePoolingTypeIsNamedAsLlamaHNamesIt() {
+        String[] names = {"none", "mean", "cls", "last", "rank"};
+        for (int n = 0; n < names.length; n++) {
+            assertEquals(Optional.of(names[n]), GgufHeader.poolingType(Map.of("general.architecture", "qwen3", "qwen3.pooling_type", (long) n)));
+            assertEquals(Optional.of(names[n]), GgufHeader.poolingType(Map.of("general.architecture", "bert", "bert.pooling_type", n)));   // an int32
+        }
+        assertEquals(Optional.empty(), GgufHeader.poolingType(Map.of("general.architecture", "qwen3")));
+        assertEquals(Optional.empty(), GgufHeader.poolingType(Map.of("general.architecture", "qwen3", "bert.pooling_type", 1L)));
+        assertEquals(Optional.empty(), GgufHeader.poolingType(Map.of("general.architecture", "qwen3", "qwen3.pooling_type", 5L)));
+        assertEquals(Optional.empty(), GgufHeader.poolingType(Map.of("general.architecture", "qwen3", "qwen3.pooling_type", -1)));
+        assertEquals(Optional.empty(), GgufHeader.poolingType(Map.of()));
+    }
+
+    /**
+     * A header read from a stream stops before the first key the caller stops at (the tokenizer's, whose arrays aren't
+     * then read), or at the end of the metadata; a stream that ends before either, or isn't a GGUF, gives nothing, as
+     * the keys not reached may have said otherwise.
+     */
+    @Test void aHeaderIsReadFromAStreamUntilTheCallerStops() {
+        byte[] embedding = gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L, "tokenizer.ggml.tokens",
+                new String[] {"a", "b"}, "tokenizer.ggml.model", "gpt2");
+        Predicate<String> tokenizer = k -> k.startsWith("tokenizer.");
+        assertEquals(Optional.of(Map.of("general.architecture", "qwen3", "qwen3.pooling_type", 3L)),
+                GgufHeader.readUntil(new ByteArrayInputStream(embedding), tokenizer));
+        // up to the tokenizer's key is enough: the bytes after it aren't needed
+        int at = indexOf(embedding, "tokenizer.ggml.tokens".getBytes(StandardCharsets.US_ASCII)) + "tokenizer.ggml.tokens".length();
+        assertEquals(Optional.of(Map.of("general.architecture", "qwen3", "qwen3.pooling_type", 3L)),
+                GgufHeader.readUntil(new ByteArrayInputStream(Arrays.copyOf(embedding, at)), tokenizer));
+        // cut short before it: what wasn't read may have been the pooling type
+        assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream(Arrays.copyOf(embedding, at - 30)), tokenizer));
+        // never stopped: the whole metadata, arrays left out
+        assertEquals(Optional.of(Map.of("general.architecture", "qwen3", "qwen3.pooling_type", 3L, "tokenizer.ggml.model", "gpt2")),
+                GgufHeader.readUntil(new ByteArrayInputStream(embedding), k -> false));
+        assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream("not a gguf".getBytes(StandardCharsets.US_ASCII)), tokenizer));
+        assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream(new byte[0]), tokenizer));
+    }
+
+    /**
+     * A hostile header from the network gives nothing, at once and without throwing: an absurd key length, an array
+     * whose byte count overflows a long or whose count is negative as one, an unknown value type, arrays nested a
+     * million deep, and more keys than the bytes hold. A pooling type after the tokenizer isn't reached, so isn't said.
+     */
+    @Test void aHostileHeaderFromAStreamGivesNothing() {
+        Predicate<String> tokenizer = k -> k.startsWith("tokenizer.");
+        byte[] longKey = gguf("k", "v");
+        ByteBuffer.wrap(longKey).order(ByteOrder.LITTLE_ENDIAN).putLong(24, 1L << 40);
+        var hostile = new java.util.ArrayList<byte[]>(List.of(longKey));
+        for (long n : new long[] {1L << 62, -1L}) {
+            var b = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+            b.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(0).putLong(2);
+            b.putLong(1).put((byte) 'a').putInt(9).putInt(10).putLong(n);
+            b.putLong(1).put((byte) 'b').putInt(7).put((byte) 1);
+            hostile.add(Arrays.copyOf(b.array(), b.position()));
+        }
+        var unknown = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+        unknown.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(0).putLong(1).putLong(1).put((byte) 'x').putInt(13);
+        hostile.add(Arrays.copyOf(unknown.array(), unknown.position()));
+        var deep = ByteBuffer.allocate(40 + 12 * 1_000_000).order(ByteOrder.LITTLE_ENDIAN);
+        deep.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(0).putLong(1).putLong(1).put((byte) 'a').putInt(9);
+        while (deep.remaining() >= 12) deep.putInt(9).putLong(1);
+        hostile.add(deep.array());
+        byte[] manyKeys = gguf("general.architecture", "qwen3");
+        ByteBuffer.wrap(manyKeys).order(ByteOrder.LITTLE_ENDIAN).putLong(16, Long.MAX_VALUE);
+        hostile.add(manyKeys);
+        for (byte[] h : hostile)
+            assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream(h), tokenizer));
+        assertEquals(Optional.of(Map.of("general.architecture", "bert")), GgufHeader.readUntil(new ByteArrayInputStream(gguf(
+                "general.architecture", "bert", "tokenizer.ggml.model", "bert", "bert.pooling_type", 2L)), tokenizer));
+    }
+
+    private static int indexOf(byte[] in, byte[] what) {
+        for (int i = 0; i + what.length <= in.length; i++)
+            if (Arrays.equals(in, i, i + what.length, what, 0, what.length)) return i;
+        throw new AssertionError("not found");
     }
 
     /** A stems.cpp GGUF by its stems.model key, whatever its architecture; nothing else is one. */

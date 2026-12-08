@@ -1319,7 +1319,7 @@ class StudioServerTest {
     void theStubSettingTakesOnlyKindsAStubAnswers() {
         assertEquals(EnumSet.of(Catalog.Kind.chat, Catalog.Kind.image), StudioServer.stubKinds(" chat, ,image "));
         assertEquals(EnumSet.noneOf(Catalog.Kind.class), StudioServer.stubKinds(""));
-        for (String bad : new String[] {"embedding", "chat,embedding", "imag"}) {
+        for (String bad : new String[] {"embedding", "chat,embedding", "speech", "stems", "rerank", "imag"}) {
             var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.stubKinds(bad));
             assertTrue(e.getMessage().contains("the kinds it takes are chat, image, song, video, vision, transcription"),
                     e.getMessage());

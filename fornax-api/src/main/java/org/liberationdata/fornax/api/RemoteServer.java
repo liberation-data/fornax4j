@@ -29,6 +29,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -97,6 +98,12 @@ final class RemoteServer {
      */
     static final String CONTEXT_SIZES = "context_sizes";
 
+    /**
+     * {@code /health}'s field for how long the server keeps a model loaded unused: {@code "idle_minutes": N}, or
+     * {@code null} for a server that never unloads one for being idle. A server from before it leaves the key out.
+     */
+    static final String IDLE_MINUTES = "idle_minutes";
+
     /** How often a download under way is asked after ({@code GET /v1/models/{id}}). */
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
 
@@ -106,11 +113,12 @@ final class RemoteServer {
     private final String apiKey;
     private final HttpClient http;
     /**
-     * Whether the server takes context sizes, as its {@code /health} said ({@link #takesContextSizes}); null until it
-     * has answered. Asked once, not before each sized call: what a server takes is fixed for as long as it runs, and a
-     * client that offers a size asks before each offer. Only an answer is kept, never a failure to ask.
+     * The server's {@code /health}, as it answered ({@link #health()}): empty for a server without one; null until it
+     * has answered. Asked once, not before each sized call: what a server takes, and its idle timeout, are fixed for as
+     * long as it runs, and a client that offers a size asks before each offer. Only an answer is kept, never a failure
+     * to ask.
      */
-    private volatile Boolean contextSizes;
+    private volatile Map<String, Object> health;
     private volatile boolean closed;
 
     RemoteServer(URI server, String apiKey) {
@@ -205,23 +213,60 @@ final class RemoteServer {
 
     /**
      * Whether the server takes a context size with a load or pin, and answers an estimate: its {@code GET /health}
-     * says {@code "context_sizes": true}. Asked with this server's key the first time, and its answer kept
-     * ({@link #contextSizes}). A server without the flag, or without a health route (a 404), is older than sizes.
+     * says {@code "context_sizes": true}. A server without the flag, or without a health route, is older than sizes.
      *
-     * @throws ServerRefusedException for a health refused for the key
-     * @throws UncheckedIOException   for a server that can't be reached; nothing is kept, so the next call asks again
+     * @throws ServerRefusedException as {@link #health()} throws it, and the rest likewise
      */
-    boolean takesContextSizes() {
-        Boolean known = contextSizes;
+    boolean takesContextSizes() { return Boolean.TRUE.equals(health().get(CONTEXT_SIZES)); }
+
+    /**
+     * Whether the server's {@code GET /health} says its idle timeout ({@code idle_minutes}, a number or null): false
+     * for a server from before it, or without a health route.
+     *
+     * @throws ServerRefusedException as {@link #health()} throws it, and the rest likewise
+     */
+    boolean reportsIdleTimeout() { return health().containsKey(IDLE_MINUTES); }
+
+    /**
+     * How long the server keeps a model loaded unused, as its {@code /health} says ({@code "idle_minutes": N}); empty
+     * for a server that never unloads one for being idle ({@code null}).
+     *
+     * @throws UnsupportedByServerException for a server that doesn't say ({@link #reportsIdleTimeout})
+     * @throws UnexpectedReplyException     for a value that isn't a positive number or null
+     * @throws ServerRefusedException       as {@link #health()} throws it, and the rest likewise
+     */
+    Optional<Duration> idleTimeout() {
+        Map<String, Object> h = health();
+        if (!h.containsKey(IDLE_MINUTES))
+            throw new UnsupportedByServerException(shown + " doesn't say how long it keeps an idle model loaded: its "
+                    + "/health has no \"" + IDLE_MINUTES + "\", as a Fornax4j Server from before it hasn't. Upgrade the "
+                    + "server, or ask reportsIdleTimeout() first", shown, IDLE_MINUTES);
+        Object minutes = h.get(IDLE_MINUTES);
+        if (minutes == null) return Optional.empty();
+        if (!(minutes instanceof Number n) || !(n.doubleValue() > 0) || Double.isInfinite(n.doubleValue()))
+            throw notA("an idle timeout in minutes");
+        return Optional.of(Duration.ofMillis(Math.round(n.doubleValue() * 60_000)));
+    }
+
+    /**
+     * The server's {@code GET /health}, asked with this server's key the first time and its answer kept
+     * ({@link #health}): empty for a server without a health route (a 404), which is older than every field in it.
+     *
+     * @throws ServerRefusedException   for a health refused for the key
+     * @throws UnexpectedReplyException for a health that isn't a JSON object
+     * @throws UncheckedIOException     for a server that can't be reached; nothing is kept, so the next call asks again
+     */
+    private Map<String, Object> health() {
+        Map<String, Object> known = health;
         if (known != null) return known;
-        HttpResponse<String> res = send(request(health()).timeout(Duration.ofMinutes(1)).GET().build());
-        boolean takes = res.statusCode() != 404 && Boolean.TRUE.equals(Json.get(reply(res), CONTEXT_SIZES));
-        contextSizes = takes;
-        return takes;
+        HttpResponse<String> res = send(request(healthUri()).timeout(Duration.ofMinutes(1)).GET().build());
+        Map<String, Object> said = res.statusCode() == 404 ? Map.of() : object(reply(res), "a health");
+        health = said;
+        return said;
     }
 
     /** The server's {@code /health}: beside {@link #base}'s {@code /v1}, under the same path. */
-    private URI health() {
+    private URI healthUri() {
         String b = base.toString();
         return URI.create(b.substring(0, b.length() - "/v1".length()) + "/health");
     }

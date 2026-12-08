@@ -224,7 +224,12 @@ class ServerLoadTest {
         var r = post("/api/models/load", "{\"id\": \"chat:acme/nowhere-GGUF:Q4_K_M\"}");
         assertEquals(409, r.statusCode(), r.body());
         assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
-        assertEquals(400, post("/api/models/load", "{\"id\": \"image:flux2-klein\"}").statusCode(), "not a kind a server runs");
+        // an image model this server doesn't serve: not served, as any kind (#558)
+        r = post("/api/models/load", "{\"id\": \"image:flux2-klein\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        assertEquals(400, post("/api/models/load", "{\"id\": \"video:ltx-2.5-distilled\"}").statusCode(),
+                "not a kind a server serves yet (#554)");
     }
 
     /** By fornax-api's type, each refusal's code; its words always under the server's name, whatever they say. */
@@ -350,6 +355,37 @@ class ServerLoadTest {
             assertEquals(Placement.Health.UNKNOWN, p.health());
         } finally {
             p.close();
+        }
+    }
+
+    /**
+     * The health's {@code idle_minutes} (fornax4j#542) is how long an unpinned model stays loaded unused there: a number of
+     * minutes, a fraction for less than one, or null for a server that never unloads an idle model; /api/placement gives
+     * it as {@code idleMinutes}. A server that doesn't say, or says something else, gives none, so nothing is said of it.
+     */
+    @Test void thePlacementSaysTheServersIdleTimeoutWhereItsHealthSaysIt() throws Exception {
+        String base = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"context_sizes\": true";
+        try {
+            remote.health = base + ", \"idle_minutes\": 15}";
+            assertEquals(15.0, ((Number) get("/api/placement").get("idleMinutes")).doubleValue());
+            remote.health = base + ", \"idle_minutes\": 0.5}";
+            assertEquals(0.5, ((Number) get("/api/placement").get("idleMinutes")).doubleValue());
+            remote.health = base + ", \"idle_minutes\": null}";
+            var never = get("/api/placement");
+            assertTrue(never.containsKey("idleMinutes"), "said, as never");
+            assertNull(never.get("idleMinutes"));
+            remote.health = base + ", \"idle_minutes\": 1e300}";   // as long as a number holds, still a number of minutes
+            assertEquals(1e300, ((Number) get("/api/placement").get("idleMinutes")).doubleValue());
+            for (String unsaid : List.of(base + "}", base + ", \"idle_minutes\": \"15\"}", base + ", \"idle_minutes\": -1}",
+                    base + ", \"idle_minutes\": 0}", base + ", \"idle_minutes\": true}", base + ", \"idle_minutes\": 1e400}",
+                    "not json")) {
+                remote.health = unsaid;
+                assertFalse(get("/api/placement").containsKey("idleMinutes"), unsaid);
+            }
+            remote.health = null;
+            assertFalse(get("/api/placement").containsKey("idleMinutes"), "no health route");
+        } finally {
+            remote.health = base + "}";
         }
     }
 

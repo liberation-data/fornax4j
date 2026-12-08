@@ -120,10 +120,13 @@ Fornax4j Studio lists these same `capabilities` for each model it shows from a s
 same traits, worked out the same way, for the models on its own computer and the catalogue's sets, so its Tools segment
 holds the chat models that list `tools`.
 
-`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true}`: `load` is
+`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
+"idle_minutes": 15}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
-whether a client may [download a model](#downloading-a-model), and `context_sizes` that a load or pin takes a
-[context size](#context-size) and the estimate route answers. A server from before each leaves it out. Errors are OpenAI's: the HTTP status and
+whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
+[context size](#context-size) and the estimate route answers, and `idle_minutes` how long a model stays loaded unused
+before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle). A
+server from before each leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
@@ -492,8 +495,9 @@ unloading one doesn't):
 fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
 the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)). Fornax4j Studio
 connected to a server, in server mode or as a workspace in a Desk host, loads, unloads and pins through them, from its
-Models window, the server's chat, vision and embedding models alike (an embedding model loaded there is for the
-server's other clients, such as the host's apps): it offers them when `GET /health` says how the server loads (`load`), as a server with these routes
+Models window, every kind of model the server lists alike: chat, vision, embedding, image, song, speech, transcription,
+stems and rerank (one loaded there that Studio doesn't run on a server yet, such as an embedding or image model, is for
+the server's other clients, such as the host's apps): it offers them when `GET /health` says how the server loads (`load`), as a server with these routes
 does, and shows each refusal as the server's, under its name.
 
 ```sh
@@ -533,10 +537,26 @@ Each save writes a temporary file beside it and renames it into place, so a cras
 that fails (a read-only or full disk) is logged as a warning, and the route still answers `200`: the pin holds until
 the server stops, and the next pin or unpin saves the whole set again.
 
+Models named by Hub reference outlast a restart too. A catalogue model is listed whenever it is on disk, but a model
+named only by its `org/name:TAG` reference (a reranker, a stems model, any GGUF) is served because it was asked for:
+downloaded with [`POST /download`](#downloading-a-model), or loaded or pinned with `POST /load` or `/pin` (with
+`--allow-downloads`, which lets any reference on disk be). The server saves each such model in the same data
+directory, as `requested.json` (`{"requested": ["org/name:Q8_0"]}`, each by its id as `GET /v1/models` lists it),
+once its download has finished or its load has succeeded; a download that fails or is stopped, or a load that is
+refused, saves nothing, and neither does a model given with `-m`, which is served whenever it is given. At start,
+before the pins are restored and before it listens, the server serves each saved model again whose files are in the
+model cache, with either `--load` and without `--allow-downloads`: listed as `not_loaded`, and loadable by
+`POST /load` or `/pin` (or by a request, with `--load on-request`). An unload or an unpin doesn't remove a model from
+the file: it is still on disk. Deleting its files does: the server has no route that deletes a model, so a start that
+doesn't find a saved model's files drops it from the file, logs that it did, and doesn't list it, as a catalogue model
+that isn't on disk isn't listed. Download it again to bring it back. A `requested.json` that can't be read is logged,
+and the server starts without those models; the next one saved replaces the file. Saves are written as `pins.json`'s
+are, and one that fails is logged as a warning, with the model served until the server stops.
+
 The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else `fornax/server` in the platform's
 place for an application's data: `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, and
 `$XDG_DATA_HOME` (`~/.local/share`) on Linux. In Java, `.dataDir(path)` sets it; without one (the builder's default)
-nothing is saved, and pins last until the server stops.
+nothing is saved, and pins, and models named by reference, last until the server stops.
 
 ### Context size
 
@@ -613,7 +633,8 @@ anyone running `fornax pull` on the server's machine. It takes what `fornax pull
 reference pins too). Like the other model routes, it takes no body and needs the server's key. It answers `202` with
 the model as `GET /v1/models` lists it, downloading; a model on disk already is a `200`, and nothing is downloaded.
 `--allow-downloads` isn't needed: the route is an explicit, keyed action, not a request quietly fetching the model it
-names, and a model downloaded so is served after, as an `-m` model is (until the server stops). A catalogue model no
+names, and a model downloaded so is served after, as an `-m` model is, and after a restart too while its files are on
+disk, if the server has a data directory ([below the pins](#load-unload-and-pin)). A catalogue model no
 route here serves (a video model), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
 `404` (`model_not_found`), before anything is downloaded.
 
@@ -732,9 +753,9 @@ fornax server [-m MODEL]... [options]
   --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
                        it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                        client quietly loads a large one (the -m models still load at start)
-  --data-dir DIR       where the pinned models are saved, to be pinned again at the next start (default
-                       FORNAX_DATA_DIR, if set, else $XDG_DATA_HOME/fornax/server or
-                       ~/.local/share/fornax/server)
+  --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
+                       to come back at the next start (default FORNAX_DATA_DIR, if set, else
+                       $XDG_DATA_HOME/fornax/server or ~/.local/share/fornax/server)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)

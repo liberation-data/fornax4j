@@ -74,12 +74,15 @@ import java.util.function.Consumer;
  *       a model on disk loaded strictly (nothing unloaded for it), unloaded once its requests are done, pinned or
  *       unpinned ({@link LocalProvider.Action}), a load or pin with the body's {@code context_length} if it has one;
  *       the pins saved in the {@link Builder#dataDir}, if any, with their sizes, and restored at start, before the
- *       models it starts with</li>
+ *       models it starts with; a model named by reference that loads or pins is served from then on, as one
+ *       downloaded is</li>
  *   <li>{@code GET /v1/models/{id}/estimate?context_length=N}: what loading a language model with each size asked
  *       about would take of the memory budget, and whether it would fit now ({@link #estimate})</li>
  *   <li>{@code POST /v1/models/{id}/download} and {@code DELETE /v1/models/{id}/download}: a model downloaded to the
  *       cache in the background, by {@code fornax pull}'s names and checks, its progress in {@code GET /v1/models};
- *       or its download stopped, its partial files deleted ({@link Builder#downloadRoute})</li>
+ *       or its download stopped, its partial files deleted ({@link Builder#downloadRoute}); a model named by reference
+ *       served from then on, and saved in the {@link Builder#dataDir}, if any, to be served again at start while its
+ *       files are in the cache ({@link SavedRequested})</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
  *       Jina and Cohere use ({@code query}, {@code documents}, {@code top_n}; {@code results} of {@code index} and
@@ -152,6 +155,8 @@ public final class FornaxServer implements AutoCloseable {
     private final LocalRuntime.Loading loading;
     /** Whether {@code POST /v1/models/{id}/download} downloads ({@link Builder#downloadRoute}). */
     private final boolean downloadRoute;
+    /** How long a model stays loaded unused, as {@code /health} says it ({@link #idleMinutes}); null for never. */
+    private final Duration idleTimeout;
     private final Guard guard;
     private final Consumer<String> log;
     private final long maxBody;
@@ -164,6 +169,11 @@ public final class FornaxServer implements AutoCloseable {
     private final Runnable warm;
     /** The pins saved in the data directory ({@link Builder#dataDir}), restored at start; null for none. */
     private final SavedPins pins;
+    /**
+     * The models named by reference served because they were asked for, saved in the data directory and served again
+     * at start; null for none (no data directory, or engines of a test's own).
+     */
+    private final SavedRequested requested;
     /** Held while a transcription's audio is decoded and transcribed: one at a time (see {@link #transcriptions}). */
     private final java.util.concurrent.Semaphore transcribing = new java.util.concurrent.Semaphore(1);
     /** Held while a song is decoded, separated and its stems sent: one at a time (see {@link #stems}). */
@@ -192,6 +202,8 @@ public final class FornaxServer implements AutoCloseable {
         this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
         this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
         this.engines = b.engines != null ? b.engines : new ProviderEngines(b.settings(), b.languageEngine);
+        // the pool's own, which a test's engines set apart from the builder's
+        this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
         // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
         this.warm = engines instanceof ProviderEngines provided
                 ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
@@ -199,6 +211,8 @@ public final class FornaxServer implements AutoCloseable {
         // and with the context it was pinned with, if any: the size the pin is honoured with
         if (pins != null && engines instanceof ProviderEngines provided)
             provided.runtime().savedPins(pins::saved, pins::context);
+        this.requested = b.dataDir != null && engines instanceof ProviderEngines provided
+                ? new SavedRequested(b.dataDir, provided.runtime(), provided::startedWith, log) : null;
         this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
         this.executor = Executors.newCachedThreadPool(r -> {
@@ -240,8 +254,10 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * Pins again the models saved as pinned in the {@link Builder#dataDir} (one that can't be is logged and kept, never
-     * stopping the start), then downloads and loads the models given to {@link Builder#model}, then answers requests.
+     * Serves again the models named by reference that were downloaded or loaded when asked and are still on disk
+     * ({@link SavedRequested}), and pins again the models saved as pinned in the {@link Builder#dataDir} (one that
+     * can't be is logged and kept, never stopping the start), then downloads and loads the models given to
+     * {@link Builder#model}, then answers requests.
      * The pins first: they are absolute, so they win the memory budget, and a model given to start with that doesn't fit
      * beside them fails the start, its message naming the pinned models that hold the memory; as does one saved as
      * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
@@ -251,6 +267,7 @@ public final class FornaxServer implements AutoCloseable {
      */
     public FornaxServer start() {
         try {
+            if (requested != null) requested.restore();   // first: a saved pin of one needs it served
             if (pins != null) pins.restore(engines);
             warm.run();
             if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
@@ -322,6 +339,19 @@ public final class FornaxServer implements AutoCloseable {
         }
     }
 
+    /**
+     * An idle timeout as {@code /health}'s {@code idle_minutes} says it: whole minutes as an integer, as
+     * {@code --idle-minutes} sets them, else a fraction of one (a timeout set in seconds through the builder); null for
+     * a server that never unloads a model for being idle ({@code --idle-minutes 0}). By seconds, not milliseconds,
+     * which a "forever" ({@code ChronoUnit.FOREVER}) has too many of for a long.
+     */
+    static Number idleMinutes(Duration idleTimeout) {
+        if (idleTimeout == null) return null;
+        long seconds = idleTimeout.getSeconds();
+        return seconds % 60 == 0 && idleTimeout.getNano() == 0 ? (Number) (seconds / 60)
+                : (Number) (seconds / 60.0 + idleTimeout.getNano() / 60e9);
+    }
+
     /** What the log says of a model a bounded close left: its id and use, and whether it was loading or in use. */
     static String stuckWords(ModelPool.Entry e, Duration timeout) {
         String key = e.key();
@@ -338,10 +368,11 @@ public final class FornaxServer implements AutoCloseable {
     private Route route(String method, String path) {
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
         // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
-        // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes)
+        // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
+        // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
-                    "downloads", downloadRoute, "context_sizes", true)) : null;
+                    "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout))) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -1466,8 +1497,12 @@ public final class FornaxServer implements AutoCloseable {
          * as one does), or at the next start that can, or let go by an unpin or unload,
          * which answers 200 for it even when the model isn't on disk. An unreadable file is logged, and the server starts
          * with nothing pinned. A save that fails is logged, and the route still answers 200: its pin holds until the
-         * server stops. Made when first saved to. Null (the default) saves nothing: pins last until the server stops.
-         * {@code fornax server} gives it one ({@code --data-dir}).
+         * server stops. And the models named by reference ({@code org/name:TAG}) that a download route fetched or a model
+         * route loaded or pinned, in {@code requested.json}, served again at start, before the pins, while their files
+         * are in the cache (one whose files are gone is dropped), so that a reranker or a stems model added by a client
+         * stays listed and loadable without {@link #allowDownloads} ({@link SavedRequested}). Made when first saved to.
+         * Null (the default) saves nothing: pins and those models last until the server stops. {@code fornax server}
+         * gives it one ({@code --data-dir}).
          */
         public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
 

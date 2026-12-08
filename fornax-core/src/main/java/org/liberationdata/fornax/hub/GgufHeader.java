@@ -4,6 +4,7 @@ import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * A GGUF file's header, read without loading the model: its metadata, the scalar and string values by key (arrays,
@@ -37,11 +39,30 @@ public final class GgufHeader {
     public static Map<String, Object> read(Path file) {
         Map<String, Object> out = new LinkedHashMap<>();
         try (var in = new Reader(file)) {
-            if (in.isGguf()) in.metadata(out, new HashSet<>());
+            if (in.isGguf()) in.metadata(out, new HashSet<>(), key -> false);
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {
             // A truncated, corrupt or unreadable file: whatever was read before it.
         }
         return out;
+    }
+
+    /**
+     * The scalar and string metadata at the start of a GGUF, read from {@code in} (which is left open) up to the first
+     * key {@code stop} takes, or to the end of the metadata: for a header read over the network, where a stream holds
+     * only the first bytes of the file and the keys a caller wants come before the tokenizer's arrays, which are most of
+     * a header's megabytes. Empty when {@code in} isn't a GGUF, or ends (or is damaged) before either: the keys read so
+     * far would say nothing of those not reached, so none are given.
+     */
+    public static Optional<Map<String, Object>> readUntil(InputStream in, Predicate<String> stop) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        try {
+            var r = new Reader(in);
+            if (!r.isGguf()) return Optional.empty();
+            r.metadata(out, new HashSet<>(), stop);
+            return Optional.of(out);
+        } catch (IOException | IllegalArgumentException | ArithmeticException e) {
+            return Optional.empty();
+        }
     }
 
     /** A tensor as the header lists it: its ggml type, and where its data starts after {@link Contents#dataStart}. */
@@ -84,7 +105,7 @@ public final class GgufHeader {
             if (!in.isGguf()) throw new IOException(file.getFileName() + " isn't a GGUF");
             Map<String, Object> metadata = new LinkedHashMap<>();
             Set<String> arrays = new HashSet<>();
-            long count = in.metadata(metadata, arrays);
+            long count = in.metadata(metadata, arrays, key -> false);
             List<Tensor> tensors = new ArrayList<>();
             for (long t = 0; t < count; t++) {
                 long name = in.length();
@@ -145,8 +166,24 @@ public final class GgufHeader {
 
     /** {@link #embedding(Path)} for a model's metadata already {@link #read}, as a caller that keeps headers has it. */
     public static Optional<Boolean> embedding(Map<String, Object> h) {
-        Object pooling = h.get(h.get("general.architecture") + ".pooling_type");
-        return pooling instanceof Number n ? Optional.of(EMBEDDING_POOLING.contains(n.longValue())) : Optional.empty();
+        return pooling(h).map(EMBEDDING_POOLING::contains);
+    }
+
+    /** The pooling type of the header's architecture ({@code <arch>.pooling_type}), as llama.h numbers it, if it has one. */
+    private static Optional<Long> pooling(Map<String, Object> h) {
+        return h.get(h.get("general.architecture") + ".pooling_type") instanceof Number n ? Optional.of(n.longValue()) : Optional.empty();
+    }
+
+    /** llama.h's pooling types by number ({@code llama_pooling_type}), as the header's key gives them. */
+    private static final List<String> POOLING_TYPES = List.of("none", "mean", "cls", "last", "rank");
+
+    /**
+     * The pooling type of a model's metadata already {@link #read}, by llama.h's name for it: {@code none}, {@code mean},
+     * {@code cls}, {@code last} or {@code rank}, from its architecture's {@code <arch>.pooling_type}. Empty when the
+     * header has none (as a chat model's hasn't), or one llama.h doesn't name.
+     */
+    public static Optional<String> poolingType(Map<String, Object> h) {
+        return pooling(h).filter(n -> n >= 0 && n < POOLING_TYPES.size()).map(n -> POOLING_TYPES.get(n.intValue()));
     }
 
     /** llama.h's rank pooling type: a reranker's, whose classifier head scores a query and a document together. */
@@ -161,9 +198,7 @@ public final class GgufHeader {
     public static boolean reranker(Path gguf) { return reranker(read(gguf)); }
 
     /** {@link #reranker(Path)} for a model's metadata already {@link #read}, as a caller that keeps headers has it. */
-    public static boolean reranker(Map<String, Object> h) {
-        return h.get(h.get("general.architecture") + ".pooling_type") instanceof Number n && n.longValue() == RANK_POOLING;
-    }
+    public static boolean reranker(Map<String, Object> h) { return pooling(h).filter(n -> n == RANK_POOLING).isPresent(); }
 
     /**
      * Whether a GGUF is a stem-separation model (HTDemucs, a RoFormer, ...), by its header rather than its name: the
@@ -181,7 +216,9 @@ public final class GgufHeader {
         private final DataInputStream in;
         long at;
 
-        Reader(Path file) throws IOException { in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file), 1 << 16)); }
+        Reader(Path file) throws IOException { this(Files.newInputStream(file)); }
+
+        Reader(InputStream stream) { in = new DataInputStream(new BufferedInputStream(stream, 1 << 16)); }
 
         boolean isGguf() throws IOException {
             byte[] magic = in.readNBytes(4);
@@ -189,13 +226,17 @@ public final class GgufHeader {
             return new String(magic, StandardCharsets.US_ASCII).equals("GGUF");
         }
 
-        /** Reads the version, the counts and every key into out (an array's key into arrays); gives the tensor count. */
-        long metadata(Map<String, Object> out, Set<String> arrays) throws IOException {
+        /**
+         * Reads the version, the counts and every key into out (an array's key into arrays), stopping before the value
+         * of the first key that stop takes; gives the tensor count.
+         */
+        long metadata(Map<String, Object> out, Set<String> arrays, Predicate<String> stop) throws IOException {
             u32();                              // version
             long tensors = length(), keys = length();
             if (tensors > MAX_TENSORS) throw new IOException(tensors + " tensors");
             for (long k = 0; k < keys; k++) {
                 String key = string(length());
+                if (stop.test(key)) break;
                 int type = (int) u32();
                 if (type == ARRAY) arrays.add(key);
                 Object v = value(type);

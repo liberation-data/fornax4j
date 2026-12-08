@@ -102,14 +102,20 @@ abstract class ModelsContract {
         Files.write(reranker(),
                 org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
         Files.write(separator(), org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "htdemucs", "stems.model", "htdemucs"));
-        fornax = open(settings(LocalRuntime.Loading.ON_REQUEST), MemoryReader.linux(dir.resolve("machine")));
+        fornax = open(settings(LocalRuntime.Loading.ON_REQUEST, null), MemoryReader.linux(dir.resolve("machine")));
     }
 
     /** The side's settings, its models loading as {@code loading} says. */
-    LocalRuntime.Settings settings(LocalRuntime.Loading loading) {
+    LocalRuntime.Settings settings(LocalRuntime.Loading loading) { return settings(loading, null); }
+
+    /** The contract's settings, with this idle timeout (null: never unload an idle model). */
+    LocalRuntime.Settings settings(java.time.Duration idleTimeout) { return settings(LocalRuntime.Loading.ON_REQUEST, idleTimeout); }
+
+    /** The side's settings, its models loading as {@code loading} says, with this idle timeout (null: never). */
+    LocalRuntime.Settings settings(LocalRuntime.Loading loading, java.time.Duration idleTimeout) {
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
-        return new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 0, 1,
+        return new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, idleTimeout, 0, 1,
                 List.of(odd().toString(), reranker().toString(), separator().toString()), false, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256, wording(),
                 PullListener.NONE, s -> logging.accept(s));
     }
@@ -594,6 +600,20 @@ abstract class ModelsContract {
     @Test void contextSizesAreTaken() {
         assertTrue(fornax.takesContextSizes(CHAT));
         assertTrue(fornax.takesContextSizes(IMAGE));
+    }
+
+    /**
+     * How long an idle model stays loaded is said on both sides, alike (fornax4j#542): the runtime's idle timeout, in
+     * process as from a server's {@code /health}; empty for one that never unloads an idle model.
+     */
+    @Test void theIdleTimeoutIsSaid() throws Exception {
+        assertTrue(fornax.reportsIdleTimeout(CHAT));
+        assertEquals(java.util.Optional.empty(), fornax.idleTimeout(CHAT), "these settings never unload an idle model");
+        fornax.close();
+        closeSide();
+        fornax = open(settings(java.time.Duration.ofMinutes(7)), MemoryReader.linux(dir.resolve("machine")));
+        assertTrue(fornax.reportsIdleTimeout(IMAGE));
+        assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(7)), fornax.idleTimeout(IMAGE));
     }
 
     /** A size past the model's trained window is refused, naming the window; nothing is loaded for it. */
