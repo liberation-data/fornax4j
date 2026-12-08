@@ -5,12 +5,9 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,7 +30,7 @@ class ParentExitTest {
         try {
             Process server = StudioProcess.of(StudioServer.class, tmp, Map.of("FORNAX_STUDIO_PARENT_PID", String.valueOf(parent.pid()))).start();
             try {
-                var out = new Output(server);
+                var out = new StudioProcess.Output(server);
                 out.listening.get(2, TimeUnit.MINUTES);
                 assertTrue(server.isAlive(), out::text);
                 parent.destroyForcibly();   // SIGKILL: the app gets no say
@@ -49,11 +46,22 @@ class ParentExitTest {
         assertTrue(parent.waitFor(30, TimeUnit.SECONDS));
         Process server = StudioProcess.of(StudioServer.class, tmp, Map.of("FORNAX_STUDIO_PARENT_PID", String.valueOf(parent.pid()))).start();
         try {
-            var out = new Output(server);
+            var out = new StudioProcess.Output(server);
             assertTrue(server.waitFor(EXIT_SECONDS, TimeUnit.SECONDS), out::text);
-            out.reader.join();
+            assertTrue(out.reader.join(Duration.ofMinutes(1)), out::text);   // the last lines
             assertEquals(0, server.exitValue(), out::text);
             assertFalse(out.text().contains(StudioProcess.LISTENING), out::text);
+        } finally { server.destroyForcibly(); }
+    }
+
+    /** A blank value is no parent: the server starts, as when it is unset. */
+    @Test
+    void aBlankParentIsNone() throws Exception {
+        Process server = StudioProcess.of(StudioServer.class, tmp, Map.of("FORNAX_STUDIO_PARENT_PID", " ")).start();
+        try {
+            var out = new StudioProcess.Output(server);
+            out.listening.get(2, TimeUnit.MINUTES);
+            assertTrue(server.isAlive(), out::text);
         } finally { server.destroyForcibly(); }
     }
 
@@ -62,35 +70,12 @@ class ParentExitTest {
     void aParentThatIsntANumberFailsTheStart() throws Exception {
         Process server = StudioProcess.of(StudioServer.class, tmp, Map.of("FORNAX_STUDIO_PARENT_PID", "the-app")).start();
         try {
-            var out = new Output(server);
+            var out = new StudioProcess.Output(server);
             assertTrue(server.waitFor(EXIT_SECONDS, TimeUnit.SECONDS), out::text);
-            out.reader.join();
+            assertTrue(out.reader.join(Duration.ofMinutes(1)), out::text);   // the last lines
             assertEquals(1, server.exitValue(), out::text);
             assertTrue(out.text().contains("NumberFormatException"), out::text);
             assertFalse(out.text().contains(StudioProcess.LISTENING), out::text);
         } finally { server.destroyForcibly(); }
-    }
-
-    /** The server's output as it comes, and when it says it listens. */
-    static final class Output {
-        final StringBuffer text = new StringBuffer();
-        final CompletableFuture<Void> listening = new CompletableFuture<>();
-        final Thread reader;
-
-        Output(Process p) {
-            reader = Thread.ofVirtual().start(() -> {
-                try (var r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                    for (String l; (l = r.readLine()) != null; ) {
-                        text.append(l).append('\n');
-                        if (l.contains(StudioProcess.LISTENING)) listening.complete(null);
-                    }
-                } catch (Exception ignored) {
-                    // the process has gone
-                }
-                listening.completeExceptionally(new AssertionError("ended without listening: " + text));
-            });
-        }
-
-        String text() { return text.toString(); }
     }
 }

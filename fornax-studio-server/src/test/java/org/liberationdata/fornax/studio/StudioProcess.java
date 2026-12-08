@@ -1,10 +1,14 @@
 package org.liberationdata.fornax.studio;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Studio's server in a JVM of its own, for a test of what happens to the process: no models, every engine that can be a
@@ -32,5 +36,28 @@ final class StudioProcess {
                 "HF_HUB_CACHE", Files.createDirectories(tmp.resolve("hub")).toString(), "HF_HUB_OFFLINE", "1"));
         pb.environment().putAll(env);
         return pb;
+    }
+
+    /** The server's output as it comes, and when it says it listens: never, if it ends first. */
+    static final class Output {
+        final StringBuffer text = new StringBuffer();
+        final CompletableFuture<Void> listening = new CompletableFuture<>();
+        final Thread reader;
+
+        Output(Process p) {
+            reader = Thread.ofVirtual().start(() -> {
+                try (var r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                    for (String l; (l = r.readLine()) != null; ) {
+                        text.append(l).append('\n');
+                        if (l.contains(LISTENING)) listening.complete(null);
+                    }
+                } catch (Exception ignored) {
+                    // the process has gone
+                }
+                listening.completeExceptionally(new AssertionError("ended without listening: " + text));
+            });
+        }
+
+        String text() { return text.toString(); }
     }
 }
