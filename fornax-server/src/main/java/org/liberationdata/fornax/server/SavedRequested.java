@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The models named by Hub reference that the server serves because it was asked to, saved in its data directory
@@ -51,15 +52,18 @@ final class SavedRequested {
 
     private final Path file;
     private final LocalRuntime runtime;
+    /** Whether the server was started with a model, by id ({@link ProviderEngines#startedWith}): not kept here. */
+    private final Predicate<String> startedWith;
     private final Consumer<String> log;
     /** The ids saved, in the order added. Under this object's lock, with the save that follows a change. */
     private final Set<String> ids = new LinkedHashSet<>();
     /** Whether the last save failed: the next add saves again even if it changes nothing. Under this object's lock. */
     private boolean unsaved;
 
-    SavedRequested(Path dataDir, LocalRuntime runtime, Consumer<String> log) {
+    SavedRequested(Path dataDir, LocalRuntime runtime, Predicate<String> startedWith, Consumer<String> log) {
         this.file = dataDir.resolve(FILE);
         this.runtime = runtime;
+        this.startedWith = startedWith;
         this.log = log;
     }
 
@@ -115,10 +119,10 @@ final class SavedRequested {
 
     /**
      * After a model was served as requested ({@link LocalRuntime#requested}): adds it if it is kept here
-     * ({@link #keeps}), and saves the set if it changed, or the last save failed.
+     * ({@link #keeps}) and the server wasn't started with it, and saves the set if it changed, or the last save failed.
      */
     synchronized void add(String id) {
-        if (!keeps(id)) return;
+        if (!keeps(id) || startedWith.test(id)) return;
         if (ids.add(id) || unsaved) save();
     }
 

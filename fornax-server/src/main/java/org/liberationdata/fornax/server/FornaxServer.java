@@ -208,7 +208,7 @@ public final class FornaxServer implements AutoCloseable {
         if (pins != null && engines instanceof ProviderEngines provided)
             provided.runtime().savedPins(pins::saved, pins::context);
         this.requested = b.dataDir != null && engines instanceof ProviderEngines provided
-                ? new SavedRequested(b.dataDir, provided.runtime(), log) : null;
+                ? new SavedRequested(b.dataDir, provided.runtime(), provided::startedWith, log) : null;
         this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
         this.executor = Executors.newCachedThreadPool(r -> {

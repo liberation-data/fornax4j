@@ -2193,6 +2193,42 @@ class ModelRoutesTest {
         assertEquals("{\"requested\":[\"" + RANK_REF + "\"]}\n", Files.readString(file));
     }
 
+    /**
+     * A download through the route of a model the server was started with (-m) saves nothing, as its load doesn't: -m
+     * serves it whenever it is given, and only then.
+     */
+    @Test void aDownloadOfAModelTheServerStartedWithIsntSaved() throws Exception {
+        Path keep = data;
+        data = null;   // downloaded without saving anything
+        downloadRankAndStems();
+        data = keep;
+
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(STEMS_REF), false);
+        assertEquals(200, post("/v1/models/" + STEMS_REF + "/download").statusCode(), "on disk already");
+        download(RANK_REF);
+        assertEquals(List.of(RANK_REF), savedRequested(), "the -m model isn't saved");
+    }
+
+    /**
+     * A saved entry that isn't a model named by reference (a path, a URL) is dropped at start and
+     * not served, the start saying so; one saved twice is served and saved again once.
+     */
+    @Test void aSavedEntryThatIsntAReferenceIsDroppedAndADuplicateSavedOnce() throws Exception {
+        downloadRankAndStems();
+        Path file = data.resolve(SavedRequested.FILE);
+        String path = dir.resolve("hf").toString();
+        Files.writeString(file, "{\"requested\": [" + org.liberationdata.fornax.Json.quote(RANK_REF) + ", "
+                + org.liberationdata.fornax.Json.quote(path) + ", \"https://huggingface.co/a/b\", "
+                + org.liberationdata.fornax.Json.quote(RANK_REF) + "]}");
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        for (String bad : List.of(path, "https://huggingface.co/a/b"))
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("not serving " + bad + " again, as saved in " + file
+                    + ": it isn't a model named by org/name:TAG reference")), bad + ": " + logged);
+        assertTrue(isListed(RANK_REF));
+        assertFalse(isListed(STEMS_REF), "not saved now");
+        assertEquals(List.of(RANK_REF), savedRequested(), "dropped, and the duplicate saved once");
+    }
+
     /** A save that fails is logged, and the model is served all the same; the next one added saves the whole set. */
     @Test void aSaveOfModelsDownloadedByReferenceThatFailsIsLogged() throws Exception {
         downloadRankAndStems();

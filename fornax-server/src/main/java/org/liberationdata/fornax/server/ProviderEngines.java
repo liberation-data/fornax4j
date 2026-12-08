@@ -695,9 +695,17 @@ final class ProviderEngines implements Engines {
         try { f = runtime.manage(model, action, contextLength, this::runnable); }
         catch (IllegalArgumentException | ContextMismatchException e) { throw apiError(e); }
         if ((action == LocalProvider.Action.LOAD || action == LocalProvider.Action.PIN) && SavedRequested.keeps(f.id())
-                && configured.stream().noneMatch(n -> models.canonical(n, f.use()).equals(f.id())))
+                && !startedWith(f.id()))
             runtime.requested(f.id());
         return listed(f.id(), f.use(), pooled());
+    }
+
+    /**
+     * Whether the server was started with this model ({@code -m}), by its id as listed: served whenever it is given and
+     * only then, so neither a load nor a download of it is kept for the next start ({@link SavedRequested}).
+     */
+    boolean startedWith(String id) {
+        return configured.stream().anyMatch(n -> models.canonical(n, models.use(n)).equals(id));
     }
 
     /**
