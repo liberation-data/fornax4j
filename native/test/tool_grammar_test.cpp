@@ -2,7 +2,9 @@
 // with no model: patch 0029 (#390, #391). parallel_tool_calls false allows one <tool_call> block, not several; a
 // required call (tool_choice required, or a named tool, which a server sends as required with it alone) comes first,
 // after any reasoning, with no text before it that could run on and never reach it. Auto's grammar is lazy, from
-// the first call's marker, so the text before a call is free there, as it was.
+// the first call's marker, so the text before a call is free there, as it was. Patch 0030 (#603): with a response
+// format, a required call is the reply, the schema kept for the answer after it; auto's reply is a call or the schema's
+// answer; none keeps the schema alone, as it was.
 #include "chat.h"
 #include <cstdio>
 #include <fstream>
@@ -27,7 +29,8 @@ static std::string rule(const std::string & grammar, const std::string & name) {
     return grammar.substr(start, end == std::string::npos ? std::string::npos : end - start);
 }
 
-static std::string grammar(const common_chat_templates * t, common_chat_tool_choice choice, bool parallel) {
+static std::string grammar(const common_chat_templates * t, common_chat_tool_choice choice, bool parallel,
+                           const std::string & schema = "") {
     common_chat_templates_inputs in;
     common_chat_msg user;
     user.role = "user";
@@ -37,6 +40,7 @@ static std::string grammar(const common_chat_templates * t, common_chat_tool_cho
                 {"get_time", "The local time in a city now", R"({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]})"}};
     in.tool_choice = choice;
     in.parallel_tool_calls = parallel;
+    in.json_schema = schema;
     return common_chat_templates_apply(t, in).grammar;
 }
 
@@ -53,6 +57,15 @@ int main(int argc, char ** argv) {
     // after the reasoning's optional group, the calls themselves: no text (an until-) before them
     std::string after = root.substr(root.rfind(")?") == std::string::npos ? 0 : root.rfind(")?") + 2);
     CHECK(after.find("until-") == std::string::npos && after.find("tool-calls") != std::string::npos);
+
+    const std::string schema = R"({"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]})";
+    std::string with_auto = rule(grammar(t.get(), COMMON_CHAT_TOOL_CHOICE_AUTO, true, schema), "root"),
+                with_required = rule(grammar(t.get(), COMMON_CHAT_TOOL_CHOICE_REQUIRED, true, schema), "root"),
+                with_none = rule(grammar(t.get(), COMMON_CHAT_TOOL_CHOICE_NONE, true, schema), "root");
+    CHECK(with_auto.find("tool-calls") != std::string::npos && with_auto.find("response-format") != std::string::npos);
+    CHECK(with_auto.find("until-") == std::string::npos);   // a call first, as a required one, or the schema's answer
+    CHECK(with_required.find("tool-calls") != std::string::npos && with_required.find("response-format") == std::string::npos);
+    CHECK(with_none.find("tool-calls") == std::string::npos && with_none.find("response-format") != std::string::npos);
     printf("ok\n");
     return 0;
 }

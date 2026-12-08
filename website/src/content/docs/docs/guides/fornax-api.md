@@ -161,6 +161,10 @@ The reply can still be cut short by `maxTokens` (its finish reason is then `leng
 object in a schema, here or in a tool's parameters, can have at most 256 optional properties, as llama.cpp's grammar
 can't take more: in-process and on a server alike, the request is refused with the same message.
 
+With tools too, the schema is the answer's: the model can call a tool first (with `ToolChoice.REQUIRED` it must), and
+its answer after the call's result follows the schema, as an agent asking for structured output expects. In the
+generic tool format, tools and a schema together are refused, as above.
+
 ## Images
 
 A user's message can show a [vision model](/docs/guides/vision/) images, as PNGs: `Image.of(png)` reads the size from

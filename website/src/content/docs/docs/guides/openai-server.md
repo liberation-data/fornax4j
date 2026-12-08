@@ -149,7 +149,7 @@ has none). A request takes:
 - `messages`, with `system`, `user`, `assistant` and `tool` roles, as OpenAI sends them
 - `tools`, `tool_choice` (`auto`, `none`, `required`, a function by name, or `allowed_tools`, as OpenAI's Java SDK and
   so Spring AI send it: its `mode` with its tools alone) and `parallel_tool_calls` (`false`: one call a turn), both
-  kept to by the grammar, not asked for in the prompt (not yet with `response_format`, which takes priority: [#603](https://github.com/liberation-data/fornax4j/issues/603)); a required call comes first, after any reasoning, and a tool
+  kept to by the grammar, not asked for in the prompt; beside a `response_format`, the schema is the answer's: a required call is the reply, and under `auto` the reply is a call or the schema's answer; a required call comes first, after any reasoning, and a tool
   named that isn't among `tools` is a 400 naming it, as is `required` with no `tools`. The reply's `tool_calls`
   (every call of the turn, each with an id of its own) and `finish_reason: "tool_calls"` come back as OpenAI's, and the tool results go back as `tool` messages. Tools are
   for a model that lists `tools` in `GET /v1/models`: one whose chat template can't be read is a 400. A model that

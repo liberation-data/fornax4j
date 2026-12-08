@@ -244,6 +244,39 @@ abstract class ChatContract {
         assertEquals(4L, org.liberationdata.fornax.Json.get(parsed, "answer"), r.text());
     }
 
+    /**
+     * Tools with a response schema, as an agent asking for structured output uses them (#603): the model calls the tool
+     * first, under auto as under required, and its answer after the call's result follows the schema; with tool_choice
+     * none, the schema alone.
+     */
+    @Test
+    void toolsWithAResponseSchemaCallThenAnswerToTheSchema() {
+        String schema = "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"celsius\":{\"type\":\"integer\"}},"
+                + "\"required\":[\"city\",\"celsius\"]}";
+        List<Message> conversation = new ArrayList<>(List.of(
+                Message.system("Use the tools for anything they can tell you."), Message.user("What is the weather in Oslo now?")));
+        var request = ChatRequest.of(conversation).withTools(List.of(WEATHER)).withResponseSchema(schema)
+                .withTemperature(0).withSeed(1).withMaxTokens(300);
+        Reply first = chat().chat(request, d -> {});
+        assertEquals("tool_calls", first.finishReason(), first.toString());
+        assertEquals("get_weather", first.toolCalls().getFirst().name(), first.toString());
+
+        Reply required = chat().chat(request.withToolChoice(ToolChoice.REQUIRED), d -> {});
+        assertEquals("get_weather", required.toolCalls().getFirst().name(), required.toString());
+
+        conversation.add(first.message());
+        conversation.add(Message.tool(first.toolCalls().getFirst().id(), "{\"city\":\"Oslo\",\"sky\":\"sunny\",\"celsius\":21}"));
+        Reply answer = chat().chat(request.withMessages(conversation), d -> {});
+        assertTrue(answer.toolCalls().isEmpty(), answer.toString());
+        Object parsed = org.liberationdata.fornax.Json.parse(answer.text().strip());
+        assertEquals(21L, org.liberationdata.fornax.Json.get(parsed, "celsius"), answer.text());
+
+        Reply none = chat().chat(request.withToolChoice(ToolChoice.NONE), d -> {});
+        assertTrue(none.toolCalls().isEmpty(), none.toString());
+        assertTrue(org.liberationdata.fornax.Json.get(org.liberationdata.fornax.Json.parse(none.text().strip()), "city") instanceof String,
+                none.text());
+    }
+
     /** Cancelling stops the reply, no piece comes after it, and the model is free for the next request soon. */
     @Test
     void cancellingAStreamedChatStopsIt() throws Exception {
