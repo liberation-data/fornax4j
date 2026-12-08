@@ -169,6 +169,9 @@ final class Catalog {
             LlamaModel.Weights.OCRIA_1.repo, LlamaModel.Weights.GLM_OCR.repo, LlamaModel.Weights.LIGHTONOCR_2_1B.repo,
             LlamaModel.Weights.QWEN3_ASR_0_6B.repo, LlamaModel.Weights.QWEN3_ASR_1_7B.repo);
     private static final Pattern NOT_CHAT_FILE = Pattern.compile("(?i).*(embed|vae|mmproj|reranker).*");
+    // A text encoder that an image or video model uses (UMT5-XXL's t5encoder, a CLIP text encoder) is a GGUF with no
+    // decoder: nothing to chat with, whatever its name (fornax-studio#152, #589).
+    private static final Set<String> ENCODER_ARCHITECTURES = Set.of("t5encoder", "clip");
     // Of a split GGUF, the first shard names the model (llama.cpp loads the rest beside it).
     private static final Pattern SHARD = Pattern.compile("(?i)(.*)-(\\d{5})-of-(\\d{5})\\.gguf");
 
@@ -239,9 +242,12 @@ final class Catalog {
                     String file = e.getKey();
                     String base = Path.of(file).getFileName().toString();
                     // an embedder or reranker by its name, or by its header's pooling type, which no chat model has; a
-                    // stem-separation model (HTDemucs) by its stems.cpp header, which has no pooling type
+                    // stem-separation model (HTDemucs) by its stems.cpp header, which has no pooling type; a text encoder
+                    // by its architecture
                     if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(header(e.getValue())).isPresent()
-                            || GgufHeader.stems(header(e.getValue()))) continue;
+                            || GgufHeader.stems(header(e.getValue()))
+                            || header(e.getValue()).get("general.architecture") instanceof String arch
+                                    && ENCODER_ARCHITECTURES.contains(arch)) continue;
                     var shard = SHARD.matcher(base);
                     List<Part> parts = new ArrayList<>();
                     if (shard.matches()) {
