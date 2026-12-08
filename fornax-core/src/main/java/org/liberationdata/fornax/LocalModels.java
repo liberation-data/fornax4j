@@ -132,6 +132,8 @@ public final class LocalModels {
     private final Set<String> requested = new java.util.concurrent.CopyOnWriteArraySet<>();
     /** The use a model's own file gave, by name, once the file is here: it doesn't change after. */
     private final Map<String, Capability> read = new ConcurrentHashMap<>();
+    /** What a model's own file says it is, by name, when that is an encoder for another model to use ({@link #encoder}). */
+    private final Map<String, String> encoders = new ConcurrentHashMap<>();
 
     /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
     public record Found(String key, String id, Capability use, Map<String, Path> files, ModelSet set) {
@@ -194,9 +196,8 @@ public final class LocalModels {
         Capability known = read.get(name);
         if (known != null) return known;
         Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty() : onDisk(name);
-        Capability use = use(name, gguf);
-        if (gguf.isPresent()) read.put(name, use);   // until it is downloaded, the name decides, and may be wrong
-        return use;
+        if (gguf.isEmpty()) return use(name, Map.of());   // until it is downloaded, the name decides, and may be wrong
+        return remember(name, GgufHeader.read(gguf.get()));
     }
 
     /**
@@ -204,9 +205,31 @@ public final class LocalModels {
      * a branch or tag ({@code @main}) has a file the cache alone can't name, so only whoever fetched it can read it.
      */
     public Capability reread(String name, Path gguf) {
-        Capability use = use(name, Optional.of(gguf));
+        if (ModelCatalog.byName(name).isPresent()) return use(name, Map.of());   // its header isn't read
+        return remember(name, GgufHeader.read(gguf));
+    }
+
+    /** What a name's own file, whose header this is, says it is for, and whether it is an encoder, remembered. */
+    private Capability remember(String name, Map<String, Object> header) {
+        Capability use = use(name, header);
+        encoder(header).ifPresentOrElse(e -> encoders.put(name, e), () -> encoders.remove(name));
         read.put(name, use);
         return use;
+    }
+
+    /**
+     * What a GGUF is, as a refusal says it, when its header says it is an encoder for another model to use
+     * ({@link GgufHeader#encoderOnly}), not a model of its own: such a file has no use here, chat or any other, as it
+     * has no decoder and pools nothing. A text encoder that image and video models use (UMT5-XXL's {@code t5encoder})
+     * would otherwise be taken for a chat model, as nothing else in its header says what it is (#590). Empty for any
+     * other header.
+     */
+    public static Optional<String> encoder(Map<String, Object> header) {
+        return GgufHeader.encoderOnly(header).map(arch -> switch (arch) {
+            case "t5encoder" -> "a text encoder that image and video models use (t5encoder), not a model to run on its own";
+            default -> "an encoder that other models use (" + arch + ": a vision or audio model's projector, or an image"
+                    + " model's text encoder), not a model to run on its own";
+        });
     }
 
     /**
@@ -216,7 +239,9 @@ public final class LocalModels {
      * for a name that says "demucs" or reranking for one that says "rerank"; else, with no header or one that doesn't
      * say, embeddings for a name that says so, else chat. A reranker is its own use, not chat: its GGUF is a language
      * model's with a classifier head, which llama.cpp would load for chat and answer nonsense with. So is a stems.cpp
-     * GGUF, whose header has no pooling type and would otherwise be taken for a chat model's.
+     * GGUF, whose header has no pooling type and would otherwise be taken for a chat model's. An encoder for another
+     * model to use ({@link #encoder}: a {@code t5encoder} or {@code clip} GGUF) has no use, so it is said to be for chat
+     * here, as its header says nothing else; {@link #find} refuses it for chat and every other use.
      */
     public static Capability use(String name, Optional<Path> gguf) {
         if (ModelCatalog.byName(name).isPresent()) return use(name, Map.of());   // its header isn't read
@@ -304,7 +329,8 @@ public final class LocalModels {
      *
      * @throws UnknownModelException    for a name that names nothing here, or that this doesn't serve
      * @throws IllegalArgumentException for a model that can't be used so (another kind, a set named by path, a file
-     *                                  that isn't a GGUF), or a use not among {@link #USES}
+     *                                  that isn't a GGUF, an encoder for another model: {@link #encoder}), or a use
+     *                                  not among {@link #USES}
      * @throws UncheckedIOException     when the Hub or the disk fails
      */
     public Found find(String model, Capability use, boolean fetch) {
@@ -313,7 +339,9 @@ public final class LocalModels {
         String name = canonical(model, use);
         Found known = found.get(key(use, name));   // a name found once needs no hub (nor its progress line) again
         if (known != null) return known;
-        checkExclusive(name, use, knownUse(name));   // before anything is fetched
+        Capability actual = knownUse(name);   // before anything is fetched
+        checkEncoder(name);
+        checkExclusive(name, use, actual);
         Found f = locate(name, use, fetch);
         if (fetch) found.put(key(use, name), f);
         return f;
@@ -335,6 +363,18 @@ public final class LocalModels {
                     + (actual == Capability.RERANK ? "scores documents against a query" : "splits a song into stems")
                     + " (" + what(actual) + ")");
         throw new IllegalArgumentException(name + " isn't " + noun(use) + " (it is for " + what(actual) + "); " + takes(use));
+    }
+
+    /**
+     * Refuses a model whose own file, read once it is on disk ({@link #use(String)}, {@link #reread}), is an encoder
+     * for another model to use ({@link #encoder}), for every use: llama.cpp would load a text encoder for chat, with
+     * nothing to answer with.
+     *
+     * @throws IllegalArgumentException saying what the model is
+     */
+    private void checkEncoder(String name) {
+        String encoder = encoders.get(name);
+        if (encoder != null) throw new IllegalArgumentException(name + " is " + encoder);
     }
 
     /** An exclusive use's model, as a refusal names it: "a reranker", "a stem-separation model". */
@@ -415,9 +455,13 @@ public final class LocalModels {
         } catch (IOException e) { throw new UncheckedIOException(name + ": " + e, e); }
         String role = use == Capability.TRANSCRIPTION ? (files.containsKey("gguf") ? "gguf" : transcriptionRole) : "gguf";
         if (!files.containsKey(role)) throw new IllegalArgumentException(name + " isn't a GGUF model (it names " + files.keySet() + ")");
-        // fetched just now, so its header is here to read: a reranker or stems model named for chat, or a model that
-        // isn't one named for reranking or stem separation, is refused
-        if (use != Capability.TRANSCRIPTION) checkExclusive(name, use, reread(name, files.get(role)));
+        // fetched just now, so its header is here to read: an encoder, a reranker or stems model named for chat, or a
+        // model that isn't one named for reranking or stem separation, is refused
+        if (use != Capability.TRANSCRIPTION) {
+            Capability actual = reread(name, files.get(role));
+            checkEncoder(name);
+            checkExclusive(name, use, actual);
+        }
         return new Found(key(use, name), name, use,
                 Map.of(use == Capability.TRANSCRIPTION ? transcriptionRole : "gguf", files.get(role)), null);
     }
@@ -634,6 +678,7 @@ public final class LocalModels {
                     out.put(name, new Here(name, Capability.EMBEDDING, traits(Capability.EMBEDDING, null), false));
         for (String name : requested) {   // downloaded when asked (a reference among them): served, so listed
             Capability use = use(name);
+            if (encoders.containsKey(name)) continue;   // an encoder has no use to list it for
             String id = canonical(name, use);
             if (uses.contains(use) && !out.containsKey(id))
                 out.put(id, new Here(id, use, traits(id, use, ModelCatalog.byName(id).orElse(null), template), false));

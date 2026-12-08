@@ -584,6 +584,23 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A GGUF that is an encoder for another model to use (#590) is the lookup's refusal when it is opened, as when it is
+     * called: a ModelRefusedException saying what it is (a server's 400 on model), not a plain IllegalArgumentException.
+     */
+    @Test
+    void anEncoderIsModelRefusedWhenOpenedAsWhenCalled() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String umt5 = Files.write(dir.resolve("umt5-xxl-encoder-Q8_0.gguf"),
+                    GgufHeaderTest.gguf("general.architecture", "t5encoder")).toString();
+            var open = assertThrows(ModelRefusedException.class, () -> p.open(umt5));
+            assertEquals(umt5 + " is " + LocalModelsTest.T5ENCODER, open.getMessage());
+            var call = assertThrows(ModelRefusedException.class, () -> p.call(umt5, Capability.CHAT, (Engine x) -> "no"));
+            assertEquals(open.getMessage(), call.getMessage());
+            assertTrue(p.loaded.isEmpty());
+        }
+    }
+
     /** A load the engine refuses as an IllegalArgumentException (a file it has no model for) is the model's fault too. */
     @Test
     void aLoadThatRefusesTheModelIsModelRefused() throws Exception {

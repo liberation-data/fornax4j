@@ -147,19 +147,41 @@ class LocalModelsTest {
      * answers for the file itself, as huggingface.co does for a small one.
      */
     @Test void aReferenceDownloadedForChatThatIsARerankerIsRefused() throws Exception {
-        String ref = "someone/scorer-GGUF:scorer-Q8_0.gguf", commit = "c".repeat(40);
-        byte[] gguf = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L);
+        String ref = "someone/scorer-GGUF:scorer-Q8_0.gguf";
+        var asked = new AtomicInteger();
+        var api = hubServing("scorer-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L), asked);
+        try {
+            var m = models(hubAt(api), new ModelPool(1L << 30, null), true);
+            assertEquals(Capability.CHAT, m.use(ref), "not downloaded: its name says chat");
+            assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, true)).startsWith(ref + " is a reranker"));
+            assertTrue(m.found(Capability.CHAT, ref).isEmpty(), "not remembered as found");
+            int before = asked.get();
+            assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, true)).startsWith(ref + " is a reranker"),
+                    "the file the refused download left behind is refused again");
+            assertEquals(before, asked.get(), "by its header on disk, before the Hub is asked again");
+            assertEquals(Capability.RERANK, m.use(ref), "its header, read once it is here");
+            assertEquals("RERANK:" + ref, m.find(ref, Capability.RERANK, true).key());
+        } finally {
+            api.stop(0);
+        }
+    }
+
+    /**
+     * A test's own Hub, on loopback, for one repo of one GGUF ({@code file}, of these bytes) at one commit, answering
+     * for the file itself as huggingface.co does for a small one; {@code asked} counts its requests. Started.
+     */
+    private static com.sun.net.httpserver.HttpServer hubServing(String file, byte[] gguf, AtomicInteger asked) throws Exception {
+        String commit = "c".repeat(40);
         var blob = new java.io.ByteArrayOutputStream();
         blob.write(("blob " + gguf.length + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         blob.write(gguf);
         String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest(blob.toByteArray()));
-        var asked = new AtomicInteger();
         var api = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
         api.createContext("/", x -> {
             asked.incrementAndGet();
             try (x) {
                 byte[] body = x.getRequestURI().getPath().startsWith("/api/models/")
-                        ? ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"scorer-Q8_0.gguf\",\"size\":"
+                        ? ("{\"sha\":\"" + commit + "\",\"siblings\":[{\"rfilename\":\"" + file + "\",\"size\":"
                                 + gguf.length + "}]}").getBytes(java.nio.charset.StandardCharsets.UTF_8)
                         : gguf;
                 x.getResponseHeaders().set("X-Repo-Commit", commit);
@@ -174,19 +196,79 @@ class LocalModelsTest {
             }
         });
         api.start();
+        return api;
+    }
+
+    /** A hub over the test's cache that downloads from {@link #hubServing}'s. */
+    private FornaxHub hubAt(com.sun.net.httpserver.HttpServer api) {
+        return FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
+                .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
+    }
+
+    /** What a refusal says a t5encoder GGUF is, and a clip one (#590). */
+    static final String T5ENCODER = "a text encoder that image and video models use (t5encoder), not a model to run on its own",
+            CLIP = "an encoder that other models use (clip: a vision or audio model's projector, or an image model's text"
+                    + " encoder), not a model to run on its own";
+
+    /**
+     * A GGUF that is an encoder for another model to use (UMT5-XXL's t5encoder, a clip projector) is refused for every
+     * use, by path, saying what it is: its header has no pooling type, so it would have been loaded for chat, with no
+     * decoder to answer with (#590). Nothing else is said to be one: a T5 that decodes too, or a BERT that embeds.
+     */
+    @Test void anEncoderGgufIsRefusedForEveryUse() throws Exception {
+        String umt5 = gguf("umt5-xxl-encoder-Q8_0.gguf", "general.architecture", "t5encoder", "tokenizer.ggml.model", "t5").toString();
+        String clip = gguf("mmproj-F16.gguf", "general.architecture", "clip", "clip.has_vision_encoder", true).toString();
+        String t5 = gguf("t5.gguf", "general.architecture", "t5").toString();
+        var m = models(true, umt5, clip, t5);
+        for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.STEMS)) {
+            assertEquals(umt5 + " is " + T5ENCODER, badRequest(() -> m.find(umt5, use, false)), use.toString());
+            assertEquals(clip + " is " + CLIP, badRequest(() -> m.find(clip, use, true)), use.toString());
+        }
+        assertEquals("CHAT:" + t5, m.find(t5, Capability.CHAT, true).key(), "a T5 that decodes is no encoder alone");
+        m.requested(umt5);
+        m.requested(t5);
+        assertEquals(List.of(t5), m.here(LocalModels.USES).stream().map(LocalModels.Here::id).filter(id -> id.endsWith(".gguf")).toList(),
+                "an encoder downloaded when asked isn't listed, as it has no use to list it for");
+        assertEquals(Optional.of(T5ENCODER), LocalModels.encoder(header("general.architecture", "t5encoder")));
+        assertEquals(Optional.empty(), LocalModels.encoder(header("general.architecture", "bert", "bert.pooling_type", 2L)));
+        assertEquals(Optional.empty(), LocalModels.encoder(Map.of()));
+    }
+
+    /** A GGUF's metadata, as {@link org.liberationdata.fornax.hub.GgufHeader#read} gives it. */
+    private static Map<String, Object> header(Object... keysAndValues) {
+        return org.liberationdata.fornax.hub.GgufHeader.readUntil(new java.io.ByteArrayInputStream(GgufHeaderTest.gguf(keysAndValues)),
+                key -> false).orElseThrow();
+    }
+
+    /** A reference in the cache whose header says it is a text encoder is refused before anything is fetched. */
+    @Test void aCachedEncoderIsRefused() throws Exception {
+        String ref = "city96/umt5-xxl-encoder-gguf:Q8_0", commit = "c".repeat(40);
+        Path repo = dir.resolve("hf/models--city96--umt5-xxl-encoder-gguf");
+        Files.createDirectories(repo.resolve("snapshots/" + commit));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), commit);
+        Files.write(repo.resolve("snapshots/" + commit + "/umt5-xxl-encoder-Q8_0.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "t5encoder"));
+        var m = models(false, ref);
+        assertEquals(ref + " is " + T5ENCODER, badRequest(() -> m.find(ref, Capability.CHAT, false)));
+        assertEquals(ref + " is " + T5ENCODER, badRequest(() -> m.findDownloaded(ref, Capability.CHAT)));
+    }
+
+    /**
+     * A reference downloaded for chat whose header says it is a text encoder is refused once it is here, before it
+     * loads, and isn't remembered as found; the file left behind is refused again without the Hub.
+     */
+    @Test void aReferenceDownloadedThatIsAnEncoderIsRefused() throws Exception {
+        String ref = "someone/umt5-xxl-GGUF:umt5-xxl-encoder-Q8_0.gguf";
+        var asked = new AtomicInteger();
+        var api = hubServing("umt5-xxl-encoder-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "t5encoder"), asked);
         try {
-            var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(false).token(null)
-                    .endpoint(java.net.URI.create("http://127.0.0.1:" + api.getAddress().getPort())).build();
-            var m = models(hub, new ModelPool(1L << 30, null), true);
-            assertEquals(Capability.CHAT, m.use(ref), "not downloaded: its name says chat");
-            assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, true)).startsWith(ref + " is a reranker"));
+            var m = models(hubAt(api), new ModelPool(1L << 30, null), true);
+            assertEquals(ref + " is " + T5ENCODER, badRequest(() -> m.find(ref, Capability.CHAT, true)));
             assertTrue(m.found(Capability.CHAT, ref).isEmpty(), "not remembered as found");
             int before = asked.get();
-            assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, true)).startsWith(ref + " is a reranker"),
-                    "the file the refused download left behind is refused again");
+            assertEquals(ref + " is " + T5ENCODER, badRequest(() -> m.find(ref, Capability.EMBEDDING, true)));
             assertEquals(before, asked.get(), "by its header on disk, before the Hub is asked again");
-            assertEquals(Capability.RERANK, m.use(ref), "its header, read once it is here");
-            assertEquals("RERANK:" + ref, m.find(ref, Capability.RERANK, true).key());
         } finally {
             api.stop(0);
         }

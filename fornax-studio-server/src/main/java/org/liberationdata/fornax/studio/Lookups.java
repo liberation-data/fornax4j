@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
@@ -34,13 +35,20 @@ import java.util.stream.Collectors;
  * person gave goes anywhere but the Hub's file list, and the start of the model's GGUF, which the Hub's own address is
  * asked for with the token a download would send, and the CDN it redirects to without it ({@link RepoIndex}). A card that can't be read leaves the licence not stated, never
  * guessed. A repo with no GGUF is refused ({@link #NOT_GGUF}): Studio runs GGUF models, so it would download nothing it
- * could run, and so is one whose card names an architecture llama.cpp doesn't run ({@link #ARCHITECTURE}).
+ * could run, and so is one whose card names an architecture llama.cpp doesn't run ({@link #ARCHITECTURE}), and one
+ * whose GGUF's header says it is an encoder for another model to use ({@link #ENCODER}): a text encoder that image and
+ * video models use is no model to run on its own, however llama.cpp would load it.
  */
 final class Lookups {
     /** The reason a repo without a GGUF model is refused with. */
     static final String NOT_GGUF = "NOT_GGUF";
     /** The reason a model whose card names an architecture the engine doesn't run is refused with. */
     static final String ARCHITECTURE = "ARCHITECTURE";
+    /**
+     * The reason a GGUF that is an encoder for another model to use (a text encoder that image and video models use) is
+     * refused with: it has nothing to run on its own ({@link LocalModels#encoder}).
+     */
+    static final String ENCODER = "ENCODER";
 
     /** The reason a token the Hub refused for a public, ungated repo is reported with: the token is at fault, not the repo. */
     static final String TOKEN_REFUSED = "TOKEN_REFUSED";
@@ -132,8 +140,9 @@ final class Lookups {
      *                                  them), or with an unusable Hub address
      * @throws HubException             as the Hub refuses the file list: {@code NOT_FOUND}, {@code ACCESS_DENIED}, ...
      * @throws TokenRefused             when the Hub refuses the token for a repo whose public card says it isn't gated
-     * @throws Refused                  for a repo without a GGUF model ({@link #NOT_GGUF}), or a card naming an
-     *                                  architecture llama.cpp doesn't run ({@link #ARCHITECTURE})
+     * @throws Refused                  for a repo without a GGUF model ({@link #NOT_GGUF}), a card naming an
+     *                                  architecture llama.cpp doesn't run ({@link #ARCHITECTURE}), or a GGUF whose header
+     *                                  says it is an encoder for another model to use ({@link #ENCODER})
      */
     Map<String, Object> lookup(String name, String token) throws IOException {
         ModelRef ref = Pulls.reference(name);
@@ -176,6 +185,8 @@ final class Lookups {
         if (architecture instanceof String a && !a.equals("clip") && !ARCHITECTURES.contains(a))
             throw new Refused(ARCHITECTURE, ref.repo() + "'s model is a " + a + " model, which Fornax's engine (llama.cpp) doesn't run.");
         Map<String, Object> header = header(index, ref, info.commit(), picked);
+        var encoder = header == null ? Optional.<String>empty() : LocalModels.encoder(header);
+        if (encoder.isPresent()) throw new Refused(ENCODER, ref + " is " + encoder.get() + ".");
         return Json.obj("id", ref.toString(), "repo", ref.repo(), "revision", ref.revision(), "commit", info.commit(),
                 "files", files, "bytesTotal", total, "cardUrl", endpoint + "/" + ref.repo(),
                 "license", license instanceof String s && !s.isBlank() ? s : null,
@@ -196,7 +207,8 @@ final class Lookups {
      * answered all the same.
      */
     private static Map<String, Object> header(RepoIndex index, ModelRef ref, String commit, List<String> picked) {
-        String model = picked.stream().filter(p -> GgufFiles.isGguf(p) && !GgufFiles.isAuxiliary(p)).sorted().findFirst().orElse(null);
+        // an mmproj only when the tag names it alone (ModelRef.pick), so that its header, an encoder's, refuses it
+        String model = picked.stream().filter(GgufFiles::isGguf).sorted().findFirst().orElse(null);
         if (model == null) return null;
         try { return index.ggufMetadata(ref.repo(), commit, model, key -> key.startsWith("tokenizer.")).orElse(null); }
         catch (IOException | IllegalArgumentException e) { return null; }

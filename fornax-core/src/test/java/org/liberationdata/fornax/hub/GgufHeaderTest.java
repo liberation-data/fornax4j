@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -189,6 +190,23 @@ public class GgufHeaderTest {
         assertFalse(GgufHeader.stems(write("arch-only.gguf", gguf("general.architecture", "htdemucs"))), "stems.cpp writes the key");
         assertFalse(GgufHeader.stems(write("text.gguf", "not a gguf".getBytes(StandardCharsets.US_ASCII))));
         assertFalse(GgufHeader.stems(dir.resolve("missing.gguf")));
+    }
+
+    /**
+     * An encoder for another model to use, by its architecture: t5encoder (UMT5-XXL, a text encoder that image and video
+     * models use) and clip (a projector). Not an encoder-only model that embeds (bert), nor a T5 that decodes too (#590).
+     */
+    @Test void anEncoderForAnotherModelIsToldByItsArchitecture() throws Exception {
+        assertEquals(Optional.of("t5encoder"), GgufHeader.encoderOnly(write("umt5-xxl-encoder-Q8_0.gguf",
+                gguf("general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"))));
+        assertEquals(Optional.of("clip"), GgufHeader.encoderOnly(write("mmproj-F16.gguf",
+                gguf("general.architecture", "clip", "clip.has_vision_encoder", true))));
+        for (String arch : List.of("t5", "bert", "nomic-bert", "qwen3"))
+            assertEquals(Optional.empty(), GgufHeader.encoderOnly(write(arch + ".gguf", gguf("general.architecture", arch))), arch);
+        assertEquals(Optional.empty(), GgufHeader.encoderOnly(write("text.gguf", "not a gguf".getBytes(StandardCharsets.US_ASCII))));
+        assertEquals(Optional.empty(), GgufHeader.encoderOnly(dir.resolve("missing.gguf")));
+        // the one set that Studio's listing and lookups, the server and in-process providers all ask
+        assertEquals(Set.of("t5encoder", "clip"), GgufHeader.ENCODER_ARCHITECTURES);
     }
 
     @Test void readsScalarsAndStringsPastArrays() throws Exception {

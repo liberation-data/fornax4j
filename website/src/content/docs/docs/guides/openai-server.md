@@ -780,7 +780,11 @@ pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are),
 chat model's has none). A header that doesn't say (no pooling type) leaves it to the name: one with "embed" in it is
 loaded for embeddings, any other for chat. Only a header says a GGUF is a reranker, as llama.cpp reranks by it alone;
 the name (its file or repository name, with "rerank" in it) says so only until a reference is downloaded, as a name
-with "demucs" in it says a GGUF is for stem separation.
+with "demucs" in it says a GGUF is for stem separation. A GGUF whose header says it is an encoder for another model
+(its architecture is `t5encoder`, a text encoder that image and video models use, such as UMT5-XXL, or `clip`, a
+projector or an image model's text encoder) is loaded for nothing: a request that names it, a `-m` or a load is refused,
+a `400` on `model` saying what it is: "a text encoder that image and video models use (t5encoder), not a model to run
+on its own".
 
 ## Options
 

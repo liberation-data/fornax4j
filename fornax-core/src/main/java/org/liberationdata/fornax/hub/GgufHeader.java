@@ -211,6 +211,30 @@ public final class GgufHeader {
     /** {@link #stems(Path)} for a model's metadata already {@link #read}, as a caller that keeps headers has it. */
     public static boolean stems(Map<String, Object> h) { return h.get("stems.model") instanceof String; }
 
+    /**
+     * llama.cpp's architectures that are an encoder and nothing else, for another model to use: T5's encoder alone
+     * ({@code t5encoder}: UMT5-XXL and T5-XXL, the text encoders of Wan, Flux and others), and CLIP ({@code clip}: a
+     * vision or audio model's projector, or an image model's text encoder). Neither has a decoder, so neither chats,
+     * and neither pools a text into one vector, so neither embeds. The encoder-only architectures that do embed (bert,
+     * nomic-bert, modern-bert, ...) aren't here: their headers' pooling types say they are embedding models
+     * ({@link #embedding}). The one rule for every caller, a listing's, a lookup's, the server's and an in-process
+     * provider's: ask {@link #encoderOnly} rather than keep a copy (#590).
+     */
+    public static final Set<String> ENCODER_ARCHITECTURES = Set.of("t5encoder", "clip");
+
+    /**
+     * The architecture of a GGUF that is an encoder for another model to use, not a model of its own, by its header's
+     * {@code general.architecture}: {@code t5encoder} (a text encoder that image and video models use, such as
+     * UMT5-XXL) or {@code clip} (a projector, or an image model's text encoder). Empty for any other header, or a file
+     * that can't be read as a GGUF.
+     */
+    public static Optional<String> encoderOnly(Path gguf) { return encoderOnly(read(gguf)); }
+
+    /** {@link #encoderOnly(Path)} for a model's metadata already {@link #read}, as a caller that keeps headers has it. */
+    public static Optional<String> encoderOnly(Map<String, Object> h) {
+        return h.get("general.architecture") instanceof String arch && ENCODER_ARCHITECTURES.contains(arch) ? Optional.of(arch) : Optional.empty();
+    }
+
     /** The header as it is read, and how far into the file that is. */
     private static final class Reader implements AutoCloseable {
         private final DataInputStream in;
