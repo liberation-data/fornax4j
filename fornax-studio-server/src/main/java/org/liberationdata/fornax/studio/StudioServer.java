@@ -118,8 +118,8 @@ import java.util.regex.Pattern;
  * or request under way before it exits anyway, naming the model; 10),
  * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
  * gone already), so a model never stays on the GPU after the app has gone; blank is none, and a value that isn't a pid
- * fails the start, with a line saying so ({@link #parentPid}), and {@code FORNAX_STUDIO_SECRET} (environment only; see below). On Linux and macOS its
- * core dumps are off, unless {@code FORNAX_CORE_DUMPS=on} ({@link CoreDumps#offForThisServer}).
+ * fails the start, with a line saying so ({@link #parentPid}), and {@code FORNAX_STUDIO_SECRET} (environment only; see
+ * below). On Linux and macOS its core dumps are off, unless {@code FORNAX_CORE_DUMPS=on} ({@link CoreDumps#offForThisServer}).
  *
  * <p>Who may call it. Listening on loopback alone doesn't keep out the web pages open in the user's browser: a page can
  * send a "simple" POST to 127.0.0.1 with no CORS preflight, and DNS rebinding gets round the same-origin check. So every
