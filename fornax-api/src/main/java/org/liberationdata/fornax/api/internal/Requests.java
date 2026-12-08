@@ -213,23 +213,37 @@ public final class Requests {
             List<Object> allowed = Json.list(Json.get(choice, "allowed_tools", "tools"));
             if (!("auto".equals(mode) || "required".equals(mode)) || allowed == null || allowed.isEmpty())
                 throw new IllegalArgumentException("tool_choice's allowed_tools needs a mode, auto or required, and its tools");
+            // by name, so that many tools and many allowed take time in proportion, not their product
+            Map<String, List<Object>> byName = byName(tools);
             List<Object> kept = new ArrayList<>();
-            for (Object t : allowed)   // each tool once, though allowed_tools names it twice
-                for (Object n : named(Json.get(t, "function", "name"), tools)) if (!kept.contains(n)) kept.add(n);
+            Set<String> seen = new java.util.HashSet<>();
+            for (Object t : allowed) {   // each tool once, though allowed_tools names it twice
+                Object name = Json.get(t, "function", "name");
+                List<Object> named = named(name, byName);
+                if (seen.add((String) name)) kept.addAll(named);
+            }
             return new ToolsChosen(kept, (String) mode);
         }
         if (type != null && !"function".equals(type)) throw new IllegalArgumentException(CHOICE_VALUES);
-        return new ToolsChosen(named(Json.get(choice, "function", "name"), tools), "required");
+        return new ToolsChosen(named(Json.get(choice, "function", "name"), byName(tools)), "required");
     }
 
     private static final Set<String> CHOICES = Set.of("auto", "none", "required");
     private static final String CHOICE_VALUES = "tool_choice must be auto, none, required, a function or allowed_tools";
 
-    /** The tool of {@code tools} called {@code name}, alone; refused when it isn't one of them. */
-    private static List<Object> named(Object name, List<Object> tools) {
+    /** {@code tools} (or null) by their names, each name's in their order. */
+    private static Map<String, List<Object>> byName(List<Object> tools) {
+        Map<String, List<Object>> byName = new java.util.HashMap<>();
+        if (tools != null) for (Object t : tools)
+            if (Json.get(t, "function", "name") instanceof String n) byName.computeIfAbsent(n, k -> new ArrayList<>()).add(t);
+        return byName;
+    }
+
+    /** The tools called {@code name}, alone; refused when it isn't one of theirs. */
+    private static List<Object> named(Object name, Map<String, List<Object>> byName) {
         if (!(name instanceof String n) || n.isBlank()) throw new IllegalArgumentException(CHOICE_VALUES);
-        List<Object> named = tools == null ? List.of() : tools.stream().filter(t -> n.equals(Json.get(t, "function", "name"))).toList();
-        if (named.isEmpty()) throw new IllegalArgumentException("tool_choice names " + n + ", which isn't among the tools");
+        List<Object> named = byName.get(n);
+        if (named == null) throw new IllegalArgumentException("tool_choice names " + n + ", which isn't among the tools");
         return named;
     }
 
