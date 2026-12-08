@@ -263,7 +263,8 @@ final class ProviderEngines implements Engines {
      * Loads (downloading first if need be) each model the server was started with, for what {@link LocalModels#use}
      * says it is: {@link LocalRuntime#warm}, through the provider for that use, which logs each "loaded ... in ...s". A
      * chat, embedding or reranking model this server's language engine can't run (a vision model on jitllm, a BERT model
-     * whose file is here, or a reranker on jitllm) fails first, before anything is downloaded. What the lookup refuses fails as the HTTP error a
+     * whose file is here, or a reranker on jitllm), and a catalogue set of a kind no route here runs (video,
+     * {@link #routed}), fails first, before anything is downloaded. What the lookup refuses fails as the HTTP error a
      * request would get ({@link #apiError}), which {@link FornaxServer#start} reports by its message.
      */
     void warm() { warm(WarmListener.NONE); }
@@ -271,6 +272,7 @@ final class ProviderEngines implements Engines {
     /** {@link #warm()}, telling {@code listener} which model loads next ({@link FornaxServer.Preloading}). */
     void warm(WarmListener listener) {
         for (String name : configured) {
+            routed(name);   // a video set: refused as a load is, not as a use no engine module here runs
             Capability use = models.use(name);
             if (use == Capability.CHAT) checkChat(name, false, false);
             else if (use == Capability.EMBEDDING) checkEmbedding(find(name, use, false));

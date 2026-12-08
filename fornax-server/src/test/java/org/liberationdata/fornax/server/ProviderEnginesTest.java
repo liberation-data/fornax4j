@@ -907,6 +907,10 @@ class ProviderEnginesTest {
             assertEquals("video", listed.kind());
             assertEquals(List.of(), listed.capabilities());
             assertEquals(ModelFacts.NONE, listed.facts());
+            // started with one, the server refuses it as a load does, not as a use no engine module here runs
+            ApiError refused = assertThrows(ApiError.class, e::warm);
+            assertEquals("model", refused.param);
+            assertTrue(refused.getMessage().contains("no route of this server runs"), refused.getMessage());
         }
     }
 
