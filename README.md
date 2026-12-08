@@ -621,12 +621,17 @@ its JSON schema is the first vision model the server serves, downloaded here or 
 downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
 (provided, or set in Settings, usable or not), what has no remote path yet (images, songs, video, transcription,
-loading, unloading and pinning models, and setting the Hugging Face token) isn't supported: its route
+and setting the Hugging Face token) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
 before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
 through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`
-lists the chat and vision sets as the server has them, `/api/models/pull` takes one of those sets' ids or a Hugging Face reference
-(`org/name[@revision][:TAG]`, never a URL or a path) and streams the server's progress, `/api/models/pull/cancel` stops
+lists the sets of every kind the server serves (chat, vision, image, song, speech and transcription, each with its
+`kind`; not video, nor Qwen3-ASR, which the server's route refuses) as the server has them
+([#560](https://github.com/liberation-data/fornax4j/issues/560)), `/api/models/pull` takes one of those sets' ids or
+aliases or a Hugging Face reference (`org/name[@revision][:TAG]`, never a URL or a path; an embedding, stems or rerank
+model, which the catalogue has no sets of, goes by its reference) and streams the server's progress, a set of several
+files (an image model's VAE and text encoder, ACE-Step's LM) downloading as one by its id, its progress the whole
+set's; another set is a 400. `/api/models/pull/cancel` stops
 the download there (which deletes its partial files), and a refusal's `reason` (`DISK_SPACE`, `NOT_FOUND`, `REFUSED`,
 `SERVER_ACCESS` for a repo the server's own Hugging Face access can't read, `INVALID` or `SERVER`) comes with a
 message that names the server. A server whose `/health` says `"downloads": false`

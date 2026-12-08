@@ -65,16 +65,19 @@ class ParentExitTest {
         } finally { server.destroyForcibly(); }
     }
 
-    /** As it is today: not a pid fails the start, with the JVM's own report of the uncaught NumberFormatException. */
+    /** Not a pid fails the start before it listens, with one line naming the setting and the value: no stack trace. */
     @Test
-    void aParentThatIsntANumberFailsTheStart() throws Exception {
+    void aParentThatIsntAPidFailsTheStartSayingSo() throws Exception {
         Process server = StudioProcess.of(StudioServer.class, tmp, Map.of("FORNAX_STUDIO_PARENT_PID", "the-app")).start();
         try {
             var out = new StudioProcess.Output(server);
             assertTrue(server.waitFor(EXIT_SECONDS, TimeUnit.SECONDS), out::text);
             assertTrue(out.reader.join(Duration.ofMinutes(1)), out::text);   // the last lines
             assertEquals(1, server.exitValue(), out::text);
-            assertTrue(out.text().contains("NumberFormatException"), out::text);
+            assertTrue(out.text().contains("[fornax-studio] FORNAX_STUDIO_PARENT_PID is \"the-app\", not a process id; leave it"
+                    + " unset to run without a parent\n"), out::text);
+            assertFalse(out.text().contains("Exception"), out::text);
+            assertFalse(out.text().contains("\tat "), out::text);
             assertFalse(out.text().contains(StudioProcess.LISTENING), out::text);
         } finally { server.destroyForcibly(); }
     }
