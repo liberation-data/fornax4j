@@ -15,7 +15,6 @@ import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -79,14 +78,7 @@ class CoreDumpsTest {
 
     /** Starts Studio's server in its own JVM, with no models and stub engines, then stops it; its limit as it ended. */
     String limitOf(Map<String, String> env) throws Exception {
-        var pb = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "--enable-native-access=ALL-UNNAMED",
-                "-cp", System.getProperty("java.class.path"), Limit.class.getName()).redirectErrorStream(true);
-        pb.environment().keySet().removeAll(List.of("FORNAX_CORE_DUMPS", "FORNAX_STUDIO_SECRET", "FORNAX_STUDIO_PARENT_PID", "FORNAX_LIBRARY_PATH",
-                "FORNAX_MODEL_DIRS", "FORNAX_STUDIO_MODEL_DIRS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"));
-        pb.environment().putAll(Map.of("FORNAX_STUDIO_PORT", "0", "FORNAX_STUDIO_STUB", "chat,image,song,video,vision,transcription",
-                "FORNAX_STUDIO_HOME", tmp.resolve("studio").toString(), "FORNAX_STUDIO_FFMPEG", tmp.resolve("no-ffmpeg").toString(),
-                "HF_HUB_CACHE", Files.createDirectories(tmp.resolve("hub")).toString(), "HF_HUB_OFFLINE", "1"));
-        pb.environment().putAll(env);
+        var pb = StudioProcess.of(Limit.class, tmp, env);
         Process p = pb.start();
         StringBuffer out = new StringBuffer();
         CompletableFuture<Void> up = new CompletableFuture<>();
@@ -94,7 +86,7 @@ class CoreDumpsTest {
             try (var r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                 for (String l; (l = r.readLine()) != null; ) {
                     out.append(l).append('\n');
-                    if (l.contains("[fornax-studio] listening")) up.complete(null);
+                    if (l.contains(StudioProcess.LISTENING)) up.complete(null);
                 }
             } catch (Exception ignored) {
                 // the process has gone
