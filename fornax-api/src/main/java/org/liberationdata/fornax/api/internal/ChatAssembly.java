@@ -159,12 +159,17 @@ public final class ChatAssembly {
 
     /**
      * A piece of a tool call as the native engine streams it, after its mark ({@code JsonChat.TOOL_CALL_MARK}):
-     * {@code {"index", "name", "arguments"}} for a call's first, {@code {"index", "arguments"}} for the rest.
+     * {@code {"index", "name", "arguments"}} for a call's first, {@code {"index", "arguments"}} for the rest. One that
+     * is neither (no index, a call before the one under way, or a new call with no name) is dropped, as a Fornax4j
+     * Server drops it, so that one call's deltas stay before the next's.
      */
     public synchronized void enginePiece(String json) {
         Object p = Json.parse(json);
-        if (!(Json.get(p, "index") instanceof Number index)) return;   // no call's: dropped, as the server drops it
-        toolCall(index.intValue(), Json.obj("function", Json.obj("name", Json.get(p, "name"),
+        if (!(Json.get(p, "index") instanceof Number n)) return;
+        int index = n.intValue();
+        boolean opens = index == calls.size() && Json.get(p, "name") instanceof String name && !name.isEmpty();
+        if (!opens && (calls.isEmpty() || index != calls.lastKey())) return;
+        toolCall(index, Json.obj("function", Json.obj("name", opens ? Json.get(p, "name") : null,
                 "arguments", Json.get(p, "arguments"))));
     }
 

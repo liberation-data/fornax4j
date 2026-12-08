@@ -409,7 +409,8 @@ class ChatStreamTest {
 
     /**
      * Of the calls an engine streamed, only the last gets more from its whole reply, as a server's stream gives it, so
-     * that one call's deltas stay before the next's; a piece with no call's index is dropped, as the server drops it.
+     * that one call's deltas stay before the next's; a piece with no call's index, one out of turn and a new call with no
+     * name are dropped, and a later piece's name ignored, as the server does.
      */
     @Test
     void onlyTheLastStreamedCallGetsMoreFromTheWholeReply() {
@@ -419,12 +420,16 @@ class ChatStreamTest {
         into.enginePiece("{\"index\":\"0\",\"arguments\":\"late\"}");
         into.enginePiece("{\"arguments\":\"late\"}");
         into.enginePiece("{\"index\":1,\"name\":\"time\",\"arguments\":\"{\"}");
+        into.enginePiece("{\"index\":0,\"arguments\":\"late\"}");               // out of turn
+        into.enginePiece("{\"index\":2,\"arguments\":\"{}\"}");                 // a new call with no name
+        into.enginePiece("{\"index\":1,\"name\":\"weather\",\"arguments\":\"\"}");   // a name on a later piece
         into.engineReply("{\"message\":{\"content\":\"\",\"tool_calls\":["
                 + "{\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{} \"}},"
                 + "{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"time\",\"arguments\":\"{}\"}}]},"
                 + "\"finish_reason\":\"tool_calls\"}");
         Reply r = into.reply();
         assertEquals(List.of("{}", "{}"), r.toolCalls().stream().map(ToolCall::arguments).toList());
+        assertEquals(List.of("weather", "time"), r.toolCalls().stream().map(ToolCall::name).toList());
         assertEquals(List.of(0, 1, 1), deltas.stream().map(d -> d.call().name().equals("weather") ? 0 : 1).toList(),
                 "one call's deltas before the next's: " + deltas);
     }
