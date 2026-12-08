@@ -118,7 +118,8 @@ public final class WhisperModel implements FailableModel {
 
     /**
      * Whisper weights on Hugging Face that Fornax knows by name, from whisper.cpp's own repository. Fetch one with the
-     * {@code hf download} command that {@link #path()} prints when it's missing.
+     * command that {@link #path()} prints when it's missing: {@code fornax pull <name>} for a catalogue model, else
+     * {@code hf download}.
      */
     public enum Weights {
         /** large-v3-turbo, 5-bit (574 MB): 99 languages, close to large-v3's accuracy at a fraction of the cost. MIT. */
@@ -138,8 +139,10 @@ public final class WhisperModel implements FailableModel {
         public String path() { return HfCache.require(repo, file).toString(); }
         public boolean downloaded() { return HfCache.find(repo, file).isPresent(); }
 
-        /** The {@code hf download} command that fetches this file: at the commit the catalogue pins, for its models. */
-        public String downloadCommand() { return HfCache.downloadCommand(repo, file); }
+        /**
+         * The command that fetches this file: {@code fornax pull <name>} for a catalogue model's, else {@code hf download}.
+         */
+        public String downloadCommand() { return HfCache.fetchCommand(repo, file); }
 
         /**
          * The alignment of the entry a model reference or catalogue alias names ({@code whisper-base.en},
@@ -165,8 +168,8 @@ public final class WhisperModel implements FailableModel {
 
     /**
      * Silero VAD weights for whisper.cpp, from {@code ggml-org/whisper-vad} on Hugging Face (under 1 MB each, MIT).
-     * Fetch one with the {@code hf download} command that {@link #path()} prints when it's missing; v6.2.0 is also the
-     * catalogue's {@code silero-vad}, pinned to a commit, so {@code fornax pull silero-vad} fetches it.
+     * Fetch one with the command that {@link #path()} prints when it's missing: v6.2.0 is the catalogue's
+     * {@code silero-vad}, pinned to a commit, so {@code fornax pull silero-vad}; v5.1.2 {@code hf download}.
      */
     public enum VadWeights {
         /** Silero VAD v6.2.0: the version whisper.cpp's README uses. */
@@ -183,8 +186,10 @@ public final class WhisperModel implements FailableModel {
         public String path() { return HfCache.require(repo, file).toString(); }
         public boolean downloaded() { return HfCache.find(repo, file).isPresent(); }
 
-        /** The {@code hf download} command that fetches this file: at the commit the catalogue pins, for its models. */
-        public String downloadCommand() { return HfCache.downloadCommand(repo, file); }
+        /**
+         * The command that fetches this file: {@code fornax pull <name>} for a catalogue model's, else {@code hf download}.
+         */
+        public String downloadCommand() { return HfCache.fetchCommand(repo, file); }
 
         /** By name, ignoring case and '-', '_', '.': "silero-v6.2.0", "silero_v5_1_2". */
         public static VadWeights named(String name) {

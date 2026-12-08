@@ -39,8 +39,8 @@ import java.util.concurrent.CompletableFuture;
 public final class DemucsModel implements FailableModel {
     /**
      * Stem separation weights on Hugging Face that Fornax knows by name: stems.cpp's conversions of Meta's demucs
-     * checkpoints (MIT, code and weights). Fetch one with the {@code hf download} command that {@link #path()} prints
-     * when it's missing.
+     * checkpoints (MIT, code and weights). Fetch one with the command that {@link #path()} prints when it's missing:
+     * {@code fornax pull <name>} for a catalogue model, else {@code hf download}.
      */
     public enum Weights {
         /** HTDemucs v4 (42M parameters, 160 MB): drums, bass, other, vocals. demucs' default model. MIT. */
@@ -64,8 +64,10 @@ public final class DemucsModel implements FailableModel {
         public String path() { return HfCache.require(repo, file).toString(); }
         public boolean downloaded() { return HfCache.find(repo, file).isPresent(); }
 
-        /** The {@code hf download} command that fetches this file: at the commit the catalogue pins, for its models. */
-        public String downloadCommand() { return HfCache.downloadCommand(repo, file); }
+        /**
+         * The command that fetches this file: {@code fornax pull <name>} for a catalogue model's, else {@code hf download}.
+         */
+        public String downloadCommand() { return HfCache.fetchCommand(repo, file); }
 
         /** By name, ignoring case and '-' or '_': "htdemucs", "htdemucs-6s", "htdemucs_ft". */
         public static Weights named(String name) { return valueOf(name.toUpperCase().replace('-', '_')); }

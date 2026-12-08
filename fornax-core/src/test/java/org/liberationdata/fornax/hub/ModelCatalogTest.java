@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -215,6 +216,33 @@ class ModelCatalogTest {
         assertEquals(2, llm.sources().size());
         assertEquals("Comfy-Org/Qwen-Image_ComfyUI", llm.primary().repo());
         assertTrue(llm.uses("Comfy-Org/HunyuanVideo_1.5_repackaged", "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"));
+    }
+
+    /** The set {@code fornax pull} names for missing files: one that downloads them all, at their revision. */
+    @Test void theSetThatPullsFilesIsTheSmallestThatDownloadsThemAll() {
+        var vl = ModelCatalog.require("qwen3-vl-4b");
+        var gguf = vl.part("gguf").orElseThrow().primary();
+        var mmproj = vl.part("mmproj").orElseThrow().primary();
+        assertEquals(Optional.of(vl), ModelCatalog.pulling(List.of(gguf)));
+        assertEquals(Optional.of(vl), ModelCatalog.pulling(List.of(gguf, mmproj)));
+        assertEquals(Optional.of(vl), ModelCatalog.pulling(List.of(new Source(gguf.repo(), gguf.file(), gguf.revision()))),
+                "the same file at the same commit, without its sha256");
+        assertEquals(Optional.empty(), ModelCatalog.pulling(List.of(new Source(gguf.repo(), gguf.file()))), "at main, not the pin");
+        assertEquals(Optional.empty(), ModelCatalog.pulling(List.of(new Source("org/Model-GGUF", "a.gguf"))));
+        assertEquals(Optional.empty(), ModelCatalog.pulling(List.of(gguf, new Source("org/Model-GGUF", "a.gguf"))),
+                "no set downloads both");
+        assertEquals(Optional.empty(), ModelCatalog.pulling(List.of()));
+
+        // shared parts: the ACE-Step encoder is in four sets, the FLUX.2 VAE in two; the fewest parts, then the first
+        assertEquals("ace-step-turbo", ModelCatalog.pulling(List.of(ModelCatalog.require("ace-step").part("text_encoder")
+                .orElseThrow().primary())).orElseThrow().id());
+        assertEquals("ace-step", ModelCatalog.pulling(List.of(ModelCatalog.require("ace-step").part("lm")
+                .orElseThrow().primary())).orElseThrow().id());
+        assertEquals("flux2-klein", ModelCatalog.pulling(List.of(ModelCatalog.require("ernie-image-turbo").part("vae")
+                .orElseThrow().primary())).orElseThrow().id());
+        // Qwen-Image's text encoder from the HunyuanVideo repo is accepted, but a pull downloads the Qwen-Image repo's
+        Source hunyuanCopy = ModelCatalog.require("qwen-image").part("llm").orElseThrow().sources().get(1);
+        assertEquals(Optional.empty(), ModelCatalog.pulling(List.of(hunyuanCopy)));
     }
 
     @Test void aSetRejectsNonsense() {

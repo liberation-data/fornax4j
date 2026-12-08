@@ -86,7 +86,7 @@ try (var encoder = OnnxModel.open(source, OrtSession.Options.defaults())) {
 }
 ```
 
-`HfCache.require` finds a file in the Hugging Face cache, or fails with the `hf download` command that fetches it.
+`HfCache.require` finds a file in the Hugging Face cache, or fails with the command that fetches it (`fornax pull <name>` for a catalogue model).
 Opening a model never downloads anything.
 
 What `open` does, in order:

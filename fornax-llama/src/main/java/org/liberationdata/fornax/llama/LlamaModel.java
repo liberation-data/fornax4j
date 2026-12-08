@@ -515,8 +515,9 @@ public final class LlamaModel implements FailableModel {
         }
 
         /**
-         * The {@code hf download} command that fetches these weights: at the commit they are pinned to, or the catalogue
-         * pins, for its models.
+         * The command that fetches these weights, as {@link HfCache#fetchCommand(String, String...)} has it:
+         * {@code fornax pull <name>} for a catalogue model's, else the {@code hf download} command, at the commit they
+         * are pinned to, or the catalogue pins.
          */
         public String downloadCommand() { return downloadCommand(repo, modelFile, mmprojFile, revision); }
 
@@ -526,9 +527,9 @@ public final class LlamaModel implements FailableModel {
          */
         static String downloadCommand(String repo, String modelFile, String mmprojFile, String revision) {
             List<String> files = files(modelFile, mmprojFile);
-            if (revision == null) return HfCache.downloadCommand(repo, files.toArray(String[]::new));
+            if (revision == null) return HfCache.fetchCommand(repo, files.toArray(String[]::new));
             var sources = files.stream().map(f -> new ModelSet.Source(repo, f, revision)).toList();
-            return HfCache.downloadCommand(sources.getFirst(), sources.subList(1, sources.size()).toArray(ModelSet.Source[]::new));
+            return HfCache.fetchCommand(sources.getFirst(), sources.subList(1, sources.size()).toArray(ModelSet.Source[]::new));
         }
 
         /**

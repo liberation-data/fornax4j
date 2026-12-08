@@ -146,7 +146,7 @@ import java.util.Optional;
 // The file in a downloaded snapshot, if there is one: a catalogue model's at the version Fornax pins.
 Optional<Path> maybe = HfCache.find("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
 
-// The same, or an IllegalStateException that names the hf download command to run.
+// The same, or an IllegalStateException that names the command to run (fornax pull qwen3-4b).
 Path gguf = HfCache.require("unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf");
 
 // The first of several (repository, path) pairs that is present.
