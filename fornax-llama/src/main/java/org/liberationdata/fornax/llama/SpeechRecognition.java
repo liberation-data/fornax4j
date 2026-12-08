@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.function.Function;
 
 /**
@@ -68,21 +69,34 @@ public final class SpeechRecognition {
          * @throws IllegalArgumentException for a language, from a recogniser that doesn't {@link #takesLanguage}
          */
         public List<Message> ask(Audio piece, String language) {
-            if ("auto".equalsIgnoreCase(language)) language = null;   // as Whisper and Studio read it: detect
-            check(language);
+            language = spoken(language);
             Audio heard = leadIn(piece);
             return switch (this) {
                 case DEFAULT -> List.of(Message.user(ASK, heard));
                 case LFM3 -> List.of(
-                        Message.system(language == null ? "Perform ASR." : "Perform ASR in " + languageName(language) + "."),
+                        Message.system(language == null ? "Perform ASR." : "Perform ASR in " + language + "."),
                         Message.user("", heard));
             };
         }
 
-        /** Refuses a language, from a recogniser that doesn't {@link #takesLanguage}. */
-        void check(String language) {
-            if (language != null && !"auto".equalsIgnoreCase(language) && !takesLanguage)
+        /**
+         * The language to ask for, or null to leave it to the model: blank and "auto" (any case) are none, as Whisper and
+         * Studio read them; else a code ({@code "de"}, {@code "en-US"}: its region ignored) or a name ({@code "German"})
+         * the prompt knows, in any case, as the name {@link #ask} puts in it.
+         *
+         * @throws IllegalArgumentException for a language, from a recogniser that doesn't {@link #takesLanguage}, and for
+         *         one the model doesn't know
+         */
+        public String spoken(String language) {
+            if (language == null || language.isBlank() || "auto".equalsIgnoreCase(language.strip())) return null;
+            language = language.strip();
+            if (!takesLanguage)
                 throw new IllegalArgumentException("this model detects the language itself and takes none, not " + language);
+            String name = languageName(language);
+            if (name == null)
+                throw new IllegalArgumentException("this model doesn't know the language " + language + ": it knows "
+                        + String.join(", ", new TreeSet<>(LFM3_LANGUAGES.values())));
+            return name;
         }
 
         /** The piece with {@link #leadInSeconds} of silence before it, at its own rate; the piece itself for none. */
@@ -127,9 +141,15 @@ public final class SpeechRecognition {
             Map.entry("nl", "Dutch"), Map.entry("pl", "Polish"), Map.entry("pt", "Portuguese"), Map.entry("sv", "Swedish"),
             Map.entry("tr", "Turkish"), Map.entry("zh", "Chinese"));
 
-    /** A language code's name in LFM3-Audio's prompt ("de" is "German"), ignoring case; anything else as given. */
+    /**
+     * A language's name in LFM3-Audio's prompt: from its code ("de" or "de-AT" is "German") or its name, ignoring case; null
+     * for one it doesn't know.
+     */
     static String languageName(String language) {
-        return LFM3_LANGUAGES.getOrDefault(language.toLowerCase(Locale.ROOT), language);
+        String l = language.strip().toLowerCase(Locale.ROOT);
+        String name = LFM3_LANGUAGES.get(l.split("[-_]", 2)[0]);
+        if (name != null) return name;
+        return LFM3_LANGUAGES.values().stream().filter(n -> n.equalsIgnoreCase(l)).findFirst().orElse(null);
     }
 
     /**
@@ -180,9 +200,9 @@ public final class SpeechRecognition {
      * @throws IllegalArgumentException for a language the recogniser doesn't take, before the model is asked
      */
     public static Transcript transcribe(LlamaModel asr, Recogniser recogniser, Audio audio, String language, Listener listener) {
-        recogniser.check(language);   // before anything is heard, audio too short too
+        String spoken = recogniser.spoken(language);   // before anything is heard, audio too short too
         if (tooShort(audio)) return new Transcript("", 0);
-        return transcribe(pieces(audio, asr.audioSampleRate()), piece -> asr.chat(recogniser.ask(piece, language), OPTIONS), listener);
+        return transcribe(pieces(audio, asr.audioSampleRate()), piece -> asr.chat(recogniser.ask(piece, spoken), OPTIONS), listener);
     }
 
     /**

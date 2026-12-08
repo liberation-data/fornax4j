@@ -61,6 +61,10 @@ final class Transcribe {
             throw new UsageException(spec + " hears each piece of the audio whole: --vad is for a Whisper model (" + whisperIds() + ")");
         if (textOnly && a.option("language", null) != null && !recogniser(spec).takesLanguage())
             throw new UsageException(spec + " detects the language itself: --language is for " + SpeechRecognition.languageIds());
+        if (textOnly && a.option("language", null) != null) {   // an unknown one, before the model is fetched or loaded
+            try { recogniser(spec).spoken(a.option("language", null)); }
+            catch (IllegalArgumentException e) { throw new UsageException(spec + ": " + e.getMessage()); }
+        }
         if (!textOnly && ModelCatalog.byName(spec).isEmpty() && spec.toLowerCase(Locale.ROOT).endsWith(".gguf"))
             throw new UsageException(spec + " isn't a whisper.cpp model; Qwen3-ASR and LFM3-Audio load by their aliases (" + asrIds()
                     + "), which brings its mmproj");

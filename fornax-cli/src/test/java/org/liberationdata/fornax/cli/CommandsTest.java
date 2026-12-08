@@ -383,6 +383,9 @@ class CommandsTest {
         Path wav = tmp.resolve("0.wav");
         assertEquals(0, run("transcribe", wav.toString(), "--model", "lfm3-audio-asr", "--language", "de"), err.toString());
         assertEquals("\n", out.toString());
+        // one it doesn't know is a usage error, before the model is fetched or loaded
+        assertEquals(2, run("transcribe", wav.toString(), "--model", "lfm3-audio-asr", "--language", "Welsh"));
+        assertTrue(err.toString().contains("lfm3-audio-asr: this model doesn't know the language Welsh"), err.toString());
     }
 
     @Test

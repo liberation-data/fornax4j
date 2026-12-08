@@ -141,6 +141,14 @@ class SpeechRecognitionProviderTest {
             Transcriber t = p.open("lfm3-audio-asr").as(Transcriber.class);
             var e = assertThrows(RuntimeException.class, () -> t.transcribe(new float[16000], 16000, "de"));
             assertFalse(String.valueOf(e.getMessage()).contains("takes none"), e.toString());
+            // a language it doesn't know is refused before anything loads; blank, "auto" and a region are not
+            var unknown = assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[16000], 16000, "Welsh"));
+            assertTrue(unknown.getMessage().contains("doesn't know the language Welsh"), unknown.getMessage());
+            assertEquals(List.of(), runtime.pool().entries(), "nothing loaded");
+            for (String ok : new String[] {"", " ", "auto", "en-US"}) {
+                var r = assertThrows(RuntimeException.class, () -> t.transcribe(new float[16000], 16000, ok));
+                assertFalse(r instanceof IllegalArgumentException, ok + ": " + r);
+            }
         }
     }
 

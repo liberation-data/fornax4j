@@ -95,9 +95,11 @@ public final class SpeechRecognitionProvider extends InProcessProvider {
             if (spoken != null && !recogniser.takesLanguage())
                 throw new IllegalArgumentException(id() + " detects the language itself and takes none: a language is "
                         + "for " + SpeechRecognition.languageIds());
+            spoken = recogniser.spoken(spoken);   // an unknown one is refused here, before the model is loaded
             Audio audio = Audio.ofMono(samples, sampleRate);
+            String name = spoken;
             return call(id(), Capability.TRANSCRIPTION, (LlamaModel m) -> new Transcription(
-                    SpeechRecognition.transcribe(m, recogniser, audio, spoken, pieces(id())).text(), null));
+                    SpeechRecognition.transcribe(m, recogniser, audio, name, pieces(id())).text(), null));
         }
     }
 

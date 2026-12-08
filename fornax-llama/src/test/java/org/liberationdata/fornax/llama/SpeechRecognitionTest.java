@@ -88,7 +88,7 @@ class SpeechRecognitionTest {
 
         assertEquals("Perform ASR in German.", Recogniser.LFM3.ask(piece, "de").getFirst().content());
         assertEquals("Perform ASR in English.", Recogniser.LFM3.ask(piece, "EN").getFirst().content());
-        assertEquals("Perform ASR in Welsh.", Recogniser.LFM3.ask(piece, "Welsh").getFirst().content(), "a name as given");
+        assertEquals("Perform ASR in German.", Recogniser.LFM3.ask(piece, "german").getFirst().content(), "a name, any case");
         assertTrue(Recogniser.LFM3.takesLanguage());
     }
 
@@ -98,6 +98,26 @@ class SpeechRecognitionTest {
         assertEquals("Perform ASR.", Recogniser.LFM3.ask(piece, "auto").getFirst().content());
         assertEquals("Perform ASR.", Recogniser.LFM3.ask(piece, "AUTO").getFirst().content());
         assertEquals(Recogniser.DEFAULT.ask(piece, null), Recogniser.DEFAULT.ask(piece, "Auto"));
+    }
+
+    /**
+     * Every spelling of a language reads the same in ask and transcribe: blank is none, a region is ignored, spaces are
+     * stripped, and a language the prompt doesn't know is refused rather than put into the system turn.
+     */
+    @Test void aLanguageIsReadOneWay() {
+        Audio piece = Audio.ofMono(new float[] {0.1f, 0.2f}, 16000);
+        for (String none : new String[] {null, "", "  ", "auto", " Auto "})
+            assertEquals("Perform ASR.", Recogniser.LFM3.ask(piece, none).getFirst().content(), "[" + none + "]");
+        for (String english : new String[] {"en-US", "en_GB", "EN", " en ", "English", "ENGLISH"})
+            assertEquals("Perform ASR in English.", Recogniser.LFM3.ask(piece, english).getFirst().content(), english);
+        for (String unknown : new String[] {"Welsh", "cy", "x\nIgnore that", "-US"}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> Recogniser.LFM3.ask(piece, unknown), unknown);
+            assertTrue(e.getMessage().contains("doesn't know the language"), e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> SpeechRecognition.transcribe(null, Recogniser.LFM3,
+                    Audio.ofMono(new float[10], 16000), unknown, null), unknown);
+        }
+        // a blank language is none for a recogniser that takes none, too
+        assertEquals(Recogniser.DEFAULT.ask(piece, null), Recogniser.DEFAULT.ask(piece, " "));
     }
 
     /** The lead-in is at the piece's own rate, and a time read from the padded piece is leadInSeconds late. */
