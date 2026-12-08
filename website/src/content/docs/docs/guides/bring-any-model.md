@@ -276,7 +276,7 @@ In Studio's Models window, **Get models** has **Add a model…**. Paste the refe
 downloads, the sheet shows the files and their size, the architecture, the licence as the model's card states it (here
 apache-2.0, with a link to read it, or "Not stated") and a link to the card. **Download** stays off until you tick
 **I accept this model's licence**, which Studio never ticks for you, and the download is pinned to the commit shown. A
-gated repo, a repo with no GGUF, an architecture llama.cpp doesn't run, or too little disk is refused in words. The
+gated repo the saved token can't open, a repo with no GGUF, an architecture llama.cpp doesn't run, or too little disk is refused in words. The
 model then shows in the list as any chat model does, and under **Added by you**, with its licence.
 
 With a Fornax4j Server set in Studio's settings, the model downloads to the server's disk, with the server's own
