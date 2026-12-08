@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.hub;
 
 import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.internal.Sizes;
 import org.liberationdata.fornax.hub.HubException.Reason;
 import org.liberationdata.fornax.hub.HubHttp.Cancel;
 import org.liberationdata.fornax.hub.HubHttp.RemoteFile;
@@ -822,15 +823,8 @@ public final class FornaxHub {
         try { return Files.size(p); } catch (NoSuchFileException e) { return 0; } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
-    /** "1.4 GB", "512 MB", "12 KB", "100 B", in powers of 1000 as disks are sold. */
-    static String bytes(long n) {
-        if (n < 1000) return n + " B";
-        String[] units = {"KB", "MB", "GB", "TB"};
-        double v = n;
-        int u = -1;
-        while (v >= 1000 && u < units.length - 1) { v /= 1000; u++; }
-        return String.format(Locale.ROOT, v < 10 ? "%.1f %s" : "%.0f %s", v, units[u]);
-    }
+    /** "1.4 GB", "512 MB", "12 KB", "100 B", in powers of 1000 as disks are sold ({@link Sizes#bytes}). */
+    static String bytes(long n) { return Sizes.bytes(n); }
 
     private static boolean envFlag(String name) {
         String v = System.getenv(name);

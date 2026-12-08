@@ -48,9 +48,13 @@ fetch() {  # fetch <dir-name>
     echo "$want" > "$dir/.git/fornax-patches"
 }
 
-# ggml backend switches, plus the system libraries a static ggml backend needs at link time.
+# ggml backend switches, plus the system libraries a static ggml backend needs at link time, and the fornax_llama shim's
+# own switch for the backend, where it has one (LLAMA_DEFS).
+LLAMA_DEFS=""
 case $BACKEND in
-    vulkan) GGML="-DGGML_VULKAN=ON"; SD="-DSD_VULKAN=ON"; LIBS="-lvulkan"; [ "$OS" = windows ] && LIBS="-lvulkan-1" ;;
+    vulkan) GGML="-DGGML_VULKAN=ON"; SD="-DSD_VULKAN=ON"; LIBS="-lvulkan"; [ "$OS" = windows ] && LIBS="-lvulkan-1"
+            # fornax_llama_devices asks the Vulkan loader, which LIBS links already, for each device's driver
+            LLAMA_DEFS="-DFORNAX_VULKAN" ;;
     hip)    GGML="-DGGML_HIP=ON -DGPU_TARGETS=${HIP_ARCH:-gfx1151}"; SD="-DSD_HIPBLAS=ON -DGPU_TARGETS=${HIP_ARCH:-gfx1151}"
             # /opt/rocm from AMD's packages; Fedora's own ROCm lives in /usr (libraries in /usr/lib64).
             ROCM_LIB=${ROCM_PATH:-/opt/rocm}/lib; [ -d "$ROCM_LIB" ] || ROCM_LIB=/usr/lib64
@@ -131,7 +135,7 @@ build_llama() {  # text and vision: links libmtmd (images in, through an mmproj)
     mkdir -p "$b"
     cmake_build "$s" "$b" "llama llama-common mtmd" $GGML -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF \
         -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_MTMD=ON -DMTMD_VIDEO=OFF
-    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_llama.$EXT" "$ROOT/fornax-llama/native/fornax_llama.cpp" \
+    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_llama.$EXT" "$ROOT/fornax-llama/native/fornax_llama.cpp" $LLAMA_DEFS \
         -I"$ROOT/native" -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
         $(group "$(archive "$b" mtmd)" "$(archive "$b" llama-common)" "$(archive "$b" llama-common-base)" \
                 $(find "$b/vendor" -name '*.a' 2>/dev/null) "$(archive "$b" llama)") $(ggml_archives "$b") \

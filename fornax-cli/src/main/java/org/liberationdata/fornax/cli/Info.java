@@ -5,6 +5,7 @@ import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.hub.HubToken;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.llama.Devices;
 
 import java.io.PrintStream;
 import java.nio.file.Files;
@@ -12,15 +13,20 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-/** {@code fornax info}: where Fornax looks for its native libraries and models. Loads nothing. */
+/**
+ * {@code fornax info}: where Fornax looks for its native libraries and models, and the devices models would run on. Loads
+ * no model: the devices are listed through the engine library ({@link Devices#list}), which starts ggml's backends.
+ */
 final class Info {
     static final String USAGE = """
             usage: fornax info
 
-            Shows the Java runtime, which native libraries Fornax finds (and their GPU backend), and the
-            Hugging Face cache it reads and writes. Nothing is loaded onto the GPU.""";
+            Shows the Java runtime, which native libraries Fornax finds, the devices models would run on (each
+            with its backend, driver and memory), and the Hugging Face cache it reads and writes. No model is
+            loaded.""";
 
     /** The engines, by the native library name each module loads. */
     static final List<String[]> LIBRARIES = List.of(
@@ -59,7 +65,8 @@ final class Info {
             }
         }
         if (backend == null && !jars.isEmpty()) backend = jars.get(0).replaceAll(".*fornax-natives-[^-]+-[^-]+-([^-]+)-.*", "$1");
-        out.println("Backend   " + (backend != null ? backend : found == 0 ? "unknown (no libraries found)" : "unknown")
+        String fallback = backend != null ? backend : found == 0 ? "unknown (no libraries found)" : "unknown";
+        out.println("Backend   " + backend(fallback, found == 0 && jars.isEmpty() ? null : Devices::list)
                 + (found == 0 && jars.isEmpty() ? "\n          build them with native/build.sh, then set FORNAX_LIBRARY_PATH (or -Dfornax.library.path)" : ""));
         Path root = hub.cacheRoot();
         List<String> repos = HfCache.repos(root);
@@ -73,6 +80,20 @@ final class Info {
         out.println("Hub       " + endpoint + ", token " + (HubToken.find().isPresent()
                 ? "set (HF_TOKEN or " + HubToken.tokenFile() + ")" : "not set (HF_TOKEN, or `hf auth login`)"));
         return 0;
+    }
+
+    /**
+     * What the Backend line says: the devices {@code devices} lists, one label a line, or {@code fallback} (the backend
+     * told from a folder or jar name) when there are no libraries to list them with ({@code devices} null), or with why
+     * the listing failed.
+     */
+    static String backend(String fallback, Supplier<List<Devices.Device>> devices) {
+        if (devices == null) return fallback;
+        List<Devices.Device> list;
+        try { list = devices.get(); }
+        catch (RuntimeException e) { return fallback + "\n          its devices can't be listed: " + e.getMessage(); }
+        if (list.isEmpty()) return fallback;
+        return list.stream().map(Devices.Device::label).collect(Collectors.joining("\n          "));
     }
 
     /** The fornax-natives jars on the classpath, by file name (the launcher's lib folder has the platform's). */

@@ -22,6 +22,7 @@ import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.internal.Stopper;
+import org.liberationdata.fornax.llama.Devices;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.EditJob;
 import org.liberationdata.fornax.server.Engines.ImageJob;
@@ -356,6 +357,22 @@ public final class FornaxServer implements AutoCloseable {
                 : (Number) (seconds / 60.0 + idleTimeout.getNano() / 60e9);
     }
 
+    /**
+     * {@code /health}'s {@code devices}: each device models run on ({@link Devices#list}), with its name, description,
+     * backend, type ({@code gpu}, {@code integrated_gpu}, {@code cpu}, {@code accelerator}, {@code other}), driver
+     * ({@code {"name", "info"}}, or null where the backend can't say), memory in bytes ({@code memory_total},
+     * {@code memory_free}, read again on each request) and a one-line {@code label}. Empty when they can't be listed
+     * (the engine library can't be loaded): ggml always lists the CPU otherwise.
+     */
+    static List<Map<String, Object>> deviceList(Engines engines) {
+        List<Devices.Device> devices;
+        try { devices = engines.devices(); } catch (RuntimeException e) { return List.of(); }
+        return devices.stream().map(d -> Json.obj("name", d.name(), "description", d.description(), "backend", d.backend(),
+                "type", d.type().name().toLowerCase(Locale.ROOT),
+                "driver", d.driver().map(v -> (Object) Json.obj("name", v.name(), "info", v.info())).orElse(null),
+                "memory_total", d.totalBytes(), "memory_free", d.freeBytes(), "label", d.label())).toList();
+    }
+
     /** What the log says of a model a bounded close left: its id and use, and whether it was loading or in use. */
     static String stuckWords(ModelPool.Entry e, Duration timeout) {
         String key = e.key();
@@ -374,9 +391,11 @@ public final class FornaxServer implements AutoCloseable {
         // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
         // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
         // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
+        // devices: what models run on (deviceList)
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
-                    "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout))) : null;
+                    "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
+                    "devices", deviceList(engines))) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());

@@ -14,6 +14,7 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.PullListener;
+import org.liberationdata.fornax.llama.Devices;
 
 import javax.imageio.ImageIO;
 import java.io.ByteArrayInputStream;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -94,6 +96,43 @@ class FornaxServerTest {
         }
         assertTrue(done, "the stream ends with data: [DONE]");
         return out;
+    }
+
+    /**
+     * /health names the devices models run on: each one's backend, type, driver (null where its backend can't say),
+     * memory and label; with free memory read again on each request.
+     */
+    @Test void healthNamesTheDevices() throws Exception {
+        engines.devices = List.of(
+                new Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan", Devices.Type.INTEGRATED_GPU,
+                        Optional.of(new Devices.Driver("radv", "Mesa 26.2.8")), 96_000_000_000L, 90_000_000_000L),
+                new Devices.Device("CPU", "AMD RYZEN AI MAX+ 395", "CPU", Devices.Type.CPU, Optional.empty(), 128_000_000_000L, 1));
+        var r = getPath("/health");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(2, ((List<?>) get(json(r), "devices")).size(), r.body());
+        assertEquals("Vulkan0", get(json(r), "devices", 0, "name"));
+        assertEquals("AMD Radeon 8060S Graphics", get(json(r), "devices", 0, "description"));
+        assertEquals("Vulkan", get(json(r), "devices", 0, "backend"));
+        assertEquals("integrated_gpu", get(json(r), "devices", 0, "type"));
+        assertEquals("radv", get(json(r), "devices", 0, "driver", "name"));
+        assertEquals("Mesa 26.2.8", get(json(r), "devices", 0, "driver", "info"));
+        assertEquals(96_000_000_000L, ((Number) get(json(r), "devices", 0, "memory_total")).longValue());
+        assertEquals(90_000_000_000L, ((Number) get(json(r), "devices", 0, "memory_free")).longValue());
+        assertEquals("AMD Radeon 8060S Graphics (Vulkan, radv Mesa 26.2.8, 96 GB)", get(json(r), "devices", 0, "label"));
+        assertEquals("cpu", get(json(r), "devices", 1, "type"));
+        var cpu = (java.util.Map<?, ?>) get(json(r), "devices", 1);
+        assertTrue(cpu.containsKey("driver") && cpu.get("driver") == null, "said absent, not left out: " + r.body());
+        engines.devices = List.of(new Devices.Device("CPU", "AMD RYZEN AI MAX+ 395", "CPU", Devices.Type.CPU, Optional.empty(), 128_000_000_000L, 7));
+        assertEquals(7L, ((Number) get(json(getPath("/health")), "devices", 0, "memory_free")).longValue(), "read again");
+    }
+
+    /** A server whose engine library can't be loaded still answers /health, with no devices. */
+    @Test void healthWithDevicesThatCantBeListedHasNone() throws Exception {
+        engines.devices = null;
+        var r = getPath("/health");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(List.of(), get(json(r), "devices"));
+        assertEquals("ok", get(json(r), "status"));
     }
 
     /** A client that sent it again by itself would fail the model's replacement too, and that is the last one. */

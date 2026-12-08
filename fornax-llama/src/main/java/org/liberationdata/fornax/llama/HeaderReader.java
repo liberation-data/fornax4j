@@ -18,7 +18,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * what {@code fornax.isolation=process} asks of a listing and of the server's KV cache sizing. A header, and the chat
  * template in it, come from a downloaded file, which is untrusted input: read in the helper, a crash or a hang in the
  * parser takes down the helper and not the application. The helper opens the engine library without its GPU check,
- * so listing models never reaches the GPU driver, there or here.
+ * so listing models never reaches the GPU driver, there or here. It also lists the devices ({@link Devices#list}) under
+ * {@code fornax.isolation=process}, which does reach it, there: a driver that crashes takes the helper down, not this JVM.
  *
  * <p>The helper starts on the first read and ends once none has come for {@code idle}, so a listing pays for one JVM's
  * start, and {@link ChatTemplates} keeps each file's reading until the file changes. Reads run one at a time. A read
@@ -62,7 +63,7 @@ final class HeaderReader implements AutoCloseable {
     /** What the file's chat template can do, read in the helper. Never throws for the file: it is unreadable instead. */
     ChatTemplates.Read chatTraits(Path gguf) {
         byte[] out;
-        try { out = invoke("chatTraits", new Wire.Out().string(gguf.toString()).toBytes()); }
+        try { out = invoke("chatTraits", new Wire.Out().string(gguf.toString()).toBytes(), HEADER); }
         catch (Failed f) { return new ChatTemplates.Read(ChatTemplates.UNREADABLE, f.getMessage(), true); }
         catch (RuntimeException e) {   // the helper couldn't start, or was closed: nothing said of the file
             return new ChatTemplates.Read(ChatTemplates.UNREADABLE, "the helper process that reads headers failed: " + e.getMessage(), false);
@@ -77,21 +78,35 @@ final class HeaderReader implements AutoCloseable {
      */
     long kvBytes(String gguf, int contextTokens) {
         byte[] out;
-        try { out = invoke("kvBytes", new Wire.Out().string(gguf).integer(contextTokens).toBytes()); }
+        try { out = invoke("kvBytes", new Wire.Out().string(gguf).integer(contextTokens).toBytes(), HEADER); }
         catch (Failed f) { throw new GgufHeaders.Unreadable(gguf + ": " + f.getMessage()); }
         Wire.In in = new Wire.In(out);
         if (!in.bool()) throw new GgufHeaders.Unreadable(in.string());
         return in.longValue();
     }
 
-    /** A read the helper didn't finish: it crashed, or took too long. Either is said of the file being read. */
+    /**
+     * The devices ggml would run a model on, as {@link Devices#list} says them, listed in the helper: the engine's JSON.
+     * @throws IllegalStateException if the helper couldn't list them: the library failed, or the helper crashed or hung
+     * @throws RuntimeException      if the helper couldn't start, or the reader is closed
+     */
+    String devices() {
+        try { return new Wire.In(invoke("devices", new byte[0], "the devices")).string(); }
+        catch (Failed f) { throw new IllegalStateException(f.getMessage()); }
+    }
+
+    /** What a header read is of, as its failures say it. */
+    private static final String HEADER = "its header";
+
+    /** A read the helper didn't finish: it crashed, or took too long. Either is said of what was being read. */
     private static final class Failed extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
         Failed(String message) { super(message, null, false, false); }
     }
 
-    private byte[] invoke(String method, byte[] args) {
+    /** Calls the helper's {@code method}; {@code what} is what it reads, as a failure says it ("its header"). */
+    private byte[] invoke(String method, byte[] args, String what) {
         turn.lock();
         try {
             Worker w;
@@ -113,11 +128,11 @@ final class HeaderReader implements AutoCloseable {
             try {
                 return inst.invoke(method, args);
             } catch (WorkerCrashedException e) {
-                if (late.get()) throw tooLong();
+                if (late.get()) throw tooLong(what);
                 end(w);   // the next read starts a new one, without the worker's backoff, which would count against its time limit
-                throw new Failed("the helper process reading its header crashed (" + e.getMessage() + ")");
+                throw new Failed("the helper process reading " + what + " crashed (" + e.getMessage() + ")");
             } catch (RuntimeException e) {
-                if (late.get()) throw tooLong();
+                if (late.get()) throw tooLong(what);
                 throw e;
             } finally {
                 watchdog.cancel(false);
@@ -131,8 +146,8 @@ final class HeaderReader implements AutoCloseable {
         }
     }
 
-    private Failed tooLong() {
-        return new Failed("reading its header took longer than " + timeout.toSeconds() + " s, and the helper process reading it was ended");
+    private Failed tooLong(String what) {
+        return new Failed("reading " + what + " took longer than " + timeout.toSeconds() + " s, and the helper process reading it was ended");
     }
 
     /** Ends {@code w} if it is still the helper: a read under it fails, and the next read starts a new one. */

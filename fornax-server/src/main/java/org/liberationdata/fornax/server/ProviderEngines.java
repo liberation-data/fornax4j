@@ -43,6 +43,7 @@ import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
+import org.liberationdata.fornax.llama.Devices;
 import org.liberationdata.fornax.llama.LlamaProvider;
 import org.liberationdata.fornax.llama.SpeechRecognitionProvider;
 import org.liberationdata.fornax.sd.DiffusionProvider;
@@ -590,6 +591,9 @@ final class ProviderEngines implements Engines {
     }
 
     // ---- models ----
+
+    /** ggml's devices, read where {@code fornax.isolation} says engines run ({@link Devices#list}). */
+    @Override public List<Devices.Device> devices() { return Devices.list(); }
 
     /**
      * The models it was started with, then what is here ({@link LocalModels#here}): those loaded or loading, the
