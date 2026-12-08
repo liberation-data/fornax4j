@@ -128,4 +128,20 @@ class DiffusionModelOptionsTest {
             assertThrows(IllegalArgumentException.class, () -> DiffusionModel.interleave(org.liberationdata.fornax.Audio.ofMono(x, 16000)), "" + bad);
         }
     }
+
+    /** #574: flash attention, which sd.cpp would choose by timing kernels as a context starts, is on unless the caller chose. */
+    @Test
+    void flashAttentionIsOnUnlessTheCallerChose() {
+        var paths = Map.<String, Object>of("diffusion_model_path", "/m.gguf");
+        var set = DiffusionModel.reproducible(paths);
+        assertEquals("on", set.get("flash_attn_mode"));
+        assertEquals("/m.gguf", set.get("diffusion_model_path"));
+        assertEquals(paths.size() + 1, set.size(), "nothing else: direct convolution stays sd.cpp's choice");
+
+        assertEquals("auto", DiffusionModel.reproducible(Map.of("flash_attn_mode", "auto")).get("flash_attn_mode"), "auto is a choice");
+        assertEquals("off", DiffusionModel.reproducible(Map.of("flash_attn_mode", "off")).get("flash_attn_mode"));
+        for (String flag : new String[] {"flash_attn", "diffusion_flash_attn"})
+            assertFalse(DiffusionModel.reproducible(Map.of(flag, false)).containsKey("flash_attn_mode"),
+                    flag + " sets it the older way: the mode would override it");
+    }
 }
