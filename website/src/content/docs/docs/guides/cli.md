@@ -132,7 +132,8 @@ fornax rm ace-step --dry-run   # list each file it would delete, and each model 
 A model whose files are all another's (`ace-step-turbo`'s are all in `ace-step`) would lose them when that one is
 removed. `fornax rm` names it and asks first; without a terminal it refuses, and `--yes` removes them anyway.
 
-For a model that isn't in the catalogue, the Hugging Face CLI (`hf download <repo> <file>...`) works as a fallback:
+[Bring any model](/docs/guides/bring-any-model/) walks through a model that isn't in the catalogue, from `fornax pull`
+to running it. For one, the Hugging Face CLI (`hf download <repo> <file>...`) also works as a fallback:
 both use the same Hugging Face cache, so `fornax` sees what it downloads, and the other way round. For a catalogue
 model, prefer `fornax pull <alias>`: it fetches every file the model needs, at the commit the catalogue pins, where
 `hf download` fetches `main`.

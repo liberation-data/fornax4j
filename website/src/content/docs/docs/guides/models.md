@@ -24,6 +24,8 @@ fornax rm flux2-klein       # evict it again (--dry-run to see what would go)
 menu (coming in the next Fornax4j Studio release), or a build from source. For a model that isn't in
 [the catalogue](#the-catalogue), `fornax pull` takes a repo and file names instead, and the Hugging Face CLI
 (`hf download <repo> <file>...`) is the fallback. Both use the same Hugging Face cache, so each sees the other's files.
+[Bring any model](/docs/guides/bring-any-model/) walks through pulling a model that isn't in the catalogue, a gated
+one included, and running it.
 The rest of this page is the Java API.
 
 ## By reference

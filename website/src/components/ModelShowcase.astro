@@ -22,7 +22,9 @@
  * A dot is a button that scrolls its page into view, and a polite live line says "Page 2 of 3". Reduced motion gets no
  * dot animation and instant scrolling.
  *
- * Without script it is the same markup: All's cards, a strip to swipe on a phone, the link, and the search
+ * Under the panels, whatever the trait, "Not in the list? Pull any model" links to the Bring any model guide.
+ *
+ * Without script it is the same markup: All's cards, a strip to swipe on a phone, the links, and the search
  * form, which submits to the Models page.
  */
 import catalogData from '../data/catalog.json';
@@ -83,6 +85,7 @@ const first = ALL;
                 </div>
             );
         })}
+        <p class="any"><a href="/docs/guides/bring-any-model/">Not in the list? Pull any model</a></p>
         <p class="sr" aria-live="polite" data-showcase-status></p>
         <p class="sr" aria-live="polite" data-search-status></p>
     </div>
@@ -128,13 +131,15 @@ const first = ALL;
     .pull code { padding: 0; background: none; font-size: 13px; overflow-wrap: anywhere; }
     .pull svg { flex: none; }
     .pull:hover { border-color: var(--ember); }
-    .pull:focus-visible, .dots :global(button:focus-visible), .strip:focus-visible, .all a:focus-visible { outline: 3px solid #a33a0c; outline-offset: 2px; }
+    .pull:focus-visible, .dots :global(button:focus-visible), .strip:focus-visible, .all a:focus-visible, .any a:focus-visible { outline: 3px solid #a33a0c; outline-offset: 2px; }
     /* The strip spans the screen on a phone: its ring goes inside, or its sides are off the edge. */
     .strip:focus-visible { outline-offset: -3px; }
     .pull.done { border-color: #a33a0c; }
     .pull.done code::after { content: ' · Copied'; color: #a33a0c; font-weight: 700; }
     .all { margin: 20px 0 0; font-size: 17px; font-weight: 700; }
-    .all a::after { content: ' →'; }
+    .all a::after, .any a::after { content: ' →'; }
+    /* under every trait's link: any Hugging Face model, beyond the catalogue */
+    .any { margin: 8px 0 0; font-size: 15px; }
     .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
     @media (max-width: 1000px) {
@@ -146,7 +151,7 @@ const first = ALL;
     /* Narrow: a strip to swipe, the next card peeking in at the edge. */
     @media (max-width: 760px) {
         .showcase { padding: 64px 0; }
-        .showcase header, .tools, .all, .empty { padding: 0 16px; }
+        .showcase header, .tools, .all, .any, .empty { padding: 0 16px; }
         .strip {
             display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory;
             scroll-padding: 0 16px; padding: 4px 16px 8px; scrollbar-width: none; scroll-behavior: smooth;
