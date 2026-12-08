@@ -373,7 +373,7 @@ const links = (md: string, pageUrl: string): string =>
                 }
                 return `${bang}[${label}](${absolute(target, pageUrl)}${title})`;
             })
-        .replace(/^([ \t]*\[[^\]]+\]:[ \t]*)(\S+)/gm, (_, head: string, target: string) => head + absolute(target, pageUrl));
+        .replace(/^([ \t]*\[(?!\^)[^\]]+\]:[ \t]*)(\S+)/gm, (_, head: string, target: string) => head + absolute(target, pageUrl));
 
 /** Between aside markers, each line quoted, under a bold title. */
 const quoteAsides = (md: string): string => {
@@ -512,6 +512,10 @@ export const zip = (files: { name: string; data: Buffer }[]): Buffer => {
     const centrals: Buffer[] = [];
     let offset = 0;
     for (const f of files) {
+        // A relative path of plain segments: nothing a reader's unzip could write outside its folder.
+        if (!f.name || f.name.split('/').some((s) => s === '' || s === '.' || s === '..') || /[\\:\u0000]/.test(f.name)) {
+            throw new FlattenError(`not a path for a zip entry: ${JSON.stringify(f.name)}`);
+        }
         const name = Buffer.from(f.name, 'utf8');
         const deflated = deflateRawSync(f.data, { level: 9 });
         const crc = crc32(f.data);

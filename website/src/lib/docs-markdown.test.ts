@@ -11,7 +11,7 @@ import { inflateRawSync } from 'node:zlib';
 import { COMPONENTS } from './docs-components.ts';
 import {
     FORMAT, FlattenError, absolute, docsZip, flatten, fullTextOf, indexOf, manifestOf, parseFrontMatter, sidebarOf, urlPathOf,
-    zipPathOf, type FlattenContext, type Page,
+    zip, zipPathOf, type FlattenContext, type Page,
 } from './docs-markdown.ts';
 
 const URL_ = 'https://fornax4j.org/docs/guides/cli/';
@@ -52,6 +52,10 @@ test('links become absolute: site paths, anchors, relative paths and reference d
         '[ref]: https://fornax4j.org/docs/reference/',
     ].join('\n'));
     assert.equal(absolute('mailto:x@y.z', URL_), 'mailto:x@y.z');
+});
+
+test('a footnote\'s definition is text, not a link to make absolute', () => {
+    assert.equal(body(flatten(page('Said.[^1]\n\n[^1]: See the guide.'), ctx())), 'Said.[^1]\n\n[^1]: See the guide.');
 });
 
 test('images the site serves are linked absolutely; one beside the page is dropped for its alt text', () => {
@@ -274,6 +278,14 @@ test('the zip holds index.md, index.json and each page at its path, and the same
     assert.equal(entries.get('docs/guides/cli.md'), '# The fornax command\n\nRun it.\n');
     assert.equal(JSON.parse(entries.get('index.json')!).pages.length, 3);
     assert.deepEqual(docsZip(pages, sidebar, about), z);
+});
+
+test('a zip entry\'s name can only be a relative path inside the zip', () => {
+    const data = Buffer.from('x');
+    for (const name of ['', '/etc/passwd', '../x.md', 'docs/../../x.md', 'docs/./x.md', 'docs//x.md', 'docs\\x.md', 'C:x.md']) {
+        assert.throws(() => zip([{ name, data }]), FlattenError, name);
+    }
+    assert.deepEqual([...unzip(zip([{ name: 'docs/guides/cli.md', data }])).keys()], ['docs/guides/cli.md']);
 });
 
 // The real docs: every page flattens, and nothing of MDX is left outside code.
