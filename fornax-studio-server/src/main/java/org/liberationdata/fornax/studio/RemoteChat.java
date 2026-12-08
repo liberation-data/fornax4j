@@ -169,6 +169,11 @@ final class RemoteChat implements Engines.Chat, Engines.Seer {
             for (int x = 0; x < i.width(); x++, o += 3) row[x] = (rgb[o] & 0xff) << 16 | (rgb[o + 1] & 0xff) << 8 | rgb[o + 2] & 0xff;
             img.setRGB(0, y, i.width(), 1, row, 0, i.width());
         }
+        return png(img);
+    }
+
+    /** A picture as fornax-api sends one: a PNG's bytes (a chat's images, and an image edit's references). */
+    static Image png(BufferedImage img) {
         var out = new ByteArrayOutputStream();
         try { ImageIO.write(img, "png", out); }
         catch (IOException e) { throw new UncheckedIOException(e); }

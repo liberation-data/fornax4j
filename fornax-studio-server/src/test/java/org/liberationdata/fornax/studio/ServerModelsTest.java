@@ -521,25 +521,25 @@ class ServerModelsTest {
     }
 
     /**
-     * #417: a listed image, song or transcription model is loaded on the server, but Studio's windows don't run one
-     * there yet: each says it isn't supported in server mode, and nothing runs on this computer instead.
+     * A listed image, song or transcription model runs on the server by the server's own name for it, as a chat model
+     * does (fornax-studio#143), and nothing runs on this computer instead.
      */
-    @Test void aListedModelOfAKindStudioDoesntRunOnAServerIsRefusedNotRunHere() throws Exception {
+    @Test void aListedImageSongOrTranscriptionModelRunsOnTheServerByItsName() throws Exception {
         serveEveryKind();
         Object[][] routes = {
-                {"/api/image", "image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox")},
-                {"/api/image", "image", Json.obj("model", "image:qwen-image-edit", "prompt", "a fox")},
-                {"/api/song", "song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "lyrics", "la")},
-                {"/api/transcribe", "transcription", Json.obj("model", "transcription:whisper-base.en")},
+                {"/api/image", "qwen-image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox", "width", 256, "height", 256)},
+                {"/api/image", "flux2-klein", Json.obj("model", "image:flux2-klein", "prompt", "a fox", "width", 256, "height", 256)},
+                {"/api/song", "ace-step-turbo", Json.obj("model", "song:acestep-turbo", "caption", "folk", "lyrics", "la", "duration", 1)},
+                {"/api/transcribe", "whisper-base.en", Json.obj("model", "transcription:whisper-base.en", "audio", ServerRunsTest.wav(1))},
         };
         for (Object[] route : routes) {
+            remote.work.clear();
             var r = call("POST", (String) route[0], Json.write(route[2]));
-            assertEquals(409, r.statusCode(), route[0] + ": " + r.body());
-            assertEquals(Json.obj("error", Features.NOT_SUPPORTED, "code", Features.NOT_SUPPORTED_CODE, "feature", route[1]),
-                    Json.object(r.body()), (String) route[0]);
+            assertEquals(200, r.statusCode(), route[0] + ": " + r.body());
+            assertTrue(r.body().contains("event: done"), route[0] + ": " + r.body());
+            assertEquals(route[1], remote.work.getFirst().get("model"), (String) route[0]);
         }
         assertEquals(List.of(), remote.manages, "nothing asked of the server's model routes");
-        assertTrue(remote.chats.isEmpty());
         for (String id : EVERY_KIND.keySet()) assertFalse(studio.isLoaded(id), "nothing loaded on this computer: " + id);
     }
 

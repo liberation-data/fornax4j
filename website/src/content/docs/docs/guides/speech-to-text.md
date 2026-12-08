@@ -376,7 +376,8 @@ the fast one, or 1.7B, for text alone, long audio cut at pauses as above
 ([Fornax Studio](/docs/getting-started/#fornax-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
 WAV in base64 (8 minutes of 48 kHz stereo); 16 kHz mono is what the models hear. A longer one is refused (413). Its
 `done` event's `cutShort` is true when a piece of Qwen3-ASR's transcript may be cut short, where `fornax transcribe`
-warns; it is always false from Whisper.
+warns; it is always false from Whisper. Connected to a Fornax4j Server, Studio transcribes there instead, with no
+`progress` events, no word times and a null `cutShort`, as the server says neither.
 
 ## Try it
 

@@ -12,8 +12,18 @@ import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ContextFullException;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.ImageEditRequest;
+import org.liberationdata.fornax.api.ImageEditor;
+import org.liberationdata.fornax.api.ImageMaker;
+import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.Song;
+import org.liberationdata.fornax.api.SongMaker;
+import org.liberationdata.fornax.api.SongRequest;
+import org.liberationdata.fornax.api.Transcriber;
+import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.internal.ExifOrientation;
 import org.liberationdata.fornax.internal.StoppedWaiting;
@@ -46,8 +56,16 @@ import java.util.OptionalLong;
 import java.util.TreeSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.concurrent.atomic.AtomicLong;
@@ -69,11 +87,11 @@ import java.util.regex.Pattern;
  * POST /api/models/unpin  {id}     with a server, lets its pin go there; 400 with none
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error; for a prompt longer than the context, the error's code is {@code context_length_exceeded})
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
- * POST /api/image                  generates an image, from reference images too (status, progress, done | error)
- * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error)
- * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error)
+ * POST /api/image                  generates an image, from reference images too (status, progress, done | error); with a server, there (status, done | error)
+ * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error); with a server, there
+ * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, a 409 (no server serves video yet)
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
- * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error)
+ * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 502 for another answer from the Hub
@@ -88,18 +106,20 @@ import java.util.regex.Pattern;
  *
  * Where models run ({@link Placement}): with a Fornax4j Server ({@code FORNAX_SERVER}, with {@code FORNAX_API_KEY};
  * {@code FORNAX_STUDIO_PLACEMENT} says whether the app provided it or Studio's settings chose it), nothing runs on this
- * computer, whatever {@code FORNAX_LOCAL} says (fornax4j#417). Chat, the tool-calling demo and inspect run a model the
- * server serves there, their status and done events saying where ({@code ranOn}: the server's URL, or "this computer"
- * with no server); a model it doesn't serve is a 409 naming it and the server ({@code "code": "model_not_served"}), and
+ * computer, whatever {@code FORNAX_LOCAL} says (fornax4j#417). Chat, the tool-calling demo, inspect, images, songs and
+ * transcription run a model the server serves there (images, songs and transcription since fornax-studio#143, through
+ * fornax-api's typed remote calls), their status and done events saying where ({@code ranOn}: the server's URL, or
+ * "this computer" with no server); a model it doesn't serve is a 409 naming it and the server
+ * ({@code "code": "model_not_served"}), and
  * inspect's reading model must be served there, its schema filler being one the server serves. A server that can't be reached or refuses the
  * key is the request's error (a 502 before the stream), and nothing runs here instead. A server set in Settings that
  * can't be used (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer)
  * leaves the backend running, the status saying why, and those requests a 409 naming the problem
  * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
- * server, usable or not, what has no remote path yet (images, songs, video, transcription, setting the hub token) is
- * refused at its route as {@linkplain Features not supported}, a 409, and never runs here instead. Loading, unloading
- * and pinning a model of any kind the server lists (#558: its image, song, speech, transcription, stems and rerank
- * models too, which Studio's windows don't run there yet) go to the server's model routes ({@link ServerModels}); a refusal there is a 409 with the server's
+ * server, usable or not, what has no remote path yet (video, setting the hub token) is refused at its route as
+ * {@linkplain Features not supported}, a 409, and never runs here instead. Loading, unloading and pinning a model of any
+ * kind the server lists (#558: its image, song, speech, transcription, stems and rerank models too) go to the server's
+ * model routes ({@link ServerModels}); a refusal there is a 409 with the server's
  * words under its name and a {@code code} ({@code insufficient_memory}, {@code model_not_found}, {@code model_refused},
  * {@code server_refused}; {@link Placement#refusal}), a model it lists downloading or failed a 409
  * {@code model_not_ready}, and a server older than those routes a 409 {@code off_on_server}.
@@ -624,28 +644,47 @@ public final class StudioServer {
      * {@code image} is the reference images, as OpenAI's images-edit request has them beside its prompt: one data: URL, or
      * a list of up to {@link #MAX_REF_IMAGES}. A model that edits a picture needs one, and one that takes none refuses them
      * (the preset's "refImages" default says which). An empty string, alone or in the list, is none. Without a width and
-     * height, an edit is the first reference's size ({@link #refSide}).
+     * height, an edit is the first reference's size ({@link #refSide}). done: "url", "file", "width", "height", "steps",
+     * "cfg", "seed", "seconds", "secondsPerStep", "refImages", "stub" and "ranOn" ("this computer" or the server's URL).
+     *
+     * <p>With a server the image is drawn there ({@link #imageOnServer}): by fornax-api's {@code ImageMaker}, or with
+     * reference images its {@code ImageEditor}, on the model the server serves with that trait. A server's model that is
+     * none of this computer's presets takes reference images as its traits there say, and its steps and guidance are its
+     * own unless the request gives them.
      */
     private void image(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
-        var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.image);
+        boolean remote = placement.onServer();
+        String id = Json.str(req, "model", "");
+        var m = remote ? serverModels.known(id, Catalog.Kind.image) : studio.model(id, Catalog.Kind.image);
         var d = m.defaults();
         String prompt = Json.str(req, "prompt", "").trim();
         if (prompt.isEmpty()) throw new IllegalArgumentException("no prompt");
         // as fornax-server caps it: the prompt's encoding takes memory that grows with the square of its tokens
         Requests.imagePrompt(prompt);
-        List<BufferedImage> refs = refImages(req, m);
+        var served = remote ? placement.served() : null;
+        List<BufferedImage> refs = refImages(req, m, refTakes(m, served));
         // without a size, an edit is the first reference's, as fornax image --ref has it
         BufferedImage first = refs.isEmpty() || req.containsKey("width") || req.containsKey("height") ? null : refs.get(0);
         int width = first != null ? refSide(first.getWidth()) : (int) Json.num(req, "width", Json.num(d, "width", 768));
         int height = first != null ? refSide(first.getHeight()) : (int) Json.num(req, "height", Json.num(d, "height", 768));
-        int steps = (int) Json.num(req, "steps", Json.num(d, "steps", 20));
-        double cfg = Json.dbl(req, "cfg", Json.dbl(d, "cfg", 4.0));
         long seed = Json.num(req, "seed", -1);
         if (seed < 0) seed = (long) (Math.random() * Integer.MAX_VALUE);
         if (width % 16 != 0 || height % 16 != 0 || width < 256 || height < 256 || width > 2048 || height > 2048) {
             throw new IllegalArgumentException("width and height are multiples of 16, from 256 to 2048");
         }
+        if (remote) {
+            // the server's own steps and guidance where neither the request nor a preset says: not Studio's guesses
+            Integer steps = req.containsKey("steps") || d.containsKey("steps")
+                    ? (int) Json.num(req, "steps", Json.num(d, "steps", 20)) : null;
+            Double cfg = req.containsKey("cfg") || d.containsKey("cfg") ? Json.dbl(req, "cfg", Json.dbl(d, "cfg", 4.0)) : null;
+            // checked as the server checks it (steps, guidance), a 400 here rather than an error once the stream has begun
+            var request = Requests.image(new ImageRequest(prompt, width, height, 1, steps, cfg, seed));
+            imageOnServer(ex, place(m, served, refs.isEmpty() ? Capability.IMAGE : Capability.IMAGE_EDIT), request, refs);
+            return;
+        }
+        int steps = (int) Json.num(req, "steps", Json.num(d, "steps", 20));
+        double cfg = Json.dbl(req, "cfg", Json.dbl(d, "cfg", 4.0));
         var request = new DiffusionModel.Request(prompt, width, height, steps, cfg, seed).withRefImages(refs);
 
         try (var sse = new Sse(ex)) {
@@ -657,11 +696,64 @@ public final class StudioServer {
                 ImageIO.write(img, "png", studio.outputs().resolve(name).toFile());
                 sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
-                        "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image)));
+                        "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image),
+                        "ranOn", Placement.THIS_COMPUTER));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
         }
+    }
+
+    /**
+     * The image drawn on the server ({@code /v1/images/generations}, or with reference images {@code /v1/images/edits},
+     * each sent as a PNG), written to the outputs as one drawn here is. What a server run gives differently: no
+     * {@code progress} (the server's reply isn't streamed) and no load status (its model loads inside the call), so
+     * {@code seconds} counts its load and any wait for its turn there, and {@code secondsPerStep} with it; {@code steps}
+     * and {@code cfg} are null where the server chose them; {@code stub} is false. A page that leaves hangs up, but the
+     * server draws on to the end, as fornax-api says.
+     */
+    private void imageOnServer(HttpExchange ex, Placement.Where where, ImageRequest request, List<BufferedImage> refs)
+            throws IOException {
+        List<Image> pngs = new ArrayList<>();
+        for (BufferedImage r : refs) pngs.add(RemoteChat.png(r));
+        try (var sse = new Sse(ex)) {
+            try {
+                sse.send("status", Json.obj("state", "generating", "ranOn", where.ranOn()));
+                long t0 = System.nanoTime();
+                Image img = onServer(sse, () -> pngs.isEmpty()
+                        ? placement.remote(where, ImageMaker.class).generateAsync(request)
+                        : placement.remote(where, ImageEditor.class).editAsync(new ImageEditRequest(request.prompt(), pngs,
+                                request.width(), request.height(), 1, request.steps(), request.cfgScale(), request.seed())))
+                        .getFirst();
+                double seconds = (System.nanoTime() - t0) / 1e9;
+                String name = "image-" + stamp() + ".png";
+                Files.write(studio.outputs().resolve(name), img.png());
+                Integer steps = request.steps();
+                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
+                        "width", img.width(), "height", img.height(), "steps", steps, "cfg", request.cfgScale(),
+                        "seed", request.seed(), "seconds", seconds,
+                        "secondsPerStep", steps == null ? null : seconds / Math.max(1, steps),
+                        "refImages", refs.size(), "stub", false, "ranOn", where.ranOn()));
+            } catch (RuntimeException | LinkageError e) {
+                sse.send("error", failed(e));
+            }
+        }
+    }
+
+    /**
+     * What an image model takes of reference images: "required", "optional" or "" (none), as its preset says; for a
+     * server's model that is none of this computer's presets, as its traits there say ({@code image_edit} alone,
+     * both, or {@code image} alone). Null where that can't be told (a model the server doesn't list, which
+     * {@link #place} then refuses), so that the request isn't refused for it first.
+     */
+    static String refTakes(Catalog.Model m, List<ModelInfo> served) {
+        if (served == null || m.defaults().containsKey("refImages")) return Json.str(m.defaults(), "refImages", "");
+        String name = Placement.serverName(m, served, Set.of());
+        if (name == null) return null;
+        Set<Capability> traits = served.stream().filter(s -> s.id().equals(name)).findFirst()
+                .map(ModelInfo::capabilities).orElse(Set.of());
+        if (!traits.contains(Capability.IMAGE_EDIT)) return "";
+        return traits.contains(Capability.IMAGE) ? "optional" : "required";
     }
 
     /** The most reference images an image request may send. */
@@ -673,19 +765,19 @@ public final class StudioServer {
     static int refSide(int side) { return Math.clamp(side / 16 * 16, 256, 2048); }
 
     /**
-     * An image request's reference images ({@code image}), checked against what the model takes, before any is decoded. An
-     * empty string is none, alone or in a list.
+     * An image request's reference images ({@code image}), checked against what the model takes ({@code takes}, as
+     * {@link #refTakes} says; null to leave that unchecked), before any is decoded. An empty string is none, alone or in
+     * a list.
      */
-    private static List<BufferedImage> refImages(Map<String, Object> req, Catalog.Model m) throws IOException {
+    private static List<BufferedImage> refImages(Map<String, Object> req, Catalog.Model m, String takes) throws IOException {
         Object sent = req.get("image");   // "" is none, as the video request's first frame
         if (sent != null && !(sent instanceof String) && !(sent instanceof List))
             throw new IllegalArgumentException("image is a data: URL or a list of them");
         List<Object> given = (sent instanceof String one ? List.<Object>of(one) : Json.list(req, "image")).stream()
                 .filter(o -> !(o instanceof String s && s.isBlank())).toList();
-        String takes = Json.str(m.defaults(), "refImages", "");
-        if (given.isEmpty() && takes.equals("required"))
+        if (given.isEmpty() && "required".equals(takes))
             throw new IllegalArgumentException(m.name() + " edits an image: add a reference image");
-        if (!given.isEmpty() && takes.isEmpty()) throw new IllegalArgumentException(m.name() + " takes no reference image");
+        if (!given.isEmpty() && "".equals(takes)) throw new IllegalArgumentException(m.name() + " takes no reference image");
         if (given.size() > MAX_REF_IMAGES) throw new IllegalArgumentException("at most " + MAX_REF_IMAGES + " reference images");
         List<BufferedImage> refs = new ArrayList<>();
         for (Object data : given) {
@@ -724,11 +816,16 @@ public final class StudioServer {
      * {"model", "caption", "lyrics", "duration", "bpm", "keyscale", "seed", "steps", "cfg", "shift", "language"}, made into
      * the engine's own request (as fornax-examples' requests are), or {"request": {...}} to send one as it is. For YuE2 the
      * caption is its style (genre, voice, instruments, and the tempo and key in words), and only the lyrics, duration,
-     * seed and steps go with it.
+     * seed and steps go with it. done's "ranOn" says where it ran ("this computer" or the server's URL): with a server
+     * it is made there ({@link #songOnServer}).
      */
     @SuppressWarnings("unchecked")   // see ACE_FIELDS
     private void song(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
+        if (placement.onServer()) {
+            songOnServer(ex, req);
+            return;
+        }
         var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.song);
         var d = m.defaults();
         boolean yue2 = m.engine().equals("yue2.cpp");
@@ -782,7 +879,56 @@ public final class StudioServer {
                 sse.send("done", Json.obj("url", "/api/outputs/" + name + ".wav", "file", studio.outputs().resolve(name + ".wav").toString(),
                         "seconds", seconds, "audioSeconds", r.audio().seconds(), "realtime", r.audio().seconds() / Math.max(1e-9, seconds),
                         "request", Json.raw(r.resolvedRequestJson() != null ? r.resolvedRequestJson() : requestJson),
-                        "score", r.score(), "license", m.license(), "stub", studio.stubbed(Catalog.Kind.song)));
+                        "score", r.score(), "license", m.license(), "stub", studio.stubbed(Catalog.Kind.song),
+                        "ranOn", Placement.THIS_COMPUTER));
+            } catch (RuntimeException | LinkageError e) {
+                sse.send("error", failed(e));
+            }
+        }
+    }
+
+    /**
+     * A song made on the server ({@code /v1/audio/songs}, through fornax-api's {@code SongMaker}), on the model it serves
+     * for songs, written to the outputs as one made here is. The server takes a song's style, lyrics, length, seed and
+     * steps alone: the caption is the style (YuE2's too), "duration" the length in whole seconds, "steps" the request's
+     * or the preset's (else the set's own), and the seed the request's or one picked here. What the page sends that a
+     * server can't take (an ACE-Step bpm, key, cfg, shift or language) isn't sent, and the set's own are used; an
+     * engine's own request ({"request": {...}}) is refused, as the server takes none. What a server run gives
+     * differently: no load status, and {@code seconds} counts the server's load and any wait for its turn there;
+     * {@code request} and {@code score} are null (the server says neither the engine's resolved request nor YuE2's
+     * score); {@code seed} is the one the server made it with; {@code stub} is false. A page that leaves hangs up, but
+     * the server goes on with the song, as fornax-api says.
+     */
+    private void songOnServer(HttpExchange ex, Map<String, Object> req) throws IOException {
+        var m = serverModels.known(Json.str(req, "model", ""), Catalog.Kind.song);
+        var d = m.defaults();
+        if (req.get("request") != null)
+            throw new IllegalArgumentException("a server makes a song from its caption, lyrics, duration, seed and steps,"
+                    + " not from an engine's own request");
+        String style = Json.str(req, "caption", "").trim();
+        if (style.isEmpty()) throw new IllegalArgumentException("no caption: describe the music");
+        long seed = Json.num(req, "seed", -1);
+        if (seed < 0) seed = (long) (Math.random() * Integer.MAX_VALUE);
+        long duration = Json.num(req, "duration", Json.num(d, "duration", 60));
+        if (duration > 600) throw new IllegalArgumentException("at most 600 seconds");
+        var song = new SongRequest(style, Json.str(req, "lyrics", ""), (int) Math.max(0, duration), seed,
+                req.containsKey("steps") || d.containsKey("steps") ? (int) Json.num(req, "steps", Json.num(d, "steps", 8)) : null);
+        var request = Requests.song(song);   // as the server checks it: a 400 here, not an error once the stream has begun
+        var where = place(m, Capability.SONG);
+
+        try (var sse = new Sse(ex)) {
+            try {
+                sse.send("status", Json.obj("state", "generating", "ranOn", where.ranOn()));
+                long t0 = System.nanoTime();
+                Song made = onServer(sse, () -> placement.remote(where, SongMaker.class).songAsync(request));
+                double seconds = (System.nanoTime() - t0) / 1e9;
+                String name = "song-" + stamp() + ".wav";
+                Files.write(studio.outputs().resolve(name), made.track().wav());
+                double audioSeconds = made.track().seconds();
+                sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
+                        "seconds", seconds, "audioSeconds", audioSeconds, "realtime", audioSeconds / Math.max(1e-9, seconds),
+                        "request", null, "score", null, "license", m.license(), "stub", false, "seed", made.seed(),
+                        "ranOn", where.ranOn()));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -1028,11 +1174,20 @@ public final class StudioServer {
      * not loading), "audioSeconds", "realtime" (audio seconds per second taken; null when nothing was transcribed),
      * "cutShort" (true when a piece Qwen3-ASR heard may be cut short; always false from Whisper) and "stub". A page
      * that leaves stops it at its next progress (Whisper's, or Qwen3-ASR's next token). A request over
-     * {@link #MAX_TRANSCRIBE_BYTES} is a 413.
+     * {@link #MAX_TRANSCRIBE_BYTES} is a 413. done's "ranOn" says where it ran ("this computer" or the server's URL).
+     *
+     * <p>With a server it is transcribed there ({@code /v1/audio/transcriptions}, through fornax-api's
+     * {@code Transcriber}), on the model it serves for transcription, the audio sent mixed down to mono at its own rate.
+     * What a server run gives differently: no {@code progress} and no load status, so {@code seconds} counts the server's
+     * load and any wait for its turn there; {@code words} is null even when asked for, as fornax-api's transcription
+     * carries no word times; {@code cutShort} is null, as the server doesn't say; {@code stub} is false. A page that
+     * leaves hangs up, but the server goes on to the end.
      */
     private void transcribe(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex, maxTranscribeBytes);
-        var m = studio.model(Json.str(req, "model", ""), Catalog.Kind.transcription);
+        boolean remote = placement.onServer();
+        String id = Json.str(req, "model", "");
+        var m = remote ? serverModels.known(id, Catalog.Kind.transcription) : studio.model(id, Catalog.Kind.transcription);
         boolean timed = Json.bool(m.defaults(), "words", true), words = Json.bool(req, "words", false);
         String language = Json.str(req, "language", "").strip();
         if (language.isEmpty() || language.equalsIgnoreCase("auto")) language = null;
@@ -1044,6 +1199,11 @@ public final class StudioServer {
         req.remove("audio");   // not held while it is transcribed
         if (audio == null) throw new IllegalArgumentException("no audio");
         String spoken = language;
+        if (remote) {
+            boolean silent = !timed && SpeechRecognition.tooShort(audio);
+            transcribeOnServer(ex, place(m, Capability.TRANSCRIPTION), audio, spoken, silent);
+            return;
+        }
 
         try (var sse = new Sse(ex)) {
             try {
@@ -1068,11 +1228,84 @@ public final class StudioServer {
                 }
                 sse.send("done", Json.obj("text", heard.text(), "language", heard.language(), "words", timings, "seconds", seconds,
                         "audioSeconds", audio.seconds(), "realtime", seconds > 0 ? audio.seconds() / seconds : null,
-                        "cutShort", heard.cutShort(), "stub", studio.stubbed(Catalog.Kind.transcription)));
+                        "cutShort", heard.cutShort(), "stub", studio.stubbed(Catalog.Kind.transcription),
+                        "ranOn", Placement.THIS_COMPUTER));
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
         }
+    }
+
+    /**
+     * {@link #transcribe} on the server ({@code where}): {@code silent} audio, too short to hear anything in, is the
+     * empty text without asking it, as here.
+     */
+    private void transcribeOnServer(HttpExchange ex, Placement.Where where, Audio audio, String language, boolean silent)
+            throws IOException {
+        float[] mono = audio.mono();
+        Requests.audio(mono, audio.sampleRate());   // as the server checks it: a 400 here, not an error in the stream
+        try (var sse = new Sse(ex)) {
+            try {
+                Transcription heard = null;
+                double seconds = 0;
+                if (!silent) {
+                    sse.send("status", Json.obj("state", "generating", "ranOn", where.ranOn()));
+                    long t0 = System.nanoTime();
+                    heard = onServer(sse, () -> started(() -> placement.remote(where, Transcriber.class)
+                            .transcribe(mono, audio.sampleRate(), language)));
+                    seconds = (System.nanoTime() - t0) / 1e9;
+                }
+                sse.send("done", Json.obj("text", heard == null ? "" : heard.text(),
+                        "language", heard == null ? null : heard.language(), "words", null, "seconds", seconds, "audioSeconds", audio.seconds(),
+                        "realtime", seconds > 0 ? audio.seconds() / seconds : null, "cutShort", heard == null ? false : null,
+                        "stub", false, "ranOn", where.ranOn()));
+            } catch (RuntimeException | LinkageError e) {
+                sse.send("error", failed(e));
+            }
+        }
+    }
+
+    /**
+     * The work {@code call} starts on the server, waited for while the page is there: a page that leaves (its stream's
+     * keep-alive fails) cancels it, which hangs up. Its failure is the server's, as {@link Placement#failure} reports it,
+     * as a chat's is ({@link RemoteChat}).
+     */
+    private <T> T onServer(Sse sse, Supplier<? extends Future<T>> call) {
+        try {
+            Future<T> work = call.get();
+            while (true) {
+                try {
+                    return work.get(1, TimeUnit.SECONDS);
+                } catch (TimeoutException stillWorking) {
+                    if (!sse.open()) {
+                        work.cancel(true);
+                        throw new CancellationException("the page has gone");
+                    }
+                } catch (InterruptedException e) {
+                    work.cancel(true);
+                    Thread.currentThread().interrupt();
+                    throw new CancellationException("interrupted while the server worked");
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause() instanceof CompletionException c && c.getCause() != null
+                            ? c.getCause() : e.getCause();
+                    if (cause instanceof RuntimeException re) throw re;
+                    if (cause instanceof Error err) throw err;
+                    throw new IllegalStateException(cause);
+                }
+            }
+        } catch (RuntimeException e) {
+            throw placement.failure(e);
+        }
+    }
+
+    /**
+     * {@code call}, started on a virtual thread of its own: for a call fornax-api makes only blocking, which cancelling
+     * the task interrupts, hanging up.
+     */
+    private static <T> Future<T> started(Callable<T> call) {
+        var task = new FutureTask<>(call);
+        Thread.ofVirtual().name("fornax-studio-server-call").start(task);
+        return task;
     }
 
     /** A WAV sent in a request, as a data: URL or bare base64 (null for none), at a rate from telephone's to studio's. */

@@ -1,0 +1,340 @@
+package org.liberationdata.fornax.studio;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.Audio;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The image, song and transcribe routes with a Fornax4j Server (fornax-studio#143): each runs on the model the server
+ * serves, through fornax-api's typed calls, its result written to the outputs as a run here writes it; what the server
+ * refuses is the stream's error in the server's words. Against {@link StubFornaxServer}, which answers as fornax-server's
+ * handlers do: no network, no engine, no real model.
+ */
+class ServerRunsTest {
+    @TempDir Path dir;
+    private StubFornaxServer remote;
+    private Studio studio;
+    private StudioServer server;
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @BeforeEach void start() throws Exception {
+        remote = new StubFornaxServer();
+        Map<String, List<String>> served = new LinkedHashMap<>();
+        served.put("qwen-image", List.of("image"));
+        served.put("qwen-image-edit", List.of("image_edit"));
+        served.put("flux2-klein", List.of("image", "image_edit"));
+        served.put("acme/painter", List.of("image_edit"));   // no preset of this computer's: its traits say what it takes
+        served.put("ace-step-turbo", List.of("song"));
+        served.put("whisper-base.en", List.of("transcription"));
+        served.put("qwen3-asr-0.6b", List.of("transcription"));
+        remote.served = served;
+        // every kind stubbed here, so that a run on this computer would answer rather than fail: none must
+        studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, new Placement(remote.url(), null, true, true));
+        server.start(() -> null);
+    }
+
+    @AfterEach void stop() {
+        server.stop();
+        studio.close();
+        remote.close();
+    }
+
+    private HttpResponse<String> call(String method, String path, String body) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(20));
+        b = body == null ? b.method(method, HttpRequest.BodyPublishers.noBody()) : b.method(method, HttpRequest.BodyPublishers.ofString(body));
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> post(String path, Map<String, Object> body) throws Exception {
+        return call("POST", path, Json.write(body));
+    }
+
+    private static List<Map<String, Object>> events(String stream, String name) {
+        List<Map<String, Object>> found = new ArrayList<>();
+        for (String block : stream.split("\n\n"))
+            if (block.startsWith("event: " + name + "\n")) found.add(Json.object(block.substring(block.indexOf("data: ") + 6)));
+        return found;
+    }
+
+    private static Map<String, Object> event(String stream, String name) {
+        var all = events(stream, name);
+        assertFalse(all.isEmpty(), "no " + name + " event in:\n" + stream);
+        return all.getLast();
+    }
+
+    /** A WAV of {@code seconds} of silence at 16 kHz, as a data: URL. */
+    static String wav(double seconds) {
+        return "data:audio/wav;base64," + Base64.getEncoder().encodeToString(Audio.ofMono(new float[(int) (seconds * 16000)], 16000).wav());
+    }
+
+    private static String png(int width, int height) throws Exception {
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), "png", out);
+        return "data:image/png;base64," + Base64.getEncoder().encodeToString(out.toByteArray());
+    }
+
+    /** What {@code /api/outputs} serves of a done event's url, which must be there. */
+    private byte[] output(Map<String, Object> done) throws Exception {
+        var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + done.get("url"))).build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, r.statusCode(), String.valueOf(done.get("url")));
+        assertArrayEquals(Files.readAllBytes(Path.of((String) done.get("file"))), r.body());
+        return r.body();
+    }
+
+    @Test void thePlacementSaysImagesSongsAndTranscriptionRunOnTheServerAndVideoDoesnt() throws Exception {
+        var features = Json.object(call("GET", "/api/placement", null).body()).get("features");
+        assertEquals(PlacementTest.SERVER_FEATURES, features);
+        assertEquals(Json.obj("error", Features.NOT_SUPPORTED, "code", Features.NOT_SUPPORTED_CODE, "feature", "video"),
+                Json.object(call("POST", "/api/video", "{}").body()));
+    }
+
+    // ---- images ----
+
+    @Test void anImageIsDrawnOnTheServerAndWrittenToTheOutputs() throws Exception {
+        String s = post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox", "width", 512, "height", 256,
+                "steps", 3, "seed", 7)).body();
+        assertEquals(Json.obj("path", "/v1/images/generations", "model", "qwen-image", "prompt", "a fox", "n", 1L,
+                "size", "512x256", "response_format", "b64_json", "steps", 3L, "cfg_scale", 2.5, "seed", 7L), remote.work.getFirst(),
+                "the preset's guidance, the request's steps and seed");
+        var done = event(s, "done");
+        assertEquals(512L, done.get("width"));
+        assertEquals(256L, done.get("height"));
+        assertEquals(3L, done.get("steps"));
+        assertEquals(2.5, done.get("cfg"));
+        assertEquals(7L, done.get("seed"));
+        assertEquals(0L, done.get("refImages"));
+        assertEquals(false, done.get("stub"));
+        assertEquals(remote.url(), done.get("ranOn"));
+        assertTrue(String.valueOf(done.get("url")).matches("/api/outputs/image-.*\\.png"), done.toString());
+        assertTrue(done.get("seconds") instanceof Number && done.get("secondsPerStep") instanceof Number, done.toString());
+        var img = ImageIO.read(new ByteArrayInputStream(output(done)));
+        assertEquals(512, img.getWidth());
+        assertEquals(remote.url(), event(s, "status").get("ranOn"));
+        assertTrue(events(s, "progress").isEmpty(), "the server's reply isn't streamed: no progress");
+        assertFalse(studio.isLoaded("image:qwen-image-2512"), "nothing loaded here");
+    }
+
+    /** A server's model with no preset here: its own steps and guidance, which done doesn't invent. */
+    @Test void aServerModelsOwnSettingsAreLeftToItAndNull() throws Exception {
+        remote.served = Map.of("acme/drawer", List.of("image"));
+        var done = event(post("/api/image", Json.obj("model", "image:acme/drawer", "prompt", "a fox", "seed", 1)).body(), "done");
+        var sent = remote.work.getFirst();
+        assertFalse(sent.containsKey("steps") || sent.containsKey("cfg_scale"), sent.toString());
+        assertEquals("768x768", sent.get("size"), "Studio's own size, which it sends");
+        assertNull(done.get("steps"));
+        assertNull(done.get("cfg"));
+        assertNull(done.get("secondsPerStep"));
+        assertEquals(768L, done.get("width"));
+    }
+
+    @Test void anEditGoesToTheServerWithItsReferenceImages() throws Exception {
+        String s = post("/api/image", Json.obj("model", "image:flux2-klein", "prompt", "make it night", "steps", 2, "seed", 5,
+                "image", List.of(png(320, 272), png(64, 64)))).body();
+        var sent = remote.work.getFirst();
+        assertEquals("/v1/images/edits", sent.get("path"));
+        assertEquals("flux2-klein", sent.get("model"));
+        assertEquals("make it night", sent.get("prompt"));
+        assertEquals("320x272", sent.get("size"), "the first reference's size, as here");
+        assertEquals(List.of("320x272", "64x64"), sent.get("images"));
+        assertEquals(5L, sent.get("seed"));
+        var done = event(s, "done");
+        assertEquals(2L, done.get("refImages"));
+        assertEquals(320L, done.get("width"));
+        assertEquals(272L, done.get("height"));
+        output(done);
+    }
+
+    @Test void whatAModelTakesOfReferenceImagesIsCheckedBeforeTheServerIsAskedToDraw() throws Exception {
+        var none = post("/api/image", Json.obj("model", "image:qwen-image-edit", "prompt", "night"));
+        assertEquals(400, none.statusCode(), none.body());
+        assertTrue(none.body().contains("edits an image: add a reference image"), none.body());
+        // no preset here: its traits on the server say it needs one
+        var painter = post("/api/image", Json.obj("model", "image:acme/painter", "prompt", "night"));
+        assertEquals(400, painter.statusCode(), painter.body());
+        assertTrue(painter.body().contains("edits an image"), painter.body());
+        var unwanted = post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "night", "image", png(64, 64)));
+        assertEquals(400, unwanted.statusCode(), unwanted.body());
+        var steps = post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "night", "steps", 500));
+        assertEquals(400, steps.statusCode(), "checked as the server checks it: " + steps.body());
+        assertTrue(remote.work.isEmpty(), "nothing asked to draw");
+    }
+
+    /**
+     * A server's model with no preset here takes reference images as its traits there say: one that draws and edits
+     * may have them or not, one that only draws refuses them, and one the server doesn't list is left to the placement.
+     */
+    @Test void aServerModelsTraitsSayWhatItTakesOfReferenceImages() throws Exception {
+        remote.served = Map.of("acme/both", List.of("image", "image_edit"), "acme/drawer", List.of("image"));
+        var drawn = post("/api/image", Json.obj("model", "image:acme/both", "prompt", "a fox", "width", 256, "height", 256));
+        assertEquals("/v1/images/generations", remote.work.getLast().get("path"), drawn.body());
+        var edited = post("/api/image", Json.obj("model", "image:acme/both", "prompt", "night", "image", png(256, 256)));
+        assertEquals("/v1/images/edits", remote.work.getLast().get("path"), edited.body());
+        assertEquals(2, remote.work.size());
+        var unwanted = post("/api/image", Json.obj("model", "image:acme/drawer", "prompt", "night", "image", png(64, 64)));
+        assertEquals(400, unwanted.statusCode(), unwanted.body());
+        assertTrue(unwanted.body().contains("takes no reference image"), unwanted.body());
+        var unlisted = post("/api/image", Json.obj("model", "image:acme/ghost", "prompt", "night", "image", png(64, 64)));
+        assertEquals(409, unlisted.statusCode(), unlisted.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(unlisted.body()).get("code"));
+        assertEquals(2, remote.work.size(), "nothing more asked to draw");
+    }
+
+    @Test void aModelTheServerDoesntServeIsRefusedNamingIt() throws Exception {
+        var r = post("/api/image", Json.obj("model", "image:z-image-turbo", "prompt", "a fox"));
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals(Placement.MODEL_NOT_SERVED, Json.object(r.body()).get("code"));
+        assertTrue(Json.str(Json.object(r.body()), "error", "").contains(remote.url()), r.body());
+        assertTrue(remote.work.isEmpty());
+    }
+
+    // ---- songs ----
+
+    @Test void aSongIsMadeOnTheServerFromWhatItTakes() throws Exception {
+        String s = post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "lyrics", "la la", "duration", 2,
+                "seed", 9, "bpm", 120, "keyscale", "D minor", "cfg", 2.0)).body();
+        assertEquals(Json.obj("path", "/v1/audio/songs", "model", "ace-step-turbo", "prompt", "folk", "lyrics", "la la",
+                "duration", 2L, "seed", 9L, "steps", 8L, "response_format", "wav"), remote.work.getFirst(),
+                "the preset's steps; no bpm, key or cfg, which the server doesn't take");
+        var done = event(s, "done");
+        assertEquals(2.0, done.get("audioSeconds"));
+        assertEquals(9L, done.get("seed"));
+        assertNull(done.get("request"));
+        assertNull(done.get("score"));
+        assertEquals(false, done.get("stub"));
+        assertEquals(remote.url(), done.get("ranOn"));
+        assertTrue(String.valueOf(done.get("url")).matches("/api/outputs/song-.*\\.wav"), done.toString());
+        assertEquals(2.0, Audio.readWav(output(done)).seconds(), 1e-9);
+        assertEquals("generating", event(s, "status").get("state"));
+    }
+
+    @Test void aSongsEngineRequestIsRefusedOnAServer() throws Exception {
+        var r = post("/api/song", Json.obj("model", "song:acestep-turbo", "request", Json.obj("caption", "folk")));
+        assertEquals(400, r.statusCode(), r.body());
+        var seed = post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "seed", 1L << 33));
+        assertEquals(400, seed.statusCode(), "checked as the server checks it: " + seed.body());
+        var longer = post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "duration", 601));
+        assertEquals(400, longer.statusCode(), longer.body());
+        assertTrue(longer.body().contains("at most 600 seconds"), "as here: " + longer.body());
+        var mute = post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", " ", "duration", 1));
+        assertEquals(400, mute.statusCode(), mute.body());
+        assertTrue(remote.work.isEmpty());
+    }
+
+    /** The server's refusal mid-request is the stream's error, in its words under its name, as a chat's is. */
+    @Test void aRefusalOfTheServersIsTheStreamsErrorInItsWords() throws Exception {
+        remote.workStatus = 409;
+        remote.workBody = Json.write(Json.obj("error", Json.obj("message", "no room for ace-step-turbo SERVER-WORDS",
+                "code", "insufficient_memory"), "needed_bytes", 9L << 30, "available_bytes", 1L << 30));
+        var song = event(post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "duration", 1)).body(), "error");
+        assertEquals("the server (" + remote.url() + "): no room for ace-step-turbo SERVER-WORDS", song.get("message"));
+
+        remote.workBody = Json.write(Json.obj("error", Json.obj("message", "whisper-base.en isn't loaded SERVER-WORDS",
+                "code", "model_not_loaded"), "id", "whisper-base.en"));
+        var heard = event(post("/api/transcribe", Json.obj("model", "transcription:whisper-base.en", "audio", wav(1))).body(), "error");
+        assertEquals("the server (" + remote.url() + "): whisper-base.en isn't loaded SERVER-WORDS", heard.get("message"));
+
+        remote.workStatus = 500;
+        remote.workBody = Json.write(Json.obj("error", Json.obj("message", "the GPU fell over SERVER-WORDS", "type", "server_error")));
+        var image = event(post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox")).body(), "error");
+        assertEquals("the server (" + remote.url() + "): the GPU fell over SERVER-WORDS", image.get("message"));
+        assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+    }
+
+    /** A server lost mid-run is the stream's error naming it, for fornax-api's async call (a song) and its blocking one. */
+    @Test void aServerLostMidRunIsTheStreamsErrorNamingIt() throws Exception {
+        remote.dropWork = true;
+        String lost = "can't reach the server (" + remote.url() + ")" + Placement.NOTHING_RAN_HERE;
+        var song = event(post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "duration", 1)).body(), "error");
+        assertEquals(lost, song.get("message"));
+        var heard = event(post("/api/transcribe", Json.obj("model", "transcription:whisper-base.en", "audio", wav(1))).body(), "error");
+        assertEquals(lost, heard.get("message"));
+        assertEquals(2, remote.work.size(), "each was sent");
+        assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+    }
+
+    /** A page that leaves hangs up on fornax-api's async call (an image), which aborts the exchange. */
+    @Test void aPageThatLeavesAnImageHangsUpOnTheServer() throws Exception {
+        assertLeavingHangsUp("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox"));
+    }
+
+    /** And on its blocking one (a transcription), whose thread is interrupted. */
+    @Test void aPageThatLeavesATranscriptionHangsUpOnTheServer() throws Exception {
+        assertLeavingHangsUp("/api/transcribe", Json.obj("model", "transcription:whisper-base.en", "audio", wav(1)));
+    }
+
+    /** Sends {@code body} to {@code path}, leaves once the server has the work, and checks the server is hung up on. */
+    private void assertLeavingHangsUp(String path, Map<String, Object> body) throws Exception {
+        long was = Sse.keepAliveMillis;
+        Sse.keepAliveMillis = 100;   // so that the page's leaving is noticed soon
+        remote.trickleWork = true;
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                    .POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build(), HttpResponse.BodyHandlers.ofInputStream());
+            long deadline = System.nanoTime() + 10_000_000_000L;
+            while (remote.work.isEmpty() && System.nanoTime() < deadline) Thread.sleep(20);
+            assertFalse(remote.work.isEmpty(), "the server was asked");
+            r.body().close();   // the page leaves
+            assertTrue(remote.hungUpOn.await(10, TimeUnit.SECONDS), "the server was hung up on");
+            assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+        } finally {
+            Sse.keepAliveMillis = was;
+        }
+    }
+
+    // ---- transcription ----
+
+    @Test void speechIsTranscribedOnTheServer() throws Exception {
+        String s = post("/api/transcribe", Json.obj("model", "transcription:whisper-base.en", "audio", wav(2), "language", "en",
+                "words", true)).body();
+        var sent = remote.work.getFirst();
+        assertEquals("/v1/audio/transcriptions", sent.get("path"));
+        assertEquals("whisper-base.en", sent.get("model"));
+        assertEquals("verbose_json", sent.get("response_format"));
+        assertEquals("en", sent.get("language"));
+        assertEquals(Json.obj("sampleRate", 16000L, "frames", 32000L), sent.get("file"), "mono, at its own rate");
+        var done = event(s, "done");
+        assertEquals("Hello there.", done.get("text"));
+        assertEquals("en", done.get("language"));
+        assertNull(done.get("words"), "fornax-api's transcription carries no word times");
+        assertNull(done.get("cutShort"));
+        assertEquals(2.0, done.get("audioSeconds"));
+        assertEquals(false, done.get("stub"));
+        assertEquals(remote.url(), done.get("ranOn"));
+        assertTrue(events(s, "progress").isEmpty());
+    }
+
+    /** Qwen3-ASR's preset still says what it takes, and audio too short to hear is the empty text, the server unasked. */
+    @Test void aTextOnlyModelIsCheckedAsHereAndSilenceAsksNothing() throws Exception {
+        var words = post("/api/transcribe", Json.obj("model", "transcription:qwen3-asr-0.6b", "audio", wav(1), "words", true));
+        assertEquals(400, words.statusCode(), words.body());
+        var done = event(post("/api/transcribe", Json.obj("model", "transcription:qwen3-asr-0.6b", "audio", wav(0.05))).body(), "done");
+        assertEquals("", done.get("text"));
+        assertEquals(remote.url(), done.get("ranOn"));
+        assertTrue(remote.work.isEmpty(), "nothing asked of the server");
+    }
+}

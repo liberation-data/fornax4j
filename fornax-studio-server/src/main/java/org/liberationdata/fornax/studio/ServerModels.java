@@ -25,11 +25,10 @@ import java.util.concurrent.FutureTask;
  * gives them; {@link #kinds}): each it serves for chat as a chat model, and those that also see as vision models too;
  * each it serves for embeddings as an embedding model (fornax-studio#102); each that draws or edits images as an image
  * model (its {@code capabilities} say which: {@code image}, {@code image_edit}, or both); and each it serves for songs,
- * speech, transcription, stems or reranking as a model of that kind (#558). Studio runs chat and vision models there;
- * the rest it loads, unloads and pins there, for the server's other clients (a Desk host's apps) and for Studio's own
- * windows once their remote paths land: until then those windows say "Not supported in server mode yet" ({@link
- * Features}) and nothing runs on this computer instead. Video isn't served yet (#554), so none is listed. Each is listed
- * by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
+ * speech, transcription, stems or reranking as a model of that kind (#558). Studio runs chat, vision, image, song and
+ * transcription models there (fornax-studio#143); the rest (speech, stems, rerank) it loads, unloads and pins there,
+ * for the server's other clients (a Desk host's apps), and nothing runs on this computer instead. Video isn't served
+ * yet (#554), so none is listed. Each is listed by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
  * whatever the server's spelling of it ({@code chat:qwen3-4b}, {@code vision:qwen3-vl-4b}, {@code image:qwen-image-2512},
  * {@code song:acestep-turbo}, {@code transcription:whisper-base.en}, as this computer's are), else a catalogue set's id
  * or the server's name ({@code chat:org/name:Q4_K_M}, {@code embedding:qwen3-embedding-0.6b}, {@code speech:kokoro}),
