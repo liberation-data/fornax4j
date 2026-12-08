@@ -110,7 +110,8 @@ final class ServerDownloads implements ModelDownloads {
                 parts.add(Json.obj("role", p.role(), "repo", p.primary().repo(), "file", p.primary().file(),
                         "state", state, "bytesOnDisk", 0L, "size", -1L));
             out.add(Json.obj("id", s.id(), "aliases", s.aliases(), "kind", s.kind().name().toLowerCase(Locale.ROOT),
-                    "title", s.title(), "engine", s.engine(), "license", s.license(), "gated", s.gated(), "termsUrl", null,
+                    "title", s.title(), "engine", s.engine(), "capabilities", Catalog.declared(s),
+                    "license", s.license(), "gated", s.gated(), "termsUrl", null,
                     "state", state, "bytesOnDisk", 0L, "parts", parts, "downloading", downloading,
                     "progress", f == null ? null : f.last, "failure", failure, "server", placement.server()));
         }

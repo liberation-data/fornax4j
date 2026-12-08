@@ -586,7 +586,13 @@ models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): eac
 and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`, which Studio
 runs nothing with but loads, unloads and pins there for the server's other clients (fornax-studio#102), where `<name>`
 is the catalogue's id for a set or vision preset it serves (`qwen3-4b`, `qwen3-vl-4b`, whatever its spelling) and else
-the server's own name; `"server"` is set and `cacheRoot` null. Each listing asks the server, waiting at most five
+the server's own name; `"server"` is set and `cacheRoot` null. Each model, here or on a server, and each set in
+`/api/catalogue` is listed with `capabilities` (fornax4j#540), its traits as a server's `GET /v1/models` names them:
+`"tools"` for a chat model that calls tools (with `"generic_tools"` where it calls them through Fornax4j's generic
+format), so Studio can offer a Tools segment. They come from one place: what Fornax4j's catalogue declares for its sets
+(`ModelCatalog.declared`, the data the website's Tools segment shows), and for any other GGUF what llama.cpp reads from
+its chat template once it is downloaded (`LlamaModel.templateTraits`), through the mapping the server and `Fornax.models()`
+use (`LocalModels.traits`); a server's models list what the server says. Each listing asks the server, waiting at most five
 seconds; Load, Unload, Pin and Unpin act on the server's models there (`/api/models/load`, `unload`, `pin`,
 `unpin`). A language model can be loaded with the context it needs (fornax-studio#103), here or on a server: each
 model is listed with `takesContext`, `contextLength` (what it has, or a load without a size would give it) and

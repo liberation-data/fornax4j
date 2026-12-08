@@ -15,6 +15,7 @@ import org.liberationdata.fornax.Vectors;
 import org.liberationdata.fornax.Wire;
 import org.liberationdata.fornax.Worker;
 import org.liberationdata.fornax.WorkerCrashedException;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelReferences;
@@ -1047,6 +1048,18 @@ public final class LlamaModel implements FailableModel {
     public static long kvCacheBytes(String ggufPath, int contextTokens) {
         return GgufHeaders.here().kvBytes(ggufPath, contextTokens);
     }
+
+    /**
+     * What the chat template in this GGUF can do beyond chat, as llama.cpp reads it from the header without loading the
+     * model: {@code TOOLS} for a template with a tool-call format, {@code TOOLS} and {@code GENERIC_TOOLS} for one with
+     * none (Fornax4j calls tools through its own format then), {@code THINKING} for one that can be told to think; none
+     * for a file whose template can't be read. The reading a Fornax4j Server's {@code /v1/models} and
+     * {@code Fornax.models()} add to a chat model that isn't the catalogue's ({@code LocalModels.traits}), for a caller
+     * that lists GGUFs without a provider, as Fornax4j Studio's server does. Each file is read once until it changes;
+     * with {@code -Dfornax.isolation=process} it is read in a helper process, else it loads the engine library in this
+     * JVM.
+     */
+    public static Set<Capability> templateTraits(Path gguf) { return ChatTemplates.SHARED.traits(gguf); }
 
     /** How many requests run at once: more than 1 for a model loaded with slots, which batches them. */
     public int slots() { return slots; }

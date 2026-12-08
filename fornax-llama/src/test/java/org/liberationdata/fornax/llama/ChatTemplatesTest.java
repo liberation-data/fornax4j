@@ -111,4 +111,15 @@ class ChatTemplatesTest {
         assertEquals("broken can't call tools: its chat template can't be read (it doesn't parse). "
                 + "A model that can lists \"tools\" among its capabilities", unreadable.getMessage());
     }
+
+    /**
+     * LlamaModel's reading, for a caller that lists GGUFs without a provider (Studio's server), is the shared one: a file
+     * whose template can't be read has none, the engine library built or not, rather than failing the listing.
+     */
+    @Test
+    void llamaModelReadsTemplatesAsTheProvidersDo() throws Exception {
+        Path f = Files.write(dir.resolve("not-a-gguf.gguf"), new byte[] {1, 2, 3, 4});
+        assertEquals(Set.of(), LlamaModel.templateTraits(f));
+        assertEquals(ChatTemplates.SHARED.traits(f), LlamaModel.templateTraits(f));
+    }
 }

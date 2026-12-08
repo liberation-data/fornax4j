@@ -16,6 +16,8 @@ interface ModelListing {
      * The models and the memory: {@code models} (each with {@code id}, {@code kind}, {@code name}, {@code engine},
      * {@code available}, {@code sizeBytes}, {@code parts}, {@code defaults}, {@code loaded}, {@code inUse},
      * {@code loading}, {@code lastUsed}, {@code loadSeconds}, {@code stub}, {@code license}, {@code pinned},
+     * {@code capabilities} (its traits, lower case, as a Fornax4j Server's {@code /v1/models} names them: {@code tools}
+     * for a chat model that calls tools; on this computer's side {@link Catalog#traits}, on a server's what it lists),
      * {@code takesContext} (whether a load or pin may choose its context size), {@code contextLength} (the context it is
      * loaded or loading with, else what a load without a size would give; null where unknown) and
      * {@code maxContextLength} (the window it was trained for; null where unknown); on a

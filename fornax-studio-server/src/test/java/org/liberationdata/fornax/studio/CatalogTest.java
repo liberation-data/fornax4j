@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.studio;
 
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -275,6 +276,66 @@ class CatalogTest {
                     : org.liberationdata.fornax.hub.ModelCatalog.takesRefImages(set) ? "optional" : null;
             assertEquals(refs, m.defaults().get("refImages"), m.id());
         }
+    }
+
+    /**
+     * What each model can do, as a Fornax4j Server lists it (fornax4j#540): a catalogue chat model's traits are the
+     * catalogue's, tools among them where it calls them, as the website's Tools segment shows, without its template read;
+     * any other chat model's are its template's once it is here, and none beyond chat until then.
+     */
+    @Test void aChatModelCallsToolsAsTheCatalogueDeclaresOrItsTemplateSays() throws Exception {
+        file("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", 10);
+        file("unsloth/Qwen3-4B-Instruct-2507-GGUF", "a", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", 10);
+        file("acme/Plain-GGUF", "a", "Plain-Q4.gguf", 10);
+        file("acme/Silent-GGUF", "a", "Silent-Q4.gguf", 10);
+        var catalog = new Catalog(root);
+        List<Path> read = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.function.Function<Path, Set<Capability>> template = gguf -> {
+            read.add(gguf);
+            return gguf.toString().contains("Plain") ? Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS) : Set.of();
+        };
+        var qwen = catalog.find("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf").orElseThrow();
+        assertEquals(List.of("chat", "tools", "thinking"), Catalog.wire(Catalog.traits(qwen, template)));
+        assertEquals(ModelCatalog.require("qwen3-0.6b"), Catalog.set(qwen), "the catalogue's set, by its GGUF");
+        var instruct = catalog.chatModels().stream().filter(m -> m.id().contains("Qwen3-4B")).findFirst().orElseThrow();
+        assertEquals(List.of("chat", "tools"), Catalog.wire(Catalog.traits(instruct, template)),
+                "as the catalogue declares it: its template takes thinking, but the model never thinks");
+        assertTrue(read.isEmpty(), "a catalogue model's template isn't read: " + read);
+        var plain = catalog.find("chat:acme/Plain-GGUF/Plain-Q4.gguf").orElseThrow();
+        assertNull(Catalog.set(plain));
+        assertEquals(List.of("chat", "tools", "generic_tools"), Catalog.wire(Catalog.traits(plain, template)));
+        assertEquals(List.of(plain.path("gguf")), read, "its own GGUF's template");
+        assertEquals(List.of("chat"), Catalog.wire(Catalog.traits(catalog.find("chat:acme/Silent-GGUF/Silent-Q4.gguf").orElseThrow(), template)),
+                "a template without tools: chat alone");
+    }
+
+    /** A preset's traits are its catalogue set's, as a server lists them: a vision model's, an image set's that edits. */
+    @Test void aPresetsTraitsAreItsCatalogueSets() {
+        var catalog = new Catalog(root);
+        java.util.function.Function<Path, Set<Capability>> none = gguf -> { throw new AssertionError("read " + gguf); };
+        assertEquals(List.of("chat", "vision", "tools"), Catalog.wire(Catalog.traits(catalog.find("vision:qwen3-vl-4b").orElseThrow(), none)),
+                "not downloaded, but the catalogue knows");
+        assertEquals(List.of("image", "image_edit"), Catalog.wire(Catalog.traits(catalog.find("image:flux2-klein").orElseThrow(), none)));
+        assertEquals(List.of("image_edit"), Catalog.wire(Catalog.traits(catalog.find("image:qwen-image-edit").orElseThrow(), none)));
+        assertEquals(List.of("song"), Catalog.wire(Catalog.traits(catalog.find("song:yue2-3b").orElseThrow(), none)));
+        assertEquals(List.of("video"), Catalog.wire(Catalog.traits(catalog.find("video:ltx-2.5-distilled").orElseThrow(), none)),
+                "a kind Studio runs itself, which no provider serves");
+        assertEquals(List.of("transcription"),
+                Catalog.wire(Catalog.traits(catalog.find("transcription:whisper-base.en").orElseThrow(), none)));
+    }
+
+    /**
+     * Get models lists each set's traits as the catalogue declares them: the data the website's model picker segments by,
+     * so a set it shows under Tools lists tools here too.
+     */
+    @Test void aSetsListedTraitsAreTheCataloguesDeclaration() {
+        for (ModelSet s : ModelCatalog.all())
+            assertEquals(ModelCatalog.declared(s).stream().sorted().map(c -> c.name().toLowerCase(java.util.Locale.ROOT)).toList(),
+                    Catalog.declared(s), s.id());
+        assertTrue(Catalog.declared(ModelCatalog.require("qwen3-4b")).contains("tools"));
+        assertFalse(Catalog.declared(ModelCatalog.require("kokoro")).contains("tools"));
+        assertEquals(List.of(), Catalog.declared(ModelSet.of("x", ModelSet.Kind.CHAT, "X", "llama.cpp", ModelSet.Part.of("gguf", "acme/x-GGUF", "x.gguf"))),
+                "a set outside the catalogue declares nothing");
     }
 
     @Test void aModelFoldersProjectorIsAModelsOnlyUnderItsRepo() throws Exception {
