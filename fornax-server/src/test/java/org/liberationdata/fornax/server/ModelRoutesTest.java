@@ -2152,6 +2152,16 @@ class ModelRoutesTest {
         assertEquals(404, post("/v1/models/" + STEMS_REF + "/load").statusCode(), "not served without -m");
     }
 
+    /** An unload doesn't remove a model from the file: its files are on disk and it is still served. */
+    @Test void anUnloadOfASavedModelKeepsItSaved() throws Exception {
+        downloadRankAndStems();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
+        assertEquals(200, post("/v1/models/" + RANK_REF + "/unload").statusCode());
+        assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested());
+        assertTrue(isListed(RANK_REF));
+    }
+
     /**
      * A saved model whose files are gone from the cache when the server starts isn't listed or served, as a catalogue
      * set not on disk isn't: it is dropped from the file, and the start says so. A download adds it again.
