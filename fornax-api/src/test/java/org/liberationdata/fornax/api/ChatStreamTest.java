@@ -334,6 +334,28 @@ class ChatStreamTest {
         } finally { server.close(); }
     }
 
+    /**
+     * A buggy server's tool call deltas (#392) are read without an exception: a call keeps its first id, an id alone
+     * tells the callback nothing, and indexes out of range (negative, past an int) are calls ordered by them.
+     */
+    @Test
+    void aBuggyServersToolCallDeltasAreReadAsTheyCome() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            String calls = CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"id\":\"call_first\",\"function\":{\"name\":\"a\",\"arguments\":\"{\"}}]}", "null")
+                    + CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"id\":\"call_second\",\"function\":{\"arguments\":\"}\"}}]}", "null")
+                    + CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"id\":\"call_third\"}]}", "null")
+                    + CHUNK.formatted("{\"tool_calls\":[{\"index\":-5,\"function\":{\"name\":\"neg\",\"arguments\":\"{}\"}},"
+                    + "{\"index\":1e30,\"function\":{\"name\":\"huge\",\"arguments\":\"{}\"}}]}", "\"tool_calls\"")
+                    + "data: [DONE]\n\n";
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply r = server.events(stream(calls), new ChatAssembly(deltas::add));
+            assertEquals(List.of("neg", "a", "huge"), r.toolCalls().stream().map(ToolCall::name).toList());
+            assertEquals(new ToolCall("call_first", "a", "{}"), r.toolCalls().get(1), "the first id kept");
+            assertEquals(4, deltas.size(), "two for call 0 (none for an id alone), one each for the others: " + deltas);
+        } finally { server.close(); }
+    }
+
     @Test
     void anErrorEventIsTheExceptionItsCodeOrTypeStandsFor() {
         var server = new RemoteServer(url, null);

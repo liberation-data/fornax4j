@@ -25,22 +25,19 @@ final class StreamedCalls {
 
     /**
      * An engine's piece: {@code {"index", "name", "arguments"}} for a call's first, {@code {"index", "arguments"}} for
-     * more of its arguments. A piece for a call before the one under way, which the engine doesn't send, is dropped
-     * rather than sent out of turn.
+     * more of its arguments, read as {@link ChatAssembly.EnginePiece} reads it: a piece for a call before the one under
+     * way, which the engine doesn't send, is dropped rather than sent out of turn.
      */
     void piece(String json) {
-        Object p = org.liberationdata.fornax.Json.parse(json);
-        int index = org.liberationdata.fornax.Json.get(p, "index") instanceof Number n ? n.intValue() : -1;
-        String args = org.liberationdata.fornax.Json.get(p, "arguments") instanceof String s ? s : "";
-        if (index == ids.size() && org.liberationdata.fornax.Json.get(p, "name") instanceof String name && !name.isEmpty()) {
+        ChatAssembly.EnginePiece p = ChatAssembly.EnginePiece.of(json, ids.size());
+        if (p == null) return;
+        if (p.name() != null) {
             String id = Requests.toolCallId(null);
             ids.add(id);
             arguments.add("");
-            send(Json.obj("index", index, "id", id, "type", "function", "function", Json.obj("name", name, "arguments", "")));
-            more(index, args);
-        } else if (index >= 0 && index == ids.size() - 1) {
-            more(index, args);
+            send(Json.obj("index", p.index(), "id", id, "type", "function", "function", Json.obj("name", p.name(), "arguments", "")));
         }
+        more(p.index(), p.arguments());
     }
 
     /**

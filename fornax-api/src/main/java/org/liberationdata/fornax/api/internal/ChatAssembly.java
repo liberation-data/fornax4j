@@ -164,13 +164,32 @@ public final class ChatAssembly {
      * Server drops it, so that one call's deltas stay before the next's.
      */
     public synchronized void enginePiece(String json) {
-        Object p = Json.parse(json);
-        if (!(Json.get(p, "index") instanceof Number n)) return;
-        int index = n.intValue();
-        boolean opens = index == calls.size() && Json.get(p, "name") instanceof String name && !name.isEmpty();
-        if (!opens && (calls.isEmpty() || index != calls.lastKey())) return;
-        toolCall(index, Json.obj("function", Json.obj("name", opens ? Json.get(p, "name") : null,
-                "arguments", Json.get(p, "arguments"))));
+        EnginePiece p = EnginePiece.of(json, calls.size());
+        if (p != null) toolCall(p.index(), Json.obj("function", Json.obj("name", p.name(), "arguments", p.arguments())));
+    }
+
+    /**
+     * A tool call's piece as the native engine streams it ({@link #enginePiece}), read as both this and a Fornax4j
+     * Server's stream take it, so that a call reads the same in-process and from a server.
+     *
+     * @param index     the call's
+     * @param name      for a piece that opens a call, its name; null for more of the call under way's arguments
+     * @param arguments more of its arguments, perhaps empty
+     */
+    public record EnginePiece(int index, String name, String arguments) {
+        /**
+         * The piece, given the calls {@code opened} so far; null for one dropped: no index, a call before the one under
+         * way, or a new call with no name.
+         */
+        public static EnginePiece of(String json, int opened) {
+            Object p = Json.parse(json);
+            if (!(Json.get(p, "index") instanceof Number n)) return null;
+            int index = n.intValue();
+            String args = Json.get(p, "arguments") instanceof String s ? s : "";
+            if (index == opened && Json.get(p, "name") instanceof String name && !name.isEmpty())
+                return new EnginePiece(index, name, args);
+            return opened > 0 && index == opened - 1 ? new EnginePiece(index, null, args) : null;
+        }
     }
 
     /** Why the reply ended, once known; null says nothing. */
