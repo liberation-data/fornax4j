@@ -209,6 +209,70 @@ class DownloadModelsTest {
         }
     }
 
+    /** A proxy's answer for a server it couldn't reach for a moment: no JSON error of the server's own. */
+    private static String[] gateway(int status) { return new String[] {"" + status, "<html>" + status + " from the proxy</html>"}; }
+
+    private long polled() { return requests.stream().filter(r -> r.startsWith("GET " + PATH + " ")).count(); }
+
+    /** A poll that fails as a passing fault (a proxy's 502, 503 or 504) is asked again; the download goes on (#466). */
+    @Test void aPassingFaultWhileFollowedIsAskedAgain() throws Exception {
+        reply("POST " + PATH + "/download", 202, downloading(0, 100));
+        polls.add(gateway(502));
+        poll(downloading(40, 100));
+        polls.add(gateway(503));
+        polls.add(gateway(504));
+        poll(model("{\"status\":\"not_loaded\"}"));
+        List<DownloadProgress> heard = new CopyOnWriteArrayList<>();
+        try (Fornax f = remote()) {
+            ModelInfo m = f.download(ID, heard::add).result().get(30, TimeUnit.SECONDS);
+            assertEquals(ModelInfo.State.NOT_LOADED, m.state());
+            assertEquals(List.of(new DownloadProgress(ID, 0, 100), new DownloadProgress(ID, 40, 100)), heard);
+        }
+        assertEquals(5, polled(), "each failed poll asked again");
+    }
+
+    /** A fault that doesn't pass fails the download after the retries, as the last poll failed (#466). */
+    @Test void aFaultThatLastsFailsAfterTheRetries() throws Exception {
+        reply("POST " + PATH + "/download", 202, downloading(0, 100));
+        polls.add(gateway(503));   // and every poll after it
+        long start = System.nanoTime();
+        try (Fornax f = remote()) {
+            var e = assertThrows(ExecutionException.class, () -> f.download(ID).result().get(30, TimeUnit.SECONDS));
+            var failed = assertInstanceOf(ServerFailedException.class, e.getCause());
+            assertEquals(503, failed.status());
+        }
+        assertEquals(1 + RemoteServer.DOWNLOAD_POLL_RETRIES, polled());
+        // 0.5 s, then 1, 2, 4 and 8 between the polls
+        assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(15_000), "waited longer each time");
+    }
+
+    /** A cancel while a failed poll waits to be asked again stops the download at once, as at any other time. */
+    @Test void aCancelWhileRetryingStopsAtOnce() throws Exception {
+        reply("POST " + PATH + "/download", 202, downloading(0, 100));
+        reply("DELETE " + PATH + "/download", 200, model("{\"status\":\"not_loaded\"}"));
+        polls.add(gateway(503));
+        try (Fornax f = remote()) {
+            Download d = f.download(ID);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (polled() < 2 && System.nanoTime() < deadline) Thread.sleep(20);
+            assertEquals(2, polled(), "retrying");
+            d.cancel();
+            assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().get(1, TimeUnit.SECONDS));
+            Thread.sleep(2_500);   // past the next retry's wait: the follower asks no more
+            assertEquals(2, polled());
+        }
+    }
+
+    /** What passes: the server not reached, and a gateway's 502, 503 or 504 without the server's own error; nothing else. */
+    @Test void onlyALostServerOrAGatewaysAnswerIsAPassingFault() {
+        assertTrue(RemoteServer.passing(new ServerUnreachableException("s", new IOException("reset"))));
+        for (int status : new int[] {502, 503, 504}) assertTrue(RemoteServer.passing(new ServerFailedException("s", status, null, null)));
+        assertFalse(RemoteServer.passing(new ServerFailedException("s", 503, "overloaded", "busy")), "the server's own answer");
+        assertFalse(RemoteServer.passing(new ServerFailedException("s", 500, null, null)));
+        assertFalse(RemoteServer.passing(new UnexpectedReplyException("s", "odd")));
+        assertFalse(RemoteServer.passing(new IllegalStateException("this Fornax is closed")));
+    }
+
     @Test void refusalsAreTheApisExceptions() {
         reply("POST " + PATH + "/download", 409, "{\"error\":{\"message\":\"needs 9 GB more\",\"code\":\"insufficient_disk\",\"param\":\"model\"}}");
         try (Fornax f = remote()) {
