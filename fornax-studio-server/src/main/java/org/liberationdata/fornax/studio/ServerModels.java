@@ -143,7 +143,7 @@ final class ServerModels implements ModelListing {
                 "available", !failed && !downloading, "sizeBytes", downloading ? -1 : m.diskBytes(), "parts", List.of(),
                 "defaults", model.defaults(), "loaded", m.state() == ModelInfo.State.LOADED, "inUse", false,
                 "loading", m.state() == ModelInfo.State.LOADING, "lastUsed", null, "loadSeconds", null, "stub", false,
-                "license", model.license(), "pinned", m.pinned(), "download", download,
+                "license", model.license(), "pinned", m.pinned(), "residentBytes", m.residentBytes(), "download", download,
                 // a chat model's context is the caller's to choose, a vision one's too; an embedding model's isn't
                 "takesContext", kind != Catalog.Kind.embedding && (m.maxContextLength() > 0 || m.contextLength() > 0),
                 "contextLength", m.contextLength() > 0 ? m.contextLength() : null,

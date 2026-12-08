@@ -9,11 +9,15 @@ import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.HubAccessDeniedException;
 import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
 import org.liberationdata.fornax.api.NoRoomException;
+import org.liberationdata.fornax.api.ServerFailedException;
 import org.liberationdata.fornax.api.ServerRefusedException;
+import org.liberationdata.fornax.api.ServerUnreachableException;
+import org.liberationdata.fornax.api.UnexpectedReplyException;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.api.UnsupportedByServerException;
 import org.liberationdata.fornax.hub.GgufFiles;
@@ -705,13 +709,16 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * A failure of the server as the request reports it, a {@link ServerFailure} naming it: one that can't be reached
-     * (or is lost), or that refuses the key (fornax-api's {@link ServerRefusedException}: not tried again, as the same
-     * key would be refused again), in fixed words; one that fails otherwise in its words, as fornax-api says them,
-     * named. Everything that comes here came from the server, whatever fornax-api's type for it: a 409 such as
-     * {@code insufficient_memory} or {@code model_not_loaded} is the server's failure, a 502 like any other, never this
-     * computer's 409. Not the request's fault (a 400 from the server, as from a model here), nor the model's
-     * ({@code ModelFailedException}), nor a page that left, which stay as they are.
+     * A failure of the server as the request reports it, a {@link ServerFailure} naming it, by fornax-api's type: one
+     * that can't be reached or is lost ({@link ServerUnreachableException}, or any other {@link UncheckedIOException}),
+     * or that refuses the key ({@link ServerRefusedException}: not tried again, as the same key would be refused again),
+     * in fixed words; one that fails otherwise ({@link ServerFailedException}) in its own words, and one that answers
+     * with something that isn't what was asked for ({@link UnexpectedReplyException}) in fornax-api's, each under its
+     * name ({@link #said}). Everything that comes here came from the server, whatever fornax-api's type for it: a 409
+     * such as {@code insufficient_memory} or {@code model_not_loaded} is the server's failure, a 502 like any other,
+     * never this computer's 409; and any other {@link RuntimeException} is said as it is, under its name. Not the
+     * request's fault (a 400 from the server, as from a model here), nor the model's ({@code ModelFailedException}),
+     * nor a page that left, which stay as they are.
      */
     RuntimeException failure(RuntimeException e) {
         if (e instanceof ServerFailure) return e;
@@ -721,17 +728,32 @@ final class Placement implements AutoCloseable {
             return e;
         if (e instanceof ServerRefusedException)
             return new ServerFailure("the server refused the key (" + shown + ")", e);
-        String said = e.getMessage();
-        return new ServerFailure(attributed(said == null ? String.valueOf(e) : said), e);
+        return new ServerFailure(attributed(said(e)), e);
     }
 
     /**
-     * The server's words, or fornax-api's naming it ({@code "<server>/v1: ..."}), always under its name: never by
-     * whether they mention it, which words the server writes could do to pass for Studio's.
+     * What a failure from the server says, by fornax-api's type, never read from its words: a
+     * {@link ServerFailedException}'s are the server's own ({@link ServerFailedException#serverMessage}), or its status
+     * where it gave none; an {@link UnexpectedReplyException}'s are fornax-api's, naming the API base, as they are;
+     * anything else's, its message (or itself, with none). A {@link HubAccessDeniedException} from the server's 502 is
+     * the one whose message still starts with fornax-api's naming of the server ({@code "<server>/v1: ..."}), as it
+     * carries no server apart: that is left off, so that the server is named once.
      */
-    String attributed(String said) {
-        return "the server (" + shown + "): " + said.replaceFirst("^" + Pattern.quote(shown) + "(/[^\\s:]*)?: ", "");
+    String said(Throwable e) {
+        if (e instanceof ServerFailedException f)
+            return f.serverMessage() != null ? f.serverMessage()
+                    : f.status() == ServerFailedException.IN_STREAM ? "an error mid-stream" : "HTTP " + f.status();
+        String said = e.getMessage() != null ? e.getMessage() : e.toString();
+        if (e instanceof HubAccessDeniedException && shown != null)
+            said = said.replaceFirst("^" + Pattern.quote(shown) + "(/[^\\s:]*)?: ", "");
+        return said;
     }
+
+    /**
+     * The server's words, or fornax-api's, always under its name, as they are: never by whether they mention it, which
+     * words the server writes could do to pass for Studio's. The type says whose they are ({@link #said}), never they.
+     */
+    String attributed(String said) { return "the server (" + shown + "): " + said; }
 
     /** The server failed the request: a 502, or the stream's error, with a message that names the server. */
     static final class ServerFailure extends RuntimeException {

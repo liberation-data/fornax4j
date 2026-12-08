@@ -12,7 +12,6 @@ import org.liberationdata.fornax.api.internal.Requests;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -316,10 +315,20 @@ class ChatStreamTest {
             assertEquals("an error mid-stream", assertThrows(ContextFullException.class, () -> server.events(stream(start
                     + "data: {\"error\":{\"code\":\"context_length_exceeded\"}}\n\n"), new ChatAssembly(d -> {}))).getMessage(),
                     "by its code alone: no message, no type");
-            var other = assertThrows(IllegalStateException.class, () -> server.events(stream(start
+            var other = assertThrows(ServerFailedException.class, () -> server.events(stream(start
                     + "data: {\"error\":{\"type\":\"server_error\"}}\n\n"), new ChatAssembly(d -> {})));
             assertEquals(server.base() + ": an error mid-stream", other.getMessage());
-            var junk = assertThrows(IllegalStateException.class, () -> server.events(stream("data: <html>\n\n"), new ChatAssembly(d -> {})));
+            assertEquals(ServerFailedException.IN_STREAM, other.status());
+            assertNull(other.code());
+            assertNull(other.serverMessage(), "it gave no words: the fallback is fornax-api's, not the server's");
+            var said = assertThrows(ServerFailedException.class, () -> server.events(stream(start
+                    + "data: {\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\",\"code\":\"oom\"}}\n\n"),
+                    new ChatAssembly(d -> {})));
+            assertEquals(server.base() + ": out of memory", said.getMessage());
+            assertEquals("oom", said.code());
+            assertEquals("out of memory", said.serverMessage());
+            var junk = assertThrows(UnexpectedReplyException.class, () -> server.events(stream("data: <html>\n\n"), new ChatAssembly(d -> {})));
+            assertEquals(server.base().toString(), junk.server());
             assertTrue(junk.getMessage().startsWith(server.base() + " streamed something that isn't JSON"), junk.getMessage());
             assertFalse(junk.getMessage().contains("<html>"), "not the body itself");
             assertThrows(IOException.class, () -> server.events(stream(start), new ChatAssembly(d -> {})), "no [DONE]: a lost connection");
@@ -633,8 +642,9 @@ class ChatStreamTest {
         try (Fornax fornax = remote()) {
             chat = fornax.chat("talk");
             server.stop(0);
-            var e = assertThrows(UncheckedIOException.class, () -> chat.chat(ChatRequest.of(ASK), d -> {}));
+            var e = assertThrows(ServerUnreachableException.class, () -> chat.chat(ChatRequest.of(ASK), d -> {}));
             assertTrue(e.getMessage().contains(url + "/v1"), e.getMessage());
+            assertEquals(url + "/v1", e.server());
         }
     }
 

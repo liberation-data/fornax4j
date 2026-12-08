@@ -318,8 +318,21 @@ The same exceptions in-process and from a server, with the same messages:
   on it, a streamed chat's included. Nothing ran, and it isn't tried again: check `fornax.api.key` (or
   `fornax.model.<id>.api.key`). `server()` and `status()` say which server and what it answered; its message never has
   the key, nor the server's reply.
-- `IllegalStateException`: a server that fails otherwise; and calls once the `Fornax` is closed.
-- `UncheckedIOException`: a server that can't be reached, named in the message.
+- `ServerFailedException` (an `IllegalStateException`): a server that fails with an error of its own (a 500 or a 502,
+  another 409, a server whose download route is off, an error event in a streamed chat). `serverMessage()` is the
+  server's own words as it gave them (null for a body that isn't its JSON error, such as a proxy's page, which is never
+  repeated), apart from `server()`, `status()` (200 for an error event in a stream, `ServerFailedException.IN_STREAM`)
+  and `code()`; its message is the server and then those words, or the status.
+- `UnexpectedReplyException` (an `IllegalStateException`): a server that answers with something that isn't what was
+  asked for (not JSON, not a model, a chat completion, embeddings or a transcription, not the images or the speech
+  asked for), in fornax-api's words, naming `server()`.
+- `ServerUnreachableException` (an `UncheckedIOException`): a server that can't be reached, or is lost during a call
+  (a streamed chat that ends before its end), naming `server()`; the I/O failure is its cause.
+- `IllegalStateException`: calls once the `Fornax` is closed, and calls it cut off.
+
+Every exception about a server names it as `server()` does: without user info, a query or a fragment, which may hold
+a password. So a client tells the server's words (`ServerFailedException.serverMessage()`) apart from fornax-api's by
+the type, never by reading the message.
 
 Not there yet: OpenAI's `stop` sequences, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, logprobs, `n`
 above 1, `top_k`, other `chat_template_kwargs` than thinking, and JPEG images (convert to PNG); a Fornax4j Server

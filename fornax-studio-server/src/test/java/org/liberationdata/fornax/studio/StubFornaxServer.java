@@ -77,6 +77,8 @@ final class StubFornaxServer implements AutoCloseable {
     /** The models loaded, and those pinned, as the listing gives them; the model routes change them. */
     final java.util.Set<String> loaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
     final java.util.Set<String> pinned = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** What a model holds of the server's memory while loaded, listed as {@code resident_bytes}; none listed for one absent. */
+    final Map<String, Long> resident = new java.util.concurrent.ConcurrentHashMap<>();
     /** The model routes' refusal in place of the action, and the estimate's: its status, and {@link #manageBody}; 0 for none. */
     volatile int manageStatus;
     volatile String manageBody;
@@ -202,6 +204,7 @@ final class StubFornaxServer implements AutoCloseable {
             out.put("context_length", contexts.getOrDefault(id, Math.min(defaultContext, window)));
             out.put("max_context_length", window);
         }
+        if (resident.containsKey(id)) out.put("resident_bytes", loaded.contains(id) ? resident.get(id) : 0L);
         return out;
     }
 
