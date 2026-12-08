@@ -48,6 +48,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -294,22 +295,37 @@ public final class StudioServer {
         // Before any engine loads: an abort() would leave a core holding the prompts, the models and the secret. The
         // hard limit is inherited by what this starts (ffmpeg), which is intended: it handles the same frames and sound.
         CoreDumps.offForThisServer("Fornax Studio's server");
+        // Every setting is read before anything starts, and a malformed one ends the start in one line saying which
         OptionalLong parent;
-        try { parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID")); }
-        catch (IllegalArgumentException e) {
+        int port;
+        long budget;
+        Set<Catalog.Kind> stubs;
+        Path home;
+        Duration idle, shutdown;
+        try {
+            parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID"));
+            port = setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191", "a port, from 0 to 65535",
+                    v -> (int) within(Integer.parseInt(v), 0, 65535));
+            budget = setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "24", "a number of GB above 0", v -> {
+                double gb = Double.parseDouble(v);
+                if (!(gb > 0) || Double.isInfinite(gb)) throw new IllegalArgumentException();
+                return (long) (gb * (1L << 30));
+            });
+            stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
+            home = setting("fornax.studio.home", "FORNAX_STUDIO_HOME", defaultHome(Path.of(System.getProperty("user.home"))).toString(),
+                    "a folder", Path::of);
+            idle = setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15", "a whole number of minutes, 0 or more",
+                    v -> Duration.ofMinutes(within(Long.parseLong(v), 0, Long.MAX_VALUE / 60)));
+            shutdown = setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10", "a whole number of seconds, 0 or more",
+                    v -> Duration.ofSeconds(within(Long.parseLong(v), 0, Long.MAX_VALUE)));
+        } catch (IllegalArgumentException e) {
             System.err.println("[fornax-studio] " + e.getMessage());   // the app shows its backend's last line
             System.exit(1);
             return;
         }
-        int port = Integer.parseInt(setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191"));
-        long budget = (long) (Double.parseDouble(setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "24")) * (1L << 30));
-        Set<Catalog.Kind> stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
-        Path home = Path.of(setting("fornax.studio.home", "FORNAX_STUDIO_HOME", defaultHome(Path.of(System.getProperty("user.home"))).toString()));
-        Duration idle = Duration.ofMinutes(Long.parseLong(setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15")));
 
         var studio = new Studio(new Catalog(), budget, idle, stubs, home.resolve("outputs"));
         var server = new StudioServer(studio, port);
-        Duration shutdown = Duration.ofSeconds(Long.parseLong(setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10")));
         Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown(server, studio, shutdown, System.err),
                 "fornax-studio-shutdown"));
         if (parent.isPresent()) {
@@ -334,12 +350,8 @@ public final class StudioServer {
      */
     static OptionalLong parentPid(String value) {
         if (value == null || value.isBlank()) return OptionalLong.empty();
-        long pid;
-        try { pid = Long.parseLong(value.strip()); }
-        catch (NumberFormatException e) { pid = 0; }
-        if (pid > 0) return OptionalLong.of(pid);
-        throw new IllegalArgumentException("FORNAX_STUDIO_PARENT_PID is \"" + value.strip().replaceAll("\\p{Cntrl}", "?")
-                + "\", not a process id; leave it unset to run without a parent");
+        return OptionalLong.of(checked("FORNAX_STUDIO_PARENT_PID", value, "a process id; leave it unset to run without a parent",
+                v -> within(Long.parseLong(v), 1, Long.MAX_VALUE)));
     }
 
     /**
@@ -383,10 +395,46 @@ public final class StudioServer {
         return !Files.exists(home) && Files.isDirectory(old) ? old : home;
     }
 
+    /** A setting taken as it is: its system property, else its environment variable, else {@code dflt}. */
     private static String setting(String property, String env, String dflt) {
         String v = System.getProperty(property);
         if (v == null || v.isBlank()) v = System.getenv(env);
         return v == null || v.isBlank() ? dflt : v;
+    }
+
+    /**
+     * A start setting: its system property, else its environment variable, else {@code dflt}, read by {@code parse}. A
+     * value {@code parse} refuses (an {@link IllegalArgumentException}, a {@link NumberFormatException} among them) is
+     * refused as {@link #refused} says, by the name it was given under.
+     */
+    static <T> T setting(String property, String env, String dflt, String expected, Function<String, T> parse) {
+        String name = property, v = System.getProperty(property);
+        if (v == null || v.isBlank()) {
+            name = env;
+            v = System.getenv(env);
+        }
+        if (v == null || v.isBlank()) return parse.apply(dflt);
+        return checked(name, v, expected, parse);
+    }
+
+    /** {@code value}, stripped, read by {@code parse}; refused ({@link #refused}) where {@code parse} refuses it. */
+    static <T> T checked(String name, String value, String expected, Function<String, T> parse) {
+        try { return parse.apply(value.strip()); }
+        catch (IllegalArgumentException | ArithmeticException e) { throw refused(name, value, expected); }
+    }
+
+    /**
+     * A malformed start setting's refusal, one line naming it and its value: {@code NAME is "value", not expected}.
+     * Control characters in the value print as {@code ?}, so the line stays one.
+     */
+    static IllegalArgumentException refused(String name, String value, String expected) {
+        return new IllegalArgumentException(name + " is \"" + value.strip().replaceAll("\\p{Cntrl}", "?") + "\", not " + expected);
+    }
+
+    /** {@code v}, if it is from {@code min} to {@code max}; else an IllegalArgumentException, for {@link #checked}. */
+    static long within(long v, long min, long max) {
+        if (v < min || v > max) throw new IllegalArgumentException();
+        return v;
     }
 
     // ---- routes ----
