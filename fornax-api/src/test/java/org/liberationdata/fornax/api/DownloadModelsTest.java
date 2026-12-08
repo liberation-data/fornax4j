@@ -231,7 +231,7 @@ class DownloadModelsTest {
         assertEquals(5, polled(), "each failed poll asked again");
     }
 
-    /** A fault that doesn't pass fails the download after the retries, as the last poll failed (#466). */
+    /** A passing fault that lasts fails the download after the retries, as the last poll failed (#466). */
     @Test void aFaultThatLastsFailsAfterTheRetries() throws Exception {
         reply("POST " + PATH + "/download", 202, downloading(0, 100));
         polls.add(gateway(503));   // and every poll after it
