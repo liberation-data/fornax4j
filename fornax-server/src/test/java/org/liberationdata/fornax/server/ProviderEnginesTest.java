@@ -925,6 +925,15 @@ class ProviderEnginesTest {
                 assertEquals("model", refused.param);
                 assertTrue(refused.getMessage().contains("no route of this server runs"), refused.getMessage());
             }
+            // one not downloaded is refused alike, rather than sent to download what the server won't download
+            String other = ModelCatalog.of(ModelSet.Kind.VIDEO).getLast().id();
+            for (var action : LocalProvider.Action.values()) {
+                ApiError refused = assertThrows(ApiError.class, () -> e.manage(other, action), action.toString());
+                assertEquals(400, refused.status, action + ": " + refused.getMessage());
+                assertTrue(refused.getMessage().contains("no route of this server runs"), refused.getMessage());
+            }
+            ApiError estimate = assertThrows(ApiError.class, () -> e.estimate(other, List.of(4096)));
+            assertEquals(400, estimate.status, estimate.getMessage());
         }
     }
 

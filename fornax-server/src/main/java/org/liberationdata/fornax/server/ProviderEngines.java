@@ -735,6 +735,7 @@ final class ProviderEngines implements Engines {
      * start where there is a data directory ({@link SavedRequested}).
      */
     @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
+        routed(model);
         Found f;
         try { f = runtime.manage(model, action, contextLength, this::runnable); }
         catch (IllegalArgumentException | ContextMismatchException e) { throw apiError(e); }
@@ -757,6 +758,7 @@ final class ProviderEngines implements Engines {
      * a model on disk that a route here runs ({@link #runnable}), its refusals as {@link #apiError} gives them.
      */
     @Override public List<ContextEstimate> estimate(String model, List<Integer> contextLengths) {
+        routed(model);
         try { return runtime.estimate(model, contextLengths, this::runnable); }
         catch (IllegalArgumentException e) { throw apiError(e); }
     }
@@ -786,14 +788,23 @@ final class ProviderEngines implements Engines {
      * reranks, is a 400 on {@code model}. Every catalogue image set is run: one that edits by {@code /v1/images/edits}.
      */
     private void runnable(Found f) {
-        if (f.set() != null && !ModelCatalog.hasServerEndpoint(f.set().kind()))
-            throw ApiError.badRequest(f.set().id() + " is a " + f.set().kind().name().toLowerCase(Locale.ROOT) + " model, "
-                    + "which no route of this server runs", "model");
+        if (f.set() != null) routed(f.set().id());
         if (f.use() == Capability.CHAT) {
             try { chats.check(f, false); }
             catch (RuntimeException e) { throw provided(e, "model"); }
         } else if (f.use() == Capability.EMBEDDING) checkEmbedding(f);
         else if (f.use() == Capability.RERANK) checkReranker(f.id());
+    }
+
+    /**
+     * A catalogue set of a kind no route here runs (video, until #554's route) is a 400 on {@code model}, whether it is
+     * on disk or not: before it is looked for, so that one not downloaded isn't sent to a download the server refuses.
+     */
+    private static void routed(String model) {
+        ModelSet set = ModelCatalog.byName(model.strip()).orElse(null);
+        if (set != null && !ModelCatalog.hasServerEndpoint(set.kind()))
+            throw ApiError.badRequest(set.id() + " is a " + set.kind().name().toLowerCase(Locale.ROOT) + " model, "
+                    + "which no route of this server runs", "model");
     }
 
     /**
