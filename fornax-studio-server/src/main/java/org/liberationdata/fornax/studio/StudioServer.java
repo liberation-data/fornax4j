@@ -1180,8 +1180,9 @@ public final class StudioServer {
      * {@code Transcriber}), on the model it serves for transcription, the audio sent mixed down to mono at its own rate.
      * What a server run gives differently: no {@code progress} and no load status, so {@code seconds} counts the server's
      * load and any wait for its turn there; {@code words}, when asked for, are the server's ({@code verbose_json}'s
-     * words), with a null {@code probability} as it gives none, and null where it timed none (Qwen3-ASR); {@code cutShort} is null, as the server doesn't say; {@code stub} is false. A page that
-     * leaves hangs up, but the server goes on to the end.
+     * words), with a null {@code probability} as it gives none, and null where it timed none (Qwen3-ASR);
+     * {@code cutShort} is null, as the server doesn't say; {@code stub} is false. A page that leaves hangs up, but the
+     * server goes on to the end.
      */
     private void transcribe(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex, maxTranscribeBytes);

@@ -337,6 +337,20 @@ class ServerRunsTest {
         assertNull(done.get("words"));
     }
 
+    /**
+     * A model the server serves under a name of its own has no preset here to say it gives text alone, so words are asked
+     * for; the server, timing none, gives none, and the words are null rather than an empty list.
+     */
+    @Test void wordsFromAServerThatTimesNoneAreNull() throws Exception {
+        remote.served = Map.of("acme/hearer", List.of("transcription"));
+        remote.timesWords = false;
+        var done = event(post("/api/transcribe", Json.obj("model", "transcription:acme/hearer", "audio", wav(2), "words", true))
+                .body(), "done");
+        assertEquals("Hello there.", done.get("text"));
+        assertTrue(done.containsKey("words"), done.toString());
+        assertNull(done.get("words"));
+    }
+
     /** Qwen3-ASR's preset still says what it takes, and audio too short to hear is the empty text, the server unasked. */
     @Test void aTextOnlyModelIsCheckedAsHereAndSilenceAsksNothing() throws Exception {
         var words = post("/api/transcribe", Json.obj("model", "transcription:qwen3-asr-0.6b", "audio", wav(1), "words", true));

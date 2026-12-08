@@ -121,6 +121,8 @@ final class StubFornaxServer implements AutoCloseable {
     volatile boolean dropWork;
     /** A transcription's text, as the model heard it (the server strips it). */
     volatile String heard = " Hello there.";
+    /** Whether a transcription's model times what it hears (Whisper's), or gives text alone (Qwen3-ASR's). */
+    volatile boolean timesWords = true;
 
     /** An estimate's memory for {@code n} tokens: the weights, a GB, and 64 KB a token of KV cache. */
     static long memory(int n) { return (1L << 30) + 65536L * n; }
@@ -365,7 +367,7 @@ final class StubFornaxServer implements AutoCloseable {
      * image's); a song as {@code {"model", "response_format": "wav", "sample_rate", "channels": 2, "duration", "seed",
      * "audio"}}, a silent base64 WAV at 48 kHz of the duration asked, its seed the one asked or 42; a transcription,
      * asked as {@code verbose_json}, as {@code {"task", "language" (its English name), "duration", "text", "segments",
-     * "words"}}. Or the refusal a test set ({@link #workStatus}).
+     * "words"}}, with no segments or words where it doesn't time them ({@link #timesWords}). Or the refusal a test set ({@link #workStatus}).
      */
     private void work(HttpExchange ex, String path) throws IOException {
         byte[] body = ex.getRequestBody().readAllBytes();
@@ -399,9 +401,12 @@ final class StubFornaxServer implements AutoCloseable {
                 @SuppressWarnings("unchecked") var file = (Map<String, Object>) req.get("file");
                 double seconds = (double) Json.num(file, "frames", 0) / Json.num(file, "sampleRate", 16000);
                 String text = heard.strip();
-                send(ex, 200, Json.write(Json.obj("task", "transcribe", "language", "english", "duration", seconds, "text", text,
-                        "segments", List.of(Json.obj("id", 0L, "start", 0.0, "end", seconds, "text", text)),
-                        "words", List.of(Json.obj("word", "Hello", "start", 0.0, "end", 0.5)))));
+                var reply = Json.obj("task", "transcribe", "language", "english", "duration", seconds, "text", text);
+                if (timesWords) {   // text alone has no segments or words, as fornax-server answers for Qwen3-ASR
+                    reply.put("segments", List.of(Json.obj("id", 0L, "start", 0.0, "end", seconds, "text", text)));
+                    reply.put("words", List.of(Json.obj("word", "Hello", "start", 0.0, "end", 0.5)));
+                }
+                send(ex, 200, Json.write(reply));
             }
             default -> {
                 String size = (String) req.get("size");
