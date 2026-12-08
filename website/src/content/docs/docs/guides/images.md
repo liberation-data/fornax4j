@@ -349,6 +349,10 @@ var config = DiffusionModel.Config.builder()
         .build();
 ```
 
+Flash attention is on unless the `Config` sets `flash_attn_mode` (or the older `flash_attn` or
+`diffusion_flash_attn`), so the same request and seed draw the same picture every time: left to itself,
+stable-diffusion.cpp would choose it by timing it as the model loads. `"auto"` there restores that timing.
+
 A key or value the engine rejects fails with an `Sd.SdException` that names the key. A Java type Fornax4j can't pass
 (anything but `Boolean`, `Integer`, `Long`, another `Number`, `String` or `float[]`) fails with an
 `IllegalArgumentException`.
