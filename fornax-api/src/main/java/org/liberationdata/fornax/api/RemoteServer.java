@@ -615,8 +615,7 @@ final class RemoteServer {
         }
         return new NoRoomException(message, reply.get("id") instanceof String id ? id : null, bytes(reply.get("needed_bytes")),
                 bytes(reply.get("available_bytes")), reply.get("budget_bytes") instanceof Number b ? b.longValue() : -1,
-                tokens(reply.get("max_context_length")),
-                reply.get("pin_cap_bytes") instanceof Number c && c.longValue() >= 0 ? c.longValue() : -1, holders, null);
+                tokens(reply.get("max_context_length")), size(reply.get("pin_cap_bytes")), holders, null);
     }
 
     // ---- the capabilities ----

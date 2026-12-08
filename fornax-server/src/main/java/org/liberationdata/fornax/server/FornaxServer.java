@@ -698,10 +698,11 @@ public final class FornaxServer implements AutoCloseable {
      * What loading a language model with each size asked about would take ({@link Engines#estimate}): an array, in the
      * order asked, of {@code {"context_length", "memory_bytes", "fits", "budget_bytes", "available_bytes", "pin_fits",
      * "pin_cap_bytes", "pinned_bytes"}}, with {@code "reason"} ({@code context_too_large}, {@code insufficient_memory})
-     * where a load doesn't fit, and {@code "pin_reason"} (those, or {@code pin_cap_exceeded}) where a pin wouldn't. Each size is a
-     * {@code context_length} parameter, given at least once and at most {@link Requests#MAX_CONTEXT_ESTIMATES} times,
-     * each a whole number of 1 or more; other parameters are left alone. A model not on disk is a 404; one that takes
-     * no context size a 400 on {@code context_length}, as a load with a size is.
+     * where a load doesn't fit, and {@code "pin_reason"} (those, or {@code pin_cap_exceeded}) where a pin wouldn't.
+     * Each size is a {@code context_length} parameter, given at least once and at most
+     * {@link Requests#MAX_CONTEXT_ESTIMATES} times, each a whole number of 1 or more; other parameters are left alone. A
+     * model not on disk is a 404; one that takes no context size a 400 on {@code context_length}, as a load with a size
+     * is.
      */
     private void estimate(HttpExchange ex, String id) throws IOException {
         List<Integer> sizes = ProviderEngines.checkedField("context_length",

@@ -160,6 +160,10 @@ class ManageModelsTest {
         reply("POST /v1/models/capped/pin", 409, "{\"error\":{\"message\":\"capped can't be pinned\","
                 + "\"code\":\"insufficient_memory\"},\"needed_bytes\":600,\"available_bytes\":512,\"budget_bytes\":1024,"
                 + "\"pin_cap_bytes\":512}");
+        reply("POST /v1/models/oddcap/pin", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"},"
+                + "\"pin_cap_bytes\":\"512\"}");
+        reply("POST /v1/models/negcap/pin", 409, "{\"error\":{\"message\":\"no room\",\"code\":\"insufficient_memory\"},"
+                + "\"pin_cap_bytes\":-5}");
         reply("POST /v1/models/odd/load", 404, "{\"error\":{\"message\":\"no such endpoint\",\"code\":\"not_found\"}}");
         reply("POST /v1/chat/completions", 409, "{\"error\":{\"message\":\"qwen3-4b is not loaded; load it first (it needs 2.5 GB)\","
                 + "\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":\"model_not_loaded\"},\"id\":\"qwen3-4b\","
@@ -190,6 +194,10 @@ class ManageModelsTest {
             var capped = assertThrows(NoRoomException.class, () -> fornax.pin("capped"));
             assertEquals(512, capped.pinCapBytes(), "the pin cap's refusal");
             assertEquals(512, capped.available(), "what is left of the cap");
+            assertEquals(-1, assertThrows(NoRoomException.class, () -> fornax.pin("oddcap")).pinCapBytes(),
+                    "a pin cap that isn't a number isn't one");
+            assertEquals(-1, assertThrows(NoRoomException.class, () -> fornax.pin("negcap")).pinCapBytes(),
+                    "nor is a negative one");
 
             var odd = assertThrows(IllegalArgumentException.class, () -> fornax.load("odd"));
             assertFalse(odd instanceof UnknownModelException, "a 404 without model_not_found isn't a model's");
@@ -242,6 +250,10 @@ class ManageModelsTest {
         reply("GET /v1/models/nopinfits/estimate", 200, "[" + fits.replace("\"pin_fits\":true,", "") + "]");
         reply("GET /v1/models/pinfitswhy/estimate", 200,
                 "[" + fits.replace("}", ",\"pin_reason\":\"pin_cap_exceeded\"}") + "]");
+        reply("GET /v1/models/stringpinfits/estimate", 200,
+                "[" + fits.replace("\"pin_fits\":true", "\"pin_fits\":\"true\"") + "]");
+        reply("GET /v1/models/nopinreason/estimate", 200, "[" + fits.replace("\"pin_fits\":true", "\"pin_fits\":false")
+                .replace("\"fits\":true", "\"fits\":false,\"reason\":7") + "]");
         reply("GET /v1/models/short/estimate", 200, "[" + fits + "]");
         reply("GET /v1/models/reordered/estimate", 200, "[" + fits.replace("4096", "8192") + "," + fits + "]");
         reply("GET /v1/models/nofits/estimate", 200, "[" + fits.replace("\"fits\":true,", "") + "]");
@@ -258,6 +270,9 @@ class ManageModelsTest {
             assertThrows(IllegalStateException.class, () -> fornax.estimate("nopinfits", 4096));
             assertEquals(List.of(new ContextEstimate(4096, 10, true, 100, 50, null, true, null, 50, 20)),
                     fornax.estimate("pinfitswhy", 4096));
+            assertThrows(IllegalStateException.class, () -> fornax.estimate("stringpinfits", 4096));
+            assertEquals(List.of(new ContextEstimate(4096, 10, false, 100, 50, null, false, null, 50, 20)),
+                    fornax.estimate("nopinreason", 4096), "no pin reason, and a reason that isn't a code: null");
             assertThrows(IllegalStateException.class, () -> fornax.estimate("short", 4096, 8192));
             assertThrows(IllegalStateException.class, () -> fornax.estimate("reordered", 4096, 8192));
             assertThrows(IllegalStateException.class, () -> fornax.estimate("nofits", 4096));

@@ -3,7 +3,8 @@ package org.liberationdata.fornax.api;
 /**
  * What loading a model with a context size would take, and whether it would fit now ({@link Fornax#estimate}), as a
  * load and as a pin: so that a client can offer context sizes with their cost before it loads or pins one. The same
- * in-process and from a Fornax4j Server, whose {@code GET /v1/models/{id}/estimate?context_length=N} says them by the same names.
+ * in-process and from a Fornax4j Server, whose {@code GET /v1/models/{id}/estimate?context_length=N} says them by the
+ * same names.
  *
  * @param contextLength the context size asked about, in tokens (each slot's, where the model has several)
  * @param memoryBytes   what a load or pin with that size claims of the memory budget: the model's files and its KV
@@ -46,7 +47,10 @@ public record ContextEstimate(int contextLength, long memoryBytes, boolean fits,
          */
         PIN_CAP_EXCEEDED;
 
-        /** The code a server says it by: {@code context_too_large}, {@code insufficient_memory}, {@code pin_cap_exceeded}. */
+        /**
+         * The code a server says it by: {@code context_too_large}, {@code insufficient_memory},
+         * {@code pin_cap_exceeded}.
+         */
         public String code() { return name().toLowerCase(java.util.Locale.ROOT); }
 
         /** The reason a server's code names, or null for a code this client doesn't know. */
