@@ -842,7 +842,8 @@ final class RemoteServer {
 
         /**
          * {@code /v1/audio/stems}' reply: each stem by its name, a base64 WAV, in the server's order (the model's). The
-         * song goes as the 16-bit WAV a form's {@code file} takes; the stems come back at its rate and length.
+         * song goes as the 16-bit WAV a form's {@code file} takes; the stems come back at its rate and length, and one at
+         * another isn't one of this song's stems.
          */
         @Override public Stems separate(Track song) {
             need(Capability.STEMS);
@@ -853,7 +854,12 @@ final class RemoteServer {
             Map<String, Object> stems = object(object(json(req), what).get("stems"), what);
             if (stems.isEmpty()) throw notA(what);
             Map<String, Track> out = new LinkedHashMap<>();
-            stems.forEach((name, wav) -> out.put(name, track(wav, what)));
+            stems.forEach((name, wav) -> {
+                Track stem = track(wav, what);
+                // a stem at another rate or length isn't one of this song's, as other than the n images isn't
+                if (stem.sampleRate() != song.sampleRate() || stem.left().length != song.left().length) throw notA(what);
+                out.put(name, stem);
+            });
             return new Stems(out);
         }
 

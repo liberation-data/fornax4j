@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -733,7 +734,10 @@ class FornaxTest {
                     new Route(null, List.of(() -> m.song(SongRequest.of("lo-fi"))),
                             List.of("{\"seed\":1,\"audio\":\"!\"}", "{\"seed\":1,\"audio\":\"AAAA\"}")),
                     new Route("stems", List.of(() -> m.separate(song)),
-                            List.of("{}", "[]", "{\"stems\":5}", "{\"stems\":{}}", "{\"stems\":{\"a\":5}}")),
+                            List.of("{}", "[]", "{\"stems\":5}", "{\"stems\":{}}", "{\"stems\":{\"a\":5}}",
+                                    // a stem at another rate, or of another length, than the song's
+                                    "{\"stems\":{\"a\":\"" + b64Wav(22050, 1) + "\"}}",
+                                    "{\"stems\":{\"a\":\"" + b64Wav(44100, 1) + "\",\"b\":\"" + b64Wav(44100, 2) + "\"}}")),
                     new Route(null, List.of(() -> m.separate(song)), List.of("{\"stems\":{\"a\":\"AAAA\"}}")))) {
                 for (String reply : r.replies()) {
                     body.set(reply);
@@ -748,6 +752,59 @@ class FornaxTest {
         } finally {
             server.close();
             b.stop(0);
+        }
+    }
+
+    /** A base64 stereo 16-bit WAV of silence, as a server sends a stem. */
+    private static String b64Wav(int rate, int frames) {
+        return java.util.Base64.getEncoder().encodeToString(
+                org.liberationdata.fornax.api.internal.Wav.write(rate, new float[frames], new float[frames]));
+    }
+
+    /**
+     * The calls of the server's own routes' kinds map to their traits, and are refused alike for a model that lacks the
+     * trait: by {@link Fornax}'s lookups and {@code as}, a typed {@link UnsupportedCapabilityException}; on a handle
+     * cast rather than given, the same; and in-process with no engine for it, naming the module to add.
+     */
+    @Test
+    void rerankEditSongAndStemsAreRefusedForAModelWithoutTheirTrait() {
+        assertEquals(Capability.RERANK, Capability.of(Reranker.class));
+        assertEquals(Capability.IMAGE_EDIT, Capability.of(ImageEditor.class));
+        assertEquals(Capability.SONG, Capability.of(SongMaker.class));
+        assertEquals(Capability.STEMS, Capability.of(StemSeparator.class));
+        try (Fornax fornax = remote()) {
+            Map<Capability, Executable> lookups = new LinkedHashMap<>();
+            lookups.put(Capability.RERANK, () -> fornax.reranker("qwen3-4b"));
+            lookups.put(Capability.IMAGE_EDIT, () -> fornax.imageEditor("qwen3-4b"));
+            lookups.put(Capability.SONG, () -> fornax.open("qwen3-4b").as(SongMaker.class));
+            lookups.put(Capability.STEMS, () -> fornax.stemSeparator("qwen3-4b"));
+            lookups.forEach((trait, e) -> {
+                var x = assertThrows(UnsupportedCapabilityException.class, e, trait.name());
+                assertEquals("qwen3-4b", x.model());
+                assertEquals(trait, x.asked());
+            });
+            assertThrows(UnsupportedCapabilityException.class, () -> fornax.songMaker("qwen3-4b"));
+        }
+        var server = new RemoteServer(url, "k1");
+        try {
+            var chat = server.new RemoteModel("qwen3-4b", EnumSet.of(Capability.CHAT));
+            var song = new Track(new float[1], new float[1], 44100);
+            for (Executable e : List.<Executable>of(() -> chat.rerank("q", List.of("a")),
+                    () -> chat.edit(ImageEditRequest.of("p", List.of(Image.of(png(64, 48))))),
+                    () -> chat.song(SongRequest.of("lo-fi")), () -> chat.songAsync(SongRequest.of("lo-fi")),
+                    () -> chat.separate(song)))
+                assertEquals("qwen3-4b", assertThrows(UnsupportedCapabilityException.class, e).model());
+        } finally { server.close(); }
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            Map<String, Executable> modules = new LinkedHashMap<>();
+            modules.put("RERANK: add org.fornax4j:fornax-llama", () -> fornax.reranker("qwen3-reranker-0.6b"));
+            modules.put("IMAGE_EDIT: add org.fornax4j:fornax-sd", () -> fornax.imageEditor("qwen-image-edit"));
+            modules.put("SONG: add org.fornax4j:fornax-acestep", () -> fornax.songMaker("ace-step-turbo"));
+            modules.put("STEMS: add org.fornax4j:fornax-demucs", () -> fornax.stemSeparator("htdemucs"));
+            modules.forEach((message, e) -> {
+                String m = assertThrows(IllegalStateException.class, e).getMessage();
+                assertTrue(m.startsWith("No local provider for " + message), m);
+            });
         }
     }
 

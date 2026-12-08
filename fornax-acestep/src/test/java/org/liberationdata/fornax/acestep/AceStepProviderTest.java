@@ -8,6 +8,8 @@ import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelRefusedException;
 import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.SongMaker;
+import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
@@ -21,6 +23,8 @@ import java.nio.file.Path;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -128,6 +132,36 @@ class AceStepProviderTest {
             p.checkRequest(new Songs.Request("folk", null, 1, 7, null));
             assertThrows(UnknownModelException.class, () -> p.song("no such model", taken));
             assertThrows(RuntimeException.class, () -> p.song("ace-step-turbo", taken));
+        }
+    }
+
+    /**
+     * A set opened here is fornax-api's SongMaker (SongProvider's handle), and its calls, sync and async, check the
+     * request first as a server does (fornax-api's bounds, a seed past 32 bits among them, then AceStepModel.checked),
+     * before the model is looked up or loaded; one it takes gets to the offline hub, a failed future for the async call.
+     */
+    @Test
+    void aSetIsASongMakerThatChecksTheRequestFirst() {
+        try (var p = provider()) {
+            SongMaker maker = p.open("ace-step-turbo").as(SongMaker.class);
+            Map<String, SongRequest> refused = Map.of(
+                    "duration can be at most 600", SongRequest.of("folk").withSeconds(601),
+                    "seed can be at most 4294967295", SongRequest.of("folk").withSeed(1L << 32),
+                    "prompt can be at most 2048 characters", SongRequest.of("a".repeat(2049)));
+            refused.forEach((message, r) -> {
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> maker.song(r)).getMessage());
+                assertEquals(message, assertThrows(IllegalArgumentException.class, () -> maker.songAsync(r)).getMessage());
+            });
+            var half = SongRequest.of("folk\ud800").withSeconds(1);
+            String checked = assertThrows(IllegalArgumentException.class, () -> p.checkRequest(new Songs.Request(
+                    half.prompt(), null, 1, 7, null))).getMessage();
+            assertEquals(checked, assertThrows(IllegalArgumentException.class, () -> maker.song(half)).getMessage());
+            assertEquals(checked, assertThrows(IllegalArgumentException.class, () -> maker.songAsync(half)).getMessage());
+            var taken = SongRequest.of("folk").withSeconds(1).withSeed(7);
+            assertThrows(RuntimeException.class, () -> maker.song(taken), "the offline hub has no set to load");
+            var e = assertThrows(ExecutionException.class, () -> maker.songAsync(taken).get(10, TimeUnit.SECONDS));
+            assertFalse(e.getCause() instanceof IllegalArgumentException && !(e.getCause() instanceof UnknownModelException),
+                    "the request was taken: " + e.getCause());
         }
     }
 
