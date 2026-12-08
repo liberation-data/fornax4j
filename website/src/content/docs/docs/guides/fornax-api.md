@@ -128,7 +128,7 @@ A call's arguments are the JSON the model wrote, as a string: parse them with th
 an id of its own, unique in the conversation, for the `tool` message that answers it. A streamed reply shows the calls
 taking shape too, as `TOOL_CALL` deltas: each has the call so far (`d.call()`, its id and name, and its arguments as
 written up to then, perhaps not yet whole JSON), one call's deltas before the next call's, and the last one's call is
-the reply's. In the generic format, or with jitllm, each call comes in one delta at the end.
+the reply's (but for a call with no arguments written: empty in its delta, `{}` in the reply). In the generic format, or with jitllm, each call comes in one delta at the end.
 
 A model that can call tools has `TOOLS` among its `capabilities()` (in `Fornax.models()` too): a catalogue model
 before it is downloaded, as the catalogue declares it, and any other once its GGUF is. Its chat template has a tool-call

@@ -325,9 +325,11 @@ class ChatStreamTest {
             Reply r = server.events(stream(calls), new ChatAssembly(d -> {}));
             assertEquals(List.of("a", "b"), r.toolCalls().stream().map(ToolCall::name).toList());
             assertEquals("{\"x\":1}", r.toolCalls().getFirst().arguments());
+            List<ChatDelta> now = new CopyOnWriteArrayList<>();
             assertEquals("{}", server.events(stream(CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"now\"}}]}",
-                    "\"tool_calls\"") + "data: [DONE]\n\n"), new ChatAssembly(d -> {})).toolCalls().getFirst().arguments(),
+                    "\"tool_calls\"") + "data: [DONE]\n\n"), new ChatAssembly(now::add)).toolCalls().getFirst().arguments(),
                     "a call with no arguments written has none");
+            assertEquals("", now.getLast().call().arguments(), "its delta has them empty, as ChatDelta says: " + now);
             for (ToolCall c : r.toolCalls()) assertTrue(c.id().matches("call_[0-9a-f]{24}"), "an engine's numbered id replaced: " + c.id());
             assertEquals("", r.text());
             assertTrue(r.firstToken().compareTo(r.elapsed()) <= 0, "a call's first delta is the first token: " + r);
