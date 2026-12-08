@@ -137,12 +137,14 @@ final class Lookups {
      * read, in words (too large, over {@link #MAX_CARD_BYTES}, included), or null when it was.
      *
      * @throws IllegalArgumentException for a name that isn't a reference, or a tag that matches several models (naming
-     *                                  them), or with an unusable Hub address
+     *                                  them; unless they are all encoders, {@link #ENCODER}), or with an unusable Hub
+     *                                  address
      * @throws HubException             as the Hub refuses the file list: {@code NOT_FOUND}, {@code ACCESS_DENIED}, ...
      * @throws TokenRefused             when the Hub refuses the token for a repo whose public card says it isn't gated
      * @throws Refused                  for a repo without a GGUF model ({@link #NOT_GGUF}), a card naming an
      *                                  architecture llama.cpp doesn't run ({@link #ARCHITECTURE}), or a GGUF whose header
-     *                                  says it is an encoder for another model to use ({@link #ENCODER})
+     *                                  says it is an encoder for another model to use ({@link #ENCODER}), or a repo
+     *                                  of several GGUFs, none named, that are all encoders ({@link #encoders})
      */
     Map<String, Object> lookup(String name, String token) throws IOException {
         ModelRef ref = Pulls.reference(name);
@@ -167,7 +169,14 @@ final class Lookups {
             throw new Refused(NOT_GGUF, ref.repo() + " has no GGUF model: Studio runs GGUF models, so there is nothing in it to get.");
         List<Object> files = new ArrayList<>();
         long total = 0;
-        List<String> picked = ref.pick(paths);
+        List<String> picked;
+        try { picked = ref.pick(paths); }
+        catch (IllegalArgumentException several) {
+            // several to choose from, but none worth choosing when the repo holds only encoders (#594)
+            var encoders = encoders(index, ref, info.commit(), paths);
+            if (encoders.isPresent()) throw new Refused(ENCODER, ref.repo() + " holds " + encoders.get() + ".");
+            throw several;
+        }
         for (String path : picked) {
             long size = info.file(path).map(RepoIndex.RepoFile::size).orElse(-1L);
             total = total < 0 || size < 0 ? -1 : total + size;
@@ -212,6 +221,24 @@ final class Lookups {
         if (model == null) return null;
         try { return index.ggufMetadata(ref.repo(), commit, model, key -> key.startsWith("tokenizer.")).orElse(null); }
         catch (IOException | IllegalArgumentException e) { return null; }
+    }
+
+    /**
+     * What a repo of several GGUF models is, as a refusal says it, when they are all encoders for another model to use
+     * ({@link LocalModels#encoders}), so that a lookup naming none of them is refused rather than asked to choose one
+     * (#594). A repo's GGUFs are taken to share one architecture, as its quantizations do, so one answer decides for
+     * them all: the architecture the Hub's card gives for the repo, one request (the card a lookup of one model reads
+     * too); else, when the card gives none or gives {@code clip} (which may be a vision model's mmproj beside the
+     * model), the header of its first model, mmproj skipped as {@link ModelRef#pick} skips it, read as
+     * {@link #header} reads one. Empty for a repo of models, or mixed, as that answer finds it, and when the header
+     * can't be read: the lookup then asks for one to be named, as before.
+     */
+    private Optional<String> encoders(RepoIndex index, ModelRef ref, String commit, List<String> paths) {
+        if (Json.get(card(ref).json(), "gguf", "architecture") instanceof String a && !a.equals("clip"))
+            return LocalModels.encoders(Map.of("general.architecture", a));
+        String first = GgufFiles.models(paths).keySet().iterator().next();   // the repo has a GGUF model: checked above
+        Map<String, Object> header = header(index, ref, commit, List.of(first));
+        return header == null ? Optional.empty() : LocalModels.encoders(header);
     }
 
     /**

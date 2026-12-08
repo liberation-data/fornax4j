@@ -612,6 +612,97 @@ class LookupsTest {
         assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
     }
 
+    /** A GGUF file's content: {@code header}, then the tensors' data, which isn't read. */
+    private static byte[] file(byte[] header) { return java.util.Arrays.copyOf(header, header.length + 4096); }
+
+    /** UMT5-XXL's encoder as city96 quantizes it: a t5encoder header. */
+    private static final byte[] T5ENCODER = GgufHeaderTest.gguf("general.architecture", "t5encoder", "tokenizer.ggml.model", "t5",
+            "tokenizer.ggml.tokens", new String[] {"a", "b"});
+
+    /**
+     * A repo of only encoders, several quantizations of them, named without a tag, is refused as encoders, worded for
+     * the repo, not asked to have one named (#594): by the architecture the Hub's card gives, with no file read, else
+     * (a card that gives none, or gives clip, as a vision model's mmproj may make it) by its first model's header, one
+     * range read. Nothing is downloaded.
+     */
+    @Test void aRepoOfOnlyEncodersIsRefusedAsEncodersNotAskedToNameOne() throws Exception {
+        String repo = "city96/umt5-xxl-encoder-gguf";
+        repos.put(repo, Map.of("umt5-xxl-encoder-Q8_0.gguf", file(T5ENCODER), "umt5-xxl-encoder-F16.gguf", file(T5ENCODER),
+                "umt5-xxl-encoder-Q4_K_M.gguf", file(T5ENCODER), "README.md", "card".getBytes(StandardCharsets.UTF_8)));
+        for (Map<String, Object> card : List.of(Map.<String, Object>of("gated", false, "gguf", Map.of("architecture", "t5encoder")),
+                Map.<String, Object>of("gated", false), Map.<String, Object>of("gguf", Map.of("architecture", "clip")))) {
+            cards.put(repo, card);
+            fileGets.clear();
+            var r = lookup(repo);
+            assertEquals(422, r.statusCode(), card + ": " + r.body());
+            assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
+            assertEquals(repo + " holds text encoders that image and video models use (t5encoder), not models to run on their own.",
+                    Json.object(r.body()).get("error"));
+            // the card's t5encoder decides with no file read; otherwise one header, the first model's, by range
+            boolean cardSays = card.get("gguf") instanceof Map<?, ?> g && "t5encoder".equals(g.get("architecture"));
+            assertEquals(cardSays ? List.of() : List.of("/" + repo + "/resolve/" + COMMIT + "/umt5-xxl-encoder-F16.gguf"),
+                    fileGets.stream().map(g -> g.substring(0, g.indexOf(' '))).toList(), card.toString());
+            assertTrue(fileGets.stream().allMatch(g -> g.contains(" bytes=")), fileGets.toString());
+        }
+        repos.put("acme/clip-GGUF", Map.of("clip-Q8_0.gguf", file(GgufHeaderTest.gguf("general.architecture", "clip")),
+                "clip-F16.gguf", file(GgufHeaderTest.gguf("general.architecture", "clip"))));
+        cards.put("acme/clip-GGUF", Map.of("gguf", Map.of("architecture", "clip")));
+        var r = lookup("acme/clip-GGUF");
+        assertEquals(422, r.statusCode(), r.body());
+        assertTrue(Json.object(r.body()).get("error").toString().startsWith("acme/clip-GGUF holds encoders that other models use (clip"),
+                r.body());
+        assertFalse(Files.exists(dir.resolve("hub").resolve("models--city96--umt5-xxl-encoder-gguf")), "a lookup downloads nothing");
+        assertFalse(Files.exists(dir.resolve("hub").resolve("models--acme--clip-GGUF")), "a lookup downloads nothing");
+    }
+
+    /**
+     * A vision model's repo of several quantizations is asked to have one named, as before #594: its mmproj, an
+     * encoder, is no model of the repo's, and the clip the Hub may give for it says nothing, so its model's header
+     * (never the mmproj's, though it sorts first) decides.
+     */
+    @Test void aVisionRepoOfSeveralQuantizationsIsStillAskedToNameOne() throws Exception {
+        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"});
+        byte[] mmproj = GgufHeaderTest.gguf("general.architecture", "clip", "clip.has_vision_encoder", true);
+        repos.put("acme/vision-GGUF", Map.of("vision-Q4_K_M.gguf", file(model), "vision-Q8_0.gguf", file(model),
+                "mmproj-F16.gguf", file(mmproj)));
+        cards.put("acme/vision-GGUF", Map.of("gated", false, "gguf", Map.of("architecture", "clip")));
+        var r = lookup("acme/vision-GGUF");
+        assertEquals(400, r.statusCode(), r.body());
+        assertNull(Json.object(r.body()).get("reason"), r.body());
+        assertTrue(Json.object(r.body()).get("error").toString().contains("name one"), r.body());
+        assertTrue(fileGets.stream().noneMatch(g -> g.contains("mmproj")), fileGets.toString());
+    }
+
+    /**
+     * A repo that mixes encoders and models is asked to have one named: the Hub's card gives a model's architecture, or
+     * gives none and the first model's header is a model's (#594).
+     */
+    @Test void aRepoMixingEncodersAndModelsIsAskedToNameOne() throws Exception {
+        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"});
+        repos.put("acme/mixed-GGUF", Map.of("a-model-Q8_0.gguf", file(model), "umt5-xxl-encoder-Q8_0.gguf", file(T5ENCODER)));
+        for (Map<String, Object> card : List.of(Map.<String, Object>of("gguf", Map.of("architecture", "qwen3")), Map.<String, Object>of())) {
+            cards.put("acme/mixed-GGUF", card);
+            var r = lookup("acme/mixed-GGUF");
+            assertEquals(400, r.statusCode(), card + ": " + r.body());
+            assertNull(Json.object(r.body()).get("reason"), r.body());
+            String error = Json.object(r.body()).get("error").toString();
+            assertTrue(error.contains("name one") && error.contains("a-model-Q8_0") && error.contains("umt5-xxl-encoder-Q8_0"), error);
+        }
+    }
+
+    /**
+     * A repo of several GGUFs whose card gives no architecture and whose header can't be read is asked to have one named,
+     * as before #594: what can't be read is never guessed an encoder.
+     */
+    @Test void aRepoOfSeveralWhoseHeaderCantBeReadIsAskedToNameOne() throws Exception {
+        cards.put("acme/tiny-GGUF", Map.of("gated", false));   // its files are made-up bytes, not a GGUF's
+        var r = lookup("acme/tiny-GGUF");
+        assertEquals(400, r.statusCode(), r.body());
+        assertNull(Json.object(r.body()).get("reason"), r.body());
+        assertTrue(Json.object(r.body()).get("error").toString().contains("name one"), r.body());
+        assertEquals(1, fileGets.size(), "one header tried: " + fileGets);
+    }
+
     @Test void aRepoTheHubDoesntHaveIsNotFound() throws Exception {
         var r = lookup("acme/nothing-GGUF:Q4_K_M");
         assertEquals(404, r.statusCode(), r.body());
