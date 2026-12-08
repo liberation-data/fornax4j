@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.studio;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.ContextFullException;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -21,6 +22,21 @@ class EnginesTest {
         assertEquals(List.of("b1", "b2", "b3"), b);
         // Outside a run (a model loading, say), steps go nowhere.
         Engines.PROGRESS.progress(1, 1, 0f);
+    }
+
+    /**
+     * A local llama model's prompt longer than its context (rc 2) is fornax-core's ContextFullException, without the
+     * code, so the chat's error event has {@code context_length_exceeded} as with a server; its other failures as they are.
+     */
+    @Test void aLocalPromptLongerThanTheContextIsContextFull() {
+        var full = Engines.llamaFailure(new IllegalStateException("llama chat failed (rc=2): the prompt is longer than the context"));
+        assertInstanceOf(ContextFullException.class, full);
+        assertEquals("the prompt is longer than the context", full.getMessage());
+        assertEquals(StudioServer.CONTEXT_FULL, StudioServer.failed(full).get("code"));
+        var engine = new IllegalStateException("llama chat failed (rc=1): decode failed");
+        assertSame(engine, Engines.llamaFailure(engine));
+        var bad = new IllegalStateException("llama chat failed (rc=7): bad input");
+        assertSame(bad, Engines.llamaFailure(bad));
     }
 
     private static void run(CyclicBarrier barrier, String name, List<String> seen) {

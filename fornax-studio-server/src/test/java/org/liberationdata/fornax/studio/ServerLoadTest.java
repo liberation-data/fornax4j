@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.api.ContextLengthException;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -475,6 +476,50 @@ class ServerLoadTest {
         assertEquals(400, r.statusCode(), r.body());
         assertEquals(Placement.REFUSED_CONTEXT_UNSUPPORTED, Json.object(r.body()).get("code"));
         assertNull(Json.object(r.body()).get("maxContextLength"));
+    }
+
+    /** A server older than context sizes doesn't say it takes them: a size for it is refused here, nothing sent. */
+    @Test void aSizeForAServerOlderThanSizesIsRefusedWithNothingSent() throws Exception {
+        remote.health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true}";
+        var r = sized("/api/models/load", "chat:qwen3-0.6b", 32768);
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals(Placement.REFUSED_CONTEXT_UNSUPPORTED, Json.object(r.body()).get("code"));
+        assertFalse(remote.paths.stream().anyMatch(p -> p.endsWith("/load")), remote.paths.toString());
+    }
+
+    /** A size past a window the server doesn't give is still too large, by its code, not unsupported for want of the figure. */
+    @Test void aSizePastAnUnknownWindowIsTooLargeWithoutTheWindow() {
+        try (var p = new Placement(remote.url(), null, true, false)) {
+            var r = (Placement.ServerRefusal) p.refusal(
+                    new ContextLengthException("trained for less", ContextLengthException.Reason.CONTEXT_TOO_LARGE, -1));
+            assertEquals(Placement.REFUSED_CONTEXT_TOO_LARGE, r.code);
+            assertEquals(400, r.status);
+            assertNull(r.details.get("maxContextLength"));
+        }
+    }
+
+    /** A prompt longer than the model's context is the chat's error event with its code, for the page to offer a larger one. */
+    @Test void aPromptLongerThanTheContextIsAnErrorEventWithItsCode() throws Exception {
+        remote.chatStatus = 400;
+        remote.chatBody = "{\"error\": {\"message\": \"prompt (17173 tokens) exceeds context 8192\", "
+                + "\"type\": \"invalid_request_error\", \"param\": \"messages\", \"code\": \"context_length_exceeded\"}}";
+        var error = chatError();
+        assertEquals(StudioServer.CONTEXT_FULL, error.get("code"));
+        assertTrue(((String) error.get("message")).contains("exceeds context 8192"), error.toString());
+
+        remote.chatBody = "{\"error\": {\"message\": \"no messages\", \"type\": \"invalid_request_error\"}}";
+        assertNull(chatError().get("code"), "another refusal has none");
+    }
+
+    /** The error event of a chat with the stub's model. */
+    private Map<String, Object> chatError() throws Exception {
+        var r = post("/api/chat", Json.write(Json.obj("model", "chat:qwen3-0.6b",
+                "messages", List.of(Json.obj("role", "user", "content", "Hi")))));
+        String[] events = r.body().split("\n\n");
+        for (String e : events) {
+            if (e.contains("event: error")) return Json.object(e.substring(e.indexOf("data: ") + 6).trim());
+        }
+        return fail("no error event: " + r.body());
     }
 
     @Test void anotherSizeThanTheModelHasIsAConflictWithTheSizeItHas() throws Exception {

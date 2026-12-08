@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.ContextFullException;
+import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
@@ -104,13 +106,27 @@ final class Engines {
         return new Chat() {
             @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
                                                     Consumer<String> onReasoning) {
-                return llm.chat(messages, o, onPiece, onReasoning);
+                try { return llm.chat(messages, o, onPiece, onReasoning); }
+                catch (IllegalStateException e) { throw llamaFailure(e); }
             }
 
-            @Override public String chatJson(String requestJson, Consumer<String> onContent) { return llm.chatJson(requestJson, onContent); }
+            @Override public String chatJson(String requestJson, Consumer<String> onContent) {
+                try { return llm.chatJson(requestJson, onContent); }
+                catch (IllegalStateException e) { throw llamaFailure(e); }
+            }
 
             @Override public void close() { llm.close(); }
         };
+    }
+
+    /**
+     * A llama call's failure: a prompt longer than the context ({@link EngineFailure#CONTEXT_EXCEEDED}) as fornax-core's
+     * {@link ContextFullException} with the engine's words, as fornax-llama's provider and a server's
+     * {@code context_length_exceeded} say it, for the page to offer a larger context; any other as it is.
+     */
+    static RuntimeException llamaFailure(IllegalStateException e) {
+        return EngineFailure.code(e).orElse(-1) == EngineFailure.CONTEXT_EXCEEDED
+                ? new ContextFullException(EngineFailure.withoutCode(e), e) : e;
     }
 
     /** A vision model with its mmproj, as {@code new LlamaModel(gguf, mmproj)} loads it. */
@@ -118,7 +134,8 @@ final class Engines {
         var llm = new LlamaModel(m.path("gguf").toString(), m.path("mmproj").toString(), -1, contextSize);
         return new Seer() {
             @Override public String look(String requestJson, List<LlamaModel.Image> images, Consumer<String> onContent) {
-                return llm.chatJson(requestJson, images, onContent);
+                try { return llm.chatJson(requestJson, images, onContent); }
+                catch (IllegalStateException e) { throw llamaFailure(e); }
             }
 
             @Override public void close() { llm.close(); }

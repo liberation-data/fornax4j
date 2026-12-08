@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.studio;
 
 import org.junit.jupiter.api.AfterEach;
+import org.liberationdata.fornax.ContextFullException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -227,5 +228,14 @@ class StudioContextTest {
         var e = ((List<Map<String, Object>>) Json.object(r.body()).get("estimates")).getFirst();
         assertEquals(-1L, ((Number) e.get("memoryBytes")).longValue());
         assertEquals(true, e.get("fits"), "its weights fit");
+    }
+
+    /** An in-process request longer than the context, as the engine throws it (fornax-core's), wrapped or not, has the code. */
+    @Test void aContextFullFailureHasItsCodeWrappedOrNot() {
+        var full = new ContextFullException("prompt (9000 tokens) exceeds context 8192");
+        assertEquals(StudioServer.CONTEXT_FULL, StudioServer.failed(full).get("code"));
+        assertEquals("prompt (9000 tokens) exceeds context 8192", StudioServer.failed(full).get("message"));
+        assertEquals(StudioServer.CONTEXT_FULL, StudioServer.failed(new IllegalStateException("chat failed", full)).get("code"));
+        assertNull(StudioServer.failed(new IllegalArgumentException("no messages")).get("code"));
     }
 }

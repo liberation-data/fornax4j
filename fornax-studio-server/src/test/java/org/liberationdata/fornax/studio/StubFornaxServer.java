@@ -64,7 +64,7 @@ final class StubFornaxServer implements AutoCloseable {
     /** Every request's path, as sent (not decoded), in order. */
     final List<String> paths = new CopyOnWriteArrayList<>();
     /** {@code /health}'s body, or null for a server without one (a 404). */
-    volatile String health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true}";
+    volatile String health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"context_sizes\": true}";
     /** Downloads under way, by model: the bytes it has and needs. A test moves them on, or ends them ({@link #finish}). */
     final Map<String, long[]> downloading = new java.util.concurrent.ConcurrentHashMap<>();
     /** A model's last download failure, as its listing gives it: {@code {"code", "message"}}. */

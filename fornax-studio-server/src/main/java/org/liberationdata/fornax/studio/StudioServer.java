@@ -11,6 +11,7 @@ import org.liberationdata.fornax.NoRoomException;
 import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ContextFullException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.hub.HubException;
@@ -63,7 +64,7 @@ import java.util.regex.Pattern;
  * POST /api/models/estimate {id, contextLengths}  what loading it with each size (at most 16) would take, and whether it would fit now: {id, estimates: [{contextLength, memoryBytes, fits, budgetBytes, availableBytes, reason}]} ({@link ModelListing#estimate})
  *                                  A size refused: 400 {@code context_too_large} (with maxContextLength) or {@code context_length_unsupported}; 409 {@code context_mismatch} (the model has another, contextLength); 409 {@code insufficient_memory}
  * POST /api/models/unpin  {id}     with a server, lets its pin go there; 400 with none
- * POST /api/chat                   streams a reply (server-sent events: status, token, done | error)
+ * POST /api/chat                   streams a reply (server-sent events: status, token, done | error; for a prompt longer than the context, the error's code is {@code context_length_exceeded})
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
  * POST /api/image                  generates an image, from reference images too (status, progress, done | error)
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error)
@@ -443,7 +444,7 @@ public final class StudioServer {
                 String text = r.reasoning().isEmpty() ? r.text() : "<think>\n" + r.reasoning() + "\n</think>\n\n" + r.text();
                 sse.send("done", done(run, t0, first.get(), r.promptTokens(), r.generatedTokens(), Json.obj("text", text)));
             } catch (RuntimeException | LinkageError e) {
-                sse.send("error", Json.obj("message", message(e)));
+                sse.send("error", failed(e));
             }
         }
     }
@@ -504,7 +505,7 @@ public final class StudioServer {
                 done.put("tokensPerSecond", generated / Math.max(1e-9, (double) done.get("seconds")));
                 sse.send("done", done);
             } catch (RuntimeException | LinkageError e) {
-                sse.send("error", Json.obj("message", message(e)));
+                sse.send("error", failed(e));
             }
         }
     }
@@ -549,7 +550,7 @@ public final class StudioServer {
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
                         "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image)));
             } catch (RuntimeException | LinkageError e) {
-                sse.send("error", Json.obj("message", message(e)));
+                sse.send("error", failed(e));
             }
         }
     }
@@ -674,7 +675,7 @@ public final class StudioServer {
                         "request", Json.raw(r.resolvedRequestJson() != null ? r.resolvedRequestJson() : requestJson),
                         "score", r.score(), "license", m.license(), "stub", studio.stubbed(Catalog.Kind.song)));
             } catch (RuntimeException | LinkageError e) {
-                sse.send("error", Json.obj("message", message(e)));
+                sse.send("error", failed(e));
             }
         }
     }
@@ -759,7 +760,7 @@ public final class StudioServer {
                         "videoSeconds", video.seconds(), "audio", video.audio() != null, "steps", steps, "cfg", cfg, "seed", seed,
                         "twoStage", twoStage, "seconds", seconds, "stub", studio.stubbed(Catalog.Kind.video)));
             } catch (RuntimeException | LinkageError e) {
-                sse.send("error", Json.obj("message", message(e)));
+                sse.send("error", failed(e));
             }
         }
     }
@@ -883,7 +884,7 @@ public final class StudioServer {
                 long promptTokens = Json.num(usage, "prompt_tokens", 0), made = Json.num(usage, "completion_tokens", 0);
                 sse.send("done", replies == null ? timing(t0, first.get(), promptTokens, made, more) : timing(replies, promptTokens, made, more));
             } catch (RuntimeException | LinkageError e) {
-                sse.send("error", Json.obj("message", message(e)));
+                sse.send("error", failed(e));
             }
         }
     }
@@ -960,7 +961,7 @@ public final class StudioServer {
                         "audioSeconds", audio.seconds(), "realtime", seconds > 0 ? audio.seconds() / seconds : null,
                         "cutShort", heard.cutShort(), "stub", studio.stubbed(Catalog.Kind.transcription)));
             } catch (RuntimeException | LinkageError e) {
-                sse.send("error", Json.obj("message", message(e)));
+                sse.send("error", failed(e));
             }
         }
     }
@@ -1251,6 +1252,25 @@ public final class StudioServer {
     private static String stamp() {
         return java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
                 + "-" + UUID.randomUUID().toString().substring(0, 6);
+    }
+
+    /** The code a stream's error event carries for a request longer than the model's context: OpenAI's, as a server's. */
+    static final String CONTEXT_FULL = "context_length_exceeded";
+
+    /**
+     * A failure as a stream's error event says it: its words ({@link #message}), and for a request longer than the
+     * model's context, in-process or a server's ({@link ContextFullException}, wrapped or not), the code the page acts on
+     * by offering a larger context.
+     */
+    static Map<String, Object> failed(Throwable e) {
+        Map<String, Object> said = Json.obj("message", message(e));
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof ContextFullException) {
+                said.put("code", CONTEXT_FULL);
+                break;
+            }
+        }
+        return said;
     }
 
     /**

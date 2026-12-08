@@ -15,6 +15,7 @@ import org.liberationdata.fornax.api.ModelRefusedException;
 import org.liberationdata.fornax.api.NoRoomException;
 import org.liberationdata.fornax.api.ServerRefusedException;
 import org.liberationdata.fornax.api.UnknownModelException;
+import org.liberationdata.fornax.api.UnsupportedByServerException;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
@@ -585,9 +586,14 @@ final class Placement implements AutoCloseable {
         // a size refused: its figures go with it, for the page to offer one that will do
         switch (e) {
             case ContextLengthException x -> {
-                return x.maxContextLength() > 0
-                        ? new ServerRefusal(attributed(said), REFUSED_CONTEXT_TOO_LARGE, 400, Json.obj("maxContextLength", x.maxContextLength()), e)
+                return x.reason() == ContextLengthException.Reason.CONTEXT_TOO_LARGE
+                        ? new ServerRefusal(attributed(said), REFUSED_CONTEXT_TOO_LARGE, 400,
+                                x.maxContextLength() > 0 ? Json.obj("maxContextLength", x.maxContextLength()) : Map.of(), e)
                         : new ServerRefusal(attributed(said), REFUSED_CONTEXT_UNSUPPORTED, 400, Map.of(), e);
+            }
+            // a server older than context sizes: nothing was sent, and the size is one it doesn't take
+            case UnsupportedByServerException x -> {
+                return new ServerRefusal(attributed(said), REFUSED_CONTEXT_UNSUPPORTED, 400, Map.of(), e);
             }
             case ContextMismatchException x -> {
                 return new ServerRefusal(attributed(said), REFUSED_CONTEXT_MISMATCH, 409,
