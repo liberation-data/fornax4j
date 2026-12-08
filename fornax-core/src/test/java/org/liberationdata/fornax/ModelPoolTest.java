@@ -71,8 +71,11 @@ class ModelPoolTest {
             Thread t = Thread.ofPlatform().start(() -> {
                 try (var l = pool.acquire("a", 1, () -> { throw new AssertionError("reloaded"); })) { acquired.countDown(); }
             });
-            assertFalse(acquired.await(200, TimeUnit.MILLISECONDS), "second user got in while the first held it");
-            lease.close();
+            try {
+                assertFalse(acquired.await(200, TimeUnit.MILLISECONDS), "second user got in while the first held it");
+            } finally {
+                lease.close();   // even on failure: the pool can't close while it is held
+            }
             assertTrue(acquired.await(5, TimeUnit.SECONDS));
             t.join();
         }
@@ -798,7 +801,7 @@ class ModelPoolTest {
     void existingLendsOnlyALoadedModelEvenToARequestQueuedBehindAnUnload() throws Exception {
         try (var pool = on(new Machine(1000L), 100)) {
             assertThrows(NotLoadedException.class, () -> pool.acquire("a", 10, 1, ModelPool.Admission.EXISTING,
-                    () -> { throw new AssertionError("loaded"); }));
+                    () -> { throw new AssertionError("loaded"); }).close());
             var lease = pool.acquire("a", 10, () -> new Fake("a", new ArrayList<>()));
             Fake a = lease.model();
             lease.close();
@@ -1096,7 +1099,7 @@ class ModelPoolTest {
             pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "x", true, () -> new Fake("a", log)).close();
             assertEquals("x", pool.entries().getFirst().variant());
             var e = assertThrows(VariantMismatchException.class,
-                    () -> pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "y", true, () -> new Fake("a", log)));
+                    () -> pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "y", true, () -> new Fake("a", log)).close());
             assertEquals("x", e.held());
             pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "y", false, () -> new Fake("a", log)).close();
             pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, "x", true, () -> new Fake("a", log)).close();
