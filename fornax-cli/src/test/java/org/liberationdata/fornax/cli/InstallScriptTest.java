@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * website/public/install.sh (fornax4j.org/install.sh), run with sh against this build's distZip laid out as a release
- * lays it out (fornax-cli-&lt;version&gt;-&lt;platform&gt;.zip and SHA256SUMS), read through FORNAX_DIST_URL=file://...,
- * into a throwaway HOME.
+ * lays it out (fornax-cli-&lt;version&gt;-&lt;platform&gt;.zip and SHA256SUMS, which lists the docs zip too), read
+ * through FORNAX_DIST_URL=file://..., into a throwaway HOME.
  */
 @DisabledOnOs(OS.WINDOWS)
 class InstallScriptTest {
@@ -56,6 +56,8 @@ class InstallScriptTest {
             Files.copy(zip, dist.resolve(name), StandardCopyOption.REPLACE_EXISTING);
             sums.append(sha256(zip)).append("  ").append(name).append('\n');
         }
+        // A release's SHA256SUMS lists its docs zip too (RELEASING.md), which is no download for install.sh
+        sums.append("0".repeat(64)).append("  fornax4j-docs-").append(VERSION).append(".zip\n");
         Files.writeString(dist.resolve("SHA256SUMS"), sums);
     }
 

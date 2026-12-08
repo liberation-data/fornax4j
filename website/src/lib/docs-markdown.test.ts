@@ -1,0 +1,340 @@
+/**
+ * The docs as Markdown: each flattening rule on a small fixture, the index, index.json and the zip; then every real
+ * page, which must flatten with no component, import or expression left. Run with `npm test`.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
+import { COMPONENTS } from './docs-components.ts';
+import {
+    FORMAT, FlattenError, absolute, docsZip, flatten, fullTextOf, indexOf, manifestOf, parseFrontMatter, sidebarOf, urlPathOf,
+    zip, zipPathOf, type FlattenContext, type Page,
+} from './docs-markdown.ts';
+
+const URL_ = 'https://fornax4j.org/docs/guides/cli/';
+const ctx = (over: Partial<FlattenContext> = {}): FlattenContext => ({
+    url: URL_,
+    mdx: true,
+    readJson: () => ({ date: '2026-11-27', n: 3, machine: { 'llama.cpp': 'abc123' } }),
+    components: { Widget: (props) => `| widget | ${String(props.id)} |` },
+    ...over,
+});
+const page = (body: string, front = 'title: A page') => `---\n${front}\n---\n\n${body}\n`;
+const body = (out: string) => out.replace(/^# .*\n\n/, '').trim();
+
+test('front matter becomes a # title; its other keys are dropped', () => {
+    const out = flatten(page('Text.', "title: 'It''s here'\ndescription: \"Said\"\nprev: false\nsidebar:\n  order: 2"), ctx());
+    assert.equal(out, '# It\'s here\n\nText.\n');
+    assert.deepEqual(parseFrontMatter('---\ntitle: T\ndescription: >\n  one\n  two\n---\nx').data, { title: 'T', description: 'one two' });
+    assert.throws(() => flatten('No front matter.', ctx()), FlattenError);
+});
+
+test('pages go to their URL path, and to the zip at that path', () => {
+    assert.equal(urlPathOf('index.mdx'), '/docs/');
+    assert.equal(urlPathOf('guides/cli.md'), '/docs/guides/cli/');
+    assert.equal(urlPathOf('guides/index.md'), '/docs/guides/');
+    assert.equal(zipPathOf('/docs/'), 'docs/index.md');
+    assert.equal(zipPathOf('/docs/guides/studio/'), 'docs/guides/studio.md');
+});
+
+test('links become absolute: site paths, anchors, relative paths and reference definitions', () => {
+    assert.equal(body(flatten(page([
+        '[a](/docs/models/) [b](#slots) [c](../threading/) [d](https://example.org/x) [e](/install.sh "Title")',
+        '',
+        '[ref]: /docs/reference/',
+    ].join('\n')), ctx())), [
+        '[a](https://fornax4j.org/docs/models/) [b](https://fornax4j.org/docs/guides/cli/#slots)'
+            + ' [c](https://fornax4j.org/docs/guides/threading/) [d](https://example.org/x) [e](https://fornax4j.org/install.sh "Title")',
+        '',
+        '[ref]: https://fornax4j.org/docs/reference/',
+    ].join('\n'));
+    assert.equal(absolute('mailto:x@y.z', URL_), 'mailto:x@y.z');
+});
+
+test('a footnote\'s definition is text, not a link to make absolute', () => {
+    assert.equal(body(flatten(page('Said.[^1]\n\n[^1]: See the guide.'), ctx())), 'Said.[^1]\n\n[^1]: See the guide.');
+});
+
+test('images the site serves are linked absolutely; one beside the page is dropped for its alt text', () => {
+    assert.equal(body(flatten(page('![A kiln](/benchmarks/kiln.jpg)\n\n![Local](./local.png)'), ctx())),
+        '![A kiln](https://fornax4j.org/benchmarks/kiln.jpg)\n\n*Local*');
+});
+
+test('code is kept exactly: fenced blocks, inline spans and what looks like tags, braces or links inside them', () => {
+    const src = [
+        'Use `List<String>` and `{x}` and `[a](/b)`.',
+        '',
+        '  ```java',
+        '  import java.util.List;',
+        '  Map<String, List<Path>> m = new HashMap<>(); // {braces} [a](/b)',
+        '  ```',
+    ].join('\n');
+    assert.equal(body(flatten(page(src), ctx())), src);
+});
+
+test('MDX imports and comments are dropped; JSON imports feed expressions', () => {
+    const out = body(flatten(page([
+        "import { Tabs, TabItem } from '@astrojs/starlight/components';",
+        "import data from '../../../data/benchmarks.json';",
+        '',
+        '{/* snippet: Index#chat */}',
+        '<!-- a comment -->',
+        '**Machine** ({data.date}): {data.n * 2} cores, <code>{data.machine[\'llama.cpp\']}</code>.{false && \'hidden\'}',
+    ].join('\n')), ctx()));
+    assert.equal(out, '**Machine** (2026-11-27): 6 cores, `abc123`.');
+});
+
+test('in .md, braces and imports are text, as the site shows them', () => {
+    assert.equal(body(flatten(page('Set {x} to y.\n\nimport this'), ctx({ mdx: false }))), 'Set {x} to y.\n\nimport this');
+});
+
+test('asides, as directives and as <Aside>, become quoted blocks under their kind and title, code included', () => {
+    assert.equal(body(flatten(page([
+        ':::tip[Just try it]',
+        'Run this:',
+        '',
+        '```sh',
+        'fornax pull qwen3-4b',
+        '```',
+        ':::',
+        '',
+        ':::caution',
+        'Careful.',
+        ':::',
+    ].join('\n')), ctx())), [
+        '> **Tip: Just try it**',
+        '>',
+        '> Run this:',
+        '>',
+        '> ```sh',
+        '> fornax pull qwen3-4b',
+        '> ```',
+        '',
+        '> **Caution**',
+        '>',
+        '> Careful.',
+    ].join('\n'));
+    assert.equal(body(flatten(page([
+        "import { Aside } from '@astrojs/starlight/components';",
+        '',
+        '<Aside type="note" title="On a Mac?">',
+        'Nothing to install.',
+        '</Aside>',
+    ].join('\n')), ctx())), '> **Note: On a Mac?**\n>\n> Nothing to install.');
+    assert.throws(() => flatten(page(':::warning\nx\n:::'), ctx()), /:::warning/);
+    assert.throws(() => flatten(page(':::note\nx'), ctx()), /never closes/);
+});
+
+test('tabs become a bold label over each tab\'s content', () => {
+    assert.equal(body(flatten(page([
+        "import { Tabs, TabItem } from '@astrojs/starlight/components';",
+        '',
+        '<Tabs syncKey="distro">',
+        '<TabItem label="Fedora">',
+        '```sh',
+        'sudo dnf install x',
+        '```',
+        '</TabItem>',
+        '<TabItem label="Arch">',
+        'Use pacman.',
+        '</TabItem>',
+        '</Tabs>',
+    ].join('\n')), ctx())), '**Fedora**\n\n```sh\nsudo dnf install x\n```\n\n**Arch**\n\nUse pacman.');
+});
+
+test('steps keep their list; cards become a list of links, however they are indented', () => {
+    assert.equal(body(flatten(page([
+        "import { Steps, LinkCard, CardGrid, Card } from '@astrojs/starlight/components';",
+        '',
+        '<Steps>',
+        '1. One',
+        '2. Two',
+        '</Steps>',
+        '',
+        '<CardGrid>',
+        '    <LinkCard title="Getting started" description="Build it." href="/docs/getting-started/" />',
+        '    <LinkCard title="Images" href="../images/" />',
+        '</CardGrid>',
+        '',
+        '<Card title="Fast">',
+        'Very.',
+        '</Card>',
+    ].join('\n')), ctx())), [
+        '1. One',
+        '2. Two',
+        '',
+        '- [Getting started](https://fornax4j.org/docs/getting-started/): Build it.',
+        '- [Images](https://fornax4j.org/docs/guides/images/)',
+        '',
+        '**Fast**',
+        '',
+        'Very.',
+    ].join('\n'));
+});
+
+test('the site\'s components render from their props, and what they render is left as it is', () => {
+    assert.equal(body(flatten(page("import Widget from '../../../components/docs/Widget.astro';\n\n<Widget id=\"chat\" />"), ctx())),
+        '| widget | chat |');
+    assert.throws(() => flatten(page("import Widget from '../../../components/docs/Widget.astro';\n\n<Widget>x</Widget>"), ctx()),
+        /self-closing/);
+});
+
+test('BackendMachines lists each backend\'s machine as the page does', () => {
+    const backends = JSON.parse(readFileSync(new URL('../data/backends.json', import.meta.url), 'utf8')).backends;
+    const out = body(flatten(page("import BackendMachines from '../../../components/docs/BackendMachines.astro';\n\n<BackendMachines />"),
+        ctx({ components: COMPONENTS })));
+    const lines = out.split('\n');
+    assert.equal(lines.length, Object.keys(backends).length);
+    for (const [line, b] of lines.map((l, i) => [l, Object.values<any>(backends)[i]] as const)) {
+        assert.match(line, /^- \*\*[^*]+\*\* \(\d{4}-\d\d-\d\d\): /);
+        assert.ok(line.includes(b.machine.cpu) && line.endsWith(`Peak memory: ${b.memoryMethod}.`));
+    }
+});
+
+test('the few HTML elements the pages use become Markdown', () => {
+    assert.equal(body(flatten(page([
+        '<p class="lede">Plain Java, <em>on your GPU</em>, <strong>fast</strong>.</p>',
+        '',
+        '<a id="an-old-anchor"></a>',
+        '<a href="/docs/models/">Models</a>',
+        '',
+        '| A | <audio controls preload="none" src="/benchmarks/a.mp3"></audio> |',
+    ].join('\n')), ctx())), [
+        'Plain Java, *on your GPU*, **fast**.',
+        '',
+        '[Models](https://fornax4j.org/docs/models/)',
+        '',
+        '| A | [Listen](https://fornax4j.org/benchmarks/a.mp3) |',
+    ].join('\n'));
+});
+
+test('what it can\'t flatten is an error, never dropped text', () => {
+    const fails = (src: string, why: RegExp) => assert.throws(() => flatten(page(src), ctx()), (e: Error) => e instanceof FlattenError && why.test(e.message));
+    fails('<Unknown />', /doesn't know: <Unknown/);
+    fails("import { Badge } from '@astrojs/starlight/components';", /Badge/);
+    fails("import Thing from '../../../components/docs/Thing.astro';", /no Markdown renderer/);
+    fails("import x from 'somewhere';", /can't follow/);
+    fails('export const x = 1;', /export/);
+    fails('{items.map((i) => <li>{i}</li>)}', /JSX inside an expression/);
+    fails('{nope.at.all}', /doesn't evaluate/);
+    fails('{ {a: 1} }', /isn't text/);
+    fails('<details><summary>More</summary>x</details>', /HTML the flattener doesn't know: <details>/);
+    fails('```sh\nnever closed', /never closes/);
+});
+
+const pages: Page[] = [
+    { path: 'docs/index.md', title: 'Introduction', description: 'What it is.', url: 'https://fornax4j.org/docs/', markdown: '# Introduction\n\nHi.\n' },
+    { path: 'docs/guides/cli.md', title: 'The fornax command', description: '', url: 'https://fornax4j.org/docs/guides/cli/', markdown: '# The fornax command\n\nRun it.\n' },
+    { path: 'docs/extra.md', title: 'Extra', description: 'Not in the sidebar.', url: 'https://fornax4j.org/docs/extra/', markdown: '# Extra\n' },
+];
+const sidebar = sidebarOf(`sidebar: [
+    { label: 'Start here', items: [{ label: 'Introduction', link: '/docs/' }] },
+    { label: 'Guides', items: [{ slug: 'docs/guides/cli', badge: { text: 'Next', variant: 'default' } }, 'docs/guides/gone'] },
+]`);
+
+test('the sidebar gives the sections and their order; a page it doesn\'t list goes under More', () => {
+    assert.deepEqual(sidebar, [
+        { label: 'Start here', urls: ['/docs/'] },
+        { label: 'Guides', urls: ['/docs/guides/cli/', '/docs/guides/gone/'] },
+    ]);
+    const files = indexOf(pages, sidebar, { summary: 'Java and models.', version: '0.3.9', commit: 'c'.repeat(40) }, 'files');
+    assert.match(files, /^# Fornax4j documentation\n\n> Java and models\.\n\nFornax4j 0\.3\.9, commit c{40}\./);
+    assert.match(files, /## Start here\n\n- \[Introduction\]\(docs\/index\.md\) \(https:\/\/fornax4j\.org\/docs\/\): What it is\.\n\n## Guides\n\n- \[The fornax command\]\(docs\/guides\/cli\.md\) \(https:\/\/fornax4j\.org\/docs\/guides\/cli\/\)\n\n## More\n\n- \[Extra\]/);
+    const llms = indexOf(pages, sidebar, { summary: 'Java and models.' }, 'urls');
+    assert.match(llms, /- \[Introduction\]\(https:\/\/fornax4j\.org\/docs\/\): What it is\./);
+    assert.match(llms, /llms-full\.txt/);
+    const full = fullTextOf(pages, sidebar, { summary: 'Java and models.' });
+    assert.ok(full.indexOf('Source: https://fornax4j.org/docs/\n\n# Introduction') < full.indexOf('Source: https://fornax4j.org/docs/guides/cli/'));
+});
+
+test('a title\'s brackets and backslashes are escaped in the index lines, not in index.json', () => {
+    const odd: Page[] = [{ ...pages[0], title: 'Models [beta] \\ more' }];
+    const label = 'Models \\[beta\\] \\\\ more';
+    assert.match(indexOf(odd, sidebar, { summary: 's', version: '1', commit: 'c' }, 'files'), new RegExp(`- \\[${label.replace(/[\\[\]]/g, '\\$&')}\\]\\(docs/index\\.md\\)`));
+    assert.ok(indexOf(odd, sidebar, { summary: 's' }, 'urls').includes(`- [${label}](https://fornax4j.org/docs/)`));
+    assert.equal(JSON.parse(manifestOf(odd, sidebar, '1', 'c')).pages[0].title, 'Models [beta] \\ more');
+});
+
+test('index.json: the format, version, commit and every page with its path, title and URL', () => {
+    assert.deepEqual(JSON.parse(manifestOf(pages, sidebar, '0.3.9', 'c'.repeat(40))), {
+        format: FORMAT,
+        version: '0.3.9',
+        commit: 'c'.repeat(40),
+        pages: [
+            { path: 'docs/index.md', title: 'Introduction', url: 'https://fornax4j.org/docs/' },
+            { path: 'docs/guides/cli.md', title: 'The fornax command', url: 'https://fornax4j.org/docs/guides/cli/' },
+            { path: 'docs/extra.md', title: 'Extra', url: 'https://fornax4j.org/docs/extra/' },
+        ],
+    });
+});
+
+/** A zip's entries, read back from its central directory. */
+const unzip = (z: Buffer): Map<string, string> => {
+    const end = z.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    const count = z.readUInt16LE(end + 10);
+    let at = z.readUInt32LE(end + 16);
+    const out = new Map<string, string>();
+    for (let i = 0; i < count; i++) {
+        assert.equal(z.readUInt32LE(at), 0x02014b50);
+        const size = z.readUInt32LE(at + 20);
+        const nameLength = z.readUInt16LE(at + 28);
+        const local = z.readUInt32LE(at + 42);
+        const name = z.subarray(at + 46, at + 46 + nameLength).toString();
+        const data = local + 30 + z.readUInt16LE(local + 26) + z.readUInt16LE(local + 28);
+        out.set(name, inflateRawSync(z.subarray(data, data + size)).toString());
+        at += 46 + nameLength + z.readUInt16LE(at + 30) + z.readUInt16LE(at + 32);
+    }
+    return out;
+};
+
+test('the zip holds index.md, index.json and each page at its path, and the same pages make the same bytes', () => {
+    const about = { summary: 'Java and models.', version: '0.3.9', commit: 'c'.repeat(40) };
+    const z = docsZip(pages, sidebar, about);
+    const entries = unzip(z);
+    assert.deepEqual([...entries.keys()], ['index.md', 'index.json', 'docs/index.md', 'docs/guides/cli.md', 'docs/extra.md']);
+    assert.equal(entries.get('docs/guides/cli.md'), '# The fornax command\n\nRun it.\n');
+    assert.equal(JSON.parse(entries.get('index.json')!).pages.length, 3);
+    assert.deepEqual(docsZip(pages, sidebar, about), z);
+});
+
+test('a zip entry\'s name can only be a relative path inside the zip', () => {
+    const data = Buffer.from('x');
+    for (const name of ['', '/etc/passwd', '../x.md', 'docs/../../x.md', 'docs/./x.md', 'docs//x.md', 'docs\\x.md', 'C:x.md']) {
+        assert.throws(() => zip([{ name, data }]), FlattenError, name);
+    }
+    assert.deepEqual([...unzip(zip([{ name: 'docs/guides/cli.md', data }])).keys()], ['docs/guides/cli.md']);
+});
+
+// The real docs: every page flattens, and nothing of MDX is left outside code.
+const website = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const docsDir = join(website, 'src/content/docs/docs');
+const files = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? files(join(dir, e.name)) : /\.mdx?$/.test(e.name) ? [join(dir, e.name)] : []);
+
+test('every real docs page flattens, with no component, import, expression or comment left outside code', () => {
+    const all = files(docsDir);
+    assert.ok(all.length > 20, `only ${all.length} docs pages`);
+    for (const file of all) {
+        const rel = relative(docsDir, file);
+        const md = flatten(readFileSync(file, 'utf8'), {
+            url: `https://fornax4j.org${urlPathOf(rel)}`,
+            mdx: file.endsWith('.mdx'),
+            readJson: (from) => JSON.parse(readFileSync(resolve(dirname(file), from), 'utf8')),
+            components: COMPONENTS,
+        });
+        // Outside fenced code and inline code spans:
+        const prose = md.replace(/^\s*(?:> )*(```|~~~)[\s\S]*?^\s*(?:> )*\1\s*$/gm, '').replace(/`[^`\n]+`/g, '');
+        assert.doesNotMatch(prose, /<\/?[A-Z][A-Za-z]*[\s/>]/, `${rel}: a component left`);
+        assert.doesNotMatch(prose, /^import\s/m, `${rel}: an import left`);
+        assert.doesNotMatch(prose, /\{\/\*|<!--|:::/, `${rel}: a comment or directive left`);
+        assert.doesNotMatch(prose, /\]\((?!https?:|mailto:)/, `${rel}: a link not absolute`);
+        if (file.endsWith('.mdx')) {
+            assert.doesNotMatch(prose, /\{[^}\n]*\}/, `${rel}: an expression left`);
+        }
+        assert.match(md, /^# \S/, `${rel}: no title`);
+    }
+});

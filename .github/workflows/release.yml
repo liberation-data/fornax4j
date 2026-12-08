@@ -9,6 +9,8 @@
 # artifact to look through. A run by hand that isn't a dry run must be on a v* tag.
 # A release also gets, attached on GitHub, the fornax command's distribution for each platform and a SHA256SUMS of
 # them, which install.sh (fornax4j.org/install.sh) installs from; a dry run keeps them as an artifact.
+# It gets the docs as Markdown too, fornax4j-docs-<version>.zip (its format is in RELEASING.md), built by the docs job
+# from the tagged tree, with its line in SHA256SUMS and its own .sha256.
 # After a release, verify-central waits for repo1.maven.org to serve it and builds samples/hello-fornax from there.
 #
 # NO SECRETS WHERE THIRD-PARTY CODE BUILDS. The natives job builds llama.cpp, stable-diffusion.cpp, acestep.cpp,
@@ -248,9 +250,38 @@ jobs:
     needs: version
     uses: ./.github/workflows/onnxruntime.yml
 
+  # The docs as Markdown, from this tree: website/scripts/docs-markdown.ts, which needs Node alone (no npm install).
+  # Runs only this repository's code, and gets no secrets.
+  docs:
+    name: Docs zip
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build fornax4j-docs-${{ env.VERSION }}.zip
+        working-directory: website
+        run: |
+          set -euo pipefail
+          node scripts/docs-markdown.ts zip --version "$VERSION" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/docs"
+          unzip -l "$RUNNER_TEMP/docs/fornax4j-docs-$VERSION.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docs-zip-${{ env.VERSION }}
+          path: ${{ runner.temp }}/docs/fornax4j-docs-${{ env.VERSION }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish ${{ needs.version.outputs.version }}${{ needs.version.outputs.dry_run == 'true' && ' (dry run)' || '' }}
-    needs: [version, natives, metal-smoke, onnxruntime]
+    needs: [version, natives, metal-smoke, onnxruntime, docs]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # A real release waits in the `release` environment for a maintainer to approve the upload; it allows main and v* tags.
@@ -340,9 +371,15 @@ jobs:
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \
             || { echo "::error::Maven took no natives jar from fornax-natives"; cat "$RUNNER_TEMP/maven-deps.txt"; exit 1; }
 
+      # The docs zip, in with the downloads below, so SHA256SUMS covers it and release-assets attaches it.
+      - uses: actions/download-artifact@v8
+        with:
+          name: docs-zip-${{ env.VERSION }}
+          path: ${{ runner.temp }}/cli-dist
+
       # The fornax command as a download, for install.sh (website/public/install.sh, served as fornax4j.org/install.sh):
-      # per platform, the CLI's distribution with only that platform's natives jar in lib/, and SHA256SUMS over them.
-      # release-assets attaches them to the GitHub release.
+      # per platform, the CLI's distribution with only that platform's natives jar in lib/, and SHA256SUMS over them and
+      # the docs zip, which also gets its own .sha256. release-assets attaches them to the GitHub release.
       - name: Build the fornax-cli downloads
         run: |
           set -euo pipefail
@@ -355,7 +392,9 @@ jobs:
             natives=$(unzip -Z1 "$out/$zip" | grep -o 'fornax-natives-[^/]*\.jar$' || true)
             [ "$natives" = "fornax-natives-$p-$VERSION.jar" ] || { echo "::error::$zip should hold only fornax-natives-$p-$VERSION.jar, not:" $natives; exit 1; }
           done
-          (cd "$out" && sha256sum fornax-cli-*.zip > SHA256SUMS && cat SHA256SUMS)
+          docs="fornax4j-docs-$VERSION.zip"
+          [ -f "$out/$docs" ] || { echo "::error::$docs is missing"; exit 1; }
+          (cd "$out" && sha256sum fornax-cli-*.zip "$docs" > SHA256SUMS && sha256sum "$docs" > "$docs.sha256" && cat SHA256SUMS)
           ls -l "$out"
 
       # The Linux download, installed the way a user installs it, into a throwaway home, and run.
@@ -399,10 +438,10 @@ jobs:
           fi
           ./gradlew --no-daemon publishAndReleaseToMavenCentral -Pversion="$VERSION" -Pfornax.natives.require=true
 
-  # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, onto
-  # the GitHub release. The only job that writes to the repository, and it runs no build.
+  # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, and the
+  # docs zip with its .sha256, onto the GitHub release. The only job that writes to the repository, and it runs no build.
   release-assets:
-    name: Attach the fornax-cli downloads to v${{ needs.version.outputs.version }}
+    name: Attach the fornax-cli downloads and the docs zip to v${{ needs.version.outputs.version }}
     needs: [version, publish]
     if: needs.version.outputs.dry_run != 'true'
     runs-on: ubuntu-24.04
@@ -426,7 +465,7 @@ jobs:
           if ! gh release view "v$VERSION" > /dev/null 2>&1; then
             echo "::notice::no GitHub release v$VERSION to attach the fornax-cli downloads to"; exit 0
           fi
-          (cd cli-dist && sha256sum -c SHA256SUMS)
+          (cd cli-dist && sha256sum -c SHA256SUMS && sha256sum -c "fornax4j-docs-$VERSION.zip.sha256")
           gh release upload "v$VERSION" cli-dist/* --clobber
 
   # After a release: wait until Maven Central serves every artifact, then build the sample from Central alone, the

@@ -1,0 +1,571 @@
+/**
+ * The docs as plain Markdown: each page under src/content/docs/docs/ flattened (front matter to a `# Title`, Starlight
+ * and site components to text, links made absolute), and what is made from them: the release's docs zip
+ * (fornax4j-docs-<version>.zip, its layout documented in RELEASING.md) and the site's /llms.txt and /llms-full.txt.
+ * One pipeline for all three; scripts/docs-markdown.ts runs it. A page it can't flatten (an unknown component, JSX in
+ * an expression, an import it can't resolve) is an error naming the page, never quietly dropped text.
+ *
+ * Pure functions of their inputs, Node's standard library only, so `npm test` covers them without the site's packages.
+ */
+import { crc32, deflateRawSync } from 'node:zlib';
+
+export const SITE = 'https://fornax4j.org';
+/** The zip's format, in index.json. Raised on any change that breaks a reader of the previous one (RELEASING.md). */
+export const FORMAT = 1;
+
+/** A component of the site's own, rendered as Markdown from its props. */
+export type Renderer = (props: Record<string, unknown>) => string;
+
+export interface FlattenContext {
+    /** The page's canonical URL, absolute: links and anchors resolve against it. */
+    url: string;
+    /** .mdx: imports, components and `{expressions}` are MDX; in .md, braces are plain text (a capitalised tag is still an error: the site's Markdown would swallow it as HTML). */
+    mdx: boolean;
+    /** An imported .json, by its import path as the page spells it. */
+    readJson: (from: string) => unknown;
+    /** The site's components, by the name of the .astro file the page imports. */
+    components: Record<string, Renderer>;
+}
+
+export interface Page {
+    /** Where the page lives in the zip: docs/guides/cli.md. */
+    path: string;
+    title: string;
+    description: string;
+    /** Its canonical URL, as the site serves it: https://fornax4j.org/docs/guides/cli/. */
+    url: string;
+    markdown: string;
+}
+
+export class FlattenError extends Error {}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pages, URLs and paths
+
+/** A docs file's URL path: guides/cli.md is /docs/guides/cli/, index.mdx is /docs/ (Starlight's slugs, trailing slash). */
+export const urlPathOf = (file: string): string => {
+    const slug = file.replace(/\.mdx?$/, '').replace(/(^|\/)index$/, '');
+    return slug ? `/docs/${slug}/` : '/docs/';
+};
+
+/** Where a page goes in the zip: /docs/guides/cli/ is docs/guides/cli.md, /docs/ is docs/index.md. */
+export const zipPathOf = (urlPath: string): string =>
+    urlPath === '/docs/' ? 'docs/index.md' : `${urlPath.replace(/^\/|\/$/g, '')}.md`;
+
+/**
+ * Front matter's top-level scalar keys (title, description, ...); nested keys and lists are skipped. A folded or
+ * literal block (`>` or `|`) is joined into one line.
+ */
+export const parseFrontMatter = (source: string): { data: Record<string, string>; body: string } => {
+    const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source);
+    if (!m) {
+        return { data: {}, body: source };
+    }
+    const data: Record<string, string> = {};
+    const lines = m[1].split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const kv = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(lines[i]);
+        if (!kv) {
+            continue;
+        }
+        let value = kv[2].trim();
+        if (/^[>|][+-]?$/.test(value)) {
+            const block: string[] = [];
+            while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || lines[i + 1].trim() === '')) {
+                block.push(lines[++i].trim());
+            }
+            value = block.filter(Boolean).join(' ');
+        } else if (/^'.*'$/.test(value)) {
+            value = value.slice(1, -1).replace(/''/g, "'");
+        } else if (/^".*"$/.test(value)) {
+            value = JSON.parse(value);
+        }
+        data[kv[1]] = value;
+    }
+    return { data, body: source.slice(m[0].length) };
+};
+
+/** A link's target made absolute: site paths onto fornax4j.org, `#anchor` and relative paths against the page. */
+export const absolute = (target: string, pageUrl: string): string => {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+        return target;
+    }
+    return new URL(target, target.startsWith('/') ? SITE : pageUrl).href;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Flattening one page
+
+const ASIDE_TITLES: Record<string, string> = { note: 'Note', tip: 'Tip', caution: 'Caution', danger: 'Danger' };
+const STARLIGHT = '@astrojs/starlight/components';
+/** Starlight's components the flattener knows; any other component is an error unless the site renders it. */
+const BUILT_IN = new Set(['Aside', 'Tabs', 'TabItem', 'Steps', 'CardGrid', 'Card', 'LinkCard']);
+
+// Placeholders for what the text passes mustn't touch. NUL can't occur in a page, so they can't collide with it.
+const hold = (kind: string, n: number): string => `\u0000${kind}${n}\u0000`;
+const ASIDE_OPEN = '\u0001aside:';
+const ASIDE_CLOSE = '\u0001/aside';
+
+/** One page's Markdown: `# Title`, then its body with every component and expression flattened. */
+export const flatten = (source: string, ctx: FlattenContext): string => {
+    const { data, body } = parseFrontMatter(source);
+    if (!data.title) {
+        throw new FlattenError('no title in its front matter');
+    }
+
+    // Fenced code is kept exactly as written, indentation included.
+    const blocks: string[] = [];
+    const text: string[] = [];
+    let fence: { char: string; length: number } | undefined;
+    let block: string[] = [];
+    for (const line of body.split(/\r?\n/)) {
+        const f = /^\s*(`{3,}|~{3,})/.exec(line);
+        if (!fence && f) {
+            fence = { char: f[1][0], length: f[1].length };
+            block = [line];
+        } else if (fence) {
+            block.push(line);
+            const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+            if (close && close[1][0] === fence.char && close[1].length >= fence.length) {
+                text.push(hold('B', blocks.push(block.join('\n')) - 1));
+                fence = undefined;
+            }
+        } else {
+            text.push(line);
+        }
+    }
+    if (fence) {
+        throw new FlattenError('a code block that never closes');
+    }
+    let md = text.join('\n');
+
+    // Comments: snippet markers and the like.
+    md = md.replace(/<!--[\s\S]*?-->/g, '');
+    if (ctx.mdx) {
+        md = md.replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
+    }
+
+    // Inline code, held so tags, braces and links inside it stay as they are.
+    const spans: string[] = [];
+    const holdSpan = (s: string) => hold('S', spans.push(s) - 1);
+    md = md.replace(/``(?:[^`]|`(?!`))+?``/g, holdSpan).replace(/`(?:[^`\n]|\n(?![ \t]*\n))+?`/g, holdSpan);
+    // Autolinks (<https://...>) aren't tags.
+    md = md.replace(/<[a-z][a-z0-9+.-]*:[^\s<>]*>/gi, holdSpan);
+
+    // Imports: JSON becomes a binding for expressions, components become renderers.
+    const bindings: Record<string, unknown> = {};
+    const components: Record<string, Renderer> = {};
+    const builtIns = new Set<string>();
+    if (ctx.mdx) {
+        md = md.replace(/^import\s+([\s\S]+?)\s+from\s+(['"])(.+?)\2;?[ \t]*$/gm, (_, what: string, _q, from: string) => {
+            if (from === STARLIGHT) {
+                for (const name of what.replace(/[{}\s]/g, '').split(',').filter(Boolean)) {
+                    if (!BUILT_IN.has(name)) {
+                        throw new FlattenError(`imports ${name} from ${STARLIGHT}, which the flattener doesn't know`);
+                    }
+                    builtIns.add(name);
+                }
+            } else if (from.endsWith('.json') && /^\w+$/.test(what)) {
+                bindings[what] = ctx.readJson(from);
+            } else if (from.endsWith('.astro') && /^\w+$/.test(what)) {
+                const name = from.replace(/^.*\//, '').replace(/\.astro$/, '');
+                const render = ctx.components[name];
+                if (!render) {
+                    throw new FlattenError(`imports ${name}, a component with no Markdown renderer: add one for ${name} to COMPONENTS in src/lib/docs-components.ts`);
+                }
+                components[what] = render;
+            } else {
+                throw new FlattenError(`an import the flattener can't follow: import ${what} from '${from}'`);
+            }
+            return '';
+        });
+        if (/^export\s/m.test(md)) {
+            throw new FlattenError('an export, which the flattener can\'t follow');
+        }
+    }
+
+    const evaluate = (expr: string): unknown => {
+        if (/<[A-Za-z>]/.test(expr.replace(/(['"`])(?:\\.|(?!\1)[^\\])*\1/g, ''))) {
+            throw new FlattenError(`JSX inside an expression, which only a component can render: {${expr.trim().slice(0, 60)}}`);
+        }
+        try {
+            return new Function(...Object.keys(bindings), `return (${expr});`)(...Object.values(bindings));
+        } catch (e) {
+            throw new FlattenError(`an expression that doesn't evaluate: {${expr.trim().slice(0, 60)}}: ${(e as Error).message}`);
+        }
+    };
+
+    // Starlight's asides as directives (:::tip[Title] ... :::).
+    md = md.replace(/^[ \t]*:::(\w+)(?:\[(.*)\])?[ \t]*$/gm, (_, kind: string, title?: string) => {
+        if (!ASIDE_TITLES[kind]) {
+            throw new FlattenError(`an aside of a kind the flattener doesn't know: :::${kind}`);
+        }
+        return `${ASIDE_OPEN}${ASIDE_TITLES[kind]}${title ? `: ${title}` : ''}`;
+    }).replace(/^[ \t]*:::[ \t]*$/gm, ASIDE_CLOSE);
+
+    // Components: <Name prop="..." prop={...}> ... </Name>, or self-closing.
+    if (ctx.mdx) {
+        const attr = String.raw`\s+[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|\{(?:[^{}]|\{[^{}]*\})*\}))?`;
+        // A tag's indentation goes with it: an indented <LinkCard /> mustn't become an indented code block.
+        const tag = new RegExp(String.raw`(?:^[ \t]+)?<(\/?)([A-Z][\w.]*)((?:${attr})*)\s*(\/?)>`, 'gm');
+        md = md.replace(tag, (whole, closing: string, name: string, attrs: string, selfClosing: string) => {
+            const props = parseProps(attrs, evaluate);
+            if (components[name]) {
+                if (closing || !selfClosing) {
+                    throw new FlattenError(`<${name}> must be self-closing: the flattener renders it from its props alone`);
+                }
+                // Finished Markdown, links absolute already: held, so the passes below leave it alone.
+                return `\n\n${holdSpan(components[name](props).trim())}\n\n`;
+            }
+            if (!builtIns.has(name)) {
+                throw new FlattenError(`a component the flattener doesn't know: ${whole.trim().slice(0, 60)}`);
+            }
+            return builtIn(name, closing === '/', props, ctx.url);
+        });
+    }
+    if (/<\/?[A-Z]/.test(md)) {
+        const left = /<\/?[A-Z][^>\n]{0,58}/.exec(md)![0];
+        throw new FlattenError(`a tag the flattener couldn't take apart: ${left}`);
+    }
+
+    // Expressions: {data.date} and the like, over the page's JSON imports.
+    if (ctx.mdx) {
+        md = replaceExpressions(md, (expr) => {
+            const v = evaluate(expr);
+            if (typeof v === 'string' || typeof v === 'number') {
+                return String(v);
+            }
+            if (v === undefined || v === null || typeof v === 'boolean') {
+                return '';
+            }
+            throw new FlattenError(`an expression that isn't text: {${expr.trim().slice(0, 60)}}`);
+        });
+    }
+
+    md = html(md, ctx.url);
+    md = links(md, ctx.url);
+
+    // Back in: inline code, then the code blocks; then asides become block quotes, code inside them too.
+    md = md.replace(/\u0000S(\d+)\u0000/g, (_, n) => spans[+n]);
+    md = md.replace(/\u0000B(\d+)\u0000/g, (_, n) => blocks[+n]);
+    md = quoteAsides(md);
+
+    md = md.split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    return `# ${data.title}\n\n${md}\n`;
+};
+
+/** A tag's attributes: strings as written, `{...}` evaluated, a bare name as true. */
+const parseProps = (attrs: string, evaluate: (expr: string) => unknown): Record<string, unknown> => {
+    const props: Record<string, unknown> = {};
+    const re = /([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|\{((?:[^{}]|\{[^{}]*\})*)\}))?/g;
+    for (const m of attrs.matchAll(re)) {
+        props[m[1]] = m[2] ?? m[3] ?? (m[4] !== undefined ? evaluate(m[4]) : true);
+    }
+    return props;
+};
+
+/** Starlight's own components as Markdown. */
+const builtIn = (name: string, closing: boolean, props: Record<string, unknown>, pageUrl: string): string => {
+    const str = (k: string) => (props[k] === undefined ? '' : String(props[k]));
+    switch (name) {
+        case 'Aside': {
+            if (closing) {
+                return `\n${ASIDE_CLOSE}\n`;
+            }
+            const kind = str('type') || 'note';
+            if (!ASIDE_TITLES[kind]) {
+                throw new FlattenError(`an Aside of a type the flattener doesn't know: ${kind}`);
+            }
+            return `\n${ASIDE_OPEN}${ASIDE_TITLES[kind]}${props.title ? `: ${str('title')}` : ''}\n`;
+        }
+        case 'Tabs':
+        case 'Steps':
+        case 'CardGrid':
+            return '';
+        case 'TabItem':
+        case 'Card':
+            return closing ? '\n' : `\n\n**${str(name === 'TabItem' ? 'label' : 'title')}**\n\n`;
+        case 'LinkCard':
+            return `- [${str('title')}](${absolute(str('href'), pageUrl)})${props.description ? `: ${str('description')}` : ''}`;
+        default:
+            throw new FlattenError(`a component the flattener doesn't know: ${name}`);
+    }
+};
+
+/** Each top-level `{...}` in the text replaced; braces inside strings and template literals don't count. */
+const replaceExpressions = (md: string, replace: (expr: string) => string): string => {
+    let out = '';
+    let i = 0;
+    while (i < md.length) {
+        const open = md.indexOf('{', i);
+        if (open < 0) {
+            break;
+        }
+        let depth = 0;
+        let j = open;
+        let quote: string | undefined;
+        for (; j < md.length; j++) {
+            const c = md[j];
+            if (quote) {
+                if (c === '\\') {
+                    j++;
+                } else if (c === quote) {
+                    quote = undefined;
+                }
+            } else if (c === '"' || c === "'" || c === '`') {
+                quote = c;
+            } else if (c === '{') {
+                depth++;
+            } else if (c === '}' && --depth === 0) {
+                break;
+            }
+        }
+        if (j >= md.length) {
+            throw new FlattenError(`a { that never closes: ${md.slice(open, open + 40)}`);
+        }
+        out += md.slice(i, open) + replace(md.slice(open + 1, j));
+        i = j + 1;
+    }
+    return out + md.slice(i);
+};
+
+/** The few HTML elements the pages use, as Markdown; any other is an error. */
+const html = (md: string, pageUrl: string): string => {
+    const attr = (attrs: string, name: string) => new RegExp(String.raw`\b${name}\s*=\s*"([^"]*)"`).exec(attrs)?.[1];
+    md = md
+        .replace(/<code>([\s\S]*?)<\/code>/g, (_, c: string) => `\`${c}\``)
+        .replace(/<\/?(?:strong|b)>/g, '**')
+        .replace(/<\/?(?:em|i)>/g, '*')
+        .replace(/<br\s*\/?>/g, '\n')
+        .replace(/<\/?p(?:\s[^>]*)?>/g, '\n')
+        .replace(/<a((?:\s[^>]*)?)>([\s\S]*?)<\/a>/g, (_, attrs: string, inner: string) => {
+            const href = attr(attrs, 'href');
+            return href ? `[${inner}](${absolute(href, pageUrl)})` : inner;
+        })
+        .replace(/<(audio|video)((?:\s[^>]*)?)>(?:\s*<\/\1>)?/g, (_, kind: string, attrs: string) => {
+            const src = attr(attrs, 'src');
+            if (!src) {
+                throw new FlattenError(`an <${kind}> with no src`);
+            }
+            return `[${kind === 'audio' ? 'Listen' : 'Watch'}](${absolute(src, pageUrl)})`;
+        })
+        .replace(/<img((?:\s[^>]*)?)\/?>/g, (_, attrs: string) => {
+            const src = attr(attrs, 'src');
+            return src ? `![${attr(attrs, 'alt') ?? ''}](${src})` : '';
+        });
+    const left = /<\/?[a-z][a-z0-9]*(?=[\s/>])[^>\n]{0,50}>?/.exec(md);
+    if (left) {
+        throw new FlattenError(`HTML the flattener doesn't know: ${left[0]}`);
+    }
+    return md;
+};
+
+/**
+ * Links and images made absolute. An image the site serves from public/ (a path from /) is linked on fornax4j.org;
+ * one beside the page, which the site's build renames, is dropped, leaving its alt text.
+ */
+const links = (md: string, pageUrl: string): string =>
+    md
+        .replace(/(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*<?([^\s)>]+)>?((?:\s+"[^"]*")?)\s*\)/g,
+            (_, bang: string, label: string, target: string, title: string) => {
+                if (bang && !target.startsWith('/') && !/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+                    return label ? `*${label}*` : '';
+                }
+                return `${bang}[${label}](${absolute(target, pageUrl)}${title})`;
+            })
+        .replace(/^([ \t]*\[(?!\^)[^\]]+\]:[ \t]*)(\S+)/gm, (_, head: string, target: string) => head + absolute(target, pageUrl));
+
+/** Between aside markers, each line quoted, under a bold title. */
+const quoteAsides = (md: string): string => {
+    const out: string[] = [];
+    let depth = 0;
+    for (const line of md.split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith(ASIDE_OPEN)) {
+            out.push('', `${'> '.repeat(depth)}> **${trimmed.slice(ASIDE_OPEN.length)}**`, `${'> '.repeat(depth)}>`);
+            depth++;
+        } else if (trimmed === ASIDE_CLOSE) {
+            if (depth === 0) {
+                throw new FlattenError('an aside closed that was never opened');
+            }
+            depth--;
+            out.push('');
+        } else {
+            out.push(depth ? `${'> '.repeat(depth)}${line}`.replace(/ +$/, '') : line);
+        }
+    }
+    if (depth) {
+        throw new FlattenError('an aside that never closes');
+    }
+    // Runs of blank quoted lines become one, and those just before a quote's end go, so it reads as one block.
+    return out.join('\n').replace(/^(>[ >]*)\n(?:>[ >]*\n)+/gm, '$1\n').replace(/\n(?:>[ >]*\n)+\n/g, '\n\n');
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The sidebar, the index, llms.txt
+
+export interface Section { label: string; urls: string[] }
+
+/**
+ * The docs sidebar's sections and their pages' URL paths, in order, read from astro.config.mjs's text (the config
+ * imports Astro, which this pipeline doesn't need): `label: '...'` followed by `items`, then each `link: '/docs/...'`,
+ * `slug: 'docs/...'` or bare `'docs/...'` entry.
+ */
+export const sidebarOf = (config: string): Section[] => {
+    const start = config.indexOf('sidebar:');
+    if (start < 0) {
+        throw new FlattenError('astro.config.mjs has no sidebar');
+    }
+    const sections: Section[] = [];
+    const re = /label:\s*'([^']+)',\s*items|link:\s*'(\/docs\/[^']*)'|slug:\s*'(docs\/[^']*)'|'(docs\/[^']*)'/g;
+    for (const m of config.slice(start).matchAll(re)) {
+        if (m[1]) {
+            sections.push({ label: m[1], urls: [] });
+        } else if (sections.length) {
+            const url = m[2] ?? `/${m[3] ?? m[4]}/`;
+            sections[sections.length - 1].urls.push(url.endsWith('/') ? url : `${url}/`);
+        }
+    }
+    return sections;
+};
+
+/** The pages grouped by the sidebar's sections, in its order; a page it doesn't list goes under "More". */
+export const grouped = (pages: Page[], sidebar: Section[]): { label: string; pages: Page[] }[] => {
+    const byPath = new Map(pages.map((p) => [new URL(p.url).pathname, p]));
+    const placed = new Set<Page>();
+    const groups = sidebar.map((s) => ({
+        label: s.label,
+        pages: s.urls.flatMap((u) => {
+            const p = byPath.get(u);
+            if (p && !placed.has(p)) {
+                placed.add(p);
+                return [p];
+            }
+            return [];
+        }),
+    }));
+    const rest = pages.filter((p) => !placed.has(p)).sort((a, b) => a.path.localeCompare(b.path));
+    return [...groups, { label: 'More', pages: rest }].filter((g) => g.pages.length);
+};
+
+/** A link label's text with the characters that would end or break the link escaped. */
+const labelOf = (title: string): string => title.replace(/[\\[\]]/g, '\\$&');
+
+export interface About {
+    /** The site's one-line description, astro.config.mjs's. */
+    summary: string;
+    version?: string;
+    commit?: string;
+}
+
+/**
+ * The index of every page, in the llms.txt convention: a title, a summary as a quote, then a section per sidebar group
+ * with a line per page. For the zip (index.md), each line links the page's file and names its URL; for the site
+ * (llms.txt), it links the URL.
+ */
+export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo: 'files' | 'urls'): string => {
+    const out = ['# Fornax4j documentation', '', `> ${about.summary}`, ''];
+    if (about.version) {
+        out.push(`Fornax4j ${about.version}${about.commit ? `, commit ${about.commit}` : ''}. Each page is in Markdown, at`
+            + ' the path given, and on the web at the URL beside it.', '');
+    } else {
+        out.push(`Every page as Markdown, one after another: ${SITE}/llms-full.txt. For a release's docs, pinned to its`
+            + ' version, take fornax4j-docs-<version>.zip from its GitHub release:'
+            + ' https://github.com/liberation-data/fornax4j/releases', '');
+    }
+    for (const g of grouped(pages, sidebar)) {
+        out.push(`## ${g.label}`, '');
+        for (const p of g.pages) {
+            const line = linkTo === 'files' ? `- [${labelOf(p.title)}](${p.path}) (${p.url})` : `- [${labelOf(p.title)}](${p.url})`;
+            out.push(p.description ? `${line}: ${p.description}` : line);
+        }
+        out.push('');
+    }
+    return out.join('\n');
+};
+
+/** llms-full.txt: the index's head, then every page in sidebar order, each under its URL. */
+export const fullTextOf = (pages: Page[], sidebar: Section[], about: About): string => {
+    const out = ['# Fornax4j documentation', '', `> ${about.summary}`, '', `Every page of ${SITE}/docs/, as Markdown.`, ''];
+    for (const p of grouped(pages, sidebar).flatMap((g) => g.pages)) {
+        out.push('---', '', `Source: ${p.url}`, '', p.markdown.trimEnd(), '');
+    }
+    return out.join('\n');
+};
+
+/** index.json: what a reader of the zip relies on (RELEASING.md). */
+export const manifestOf = (pages: Page[], sidebar: Section[], version: string, commit: string): string =>
+    `${JSON.stringify({
+        format: FORMAT,
+        version,
+        commit,
+        pages: grouped(pages, sidebar).flatMap((g) => g.pages).map((p) => ({ path: p.path, title: p.title, url: p.url })),
+    }, null, 2)}\n`;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The zip
+
+/**
+ * A zip of the given files, deflated, in the order given. Every entry is dated 1980-01-01, so the same files make
+ * the same bytes, and the same sha256.
+ */
+export const zip = (files: { name: string; data: Buffer }[]): Buffer => {
+    const DATE = (0 << 9) | (1 << 5) | 1; // 1980-01-01, DOS format
+    const locals: Buffer[] = [];
+    const centrals: Buffer[] = [];
+    let offset = 0;
+    for (const f of files) {
+        // A relative path of plain segments: nothing a reader's unzip could write outside its folder.
+        if (!f.name || f.name.split('/').some((s) => s === '' || s === '.' || s === '..') || /[\\:\u0000]/.test(f.name)) {
+            throw new FlattenError(`not a path for a zip entry: ${JSON.stringify(f.name)}`);
+        }
+        const name = Buffer.from(f.name, 'utf8');
+        const deflated = deflateRawSync(f.data, { level: 9 });
+        const crc = crc32(f.data);
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(0x0800, 6); // names are UTF-8
+        local.writeUInt16LE(8, 8); // deflate
+        local.writeUInt16LE(0, 10);
+        local.writeUInt16LE(DATE, 12);
+        local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(deflated.length, 18);
+        local.writeUInt32LE(f.data.length, 22);
+        local.writeUInt16LE(name.length, 26);
+        local.writeUInt16LE(0, 28);
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(0x0314, 4); // made on Unix, zip 2.0
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(0x0800, 8);
+        central.writeUInt16LE(8, 10);
+        central.writeUInt16LE(0, 12);
+        central.writeUInt16LE(DATE, 14);
+        central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(deflated.length, 20);
+        central.writeUInt32LE(f.data.length, 24);
+        central.writeUInt16LE(name.length, 28);
+        central.writeUInt32LE((0o100644 << 16) >>> 0, 38); // a regular file, rw-r--r--
+        central.writeUInt32LE(offset, 42);
+        locals.push(local, name, deflated);
+        centrals.push(central, name);
+        offset += local.length + name.length + deflated.length;
+    }
+    const size = centrals.reduce((n, b) => n + b.length, 0);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(files.length, 8);
+    end.writeUInt16LE(files.length, 10);
+    end.writeUInt32LE(size, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, ...centrals, end]);
+};
+
+/** The docs zip's files: index.md, index.json, then each page at its path. */
+export const docsZip = (pages: Page[], sidebar: Section[], about: About & { version: string; commit: string }): Buffer =>
+    zip([
+        { name: 'index.md', data: Buffer.from(indexOf(pages, sidebar, about, 'files')) },
+        { name: 'index.json', data: Buffer.from(manifestOf(pages, sidebar, about.version, about.commit)) },
+        ...grouped(pages, sidebar).flatMap((g) => g.pages).map((p) => ({ name: p.path, data: Buffer.from(p.markdown) })),
+    ]);

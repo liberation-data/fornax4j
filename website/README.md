@@ -36,6 +36,11 @@ npm test          # src/lib's tests (node:test)
   builds (with `GITHUB_TOKEN` if it's set), so a visitor's browser never calls GitHub. Without a release, or without
   GitHub, the page says the downloads are on their way. `.github/workflows/website.yml` rebuilds the site daily so a new
   release shows up; `npm test` runs `src/lib/github.test.ts` (node:test) against each answer GitHub can give.
+- `scripts/docs-markdown.ts` turns the docs into plain Markdown (`src/lib/docs-markdown.ts`; the site's own components
+  in `src/lib/docs-components.ts`): `npm run build` writes `/llms.txt` and `/llms-full.txt` into `dist/` with it, and
+  each release attaches `fornax4j-docs-<version>.zip` from it (format in [RELEASING.md](../RELEASING.md)). A page it
+  can't flatten fails the build: a new component in `src/components/docs/` needs a renderer there too, and JSX goes in
+  a component, not in a page's `{...}`.
 - `scripts/video.sh` makes the explainer's web copy, HLS segments, poster, end frame and captions in `public/video/`
   from the video build's mp4; the page reads its length from the playlist, and serves the poster as AVIF, WebP and
   JPEG at the player's widths (`getImage`, as for the splash), lazily.
