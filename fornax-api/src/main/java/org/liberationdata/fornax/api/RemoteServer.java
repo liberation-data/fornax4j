@@ -343,7 +343,8 @@ final class RemoteServer {
         try {
             int failures = 0;
             while (!result.isDone()) {
-                Thread.sleep(DOWNLOAD_POLL.multipliedBy(1L << failures));
+                // a retry's longer wait in steps of one poll's, so a cancel or a close ends it as promptly as a poll's
+                for (long n = 1L << failures; n > 0 && !result.isDone() && !closed; n--) Thread.sleep(DOWNLOAD_POLL);
                 if (result.isDone()) return;   // cancelled while waiting
                 Map<String, Object> listed;
                 try { listed = Json.map(json(get(modelPath(id)))); }
@@ -372,8 +373,9 @@ final class RemoteServer {
 
     /**
      * Whether a poll's failure may pass if asked again: the server not reached or lost on the way (not this closed), or
-     * a gateway's 502, 503 or 504, a proxy's answer for a server behind it it couldn't reach for a moment. Anything the
-     * server says itself (a 500, an error in JSON) is its answer.
+     * a gateway's 502, 503 or 504 without an error code, a proxy's answer for a server behind it it couldn't reach for a
+     * moment (or a Fornax4j Server's own uncoded 503, its keys file unreadable for a moment). Anything else the server
+     * says (a 500, an error with a code, such as {@code model_failed} or {@code server_busy}) is its answer.
      */
     static boolean passing(RuntimeException e) {
         if (e instanceof ServerUnreachableException) return true;

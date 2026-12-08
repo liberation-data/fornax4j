@@ -263,6 +263,20 @@ class DownloadModelsTest {
         }
     }
 
+    /** Closing the Fornax while a failed poll waits to be asked again fails the download as closed, promptly. */
+    @Test void aCloseWhileRetryingFailsAtOnce() throws Exception {
+        reply("POST " + PATH + "/download", 202, downloading(0, 100));
+        polls.add(gateway(503));
+        Fornax f = remote();
+        Download d = f.download(ID);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (polled() < 3 && System.nanoTime() < deadline) Thread.sleep(20);
+        assertEquals(3, polled(), "retrying, a 2 s wait ahead");
+        f.close();
+        var e = assertThrows(ExecutionException.class, () -> d.result().get(1, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, e.getCause());
+    }
+
     /** What passes: the server not reached, and a gateway's 502, 503 or 504 without the server's own error; nothing else. */
     @Test void onlyALostServerOrAGatewaysAnswerIsAPassingFault() {
         assertTrue(RemoteServer.passing(new ServerUnreachableException("s", new IOException("reset"))));
