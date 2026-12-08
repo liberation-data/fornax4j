@@ -834,13 +834,16 @@ class ModelRoutesTest {
         assertEquals(poolSize("CHAT:" + CHAT), ((Number) get(json(load), "resident_bytes")).longValue());
     }
 
+    /** A request for a model, and the pool key the model is loaded under for it: its kind and id. */
+    private record Request(String model, String key, java.util.concurrent.Callable<HttpResponse<String>> send) {}
+
     /**
      * A server that loads models only when told to, with a model of every kind on disk and served, none loaded (an
      * embedding model, a reranker and a stems model by path, started with them and unloaded again), and a request of
      * each kind for its model, by the model's id: chat, embeddings, rerank, images, image edits, speech, transcription,
      * songs and stems, each over HTTP as a client sends it.
      */
-    private Map<String, java.util.concurrent.Callable<HttpResponse<String>>> explicitWithARequestOfEachKind() throws Exception {
+    private List<Request> explicitWithARequestOfEachKind() throws Exception {
         Path embedding = Files.write(dir.resolve("embed.gguf"),
                 org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
         Path reranker = reranker(), demucs = htdemucs();
@@ -849,18 +852,19 @@ class ModelRoutesTest {
         start(LocalRuntime.Loading.EXPLICIT, paths, false);   // started with them, so served
         for (String p : paths) assertEquals(200, post("/v1/models/" + p + "/unload").statusCode(), "loaded at start: unloaded here");
         fake.loaded.clear();
-        Map<String, java.util.concurrent.Callable<HttpResponse<String>>> each = new java.util.LinkedHashMap<>();
-        each.put(CHAT, () -> chat(CHAT, false));
-        each.put(embedding.toString(), () -> post("/v1/embeddings", "{\"model\": "
-                + org.liberationdata.fornax.Json.quote(embedding.toString()) + ", \"input\": \"Hi\"}"));
-        each.put(reranker.toString(), () -> rerank(reranker));
-        each.put(IMAGE, () -> post("/v1/images/generations", "{\"model\": \"" + IMAGE + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}"));
-        each.put(EDIT, () -> edit(EDIT, true));
-        each.put(SPEECH, () -> post("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}"));
-        each.put(TRANSCRIPTION, () -> transcribe(TRANSCRIPTION));
-        each.put(SONG, () -> song(SONG));
-        each.put(demucs.toString(), () -> stems(demucs.toString()));
-        return each;
+        String embedder = embedding.toString(), rank = reranker.toString(), stems = demucs.toString();
+        return List.of(
+                new Request(CHAT, "CHAT:" + CHAT, () -> chat(CHAT, false)),
+                new Request(embedder, "EMBEDDING:" + embedder, () -> post("/v1/embeddings", "{\"model\": "
+                        + org.liberationdata.fornax.Json.quote(embedder) + ", \"input\": \"Hi\"}")),
+                new Request(rank, "RERANK:" + rank, () -> rerank(reranker)),
+                new Request(IMAGE, "IMAGE:" + IMAGE, () -> post("/v1/images/generations",
+                        "{\"model\": \"" + IMAGE + "\", \"prompt\": \"a kiln\", \"size\": \"64x64\"}")),
+                new Request(EDIT, "IMAGE:" + EDIT, () -> edit(EDIT, true)),
+                new Request(SPEECH, "SPEECH:" + SPEECH, () -> post("/v1/audio/speech", "{\"model\": \"" + SPEECH + "\", \"input\": \"Hi\"}")),
+                new Request(TRANSCRIPTION, "TRANSCRIPTION:" + TRANSCRIPTION, () -> transcribe(TRANSCRIPTION)),
+                new Request(SONG, "SONG:" + SONG, () -> song(SONG)),
+                new Request(stems, "STEMS:" + stems, () -> stems(stems)));
     }
 
     /**
@@ -883,7 +887,7 @@ class ModelRoutesTest {
      * speech, transcription, songs and stems ({@link #explicitWithARequestOfEachKind}); nothing is loaded for any.
      */
     @Test void explicitRefusesEveryKindOfRequestForAModelNotLoaded() throws Exception {
-        for (var q : explicitWithARequestOfEachKind().entrySet()) assertNotLoaded(q.getKey(), q.getValue().call());
+        for (var q : explicitWithARequestOfEachKind()) assertNotLoaded(q.model(), q.send().call());
         assertEquals(List.of(), fake.loaded, "nothing loaded");
         assertEquals(Set.of(), loaded());
     }
@@ -894,15 +898,16 @@ class ModelRoutesTest {
      */
     @Test void explicitServesEachKindOnceLoadedAndRefusesItOnceUnloaded() throws Exception {
         var each = explicitWithARequestOfEachKind();
-        for (var q : each.entrySet()) {
-            String model = q.getKey();
+        for (var q : each) {
+            String model = q.model();
             assertEquals(200, post("/v1/models/" + model + "/load").statusCode(), model);
             int loads = fake.loaded.size();
-            var served = q.getValue().call();
+            assertEquals(q.key(), fake.loaded.getLast(), model + ": loaded by /load for its kind");
+            var served = q.send().call();
             assertEquals(200, served.statusCode(), model + ": " + served.body());
-            assertTrue(fake.loaded.getLast().endsWith(":" + model), model + ": " + fake.loaded);
+            assertEquals(Set.of(q.key()), loaded(), model + ": served by the model /load loaded");
             assertEquals(200, post("/v1/models/" + model + "/unload").statusCode(), model);
-            assertNotLoaded(model, q.getValue().call());
+            assertNotLoaded(model, q.send().call());
             assertEquals(loads, fake.loaded.size(), model + ": served by /load's model, and nothing loaded since");
         }
         assertEquals(each.size(), fake.loaded.size(), "each loaded once, by /load: " + fake.loaded);
