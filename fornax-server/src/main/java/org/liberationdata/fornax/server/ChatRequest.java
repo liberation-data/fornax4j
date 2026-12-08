@@ -67,8 +67,8 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         org.liberationdata.fornax.api.internal.Requests.ToolsChosen chosen;
         try { chosen = org.liberationdata.fornax.api.internal.Requests.toolChoice(body.get("tool_choice"), Json.list(body.get("tools"))); }
         catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "tool_choice"); }
-        if (chosen.tools() != null && !chosen.tools().isEmpty()) req.put("tools", buildable(chosen.tools(), "tools"));
-        if (chosen.choice() != null) req.put("tool_choice", chosen.choice());
+        chosen.into(req);
+        if (req.get("tools") != null) buildable(req.get("tools"), "tools");
         Object parallel = body.get("parallel_tool_calls");
         if (parallel != null && !(parallel instanceof Boolean)) throw ApiError.badRequest("parallel_tool_calls must be true or false", "parallel_tool_calls");
         if (parallel != null) req.put("parallel_tool_calls", parallel);
