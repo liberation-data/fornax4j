@@ -588,9 +588,17 @@ and each that also sees, as `vision:<name>` too, and each it serves for embeddin
 reranking as `image:`, `song:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
 ([#558](https://github.com/liberation-data/fornax4j/issues/558); video isn't served yet), where `<name>` is the id of
 Studio's preset or the catalogue's set it serves (`qwen3-4b`, `qwen3-vl-4b`, `qwen-image-2512`, `whisper-base.en`,
-whatever its spelling) and else the server's own name; `"server"` is set and `cacheRoot` null. Studio runs chat and
-vision models there; the rest it loads, unloads and pins there for the server's other clients, while its Image, Song
-and Transcribe windows say "Not supported in server mode yet" (#417), never running them here instead. Each model,
+whatever its spelling) and else the server's own name; `"server"` is set and `cacheRoot` null. Studio runs chat,
+vision, image, song and transcription models there (fornax-studio#143: `/api/image`, `/api/song` and `/api/transcribe`
+go to the server's `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/songs` and `/v1/audio/transcriptions`
+through fornax-api, and write their results to Studio's outputs as a run here does, `ranOn` saying where); the rest
+(speech, stems, rerank) it loads, unloads and pins there for the server's other clients. A run on a server streams no
+`progress` and no load status (its replies aren't streamed), its `seconds` count the server's load and any wait there,
+and its `done` leaves out what the server doesn't say: an image's `steps` and `cfg` where the server chose them, a
+song's `request` and `score`, and a transcription's `words` and `cutShort` (null). A song there is made from its
+caption, lyrics, duration, seed and steps alone (no BPM, key, guidance, shift or language, and no engine request). A
+refusal there (`insufficient_memory`, `model_not_loaded`, a failure) ends the stream with an `error` event in the
+server's words, under its name, as a chat's does. Each model,
 here or on a server, and each set in
 `/api/catalogue` is listed with `capabilities` (fornax4j#540), its traits as a server's `GET /v1/models` names them:
 `"tools"` for a chat model that calls tools (with `"generic_tools"` where it calls them through Fornax4j's generic
@@ -620,8 +628,8 @@ whatever `FORNAX_LOCAL` says: a model the server doesn't serve is refused, namin
 its JSON schema is the first vision model the server serves, downloaded here or not (with no server, the first one
 downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
-(provided, or set in Settings, usable or not), what has no remote path yet (images, songs, video, transcription,
-and setting the Hugging Face token) isn't supported: its route
+(provided, or set in Settings, usable or not), what has no remote path yet (video, which no server serves, and
+setting the Hugging Face token) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
 before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
 through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`

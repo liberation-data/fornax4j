@@ -24,7 +24,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * ({@link ChatAssembly}'s, so the wire is the client's own), and the download route ({@code POST} and {@code DELETE
  * /v1/models/{id}/download}), whose downloads the test moves on ({@link #downloading}), and the model routes ({@code POST
  * /v1/models/{id}/load}, {@code /unload}, {@code /pin}, {@code DELETE .../pin}), which move a model in {@link #loaded} and
- * {@link #pinned}. It records the chats and model routes it was asked, and counts every request.
+ * {@link #pinned}; and the routes fornax-api's typed calls take for images, songs and transcription
+ * ({@code POST /v1/images/generations}, {@code /v1/images/edits}, {@code /v1/audio/songs} and
+ * {@code /v1/audio/transcriptions}), answered in fornax-server's shapes ({@link #work}). It records the chats, model
+ * routes and that work it was asked, and counts every request.
  */
 final class StubFornaxServer implements AutoCloseable {
     /** What it serves: each model's name and traits, as {@code /v1/models} lists them. */
@@ -103,6 +106,18 @@ final class StubFornaxServer implements AutoCloseable {
     /** Each estimate asked, its sizes. */
     final List<List<Integer>> estimates = new CopyOnWriteArrayList<>();
 
+    /**
+     * Each image, edit, song and transcription request, in order, as the server reads it: the route's path under
+     * {@code "path"}, a JSON body's fields, or a form's fields with {@code "images"} (an edit's image files, each
+     * {@code "WIDTHxHEIGHT"}) or {@code "file"} (a transcription's WAV: {@code {"sampleRate", "frames"}}).
+     */
+    final List<Map<String, Object>> work = new CopyOnWriteArrayList<>();
+    /** Those routes' refusal in place of the work: its status, and {@link #workBody}; 0 for none. */
+    volatile int workStatus;
+    volatile String workBody;
+    /** A transcription's text, as the model heard it (the server strips it). */
+    volatile String heard = " Hello there.";
+
     /** An estimate's memory for {@code n} tokens: the weights, a GB, and 64 KB a token of KV cache. */
     static long memory(int n) { return (1L << 30) + 65536L * n; }
     private final HttpServer http;
@@ -146,6 +161,10 @@ final class StubFornaxServer implements AutoCloseable {
             if (action != null) {
                 manage(ex, action, java.net.URLDecoder.decode(raw.substring("/v1/models/".length(), raw.lastIndexOf('/')),
                         StandardCharsets.UTF_8));
+                return;
+            }
+            if (WORK.contains(path) && ex.getRequestMethod().equals("POST")) {
+                work(ex, path);
                 return;
             }
             if (chat && chatStatus != 0) {
@@ -338,6 +357,93 @@ final class StubFornaxServer implements AutoCloseable {
             downloadErrors.put(id, Json.obj("code", code, "message", message));
         }
         downloading.remove(id);
+    }
+
+    /** The routes {@link #work} answers. */
+    private static final java.util.Set<String> WORK = java.util.Set.of("/v1/images/generations", "/v1/images/edits",
+            "/v1/audio/songs", "/v1/audio/transcriptions");
+
+    /**
+     * An image, edit, song or transcription, answered as fornax-server's handlers answer (FornaxServer's
+     * {@code images}, {@code edits}, {@code songs} and {@code transcriptions}): images as {@code {"created", "data":
+     * [{"b64_json"}], "output_format": "png", "size"}}, black PNGs of the size asked (an edit's, by default, its first
+     * image's); a song as {@code {"model", "response_format": "wav", "sample_rate", "channels": 2, "duration", "seed",
+     * "audio"}}, a silent base64 WAV at 48 kHz of the duration asked, its seed the one asked or 42; a transcription,
+     * asked as {@code verbose_json}, as {@code {"task", "language" (its English name), "duration", "text", "segments",
+     * "words"}}. Or the refusal a test set ({@link #workStatus}).
+     */
+    private void work(HttpExchange ex, String path) throws IOException {
+        byte[] body = ex.getRequestBody().readAllBytes();
+        boolean form = path.equals("/v1/images/edits") || path.equals("/v1/audio/transcriptions");
+        Map<String, Object> req = form ? form(ex.getRequestHeaders().getFirst("Content-Type"), body)
+                : Json.object(new String(body, StandardCharsets.UTF_8));
+        req.put("path", path);
+        work.add(req);
+        if (workStatus != 0) {
+            send(ex, workStatus, workBody);
+            return;
+        }
+        switch (path) {
+            case "/v1/audio/songs" -> {
+                int seconds = (int) Json.num(req, "duration", 30);
+                long seed = Json.num(req, "seed", 42);
+                var track = new org.liberationdata.fornax.api.Track(new float[seconds * 48000], new float[seconds * 48000], 48000);
+                send(ex, 200, Json.write(Json.obj("model", req.get("model"), "response_format", "wav", "sample_rate", 48000L,
+                        "channels", 2L, "duration", (double) seconds, "seed", seed,
+                        "audio", java.util.Base64.getEncoder().encodeToString(track.wav()))));
+            }
+            case "/v1/audio/transcriptions" -> {
+                @SuppressWarnings("unchecked") var file = (Map<String, Object>) req.get("file");
+                double seconds = (double) Json.num(file, "frames", 0) / Json.num(file, "sampleRate", 16000);
+                String text = heard.strip();
+                send(ex, 200, Json.write(Json.obj("task", "transcribe", "language", "english", "duration", seconds, "text", text,
+                        "segments", List.of(Json.obj("id", 0L, "start", 0.0, "end", seconds, "text", text)),
+                        "words", List.of(Json.obj("word", "Hello", "start", 0.0, "end", 0.5)))));
+            }
+            default -> {
+                String size = (String) req.get("size");
+                if (size == null) size = (String) Json.list(req, "images").getFirst();   // an edit's: its first image's
+                int w = Integer.parseInt(size.substring(0, size.indexOf('x'))), h = Integer.parseInt(size.substring(size.indexOf('x') + 1));
+                var png = new java.io.ByteArrayOutputStream();
+                javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png);
+                List<Object> data = new ArrayList<>();
+                for (long i = 0; i < Json.num(req, "n", 1); i++)
+                    data.add(Json.obj("b64_json", java.util.Base64.getEncoder().encodeToString(png.toByteArray())));
+                send(ex, 200, Json.write(Json.obj("created", 0L, "data", data, "output_format", "png", "size", w + "x" + h)));
+            }
+        }
+    }
+
+    /**
+     * A {@code multipart/form-data} body's fields as strings (a number field as a number, as the server reads it), its
+     * {@code image} files under {@code "images"} as each one's size, and its {@code file} under {@code "file"}: what
+     * the test checks of them.
+     */
+    private static Map<String, Object> form(String contentType, byte[] body) throws IOException {
+        String boundary = "--" + contentType.substring(contentType.indexOf("boundary=") + "boundary=".length());
+        String all = new String(body, StandardCharsets.ISO_8859_1);   // one char a byte, so a file's bytes survive
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        List<Object> images = new ArrayList<>();
+        for (String part : all.split(java.util.regex.Pattern.quote(boundary))) {
+            int split = part.indexOf("\r\n\r\n");
+            if (split < 0) continue;
+            String head = part.substring(0, split);
+            byte[] bytes = part.substring(split + 4, part.length() - 2).getBytes(StandardCharsets.ISO_8859_1);   // less its CRLF
+            var name = java.util.regex.Pattern.compile("name=\"([^\"]*)\"").matcher(head);
+            if (!name.find()) continue;
+            if (name.group(1).equals("image")) {
+                var img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+                images.add(img.getWidth() + "x" + img.getHeight());
+            } else if (name.group(1).equals("file")) {
+                var track = org.liberationdata.fornax.api.Track.of(bytes);
+                out.put("file", Json.obj("sampleRate", (long) track.sampleRate(), "frames", (long) track.left().length));
+            } else {
+                String text = new String(bytes, StandardCharsets.UTF_8);
+                out.put(name.group(1), text.matches("-?[0-9]+") ? (Object) Long.parseLong(text) : text);
+            }
+        }
+        if (!images.isEmpty()) out.put("images", images);
+        return out;
     }
 
     private void chat(HttpExchange ex, Map<String, Object> req) throws IOException {

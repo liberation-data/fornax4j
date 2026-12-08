@@ -10,6 +10,8 @@ import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.HubAccessDeniedException;
+import org.liberationdata.fornax.api.ImageEditor;
+import org.liberationdata.fornax.api.ImageMaker;
 import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.ModelRefusedException;
@@ -17,6 +19,8 @@ import org.liberationdata.fornax.api.NoRoomException;
 import org.liberationdata.fornax.api.ServerFailedException;
 import org.liberationdata.fornax.api.ServerRefusedException;
 import org.liberationdata.fornax.api.ServerUnreachableException;
+import org.liberationdata.fornax.api.SongMaker;
+import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.UnexpectedReplyException;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.api.UnsupportedByServerException;
@@ -75,14 +79,14 @@ import java.util.function.UnaryOperator;
  * ({@link #health}), by this, never reported, logged or given to a process the backend starts ({@link Mp4}). With no server, {@code FORNAX_LOCAL=off} makes every model refuse; with one it
  * changes nothing, as then no model runs on this computer at all (fornax4j#417).
  *
- * <p>Each chat, tool-calling and vision request is placed on its own ({@link #place}): a model the server serves,
- * with the traits the request needs, runs there, and any other is refused ({@link #MODEL_NOT_SERVED}), never run here.
- * A server that can't be reached, refuses the key or fails is the request's error, naming it, and nothing runs here
- * instead; with a server set in Settings that can't be used, which was never asked, every such request is an error
- * naming the problem ({@link #SERVER_UNUSABLE}). Images, songs, video and transcription have no remote path yet, as
- * fornax-api's remote side doesn't cover what the studio asks of them: with a server their routes refuse them
- * ({@link Features}), and they never run here instead. Loading, unloading and pinning a model go to the server's model
- * routes ({@link #manage}), as the server's health says it has them ({@link #loads}).
+ * <p>Each chat, tool-calling, vision, image, song and transcription request is placed on its own ({@link #place}): a
+ * model the server serves, with the traits the request needs, runs there, and any other is refused
+ * ({@link #MODEL_NOT_SERVED}), never run here. A server that can't be reached, refuses the key or fails is the request's
+ * error, naming it, and nothing runs here instead; with a server set in Settings that can't be used, which was never
+ * asked, every such request is an error naming the problem ({@link #SERVER_UNUSABLE}). Video has no remote path yet,
+ * as no server serves it: with a server its route refuses it ({@link Features}), and it never runs here instead.
+ * Loading, unloading and pinning a model go to the server's model routes ({@link #manage}), as the server's health
+ * says it has them ({@link #loads}).
  *
  * <p>The studio knows a model by its own id ({@link Catalog}); a server by the names Fornax gives it in
  * {@code /v1/models} ({@link #serverName}): the catalogue's set ids ({@code qwen3-4b}, {@code qwen3-vl-4b}), and the
@@ -309,9 +313,8 @@ final class Placement implements AutoCloseable {
      * <p>With a server, nothing runs on this computer (fornax4j#417): a model the server doesn't serve is refused,
      * naming the server ({@link #MODEL_NOT_SERVED}), whatever {@code FORNAX_LOCAL} says; and with a server set in
      * Settings that can't be used, no model is placed at all ({@link #SERVER_UNUSABLE}). An explicit load doesn't come
-     * here: with a server it goes to the server's model routes ({@link #manage}). What has no remote path yet (images,
-     * songs, video, transcription) doesn't either: with a server it is refused at its route ({@link Features}), and with
-     * none it runs here.
+     * here: with a server it goes to the server's model routes ({@link #manage}). What has no remote path yet (video)
+     * doesn't either: with a server it is refused at its route ({@link Features}), and with none it runs here.
      *
      * @throws ServerFailure            when the server can't be reached, refuses the key, or fails: never run here instead
      * @throws InvalidServer            when the server set in Settings can't be used, or doesn't serve the model: never
@@ -405,6 +408,20 @@ final class Placement implements AutoCloseable {
     RemoteChat remote(Where where, Consumer<ChatDelta> onLoad) {
         if (!where.remote()) throw new IllegalArgumentException("the model runs here");
         try { return new RemoteChat(asked(() -> fornax.chat(where.serverName())), onLoad, this::failure); }
+        catch (RuntimeException e) { throw failure(e); }
+    }
+
+    /**
+     * The model on the server as fornax-api's handle for {@code api} ({@link ImageMaker}, {@link ImageEditor},
+     * {@link SongMaker}, {@link Transcriber}): what the image, song and transcription routes call there, as
+     * {@link #remote(Where, Consumer)} is what chat calls. Asked within {@link #askTimeout}; the call made on it then
+     * waits as long as the work takes.
+     *
+     * @throws ServerFailure when the server can't be reached, refuses the key, or fails ({@link #failure})
+     */
+    <T> T remote(Where where, Class<T> api) {
+        if (!where.remote()) throw new IllegalArgumentException("the model runs here");
+        try { return asked(() -> fornax.open(where.serverName()).as(api)); }
         catch (RuntimeException e) { throw failure(e); }
     }
 
