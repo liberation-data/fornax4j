@@ -358,6 +358,33 @@ class ServerLoadTest {
         }
     }
 
+    /**
+     * The health's {@code idle_minutes} (fornax4j#542) is how long an unpinned model stays loaded unused there: a number of
+     * minutes, a fraction for less than one, or null for a server that never unloads an idle model; /api/placement gives
+     * it as {@code idleMinutes}. A server that doesn't say, or says something else, gives none, so nothing is said of it.
+     */
+    @Test void thePlacementSaysTheServersIdleTimeoutWhereItsHealthSaysIt() throws Exception {
+        String base = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"context_sizes\": true";
+        try {
+            remote.health = base + ", \"idle_minutes\": 15}";
+            assertEquals(15.0, ((Number) get("/api/placement").get("idleMinutes")).doubleValue());
+            remote.health = base + ", \"idle_minutes\": 0.5}";
+            assertEquals(0.5, ((Number) get("/api/placement").get("idleMinutes")).doubleValue());
+            remote.health = base + ", \"idle_minutes\": null}";
+            var never = get("/api/placement");
+            assertTrue(never.containsKey("idleMinutes"), "said, as never");
+            assertNull(never.get("idleMinutes"));
+            for (String unsaid : List.of(base + "}", base + ", \"idle_minutes\": \"15\"}", base + ", \"idle_minutes\": -1}")) {
+                remote.health = unsaid;
+                assertFalse(get("/api/placement").containsKey("idleMinutes"), unsaid);
+            }
+            remote.health = null;
+            assertFalse(get("/api/placement").containsKey("idleMinutes"), "no health route");
+        } finally {
+            remote.health = base + "}";
+        }
+    }
+
     /** An unload or unpin isn't held back by a download: it goes to the server, by its name there, or the id's own. */
     @Test void anUnloadOrUnpinOfAModelNotReadyOrNotListedGoesToTheServer() throws Exception {
         remote.served = new java.util.HashMap<>(remote.served);

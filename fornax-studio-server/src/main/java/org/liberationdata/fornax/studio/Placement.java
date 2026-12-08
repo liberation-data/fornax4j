@@ -277,12 +277,17 @@ final class Placement implements AutoCloseable {
      * URL without user info, query or fragment, or null), {@code provided} (set by the app that started the backend,
      * so not Studio's to change), {@code valid} and {@code problem} (false, and why in fixed words, for a server set in
      * Settings that can't be used), {@code local} ({@code on} or {@code off}) and {@code features} (where each feature
-     * runs, {@link Features#of}). Never the key.
+     * runs, {@link Features#of}); and with a server whose health says its idle timeout, {@code idleMinutes}: how long an
+     * unpinned model stays loaded unused there, or null when it never unloads one for being idle ({@link Idle}). Absent
+     * where that isn't known. Never the key. The server's health is asked once for all of it.
      */
     Map<String, Object> status() {
-        return Json.obj("placement", onServer() ? "server" : "local", "server", shown,
+        Health health = onServer() ? health() : Health.UNKNOWN;
+        Map<String, Object> out = Json.obj("placement", onServer() ? "server" : "local", "server", shown,
                 "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off",
-                "features", Features.of(this));
+                "features", Features.of(this, health));
+        if (health.idle().said()) out.put("idleMinutes", health.idle().minutes());
+        return out;
     }
 
     /**
@@ -454,8 +459,31 @@ final class Placement implements AutoCloseable {
      *                     ({@code "context_sizes": true}): false for a server from before sizes, which drops one it is
      *                     sent, so that the context picker isn't offered against it
      */
-    record Health(Boolean downloads, Boolean loads, Boolean contextSizes) {
+    record Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle) {
         static final Health UNKNOWN = new Health(null, null, null);
+
+        /** What the server said, its idle timeout not said. */
+        Health(Boolean downloads, Boolean loads, Boolean contextSizes) {
+            this(downloads, loads, contextSizes, Idle.UNSAID);
+        }
+    }
+
+    /**
+     * The server's idle timeout, as {@code /health}'s {@code idle_minutes} says it (fornax4j#542): whether it said, and
+     * then the minutes an unpinned model stays loaded unused, or null when the server never unloads one for being idle.
+     * A server from before the field says nothing, so Studio says nothing of when a model unloads there.
+     */
+    record Idle(boolean said, Double minutes) {
+        static final Idle UNSAID = new Idle(false, null);
+
+        /** {@code idle_minutes} as the health gives it: a number of minutes, null (never), or absent or another type. */
+        static Idle of(Map<String, Object> health) {
+            if (!health.containsKey("idle_minutes")) return UNSAID;
+            Object v = health.get("idle_minutes");
+            if (v == null) return new Idle(true, null);
+            return v instanceof Number n && n.doubleValue() > 0 && Double.isFinite(n.doubleValue())
+                    ? new Idle(true, n.doubleValue()) : UNSAID;
+        }
     }
 
     /**
@@ -474,7 +502,7 @@ final class Placement implements AutoCloseable {
             if (r.statusCode() != 200) return Health.UNKNOWN;
             Map<String, Object> said = Json.object(r.body());
             return new Health(said.get("downloads") instanceof Boolean b ? b : Boolean.FALSE,
-                    said.get("load") instanceof String, Boolean.TRUE.equals(said.get("context_sizes")));
+                    said.get("load") instanceof String, Boolean.TRUE.equals(said.get("context_sizes")), Idle.of(said));
         } catch (IOException | IllegalArgumentException e) {   // can't be reached, or answered with something else
             return Health.UNKNOWN;
         } catch (InterruptedException e) {
