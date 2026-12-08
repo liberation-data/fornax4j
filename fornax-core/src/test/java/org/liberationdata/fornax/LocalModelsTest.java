@@ -232,6 +232,13 @@ class LocalModelsTest {
         assertEquals(Optional.of(T5ENCODER), LocalModels.encoder(header("general.architecture", "t5encoder")));
         assertEquals(Optional.empty(), LocalModels.encoder(header("general.architecture", "bert", "bert.pooling_type", 2L)));
         assertEquals(Optional.empty(), LocalModels.encoder(Map.of()));
+        // said of several, as a repo of them is refused (#594)
+        assertEquals(Optional.of("text encoders that image and video models use (t5encoder), not models to run on their own"),
+                LocalModels.encoders(header("general.architecture", "t5encoder")));
+        assertEquals(Optional.of("encoders that other models use (clip: a vision or audio model's projector, or an image model's"
+                + " text encoder), not models to run on their own"), LocalModels.encoders(header("general.architecture", "clip")));
+        assertEquals(Optional.empty(), LocalModels.encoders(header("general.architecture", "bert", "bert.pooling_type", 2L)));
+        assertEquals(Optional.empty(), LocalModels.encoders(Map.of()));
     }
 
     /** A GGUF's metadata, as {@link org.liberationdata.fornax.hub.GgufHeader#read} gives it. */
