@@ -384,6 +384,25 @@ class ServerDownloadsTest {
         }
     }
 
+    /**
+     * The server's own failure with no words of its own (a proxy's page) is its status, and a reply that isn't a model
+     * fornax-api's words, each under the server's name, by fornax-api's type ({@code ServerFailedException},
+     * {@code UnexpectedReplyException}), never the page.
+     */
+    @Test void aFailureWithoutTheServersWordsIsSaidByItsType() throws Exception {
+        remote.downloadStatus = 502;
+        remote.downloadBody = "<html>a proxy's page SERVER-SAID</html>";
+        var e = event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error");
+        assertEquals("SERVER", e.get("reason"));
+        assertEquals("the server (" + remote.url() + "): HTTP 502", e.get("message"));
+        remote.downloadStatus = 200;
+        remote.downloadBody = "{\"status\": \"ok\"}";
+        e = event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error");
+        assertEquals("SERVER", e.get("reason"));
+        assertEquals("the server (" + remote.url() + "): " + remote.url() + "/v1 answered with something that isn't a model",
+                e.get("message"));
+    }
+
     /** A server lost while its download is followed is out of reach, in Studio's words, not words put in its mouth. */
     @Test void aServerLostWhileFollowedIsOutOfReach() throws Exception {
         var stream = pullAsync("qwen3-4b");

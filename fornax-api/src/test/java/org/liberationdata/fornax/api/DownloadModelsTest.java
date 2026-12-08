@@ -169,6 +169,46 @@ class DownloadModelsTest {
         assertEquals(1, requests.stream().filter(r -> r.startsWith("GET ")).count(), "one poll, not tried again");
     }
 
+    /**
+     * The server failing, answering with something that isn't a model, or lost while the download is followed fails
+     * its result with fornax-api's type for each: {@link ServerFailedException}, {@link UnexpectedReplyException},
+     * {@link ServerUnreachableException}.
+     */
+    @Test void aServerThatFailsWhileFollowedFailsTheResultByType() throws Exception {
+        reply("POST " + PATH + "/download", 202, downloading(0, 100));
+        polls.add(new String[] {"500", "{\"error\":{\"message\":\"the disk is on fire\",\"code\":\"disk_fire\"}}"});
+        try (Fornax f = remote()) {
+            var e = assertThrows(ExecutionException.class, () -> f.download(ID).result().get(30, TimeUnit.SECONDS));
+            var failed = assertInstanceOf(ServerFailedException.class, e.getCause());
+            assertEquals(url + "/v1", failed.server());
+            assertEquals(500, failed.status());
+            assertEquals("disk_fire", failed.code());
+            assertEquals("the disk is on fire", failed.serverMessage());
+            assertEquals(url + "/v1: the disk is on fire", failed.getMessage());
+        }
+        polls.clear();
+        lastPoll = null;
+        poll("{\"status\":\"ok\"}");
+        try (Fornax f = remote()) {
+            var e = assertThrows(ExecutionException.class, () -> f.download(ID).result().get(30, TimeUnit.SECONDS));
+            var odd = assertInstanceOf(UnexpectedReplyException.class, e.getCause());
+            assertEquals(url + "/v1", odd.server());
+            assertEquals(url + "/v1 answered with something that isn't a model", odd.getMessage());
+        }
+        polls.clear();
+        lastPoll = null;
+        poll(downloading(10, 100));
+        try (Fornax f = remote()) {
+            Download d = f.download(ID);
+            server.stop(0);
+            var e = assertThrows(ExecutionException.class, () -> d.result().get(30, TimeUnit.SECONDS));
+            var lost = assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertEquals(url + "/v1", lost.server());
+            assertTrue(lost.getMessage().contains(url + "/v1"), lost.getMessage());   // can't connect, or lost: as it went
+            assertInstanceOf(IOException.class, lost.getCause());
+        }
+    }
+
     @Test void refusalsAreTheApisExceptions() {
         reply("POST " + PATH + "/download", 409, "{\"error\":{\"message\":\"needs 9 GB more\",\"code\":\"insufficient_disk\",\"param\":\"model\"}}");
         try (Fornax f = remote()) {
@@ -176,8 +216,12 @@ class DownloadModelsTest {
             reply("POST " + PATH + "/download", 404, "{\"error\":{\"message\":\"no such model\",\"code\":\"model_not_found\",\"param\":\"model\"}}");
             assertThrows(UnknownModelException.class, () -> f.download(ID));
             reply("POST " + PATH + "/download", 404, "{\"error\":{\"message\":\"this server doesn't download models\",\"code\":\"download_route_off\"}}");
-            var off = assertThrows(IllegalStateException.class, () -> f.download(ID));
-            assertTrue(off.getMessage().contains("doesn't download models"), off.getMessage());
+            var off = assertThrows(ServerFailedException.class, () -> f.download(ID));
+            assertEquals(url + "/v1: this server doesn't download models", off.getMessage());
+            assertEquals(url + "/v1", off.server());
+            assertEquals(404, off.status());
+            assertEquals("download_route_off", off.code());
+            assertEquals("this server doesn't download models", off.serverMessage());
             reply("POST " + PATH + "/download", 502, "{\"error\":{\"message\":\"access denied (HTTP 401)\",\"code\":\"hub_access_denied\"}}");
             var denied = assertThrows(HubAccessDeniedException.class, () -> f.download(ID));
             assertTrue(denied.getMessage().contains("access denied (HTTP 401)"), denied.getMessage());
@@ -189,7 +233,10 @@ class DownloadModelsTest {
                 assertEquals(status, refused.status());
             }
             reply("POST " + PATH + "/download", 502, "{\"error\":{\"message\":\"slow down\",\"code\":\"hub_rate_limited\"}}");
-            assertFalse(assertThrows(IllegalStateException.class, () -> f.download(ID)) instanceof HubAccessDeniedException);
+            var limited = assertThrows(ServerFailedException.class, () -> f.download(ID), "not a refusal of access");
+            assertEquals(502, limited.status());
+            assertEquals("hub_rate_limited", limited.code());
+            assertEquals("slow down", limited.serverMessage());
         }
     }
 

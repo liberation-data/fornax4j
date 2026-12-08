@@ -126,8 +126,9 @@ class ManageModelsTest {
     void anAnswerThatIsntAModelIsTheServersFault() {
         reply("POST /v1/models/a/load", 200, "{\"status\":\"ok\"}");
         try (Fornax fornax = remote()) {
-            var e = assertThrows(IllegalStateException.class, () -> fornax.load("a"));
+            var e = assertThrows(UnexpectedReplyException.class, () -> fornax.load("a"));
             assertEquals(url + "/v1 answered with something that isn't a model", e.getMessage());
+            assertEquals(url + "/v1", e.server());
         }
     }
 
