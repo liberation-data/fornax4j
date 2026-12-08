@@ -839,7 +839,8 @@ public final class ModelPool implements AutoCloseable {
      * pinned again once a request loads it.
      */
     private record Pinning(long size, long pinned, long cap) {
-        boolean fits() { return pinned + size <= cap; }
+        /** Without the sum, which a size near {@code Long.MAX_VALUE} would overflow into a fit. */
+        boolean fits() { return size <= cap - pinned; }
 
         /** What is left of the pin cap beside the other pinned models, never negative. */
         long left() { return Math.max(0, cap - pinned); }
