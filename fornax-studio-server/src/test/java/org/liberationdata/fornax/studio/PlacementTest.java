@@ -525,6 +525,45 @@ class PlacementTest {
         }
     }
 
+    /**
+     * fornax-api's failures from the server are said by their type, never by their words: one that can't be reached in
+     * fixed words; the server's own error in its words, as they are (even when they start with its name), or its status
+     * where it gave none; a reply that isn't what was asked for in fornax-api's words; anything else as it is; each
+     * under the server's name.
+     */
+    @Test void aServersFailureIsSaidByItsType() {
+        try (var p = new Placement(server.url(), null, true, true)) {
+            String base = server.url() + "/v1", named = "the server (" + server.url() + "): ";
+            var unreachable = p.failure(new org.liberationdata.fornax.api.ServerUnreachableException(base,
+                    new java.net.ConnectException("SERVER-SAID")));
+            assertEquals(Placement.ServerFailure.class, unreachable.getClass());
+            assertEquals("can't reach the server (" + server.url() + "); nothing ran on this computer instead", unreachable.getMessage());
+
+            var failed = new org.liberationdata.fornax.api.ServerFailedException(base, 502, "upstream_down", "the upstream is down");
+            var said = p.failure(failed);
+            assertEquals(Placement.ServerFailure.class, said.getClass());
+            assertEquals(named + "the upstream is down", said.getMessage());
+            assertSame(failed, said.getCause());
+            assertEquals(named + base + ": its own words", p.failure(new org.liberationdata.fornax.api.ServerFailedException(
+                    base, 500, null, base + ": its own words")).getMessage(), "the server's words as they are, its name in them too");
+            assertEquals(named + "HTTP 502", p.failure(new org.liberationdata.fornax.api.ServerFailedException(base, 502, null, null))
+                    .getMessage(), "no words of its own: the status");
+            assertEquals(named + "an error mid-stream", p.failure(new org.liberationdata.fornax.api.ServerFailedException(base,
+                    org.liberationdata.fornax.api.ServerFailedException.IN_STREAM, null, null)).getMessage());
+
+            var odd = p.failure(new org.liberationdata.fornax.api.UnexpectedReplyException(base,
+                    "answered with something that isn't JSON: bad JSON at 0: <"));
+            assertEquals(Placement.ServerFailure.class, odd.getClass());
+            assertEquals(named + base + " answered with something that isn't JSON: bad JSON at 0: <", odd.getMessage());
+
+            assertEquals(named + "the Hub refused", p.failure(new org.liberationdata.fornax.api.HubAccessDeniedException(
+                    base + ": the Hub refused", "m")).getMessage(), "fornax-api's naming of the server left off: named once");
+            assertEquals(named + "something else", p.failure(new IllegalStateException("something else")).getMessage(),
+                    "any other failure as it is");
+            assertEquals(named + "java.lang.IllegalStateException", p.failure(new IllegalStateException()).getMessage());
+        }
+    }
+
     /** Plain http to another computer is warned of; with a key, which fornax-api wouldn't send there, it isn't tried. */
     @Test void theCheckWarnsOfPlainHttpToAnotherComputerAndSendsNoKeyThere() throws Exception {
         assertNull(Placement.check(http, server.url(), null).get("warning"), "loopback");
