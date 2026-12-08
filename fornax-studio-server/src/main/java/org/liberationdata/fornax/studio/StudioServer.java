@@ -37,6 +37,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -116,7 +117,7 @@ import java.util.regex.Pattern;
  * of chat, image, song, video, vision and transcription),
  * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's),
  * {@code fornax.studio.home} / {@code FORNAX_STUDIO_HOME} (the folder where outputs are kept; ~/.fornax-studio),
- * {@code fornax.studio.idle} / {@code FORNAX_STUDIO_IDLE_MINUTES} (whole minutes, 0 or more; 15),
+ * {@code fornax.studio.idle} / {@code FORNAX_STUDIO_IDLE_MINUTES} (whole minutes, 0 to {@link #MAX_IDLE_MINUTES}; 15),
  * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
  * or request under way before it exits anyway, naming the model: whole seconds, 0 or more; 10),
  * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
@@ -318,7 +319,7 @@ public final class StudioServer {
             home = setting("fornax.studio.home", "FORNAX_STUDIO_HOME", defaultHome(Path.of(System.getProperty("user.home"))).toString(),
                     "a folder", Path::of);
             idle = setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15", "a whole number of minutes, 0 or more",
-                    v -> Duration.ofMinutes(within(v, 0, Long.MAX_VALUE / 60)));
+                    v -> Duration.ofMinutes(within(v, 0, MAX_IDLE_MINUTES)));
             shutdown = setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10", "a whole number of seconds, 0 or more",
                     v -> Duration.ofSeconds(within(v, 0, Long.MAX_VALUE)));
         } catch (IllegalArgumentException e) {
@@ -397,6 +398,9 @@ public final class StudioServer {
         Path home = userHome.resolve(".fornax-studio"), old = userHome.resolve(".kiln-studio");
         return !Files.exists(home) && Files.isDirectory(old) ? old : home;
     }
+
+    /** The longest idle time taken: what the pool's reaper can still take from the clock's {@link Instant} (it fails past it). */
+    static final long MAX_IDLE_MINUTES = Instant.MAX.getEpochSecond() / 60;
 
     /** A setting taken as it is: its system property, else its environment variable, else {@code dflt}. */
     private static String setting(String property, String env, String dflt) {

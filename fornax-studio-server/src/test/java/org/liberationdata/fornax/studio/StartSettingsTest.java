@@ -75,6 +75,14 @@ class StartSettingsTest {
                 "[fornax-studio] FORNAX_STUDIO_SHUTDOWN_SECONDS is \"ten\", not a whole number of seconds, 0 or more");
     }
 
+    @Test
+    void anIdleTimeBeyondWhatTheReaperCanSubtractEndsTheStartInOneLine() throws Exception {
+        assertNotNull(java.time.Instant.now().minus(Duration.ofMinutes(StudioServer.MAX_IDLE_MINUTES)), "the longest is one the reaper can use");
+        String over = Long.toString(StudioServer.MAX_IDLE_MINUTES + 1);
+        assertStartRefused(Map.of("FORNAX_STUDIO_IDLE_MINUTES", over),
+                "[fornax-studio] FORNAX_STUDIO_IDLE_MINUTES is \"" + over + "\", not a whole number of minutes, 0 or more");
+    }
+
     private void assertStartRefused(Map<String, String> env, String line) throws Exception {
         Process server = StudioProcess.of(StudioServer.class, tmp, env).start();
         try {
