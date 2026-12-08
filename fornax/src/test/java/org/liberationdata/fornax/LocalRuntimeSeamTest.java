@@ -65,7 +65,7 @@ public class LocalRuntimeSeamTest {
                 assertNotNull(fornax.chat("qwen3-4b"), "makes the providers; loads nothing");
                 LocalRuntime r = LocalRuntime.in(seen);
                 assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION, Capability.IMAGE,
-                        Capability.SPEECH, Capability.STEMS, Capability.SONG), r.leasable(), "every engine's provider on this one runtime, so one pool");
+                        Capability.VIDEO, Capability.SPEECH, Capability.STEMS, Capability.SONG), r.leasable(), "every engine's provider on this one runtime, so one pool");
                 var s = r.settings();
                 assertEquals(ModelPool.DEFAULT_BUDGET_BYTES, s.budgetBytes());
                 assertEquals(24L << 30, s.budgetBytes());

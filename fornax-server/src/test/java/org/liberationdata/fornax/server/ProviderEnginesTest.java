@@ -907,6 +907,68 @@ class ProviderEnginesTest {
             assertEquals("video", listed.kind());
             assertEquals(List.of(), listed.capabilities());
             assertEquals(ModelFacts.NONE, listed.facts());
+            // started with one, the server refuses it as a load does, not as a use no engine module here runs
+            ApiError refused = assertThrows(ApiError.class, e::warm);
+            assertEquals("model", refused.param);
+            assertTrue(refused.getMessage().contains("no route of this server runs"), refused.getMessage());
+        }
+    }
+
+    /**
+     * A video set on disk, which fornax-api runs in-process ({@code VideoMaker}), isn't listed here, and its load is a 400
+     * on model before anything loads: no route here runs video yet (#554).
+     */
+    @Test void aVideoSetOnDiskIsNeitherListedNorLoadedHere() throws Exception {
+        String video = ModelCatalog.of(ModelSet.Kind.VIDEO).getFirst().id();
+        downloaded(video);
+        try (var e = engines(false)) {
+            assertTrue(e.models().stream().noneMatch(m -> m.id().equals(video)), e.models().toString());
+            for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {
+                ApiError refused = assertThrows(ApiError.class, () -> e.manage(video, action), action.toString());
+                assertEquals(400, refused.status);
+                assertEquals("model", refused.param);
+                assertTrue(refused.getMessage().contains("no route of this server runs"), refused.getMessage());
+            }
+            // one not downloaded is refused alike, rather than sent to download what the server won't download
+            String other = ModelCatalog.of(ModelSet.Kind.VIDEO).getLast().id();
+            for (var action : LocalProvider.Action.values()) {
+                ApiError refused = assertThrows(ApiError.class, () -> e.manage(other, action), action.toString());
+                assertEquals(400, refused.status, action + ": " + refused.getMessage());
+                assertTrue(refused.getMessage().contains("no route of this server runs"), refused.getMessage());
+            }
+            ApiError estimate = assertThrows(ApiError.class, () -> e.estimate(other, List.of(4096)));
+            assertEquals(400, estimate.status, estimate.getMessage());
+        }
+    }
+
+    /**
+     * Every catalogue set of a kind the server has no endpoint for (video, detection, segmentation, voice activity), on
+     * disk: one rule for them all, so the listing leaves each out and every route that names it, a download's cancel
+     * among them, is the same 400 on model. A cancel answered with the model would list one {@code GET /v1/models/{id}}
+     * says isn't here.
+     */
+    @Test void everySetOfAKindWithNoRouteIsRefusedAlikeByEveryRoute() throws Exception {
+        var noRoute = ModelCatalog.all().stream().filter(m -> !ModelCatalog.hasServerEndpoint(m.kind())).toList();
+        assertEquals(Set.of(ModelSet.Kind.VIDEO, ModelSet.Kind.DETECTION, ModelSet.Kind.SEGMENTATION, ModelSet.Kind.VAD),
+                noRoute.stream().map(ModelSet::kind).collect(java.util.stream.Collectors.toSet()));
+        downloaded(noRoute.stream().map(ModelSet::id).toArray(String[]::new));
+        try (var e = engines(false)) {
+            var listed = e.models().stream().map(Engines.Listed::id).toList();
+            for (ModelSet set : noRoute) {
+                String id = set.id();
+                assertFalse(listed.contains(id), id + ": " + listed);
+                String message = id + " is a " + set.kind().name().toLowerCase(java.util.Locale.ROOT)
+                        + " model, which no route of this server runs";
+                List<org.junit.jupiter.api.function.Executable> routes = new java.util.ArrayList<>(List.of(
+                        () -> e.download(id), () -> e.cancelDownload(id), () -> e.estimate(id, List.of(4096))));
+                for (var action : LocalProvider.Action.values()) routes.add(() -> e.manage(id, action));
+                for (var route : routes) {
+                    ApiError refused = assertThrows(ApiError.class, route, id);
+                    assertEquals(400, refused.status, refused.getMessage());
+                    assertEquals("model", refused.param);
+                    assertEquals(message, refused.getMessage());
+                }
+            }
         }
     }
 
@@ -990,10 +1052,12 @@ class ProviderEnginesTest {
         /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
         volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
 
-        Fake(Shared shared) {
-            this(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
-                    Capability.IMAGE_EDIT, Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG));
-        }
+        /** What it runs unless a test says: every use a route here runs. */
+        static final Set<Capability> CAPABILITIES = Set.copyOf(EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
+                Capability.RERANK, Capability.IMAGE, Capability.IMAGE_EDIT, Capability.SPEECH, Capability.TRANSCRIPTION,
+                Capability.STEMS, Capability.SONG));
+
+        Fake(Shared shared) { this(shared, CAPABILITIES); }
 
         Fake(Shared shared, Set<Capability> capabilities) { super(shared, capabilities); }
 

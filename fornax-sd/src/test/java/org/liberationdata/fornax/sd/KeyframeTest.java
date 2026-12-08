@@ -1,4 +1,4 @@
-package org.liberationdata.fornax.studio;
+package org.liberationdata.fornax.sd;
 
 import org.junit.jupiter.api.Test;
 

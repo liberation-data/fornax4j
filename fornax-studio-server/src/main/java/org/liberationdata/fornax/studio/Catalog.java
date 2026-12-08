@@ -9,6 +9,7 @@ import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.sd.VideoGeneration;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -59,7 +60,7 @@ final class Catalog {
                 case chat, vision -> Capability.CHAT;
                 case image -> Capability.IMAGE;
                 case song -> Capability.SONG;
-                case video -> Capability.VIDEO;   // a use of Studio's own: no Fornax4j provider serves it
+                case video -> Capability.VIDEO;   // fornax-sd's VideoProvider in-process; no Fornax4j Server route yet
                 case transcription -> Capability.TRANSCRIPTION;
                 case embedding -> Capability.EMBEDDING;
                 case speech -> Capability.SPEECH;
@@ -124,11 +125,10 @@ final class Catalog {
      * ({@code TOOLS} among them where it calls tools, as the website's Tools segment shows), downloaded or not; any other
      * chat model's are what {@code template} reads from its GGUF's chat template once it is here
      * ({@link LlamaModel#templateTraits}), so one not downloaded yet isn't known to call tools. The template is read only
-     * for such a model. A kind no Fornax4j provider serves, which Studio runs itself (video), has its kind's trait alone.
+     * for such a model.
      */
     static Set<Capability> traits(Model m, Function<Path, Set<Capability>> template) {
         Capability use = m.kind().use();
-        if (!LocalModels.USES.contains(use)) return Set.of(use);
         ModelSet set = set(m);
         if (use != Capability.CHAT || LocalModels.declares(use, set)) return LocalModels.traits(use, set, Set.of());
         Path gguf = m.path("gguf");
@@ -351,9 +351,11 @@ final class Catalog {
         List<Model> out = new ArrayList<>();
         for (String variant : List.of("distilled", "dev")) {
             boolean distilled = variant.equals("distilled");
+            var d = VideoGeneration.defaults(ModelCatalog.require("ltx-2.5-" + variant));   // fornax-api's VideoMaker's too
             out.add(preset("video:ltx-2.5-" + variant, Kind.video, "LTX-2.5 22B" + (distilled ? " (recommended)" : " dev (experimental)"), "stable-diffusion.cpp",
-                    Json.obj("width", 672L, "height", 448L, "frames", 49L, "fps", 24L, "steps", distilled ? 8L : 20L,
-                            "cfg", distilled ? 1.0 : 3.0, "strength", 0.7, "twoStage", distilled, "cfgFixed", distilled),
+                    Json.obj("width", (long) d.width(), "height", (long) d.height(), "frames", (long) d.frames(),
+                            "fps", (long) d.fps(), "steps", (long) d.steps(), "cfg", d.cfg(), "strength", d.strength(),
+                            "twoStage", d.twoStage(), "cfgFixed", d.cfgFixed()),
                     part("diffusion_model", ltx, "diffusion_models/ltx-2.5-22b-" + variant + "-transformer-comfy-int8-convrot.safetensors"),
                     part("llm", ltx, "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"),
                     part("vae", ltx, "vae/ltx-2.5-video-vae-conv-bf16.safetensors"),

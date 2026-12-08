@@ -30,6 +30,8 @@ import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
+import org.liberationdata.fornax.sd.Mp4;
+import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.studio.Features.Feature;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
@@ -935,17 +937,14 @@ public final class StudioServer {
         }
     }
 
-    // VideoClip's two-stage recipe (ComfyUI's "Image to Video (LTX-2.5)", as Endless Country used it; docs/engine-notes.md).
-    private static final float[] DRAFT_SIGMAS = {1.0f, 0.99375f, 0.9875f, 0.98125f, 0.975f, 0.909375f, 0.725f, 0.421875f, 0.0f};
-    private static final float[] REFINE_SIGMAS = {0.85f, 0.725f, 0.4219f, 0.0f};
-
     /**
      * {"model", "prompt", "image" (the first frame: a data: URL or base64 of a PNG or JPEG, of any size: it is cropped about
      * its centre to the clip's shape. Not one with a side under 64, or over 2.4 times the other), "width", "height",
      * "frames", "fps", "steps", "cfg", "seed", "audio" (true), "twoStage" (the model's own), "strength"}: the preset's defaults for those left
-     * out. Two-stage drafts at width x height with manual sigmas, upscales the latent x2 with the learned upscaler and
-     * refines, so the clip is twice the size; otherwise one pass at width x height in steps. Without audio, the model is
-     * loaded without its audio VAE.
+     * out. The recipe is fornax-sd's ({@link VideoGeneration}), as fornax-api's {@code VideoMaker} renders it: two-stage
+     * drafts at width x height with manual sigmas, upscales the latent x2 with the learned upscaler and refines, so the
+     * clip is twice the size; otherwise one pass at width x height in steps. Without audio, the model is loaded without
+     * its audio VAE ({@link Studio#silent}).
      */
     private void video(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex);
@@ -959,32 +958,16 @@ public final class StudioServer {
         double cfg = Json.dbl(req, "cfg", Json.dbl(d, "cfg", 1.0));
         boolean canTwoStage = Json.bool(d, "twoStage", true);
         boolean twoStage = Json.bool(req, "twoStage", canTwoStage), audio = Json.bool(req, "audio", true);
-        if (twoStage && !canTwoStage) throw new IllegalArgumentException(m.name() + " has no two-stage recipe: the steps of two-stage are"
-                + " the distilled model's, and can leave this one unfinished. Use one pass (\"twoStage\": false), or the distilled model");
-        if (Json.bool(d, "cfgFixed", false) && cfg != 1) throw new IllegalArgumentException(m.name() + " is made for a guidance (cfg) of 1, and this is " + cfg);
+        VideoGeneration.check(m.name(), canTwoStage, Json.bool(d, "cfgFixed", false), twoStage, cfg);
         long seed = Json.num(req, "seed", -1);
         if (seed < 0) seed = (long) (Math.random() * Integer.MAX_VALUE);
-        if (width % 16 != 0 || height % 16 != 0 || width < 128 || height < 128 || width > 1536 || height > 1536) {
-            throw new IllegalArgumentException("width and height are multiples of 16, from 128 to 1536");
-        }
-        if (frames < 9 || frames % 8 != 1) throw new IllegalArgumentException("frames are 8n + 1, from 9 up");
-        if (fps < 1 || fps > 60) throw new IllegalArgumentException("fps is from 1 to 60");
+        Requests.videoSize(width, height);
+        Requests.videoFrames(frames);
+        Requests.videoFps(fps);
         BufferedImage first = image(Json.str(req, "image", ""));
 
-        Map<String, Object> extra = new java.util.HashMap<>(Map.of("sample.method", "euler", "sample.scheduler", "ltx2"));
-        if (twoStage) {
-            extra.put("sample.method", "euler_a");
-            extra.put("sample.sigmas", DRAFT_SIGMAS);
-            extra.put("strength", Json.dbl(req, "strength", Json.dbl(d, "strength", 0.7)));
-            extra.put("hires.enabled", true);
-            // sd.cpp runs the learned upscaler only when hires.upscaler is "model"; it otherwise interpolates, which ghosts.
-            extra.put("hires.upscaler", "model");
-            extra.put("hires.model_path", m.path("upscaler").toString());
-            extra.put("hires.sigmas", REFINE_SIGMAS);
-            // Tiled decode: short GPU dispatches stay under the driver's compute timeout.
-            extra.put("vae_tiling.enabled", true);
-        }
-        var request = new DiffusionModel.VideoRequest(prompt, width, height, frames, fps, steps, cfg, seed).withExtra(extra);
+        var request = VideoGeneration.request(prompt, width, height, frames, fps, steps, cfg, seed, twoStage,
+                Json.dbl(req, "strength", Json.dbl(d, "strength", 0.7)), twoStage ? m.path("upscaler") : null);
         if (first != null) request = request.withInitImage(keyframe(first, width, height, twoStage));
         var model = audio ? m : studio.silent(m);
 
@@ -993,11 +976,10 @@ public final class StudioServer {
                 sse.send("status", Json.obj("state", "generating"));
                 long t0 = System.nanoTime();
                 // The draft's steps, then the refine's: each stage counts from 1 again.
-                var stage = new AtomicInteger(1);
-                var last = new AtomicInteger();
+                var stages = new VideoGeneration.Stages(request);
                 var video = lease.model().film(request, (s, n, secs) -> {
-                    if (s < last.getAndSet(s)) stage.incrementAndGet();
-                    sse.stream("progress", Json.obj("step", s, "steps", n, "secondsPerStep", secs, "stage", stage.get(),
+                    int stage = stages.stage(s);
+                    sse.stream("progress", Json.obj("step", s, "steps", n, "secondsPerStep", secs, "stage", stage,
                             "stages", twoStage ? 2 : 1));
                 });
                 double seconds = (System.nanoTime() - t0) / 1e9;
@@ -1378,11 +1360,7 @@ public final class StudioServer {
      * to them (halves up), so this does too.
      */
     BufferedImage keyframe(BufferedImage first, int width, int height, boolean twoStage) throws IOException {
-        width = (width + 16) / 32 * 32;
-        height = (height + 16) / 32 * 32;
-        if (!twoStage) return Keyframe.cover(first, width, height);
-        // LTX was trained on compressed frames: the keyframe goes through H.264 at CRF 18 first, as LTXVPreprocess does.
-        return Mp4.preprocess(Keyframe.cover(first, width * 2, height * 2), 18, ffmpeg);
+        return VideoGeneration.keyframe(first, width, height, twoStage, ffmpeg);
     }
 
     /**

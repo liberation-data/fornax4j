@@ -98,6 +98,7 @@ class FornaxTest {
                  "/v1/models/short-images", "/v1/models/extra-images" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"image\",\"speech\"]}");
             case "/v1/models/kokoro" -> send(ex, 200, "{\"id\":\"kokoro\",\"capabilities\":[\"speech\"]}");
+            case "/v1/models/ltx-2.5-distilled" -> send(ex, 200, "{\"id\":\"ltx-2.5-distilled\",\"capabilities\":[\"video\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
             case "/v1/models/garbled" -> send(ex, 200, "<html>");
             case "/v1/chat/completions" -> {
@@ -397,6 +398,56 @@ class FornaxTest {
             assertTrue(m.is(Embedder.class));
             assertFalse(m.is(Transcriber.class));
             assertFalse(seen.containsKey("/v1/chat/completions"));
+        }
+    }
+
+    /**
+     * {@code videoMaker} for a model on a server: no server serves video yet, so it is refused before any request, as
+     * a trait run in-process with no engine here is, naming where it runs. Whatever the name, and whether or not the
+     * server has it: the server's answer couldn't make it a VideoMaker.
+     */
+    @Test
+    void aVideoMakerOnAServerIsRefusedBeforeAnyRequest() {
+        try (Fornax fornax = remote()) {
+            for (String id : List.of("ltx-2.5-distilled", "qwen3-4b", "nothing-by-this-name")) {
+                var e = assertThrows(IllegalStateException.class, () -> fornax.videoMaker(id), id);
+                assertEquals("VIDEO isn't served by a Fornax4j Server; run it in-process with org.fornax4j:fornax-sd (or "
+                        + "org.fornax4j:fornax, every engine) and fornax.model." + id + ".server=local", e.getMessage());
+            }
+            assertEquals(Set.of(), seen.keySet(), "nothing asked of the server");
+        }
+        // a per-model setting that runs it here is asked here, not refused for the server
+        var config = FornaxConfig.builder().server(url, "k1").local("ltx-2.5-distilled").build();
+        try (Fornax fornax = Fornax.open(config)) {
+            var e = assertThrows(IllegalStateException.class, () -> fornax.videoMaker("ltx-2.5-distilled"));
+            assertTrue(e.getMessage().startsWith("No local provider for VIDEO: add org.fornax4j:fornax-sd"), e.getMessage());
+            assertEquals(Set.of(), seen.keySet());
+        }
+    }
+
+    /**
+     * A server serves every trait with an interface but video, by the one rule both a typed open and the server's
+     * listing go by ({@code RemoteServer.serves}): each other typed open is asked of the server, and video alone is
+     * refused up front.
+     */
+    @Test
+    void aServerServesEveryTraitButVideo() {
+        for (Capability c : Capability.values()) {
+            if (c.api() == null) continue;
+            assertEquals(c != Capability.VIDEO, RemoteServer.serves(c.api()), c.toString());
+        }
+    }
+
+    /**
+     * A server that lists a set with {@code video}, as one with #554's route will: this client makes video in-process
+     * alone, so the server's set, opened, is one without the trait, not cast to a VideoMaker its handle isn't.
+     */
+    @Test
+    void aServersVideoSetIsOpenedWithoutTheTrait() {
+        try (Fornax fornax = remote()) {
+            Model m = fornax.open("ltx-2.5-distilled");
+            assertFalse(m.is(VideoMaker.class));
+            assertThrows(UnsupportedCapabilityException.class, () -> m.as(VideoMaker.class));
         }
     }
 
@@ -1305,6 +1356,8 @@ class FornaxTest {
     void capabilityInterfacesMapToTraits() {
         assertEquals(Capability.CHAT, Capability.of(Chat.class));
         assertEquals(Embedder.class, Capability.EMBEDDING.api());
+        assertEquals(Capability.VIDEO, Capability.of(VideoMaker.class));
+        assertEquals("fornax-sd", Capability.VIDEO.module());
         assertThrows(IllegalArgumentException.class, () -> Capability.of(String.class));
         assertNull(Capability.fromWire("telepathy"));
         assertEquals(Capability.AUDIO_INPUT, Capability.fromWire("audio_input"));
@@ -1490,6 +1543,8 @@ class FornaxTest {
                     .startsWith("No local provider for IMAGE: add org.fornax4j:fornax-sd"));
             assertTrue(assertThrows(IllegalStateException.class, () -> fornax.speaker("kokoro")).getMessage()
                     .startsWith("No local provider for SPEECH: add org.fornax4j:fornax-tts"));
+            assertTrue(assertThrows(IllegalStateException.class, () -> fornax.videoMaker("ltx-2.5-distilled")).getMessage()
+                    .startsWith("No local provider for VIDEO: add org.fornax4j:fornax-sd"));
         }
         assertEquals(Capability.IMAGE, Capability.of(ImageMaker.class));
         assertEquals(Speaker.class, Capability.SPEECH.api());

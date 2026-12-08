@@ -60,6 +60,8 @@ abstract class ModelsContract {
     static final String CHAT = "qwen3-0.6b", IMAGE = "flux2-klein", SPEECH = "kokoro", TRANSCRIPTION = "whisper-base.en";
     /** An image set that needs a picture to edit, on disk too: it has only IMAGE_EDIT. */
     static final String EDIT = "qwen-image-edit";
+    /** A video set: on disk only where a test puts it there. */
+    static final String VIDEO = "ltx-2.5-distilled";
     /** A song set, on disk too. */
     static final String SONG = "ace-step-turbo";
     /** Qwen3-ASR's sets, on disk too: transcription as text alone, through llama.cpp (#553). */

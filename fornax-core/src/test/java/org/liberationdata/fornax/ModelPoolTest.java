@@ -1113,6 +1113,87 @@ class ModelPoolTest {
         }
     }
 
+    /**
+     * A lease told when it waits its turn: not for a model free when asked, once for one in use, before it waits, and
+     * a listener that throws fails the lease with nothing held, so the model stays free for the next.
+     */
+    @Test
+    void aLeaseThatWaitsItsTurnIsToldOnceBeforeItWaits() throws Exception {
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var pool = roomy(100)) {
+            AtomicInteger told = new AtomicInteger();
+            pool.acquire("a", 10, 1, ModelPool.Admission.ON_DEMAND, null, false, told::incrementAndGet,
+                    () -> new Fake("a", log)).close();
+            assertEquals(0, told.get(), "free: not told");
+
+            var held = pool.acquire("a", 10, () -> new Fake("a", log));
+            CountDownLatch waiting = new CountDownLatch(1);
+            var second = java.util.concurrent.CompletableFuture.runAsync(() -> pool.acquire("a", 10, 1,
+                    ModelPool.Admission.ON_DEMAND, null, false, () -> { told.incrementAndGet(); waiting.countDown(); },
+                    () -> new Fake("a", log)).close());
+            assertTrue(waiting.await(10, TimeUnit.SECONDS), "told while the first holds it");
+            assertFalse(second.isDone(), "and still waiting");
+            held.close();
+            second.get(10, TimeUnit.SECONDS);
+            assertEquals(1, told.get(), "once");
+
+            var again = pool.acquire("a", 10, () -> new Fake("a", log));
+            var refused = java.util.concurrent.CompletableFuture.runAsync(() -> pool.acquire("a", 10, 1,
+                    ModelPool.Admission.ON_DEMAND, null, false, () -> { throw new IllegalStateException("no queue"); },
+                    () -> new Fake("a", log)).close());
+            var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> refused.get(10, TimeUnit.SECONDS));
+            assertEquals("no queue", e.getCause().getMessage());
+            again.close();
+            pool.acquire("a", 10, () -> new Fake("a", log)).close();   // free: the refused lease held nothing
+            assertEquals(List.of("load a"), log);
+        }
+    }
+
+    /**
+     * A lease told when it waits keeps the line's order: with a turn free but an unload queued for every turn, it is
+     * told it waits and goes after the unload, not past it. One with an interrupt pending isn't told, waits its turn all
+     * the same, and keeps the interrupt.
+     */
+    @Test @org.junit.jupiter.api.Timeout(20)
+    void aLeaseToldWhenItWaitsKeepsTheLinesOrderAndAnInterrupt() throws Exception {
+        List<String> log = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var pool = roomy(100)) {
+            AtomicInteger told = new AtomicInteger();
+            Thread unloading, after;
+            var held = pool.acquire("a", 10, 2, () -> new Fake("a", log));
+            try {
+                unloading = Thread.ofPlatform().start(() -> pool.unload("a"));
+                while (unloading.getState() != Thread.State.WAITING) Thread.sleep(10);   // for both turns, one free
+                after = Thread.ofPlatform().start(() -> pool.acquire("a", 10, 2, ModelPool.Admission.ON_DEMAND, null,
+                        false, told::incrementAndGet, () -> new Fake("a", log)).close());
+                while (after.getState() != Thread.State.WAITING && after.isAlive()) Thread.sleep(10);
+                assertTrue(after.isAlive(), "queued behind the unload, not past it: " + log);
+                assertEquals(1, told.get(), "told it waits");
+            } finally { held.close(); }   // on a failure too, or the pool's close would wait for it
+            unloading.join(5000);
+            after.join(5000);
+            assertEquals(List.of("load a", "close a", "load a"), log, "the unload, then the lease that waited for it");
+
+            boolean[] interrupted = new boolean[1];
+            Thread interruptedLease;
+            var b = pool.acquire("b", 10, () -> new Fake("b", log));
+            try {
+                interruptedLease = Thread.ofPlatform().start(() -> {
+                    Thread.currentThread().interrupt();
+                    pool.acquire("b", 10, 1, ModelPool.Admission.ON_DEMAND, null, false, told::incrementAndGet,
+                            () -> new Fake("b", log)).close();
+                    interrupted[0] = Thread.currentThread().isInterrupted();
+                });
+                while (interruptedLease.getState() != Thread.State.WAITING && interruptedLease.isAlive())
+                    Thread.sleep(10);
+                assertTrue(interruptedLease.isAlive(), "waits its turn");
+                assertEquals(1, told.get(), "not told: the interrupt isn't the lease's");
+            } finally { b.close(); }
+            interruptedLease.join(5000);
+            assertTrue(interrupted[0], "the interrupt kept");
+        }
+    }
+
     /** A pin for another variant of a loaded model is refused before it pins it: the model is kept as it was, unpinned. */
     @Test
     void aPinForAnotherVariantIsRefusedBeforeItPins() {

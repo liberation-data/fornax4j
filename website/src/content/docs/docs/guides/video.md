@@ -25,6 +25,64 @@ The upscaler is only for the [two-stage recipe](#the-two-stage-recipe). Start wi
 to finish in few steps. The undistilled `dev` is the same size, takes about 20 steps at CFG 3 in one pass, and is for
 experiments: in our few comparisons it wasn't the better one, and its sound was less reliable. For it, `fornax pull ltx-2.5-dev`.
 
+## With fornax-api
+
+`VideoMaker` makes a clip in a few lines, as Fornax Studio does: you give a prompt (and, if you like, a first frame),
+and get an mp4 back. It runs each set's recommended recipe: the distilled set's [two-stage recipe](#the-two-stage-recipe)
+and dev's one pass, with Studio's defaults. Add `org.fornax4j:fornax-sd` (or `org.fornax4j:fornax`), and install
+**ffmpeg**, which makes the mp4 (on the `PATH`, or where Homebrew puts it). Without ffmpeg a call fails at once, naming
+it, before anything loads.
+
+<!-- snippet: Video#videoMaker -->
+```java
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.VideoMaker;
+import org.liberationdata.fornax.api.VideoRequest;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+try (Fornax fornax = Fornax.open()) {
+    VideoMaker maker = fornax.videoMaker("ltx-2.5-distilled");
+    var request = VideoRequest.of("a potter at a wheel, warm light, the hum of the wheel")
+            .withSize(384, 256)                  // the draft's: the distilled set's clip is twice it, 768x512
+            .withSeed(7)
+            .withImage(Image.of(Files.readAllBytes(Path.of("first.png"))));   // optional
+    var video = maker.videoAsync(request, p -> System.out.printf("%s stage %d/%d step %d/%d (%.0f%%)%n",
+            p.phase(), p.stage(), p.stages(), p.step(), p.steps(), 100 * p.fraction())).get();
+    Files.write(Path.of("clip.mp4"), video.mp4());   // video.seed() makes it again
+}
+```
+
+- **The request.** `VideoRequest.of(prompt)` is Studio's default clip: a 672x448 draft, 49 frames at 24 fps (about
+  two seconds), the set's own steps and guidance, a random seed, with sound. Sides are multiples of 16 from 128 to
+  1536, frames are 8n + 1 from 9 up, and fps is from 1 to 60. These are checked before anything loads.
+- **The size is the draft's.** `ltx-2.5-distilled` refines its draft at twice the size, so its clip is twice the
+  request's; `ltx-2.5-dev` renders at the request's size. LTX's sides are multiples of 32, so a side that isn't is
+  rounded to one, halves up (a 144 draft is 160). The `Video` says the clip's `width()` and `height()`.
+- **Guidance.** The distilled set takes a cfg scale of 1 alone; dev's is 3 unless you ask for another. Its steps are
+  fixed by the two-stage recipe's sigmas (8 for the draft, 3 for the refine); dev takes 20 unless you ask.
+- **A first frame** (`withImage`, a PNG) is cropped about its centre to the clip's shape and scaled to its size, and for
+  two-stage passed through one H.264 frame first, as described [below](#sing-to-a-song-audio-to-video).
+- **Without sound** (`withAudio(false)`), the same model runs as it was trained, and the track is left out of the mp4.
+- **Progress.** `videoAsync` tells you where the clip is as it goes: `QUEUED` while it waits its turn for the model
+  (one clip at a time; its `queuePosition()` is its place in the line where that is known, -1 where it isn't, as
+  in-process, and 0 once it runs), then `LOADING`, `GENERATING` and `ENCODING`, the step of each stage (the two-stage
+  recipe's draft is stage 1 and its refine stage 2, each counting from 1), and the `fraction()` of all the steps done.
+  Take each as where the clip is now: a step may be skipped or told twice, so don't count calls. Cancelling the future
+  stops the clip between steps.
+
+The sets are about 40 GB of weights, more than `Fornax`'s default 24 GB memory budget, and a set's size in the pool
+counts what a clip takes besides. A call still loads it when the machine has that much memory free, as any call may go
+past the budget, unloading idle models first; `Fornax.load` and `pin`, which stay within the budget, refuse it. A video
+model runs in-process only for now: a Fornax4j Server route for it is on the way
+([#554](https://github.com/liberation-data/fornax4j/issues/554)). Until then, `fornax.videoMaker(id)` for a model your
+config puts on a server is an `IllegalStateException` saying so, before any request: set
+`fornax.model.<id>.server=local` to run it here.
+
+The rest of this page uses `DiffusionModel` directly, for full control of the request.
+
 ## A clip with sound
 
 `Config.builder().model("ltx-2.5-distilled")` (or `"ltx-2.5-dev"`) names the four model files, downloading what's
@@ -58,8 +116,9 @@ try (var model = new DiffusionModel(config)) {
 ```
 
 `generateVideo` returns a `Video`: its `frames` as `BufferedImage`s, its `fps`, and its `audio` (an `Audio`, the same
-type the song and speech models return, or `null` for a model without sound). Fornax4j doesn't encode video files; write
-the frames and the audio out and join them with ffmpeg, as the example does.
+type the song and speech models return, or `null` for a model without sound). `DiffusionModel` doesn't encode video
+files; write the frames and the audio out and join them with ffmpeg, as the example does (`VideoMaker` does that for
+you).
 
 The distilled model takes 8 steps at CFG 1; `dev` takes about 20 at CFG 3.
 

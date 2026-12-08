@@ -76,7 +76,7 @@ import java.util.function.UnaryOperator;
  * chose this computer, so Studio doesn't offer to change it; {@code settings} or none: Studio's to change). Any other
  * marker stops the backend at start. The key is read from the environment only, as the studio's secret is, so that
  * {@code ps} doesn't show it; it is held by fornax-api's client and, for the server's {@code /health} alone
- * ({@link #health}), by this, never reported, logged or given to a process the backend starts ({@link Mp4}). With no server, {@code FORNAX_LOCAL=off} makes every model refuse; with one it
+ * ({@link #health}), by this, never reported, logged or given to a process the backend starts (fornax-sd's {@code Mp4}). With no server, {@code FORNAX_LOCAL=off} makes every model refuse; with one it
  * changes nothing, as then no model runs on this computer at all (fornax4j#417).
  *
  * <p>Each chat, tool-calling, vision, image, song and transcription request is placed on its own ({@link #place}): a

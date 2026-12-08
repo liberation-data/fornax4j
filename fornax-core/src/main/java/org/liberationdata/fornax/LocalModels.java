@@ -62,7 +62,8 @@ public final class LocalModels {
             Capability.SPEECH, "speech",
             Capability.TRANSCRIPTION, "transcription",
             Capability.STEMS, "stem separation",
-            Capability.SONG, "song generation"));
+            Capability.SONG, "song generation",
+            Capability.VIDEO, "video generation"));
     /** The catalogue kind whose models each use takes (chat's with vision's); embeddings name theirs by file. */
     private static final Map<Capability, Kind> KIND = new EnumMap<>(Map.of(
             Capability.CHAT, Kind.CHAT,
@@ -70,7 +71,8 @@ public final class LocalModels {
             Capability.IMAGE, Kind.IMAGE,
             Capability.SPEECH, Kind.SPEECH,
             Capability.TRANSCRIPTION, Kind.TRANSCRIPTION,
-            Capability.SONG, Kind.SONG));
+            Capability.SONG, Kind.SONG,
+            Capability.VIDEO, Kind.VIDEO));
     /** The uses a model is found for: {@link #find} refuses the other capabilities, which are traits, not uses. */
     public static final Set<Capability> USES = Collections.unmodifiableSet(WHAT.keySet());
     /**
@@ -260,6 +262,7 @@ public final class LocalModels {
             case SPEECH -> Capability.SPEECH;
             case TRANSCRIPTION -> Capability.TRANSCRIPTION;
             case SONG -> Capability.SONG;
+            case VIDEO -> Capability.VIDEO;
             default -> Capability.CHAT;
         };
         if (GgufHeader.stems(header)) return Capability.STEMS;
@@ -407,7 +410,8 @@ public final class LocalModels {
     private Found locate(String name, Capability use, boolean fetch) {
         String transcriptionRole = "model";
         // needs a catalogue set, not one file
-        boolean needsSet = use == Capability.IMAGE || use == Capability.SPEECH || use == Capability.SONG;
+        boolean needsSet = use == Capability.IMAGE || use == Capability.SPEECH || use == Capability.SONG
+                || use == Capability.VIDEO;
         if (ModelReferences.isPath(name)) {
             if (needsSet)
                 throw new IllegalArgumentException(name + ": " + what(use) + " needs several files; name one by its alias: "
@@ -641,8 +645,8 @@ public final class LocalModels {
     public record Here(String id, Capability use, Set<Capability> traits, boolean loaded) {}
 
     /**
-     * The models here for these uses, each once: those loaded now or loading, then the catalogue's downloaded models of kinds an
-     * endpoint takes ({@link ModelCatalog#hasServerEndpoint}), then the embedding models known by name
+     * The models here for these uses, each once: those loaded now or loading, then the catalogue's downloaded models of the
+     * kinds these uses take (none of a kind no use takes, such as detection's), then the embedding models known by name
      * that are downloaded, then those downloaded because a caller asked ({@link #requested(String)}). The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
      * these, so the two list the same models; each adds its own (the server, the models it was started with).
      */
@@ -667,9 +671,9 @@ public final class LocalModels {
                         e.loaded()));
         }
         for (ModelSet m : ModelCatalog.all()) {
-            if (out.containsKey(m.id()) || !ModelCatalog.hasServerEndpoint(m.kind())) continue;
+            if (out.containsKey(m.id())) continue;
             Capability use = use(m.id(), Optional.empty());
-            if (uses.contains(use) && hub.status(m).available())
+            if (uses.contains(use) && fits(m.kind(), use) && hub.status(m).available())
                 out.put(m.id(), new Here(m.id(), use, traits(m.id(), use, m, template), false));
         }
         if (uses.contains(Capability.EMBEDDING))
@@ -828,21 +832,23 @@ public final class LocalModels {
      */
     public <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                               ModelPool.Admission admission, Function<Found, M> loader) {
-        return lease(f, extraBytes, slots, admission, null, false, loader);
+        return lease(f, extraBytes, slots, admission, null, false, null, loader);
     }
 
     /**
      * {@link #lease(Found, long, int, ModelPool.Admission, Function)}, loaded as {@code variant} if this loads it, and
      * with {@code mustMatch} refused for a model loaded, or loading, as another
-     * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Supplier)}).
+     * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Supplier)}), telling
+     * {@code waiting} (null for no one) if it waits its turn for a model in use
+     * ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean, Runnable, Supplier)}).
      *
      * @throws VariantMismatchException with {@code mustMatch}, for a model loaded as another variant
      */
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                        ModelPool.Admission admission, Object variant, boolean mustMatch,
-                                                       Function<Found, M> loader) {
+                                                       Runnable waiting, Function<Found, M> loader) {
         long size = sizeBytes(f, extraBytes);
-        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, logged(f, loader)); }
+        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 

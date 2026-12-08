@@ -212,6 +212,9 @@ Stems stems = fornax.stemSeparator("thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32
 Files.write(Path.of("vocals.wav"), stems.get("vocals").wav());
 ```
 
+A `VideoMaker` makes a clip with sound from a prompt and, if given, a first frame, handed back as an mp4: in-process
+for now (`fornax-sd`), and it needs ffmpeg installed. See [Video](/docs/guides/video/#with-fornax-api).
+
 ## Loading, unloading and pinning
 
 A model loads on its first call, and may be unloaded to make room for another or once it has been idle. A host that
