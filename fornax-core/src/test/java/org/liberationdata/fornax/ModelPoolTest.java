@@ -237,8 +237,8 @@ class ModelPoolTest {
     void aKeyKeepsItsConcurrency() {
         try (var pool = new ModelPool(100, null)) {
             pool.acquire("a", 10, 2, () -> new Fake("a", new ArrayList<>())).close();
-            assertThrows(IllegalArgumentException.class, () -> pool.acquire("a", 10, () -> new Fake("a", new ArrayList<>())));
-            assertThrows(IllegalArgumentException.class, () -> pool.acquire("b", 10, 0, () -> new Fake("b", new ArrayList<>())));
+            assertThrows(IllegalArgumentException.class, () -> pool.acquire("a", 10, () -> new Fake("a", new ArrayList<>())).close());
+            assertThrows(IllegalArgumentException.class, () -> pool.acquire("b", 10, 0, () -> new Fake("b", new ArrayList<>())).close());
         }
     }
 
@@ -475,7 +475,7 @@ class ModelPoolTest {
         try (var pool = on(machine, 100)) {
             pool.acquire("idle", 60, () -> new Fake("idle", log)).close();
             var e = assertThrows(NoRoomException.class,
-                    () -> pool.acquire("b", 50, 1, ModelPool.Admission.STRICT, () -> new Fake("b", log)));
+                    () -> pool.acquire("b", 50, 1, ModelPool.Admission.STRICT, () -> new Fake("b", log)).close());
             assertEquals(List.of("load idle"), log, "nothing is unloaded for a strict load");
             assertEquals(List.of(new NoRoomException.Holder("idle", 60, false, false)), e.holders());
             assertEquals(40, e.available());
@@ -483,7 +483,7 @@ class ModelPoolTest {
 
             machine.free = 520L;   // 40 fits in the budget, but would leave 480 of the machine free
             var floor = assertThrows(NoRoomException.class,
-                    () -> pool.acquire("c", 40, 1, ModelPool.Admission.STRICT, () -> new Fake("c", log)));
+                    () -> pool.acquire("c", 40, 1, ModelPool.Admission.STRICT, () -> new Fake("c", log)).close());
             assertTrue(floor.getMessage().contains("It fits in the budget, but loading it would leave"), floor.getMessage());
             machine.free = 540L;
             pool.acquire("c", 40, 1, ModelPool.Admission.STRICT, () -> new Fake("c", log)).close();
@@ -497,7 +497,7 @@ class ModelPoolTest {
         try (var pool = on(new Machine(null), 100)) {
             pool.acquire("a", 60, 1, ModelPool.Admission.STRICT, () -> new Fake("a", new ArrayList<>())).close();
             assertThrows(NoRoomException.class,
-                    () -> pool.acquire("b", 50, 1, ModelPool.Admission.STRICT, () -> new Fake("b", new ArrayList<>())));
+                    () -> pool.acquire("b", 50, 1, ModelPool.Admission.STRICT, () -> new Fake("b", new ArrayList<>())).close());
         }
     }
 
