@@ -227,11 +227,25 @@ public final class LocalModels {
      * other header.
      */
     public static Optional<String> encoder(Map<String, Object> header) {
-        return GgufHeader.encoderOnly(header).map(arch -> switch (arch) {
-            case "t5encoder" -> "a text encoder that image and video models use (t5encoder), not a model to run on its own";
-            default -> "an encoder that other models use (" + arch + ": a vision or audio model's projector, or an image"
-                    + " model's text encoder), not a model to run on its own";
-        });
+        return GgufHeader.encoderOnly(header).map(arch -> encoderWords(arch, false));
+    }
+
+    /**
+     * {@link #encoder} said of several GGUFs that share this header's architecture, as a repo's quantizations do:
+     * "text encoders that image and video models use (t5encoder), not models to run on their own" (#594). Empty for
+     * any other header.
+     */
+    public static Optional<String> encoders(Map<String, Object> header) {
+        return GgufHeader.encoderOnly(header).map(arch -> encoderWords(arch, true));
+    }
+
+    private static String encoderWords(String arch, boolean several) {
+        String own = several ? ", not models to run on their own" : ", not a model to run on its own";
+        return switch (arch) {
+            case "t5encoder" -> (several ? "text encoders" : "a text encoder") + " that image and video models use (t5encoder)" + own;
+            default -> (several ? "encoders" : "an encoder") + " that other models use (" + arch + ": a vision or audio model's"
+                    + " projector, or an image model's text encoder)" + own;
+        };
     }
 
     /**
