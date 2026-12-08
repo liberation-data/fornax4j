@@ -601,8 +601,9 @@ class ModelRoutesTest {
 
     /**
      * A GGUF that is an encoder for another model to use (a text encoder that image and video models use, a clip
-     * encoder) is a 400 on model by path, saying what it is, for chat, embeddings and a load alike: it has no use of its
-     * own, where its header, with no pooling type, would have had it loaded for chat (#590). Nothing is loaded.
+     * encoder) is a 400 on model by path, saying what it is, for chat, embeddings, a rerank, a load, a pin and an
+     * estimate alike: it has no use of its own, where its header, with no pooling type, would have had it loaded for chat
+     * (#590). Nothing is loaded.
      */
     @Test void anEncoderGgufIsRefusedByPathSayingWhatItIs() throws Exception {
         Path umt5 = Files.write(dir.resolve("umt5-xxl-encoder-Q8_0.gguf"), org.liberationdata.fornax.hub.GgufHeaderTest.gguf(
@@ -618,7 +619,8 @@ class ModelRoutesTest {
             for (var res : List.of(
                     post("/v1/chat/completions", "{\"model\": " + m + ", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"),
                     post("/v1/embeddings", "{\"model\": " + m + ", \"input\": \"Hi\"}"),
-                    post("/v1/models/" + p + "/load"))) {
+                    rerank(p), post("/v1/models/" + p + "/load"), post("/v1/models/" + p + "/pin"),
+                    estimate(p.toString(), "?context_length=4096"))) {
                 assertEquals(400, res.statusCode(), res.body());
                 assertEquals("model", get(json(res), "error", "param"), res.body());
                 assertEquals(said, get(json(res), "error", "message"), res.body());

@@ -246,7 +246,8 @@ public abstract class InProcessProvider implements LocalProvider {
      * catalogue alias, a reference's form and a path's file (its header, for what it is) are looked at, and the chat
      * template of a chat model that isn't the catalogue's, once its GGUF is on disk ({@link #templateTraits}).
      *
-     * @throws IllegalArgumentException for a model of its kind that the lookup refuses ({@link LocalModels#find})
+     * @throws ModelRefusedException   for a model of its kind that the lookup refuses ({@link LocalModels#find}), as
+     *                                  a call refuses it: an encoder for another model to use, say
      * @throws UnknownModelException    for a model of its kind its runtime doesn't serve (one not downloaded, when the
      *                                  runtime allows no downloads), with the runtime's wording of what to do about it
      * @throws IllegalStateException    for a model of its use that another engine's module runs, when no provider here
@@ -261,6 +262,7 @@ public abstract class InProcessProvider implements LocalProvider {
             if (namesNothing(id)) return null;   // for the next provider, and else Fornax's own "no model here"
             throw e;   // one of its own it won't serve: the refusal says how to serve it, which "no model here" wouldn't
         }
+        catch (IllegalArgumentException refused) { throw new ModelRefusedException(refused); }   // as a call says it
         ModelSet set = f.set();
         Function<Path, Set<Capability>> read = templateReader();
         // the catalogue's declared traits need no template

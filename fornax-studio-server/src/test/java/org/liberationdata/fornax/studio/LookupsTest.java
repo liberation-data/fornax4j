@@ -594,6 +594,24 @@ class LookupsTest {
         assertFalse(Files.exists(dir.resolve("hub").resolve("models--city96--umt5-xxl-encoder-gguf")), "a lookup downloads nothing");
     }
 
+    /**
+     * A vision model's repo: its model is looked up as any other, the mmproj beside it not read, while its mmproj named
+     * alone by its tag is refused as the encoder its header says it is (#590).
+     */
+    @Test void aVisionModelIsLookedUpButItsMmprojAloneIsRefused() throws Exception {
+        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"});
+        byte[] mmproj = GgufHeaderTest.gguf("general.architecture", "clip", "clip.has_vision_encoder", true);
+        repos.put("acme/vision-GGUF", Map.of("vision-Q8_0.gguf", java.util.Arrays.copyOf(model, model.length + 4096),
+                "mmproj-F16.gguf", java.util.Arrays.copyOf(mmproj, mmproj.length + 4096)));
+        cards.put("acme/vision-GGUF", Map.of("gated", false, "gguf", Map.of("architecture", "clip")));
+        var r = lookup("acme/vision-GGUF:Q8_0");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals("chat", Json.object(r.body()).get("kind"));
+        r = lookup("acme/vision-GGUF:mmproj-F16.gguf");
+        assertEquals(422, r.statusCode(), r.body());
+        assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
+    }
+
     @Test void aRepoTheHubDoesntHaveIsNotFound() throws Exception {
         var r = lookup("acme/nothing-GGUF:Q4_K_M");
         assertEquals(404, r.statusCode(), r.body());

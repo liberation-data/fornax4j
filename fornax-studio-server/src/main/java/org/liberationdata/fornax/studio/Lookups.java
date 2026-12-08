@@ -207,7 +207,8 @@ final class Lookups {
      * answered all the same.
      */
     private static Map<String, Object> header(RepoIndex index, ModelRef ref, String commit, List<String> picked) {
-        String model = picked.stream().filter(p -> GgufFiles.isGguf(p) && !GgufFiles.isAuxiliary(p)).sorted().findFirst().orElse(null);
+        // an mmproj only when the tag names it alone (ModelRef.pick), so that its header, an encoder's, refuses it
+        String model = picked.stream().filter(GgufFiles::isGguf).sorted().findFirst().orElse(null);
         if (model == null) return null;
         try { return index.ggufMetadata(ref.repo(), commit, model, key -> key.startsWith("tokenizer.")).orElse(null); }
         catch (IOException | IllegalArgumentException e) { return null; }

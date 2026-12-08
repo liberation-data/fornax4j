@@ -225,6 +225,10 @@ class LocalModelsTest {
             assertEquals(clip + " is " + CLIP, badRequest(() -> m.find(clip, use, true)), use.toString());
         }
         assertEquals("CHAT:" + t5, m.find(t5, Capability.CHAT, true).key(), "a T5 that decodes is no encoder alone");
+        m.requested(umt5);
+        m.requested(t5);
+        assertEquals(List.of(t5), m.here(LocalModels.USES).stream().map(LocalModels.Here::id).filter(id -> id.endsWith(".gguf")).toList(),
+                "an encoder downloaded when asked isn't listed, as it has no use to list it for");
         assertEquals(Optional.of(T5ENCODER), LocalModels.encoder(header("general.architecture", "t5encoder")));
         assertEquals(Optional.empty(), LocalModels.encoder(header("general.architecture", "bert", "bert.pooling_type", 2L)));
         assertEquals(Optional.empty(), LocalModels.encoder(Map.of()));
