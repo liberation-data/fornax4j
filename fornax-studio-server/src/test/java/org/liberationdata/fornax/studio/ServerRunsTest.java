@@ -237,6 +237,11 @@ class ServerRunsTest {
         assertEquals(400, r.statusCode(), r.body());
         var seed = post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "seed", 1L << 33));
         assertEquals(400, seed.statusCode(), "checked as the server checks it: " + seed.body());
+        var longer = post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", "folk", "duration", 601));
+        assertEquals(400, longer.statusCode(), longer.body());
+        assertTrue(longer.body().contains("at most 600 seconds"), "as here: " + longer.body());
+        var mute = post("/api/song", Json.obj("model", "song:acestep-turbo", "caption", " ", "duration", 1));
+        assertEquals(400, mute.statusCode(), mute.body());
         assertTrue(remote.work.isEmpty());
     }
 
