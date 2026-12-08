@@ -72,6 +72,23 @@ public final class Yue2Provider extends SongProvider<Yue2Model> {
 
     @Override protected Audio generate(Yue2Model m, String json) { return m.generate(json).audio(); }
 
+    /** The LM's context ({@link Yue2Model#LM_CONTEXT}) and what shares it, for the request's length. */
+    @Override protected String contextLimit(Songs.Request r) { return contextLimit(r.seconds()); }
+
+    /**
+     * The LM's context ({@link Yue2Model#LM_CONTEXT}) and what shares it, the semantic frames of a song this many seconds
+     * long among them (yue2.cpp writes at most {@link Yue2Model#SONG_FRAMES}): what a refusal for a request it can't hold
+     * names.
+     */
+    static String contextLimit(int seconds) {
+        int frames = Math.min(seconds * Yue2Model.FRAMES_PER_SECOND, Yue2Model.SONG_FRAMES);
+        return "YuE2's LM has a context of " + Yue2Model.LM_CONTEXT + " tokens, shared by the prompt and lyrics, the score "
+                + "it writes (up to " + Yue2Model.SCORE_TOKENS + " tokens) and the song's semantic frames, "
+                + Yue2Model.FRAMES_PER_SECOND + " a second (" + frames + " for " + seconds + " seconds"
+                + (frames == Yue2Model.SONG_FRAMES ? ", the most it writes" : "") + "): shorten the lyrics or the prompt, or "
+                + "ask for a shorter song";
+    }
+
     /** {@link #checked}'s checks of the request, for a caller that looks the model up first (Fornax4j Server). */
     @Override public void checkRequest(Songs.Request r) { checked(r); }
 

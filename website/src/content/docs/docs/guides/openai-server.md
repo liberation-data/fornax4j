@@ -94,7 +94,11 @@ it is left out for them, as it is for a model loaded in a worker process (`-Dfor
 a model loaded, the context it was loaded with; for one not loaded, what a load without a size would give it, its
 saved pin's size if it has one, else `--ctx`, never past `max_context_length` (`--ctx 0` is the whole of it). A load
 or pin may ask for another ([below](#context-size)). A field the file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is
-`dimensions` for a model with dense layers after its pooling, which may change its width. A chat model lists `tools`
+`dimensions` for a model with dense layers after its pooling, which may change its width. A song set has neither context
+field, though `ace-step`, `ace-step-xl` and `yue2` have a language model: its context is the engine's own (8192 tokens
+for ACE-Step's lyric LM, 24,576 for YuE2's), no load changes it, and besides the prompt and lyrics it holds what the LM
+writes and the song's own tokens, so it isn't a length a client can hold lyrics to. A song too long for it is refused
+with that limit in words ([below](#songs)). A chat model lists `tools`
 when its chat template has a tool-call format (or has none: see `generic_tools` below), and `thinking` when the
 template accepts thinking on or off (`enable_thinking`). A catalogue model lists what Fornax4j's catalogue declares
 for it, downloaded or not: what its template gives, as a test checks against the real GGUFs, less what the model hasn't
@@ -420,7 +424,25 @@ was made with: send it again, with the same request, for the same song (on the s
 
 Each value past its bound is a 400 naming it, before any model loads; a request the engine itself refuses is a 400
 too, with its reason, and one whose prompt and lyrics don't fit the set's language model's context has the code
-`context_length_exceeded`, as a chat prompt too long has. A song takes from seconds to minutes, by the
+`context_length_exceeded`, as a chat prompt too long has, and a message that names the limit:
+
+```json
+{"error": {"message": "the song fills the language model's context: ACE-Step's lyric LM has a context of 8192 tokens, shared by the prompt and lyrics, the plan it writes and the song's audio codes, 5 a second (3000 for 600 seconds): shorten the lyrics or the prompt, or ask for a shorter song",
+  "type": "invalid_request_error", "param": null, "code": "context_length_exceeded"}}
+```
+
+A set with a language model runs the prompt, the lyrics, what it writes from them and the song's own tokens through
+that one context. ACE-Step's lyric LM (`ace-step`, `ace-step-xl`) has 8192 tokens: the prompt and lyrics, the plan it
+writes (the song's caption as it reads it, its tempo, key and the like) and 5 audio codes a second of song, 3000 for 600
+seconds. YuE2's has 24,576: the style and lyrics, the score it writes (up to 4096 tokens) and 25 frames a second, at most
+9000. The sets without one (`ace-step-turbo`, `ace-step-xl-turbo`) have no such limit. English lyrics within the bounds
+above fit at any `duration`: ACE-Step's LM reads about 3 to 4 characters of English as a token, so 8192 characters are
+about 2,500 tokens. Chinese, Japanese and Korean take about 0.5 to 0.65 tokens a character, and rare characters up to 3,
+so long lyrics in those with a long song can fill ACE-Step's, whose room for the prompt and lyrics is about
+8192 − 5 × `duration` tokens, less the plan's few hundred (the prompt counts about twice: the plan restates it). A client
+can't count them exactly (that takes the LM's own tokenizer and template, and what the LM writes isn't known before it
+runs), which is why `GET /v1/models` gives a song set no `context_length`; when refused, send shorter lyrics or a
+shorter prompt, or ask for a shorter song. A song takes from seconds to minutes, by the
 model, its length and the machine, and the request waits for it: the server never times out a reply, so give the
 client a long timeout. One song is made and sent at a time; other song requests wait. YuE2's weights are CC BY-NC 4.0:
 no commercial use of them or of what they make.

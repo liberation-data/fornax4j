@@ -10,6 +10,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -43,5 +44,22 @@ class AceStepBindingsTest {
                 .matcher(shim);
         assertTrue(caught.find(), "the shim's lm_context_full");
         assertEquals(AceStepModel.CONTEXT_FULL, Integer.parseInt(caught.group(1)));
+    }
+
+    /**
+     * AceStepModel.LM_CONTEXT is the KV cache acestep.cpp gives its LM, in the checkout native/build.sh fetched when
+     * there is one: the default ace_lm_default_params sets, which the shim doesn't change. And the LM writes the song's
+     * codes at AceStepModel.CODES_PER_SECOND a second, as the refusal says (#557).
+     */
+    @Test
+    void theLmsContextIsAcestepCpps() throws IOException {
+        Path src = Path.of(System.getProperty("user.dir")).resolveSibling("engines-src/acestep.cpp/src/pipeline-lm.cpp");
+        assumeTrue(Files.exists(src), "acestep.cpp not fetched");
+        String lm = Files.readString(src);
+        var maxSeq = Pattern.compile("p->max_seq\\s*=\\s*(\\d+);").matcher(lm);
+        assertTrue(maxSeq.find(), "ace_lm_default_params' max_seq");
+        assertEquals(AceStepModel.LM_CONTEXT, Integer.parseInt(maxSeq.group(1)));
+        assertTrue(lm.contains("(int) (a.duration * " + AceStepModel.CODES_PER_SECOND + ")"), "the codes' budget, a second's");
+        assertFalse(Files.readString(Path.of("native/fornax_acestep.cpp")).contains("max_seq"), "the shim keeps the default");
     }
 }

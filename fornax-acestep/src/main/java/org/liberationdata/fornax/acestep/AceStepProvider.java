@@ -83,6 +83,20 @@ public final class AceStepProvider extends SongProvider<AceStepModel> {
 
     @Override protected Audio generate(AceStepModel m, String json) { return m.generate(json).audio(); }
 
+    /** The lyric LM's context ({@link AceStepModel#LM_CONTEXT}) and what shares it, for the request's length. */
+    @Override protected String contextLimit(Songs.Request r) { return contextLimit(r.seconds()); }
+
+    /**
+     * The lyric LM's context ({@link AceStepModel#LM_CONTEXT}) and what shares it, the audio codes of a song this many
+     * seconds long among them: what a refusal for a request it can't hold names.
+     */
+    static String contextLimit(int seconds) {
+        return "ACE-Step's lyric LM has a context of " + AceStepModel.LM_CONTEXT + " tokens, shared by the prompt and "
+                + "lyrics, the plan it writes and the song's audio codes, " + AceStepModel.CODES_PER_SECOND + " a second ("
+                + seconds * AceStepModel.CODES_PER_SECOND + " for " + seconds + " seconds): shorten the lyrics or the "
+                + "prompt, or ask for a shorter song";
+    }
+
     /**
      * {@link #checked}'s checks of the request, for a caller that looks the model up first (Fornax4j Server). With no set
      * named, lyrics null are checked as a set without the lyric LM writes them ({@code [Instrumental]}, where one with

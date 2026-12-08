@@ -34,6 +34,28 @@ public final class Yue2Model implements FailableModel {
      */
     public static final int MAX_FRAMES = 24576;
 
+    /**
+     * The LM's context, in tokens, with the engine's own sequence limit (a {@code maxSeq} of 0, as the catalogue set
+     * loads): yue2.cpp's KV cache, which no request changes. A song's LM work shares it: the style and lyrics in its
+     * template, the ABC score it writes from them (up to 4096 tokens), then the song's semantic frames, 25 a second, at
+     * most 9000 (360 seconds). A call the LM finds doesn't fit as it runs throws a {@link ContextFullException}; one
+     * yue2.cpp's own check finds doesn't fit before it runs fails with its plain {@code pipeline_generate failed}, an
+     * {@link IllegalStateException}, until yue2.cpp says why.
+     */
+    public static final int LM_CONTEXT = MAX_FRAMES;
+
+    /** The semantic frames a second of song holds: yue2.cpp's 25 Hz stream. */
+    static final int FRAMES_PER_SECOND = 25;
+
+    /** The most tokens of ABC score yue2.cpp's default {@code abc_sampling} writes, all of which it keeps room for. */
+    static final int SCORE_TOKENS = 4096;
+
+    /**
+     * The most semantic frames yue2.cpp's default {@code semantic_sampling} writes, all of which it keeps room for: a
+     * request's {@code duration} lowers it, never raises it (9000 frames: 360 seconds).
+     */
+    static final int SONG_FRAMES = 9000;
+
     /** The request's token lists and the sampling presets whose {@code max_tokens} {@link #MAX_FRAMES} bounds. */
     private static final String[] TOKEN_LISTS = {"semantic_tokens", "source_tokens"}, SAMPLINGS = {"abc_sampling", "semantic_sampling"};
 

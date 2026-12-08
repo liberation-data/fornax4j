@@ -189,4 +189,15 @@ class AceStepProviderTest {
         assertEquals("[Instrumental]", request("ace-step-xl-turbo", null, null).get("lyrics"));
         assertEquals("[Chorus] oh", request("ace-step-turbo", "[Chorus] oh", null).get("lyrics"), "given lyrics are sung");
     }
+
+    /**
+     * A refusal for a request the lyric LM can't hold names its context in tokens and what shares it, the song's audio
+     * codes counted for the request's length (#557), as the provider's song adds it to the engine's reason.
+     */
+    @Test void theContextLimitNamesTheLmsContextAndTheSongsCodes() {
+        assertEquals("ACE-Step's lyric LM has a context of 8192 tokens, shared by the prompt and lyrics, the plan it writes "
+                + "and the song's audio codes, 5 a second (3000 for 600 seconds): shorten the lyrics or the prompt, or ask "
+                + "for a shorter song", AceStepProvider.contextLimit(600));
+        assertTrue(AceStepProvider.contextLimit(30).contains("(150 for 30 seconds)"), AceStepProvider.contextLimit(30));
+    }
 }

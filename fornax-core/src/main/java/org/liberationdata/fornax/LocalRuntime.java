@@ -303,7 +303,12 @@ public final class LocalRuntime implements AutoCloseable {
         public static final Contexts UNKNOWN = new Contexts(-1, -1);
     }
 
-    /** The uses whose models have a context: a language model's (one GGUF), as {@link ModelFacts} reads it. */
+    /**
+     * The uses whose models have a context: a language model's (one GGUF), as {@link ModelFacts} reads it. Not a song
+     * set's, though some have a language model: its context is the engine's, shared with what that model writes and the
+     * song's own tokens, so no length a caller could hold a request to; a song too long for it is refused naming it
+     * ({@code SongProvider.contextLimit}, #557).
+     */
     private static final Set<Capability> CONTEXT_USES =
             EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK);
 

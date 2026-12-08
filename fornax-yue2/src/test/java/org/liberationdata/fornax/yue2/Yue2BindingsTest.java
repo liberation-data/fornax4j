@@ -44,4 +44,23 @@ class Yue2BindingsTest {
         assertTrue(caught.find(), "the shim's lm_context_full");
         assertEquals(Yue2Model.CONTEXT_FULL, Integer.parseInt(caught.group(1)));
     }
+
+    /**
+     * What Yue2Model and the refusal (#557) say of the LM's context is yue2.cpp's, in the checkout native/build.sh
+     * fetched when there is one: the context, the frames a second, and the default presets' budgets, the score's and the
+     * song's, which it keeps room for.
+     */
+    @Test
+    void theLmsContextIsYue2Cpps() throws IOException {
+        Path src = Path.of(System.getProperty("user.dir")).resolveSibling("engines-src/yue2.cpp/src");
+        assumeTrue(Files.isDirectory(src), "yue2.cpp not fetched");
+        assertTrue(Files.readString(src.resolve("prompt.h")).contains("YUE2_CONTEXT = " + Yue2Model.LM_CONTEXT + ";"));
+        assertTrue(Pattern.compile("#define YUE2_FRAME_RATE\\s+" + Yue2Model.FRAMES_PER_SECOND + "\\b")
+                .matcher(Files.readString(src.resolve("pipeline.h"))).find(), "the frame rate");
+        String sampling = Files.readString(src.resolve("sampling.h"));
+        assertTrue(Pattern.compile("YUE2_ABC_SAMPLING\\s*=\\s*\\{[^}]*, " + Yue2Model.SCORE_TOKENS + " };").matcher(sampling).find(),
+                "the score's budget");
+        assertTrue(Pattern.compile("YUE2_SEMANTIC_SAMPLING\\s*=\\s*\\{[^}]*, " + Yue2Model.SONG_FRAMES + " };").matcher(sampling).find(),
+                "the song's budget");
+    }
 }

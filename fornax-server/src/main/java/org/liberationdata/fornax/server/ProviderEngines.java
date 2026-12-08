@@ -550,12 +550,13 @@ final class ProviderEngines implements Engines {
 
     /**
      * The song engine's refusal of a request as a 400, on no one field: a prompt and lyrics longer than its LM's context
-     * ({@link ContextFullException}) with {@code context_length_exceeded}, another refusal (an
-     * {@link IllegalArgumentException}) plain. Any other failure is the engine's own.
+     * ({@link ContextFullException}) with {@code context_length_exceeded} and the provider's message as it is, which
+     * names the limit (its LM's context in tokens and what shares it: {@code SongProvider.contextLimit}), so that a
+     * client of the server reads what one in-process does; another refusal (an {@link IllegalArgumentException}) plain.
+     * Any other failure is the engine's own.
      */
     static RuntimeException songError(RuntimeException e) {
-        if (e instanceof ContextFullException full)
-            return ApiError.contextLengthExceeded("the prompt and lyrics don't fit the model's context: " + full.getMessage(), null);
+        if (e instanceof ContextFullException full) return ApiError.contextLengthExceeded(full.getMessage(), null);
         return e instanceof IllegalArgumentException ? ApiError.badRequest(e.getMessage(), null) : e;
     }
 

@@ -19,7 +19,9 @@ public interface SongMaker extends Model {
      *         characters or with a NUL in it, lyrics of more than 8192 characters or with a NUL in them, a length
      *         outside 1 to 600 seconds, a seed outside 0 to 4294967295, or steps outside 1 to 100; and, before the
      *         model loads (by a server, once sent), for a request its engine refuses
-     * @throws ContextFullException for a prompt and lyrics longer than the context of the set's lyric LM
+     * @throws ContextFullException for a prompt and lyrics longer than the context of the set's lyric LM, which they
+     *         share with what it writes and the song's own tokens: its message names that context, in tokens, and what
+     *         the song's length takes of it. Shorter lyrics, or a shorter song, fit
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
      *         be sent again as it is; the same message in-process and from a server. The next call loads the model
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})

@@ -341,7 +341,9 @@ The same exceptions in-process and from a server, with the same messages:
   and tools with a response schema for one that calls them through the generic format (`GENERIC_TOOLS`).
 - `ContextFullException` (an `IllegalArgumentException`): a conversation longer than the context the model was loaded
   with (a server's 400 `context_length_exceeded`, or that code's error event in a streamed chat). Send a shorter one,
-  or load the model with a larger context (`load(id, contextLength)`, up to its `maxContextLength()`).
+  or load the model with a larger context (`load(id, contextLength)`, up to its `maxContextLength()`). A song too long
+  for its set's language model throws it too, but a song set's context is its engine's, listed by neither field: the
+  message names it, and what the song's length takes of it, so send shorter lyrics or ask for a shorter song.
 - `UnsupportedCapabilityException`: images to a model without `VISION`.
 - `UnknownModelException` (an `IllegalArgumentException`): a model name that names nothing here, or, to load or pin,
   a model not on disk.

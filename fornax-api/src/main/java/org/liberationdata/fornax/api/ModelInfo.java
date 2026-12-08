@@ -40,7 +40,9 @@ import java.util.Set;
  *                      the one it was loaded with; for one not loaded, the one a load without a size would give it now
  *                      (a pin's remembered size, else the default, capped at {@code maxContextLength}), as
  *                      {@code sizeBytes} is worked out for it. -1 where not known, or for a model that has no context
- *                      (an image model)
+ *                      (an image model) or none a caller sizes or measures a request against: a song set, whose
+ *                      language model's context is its engine's, shared with what that model writes and the song's own
+ *                      tokens ({@link ContextFullException} names it for a song too long for it)
  * @param maxContextLength the longest context it was trained for, in tokens, as its file says: the most a load may ask
  *                      for ({@link Fornax#load(String, int)}); -1 where the file doesn't say
  * @param kind          what sort of model it is, as a server's listing says it: {@code chat}, {@code vision},

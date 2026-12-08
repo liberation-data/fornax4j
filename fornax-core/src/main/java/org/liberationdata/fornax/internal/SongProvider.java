@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.internal;
 
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.ContextFullException;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Model;
@@ -44,14 +45,31 @@ public abstract class SongProvider<M extends AutoCloseable> extends InProcessPro
     protected abstract Audio generate(M model, String json);
 
     /**
+     * The limit a request its engine's language model can't hold ran into, for the refusal to name in units a caller
+     * can act on: the LM's context in tokens, what shares it (the prompt and lyrics, what the LM writes, the song's
+     * tokens at so many a second, for this request's length), and what to shorten. The engine's own reason says only
+     * that it didn't fit.
+     */
+    protected abstract String contextLimit(Songs.Request request);
+
+    /**
      * {@inheritDoc}
      *
      * <p>The request is checked first ({@link #checked}), before the model is looked up or loaded: this provider doesn't
-     * rely on the server alone for the bounds its working memory is sized for.
+     * rely on the server alone for the bounds its working memory is sized for. A request the engine's language model
+     * can't hold throws a {@link ContextFullException} with the engine's reason and the limit ({@link #contextLimit}).
      */
     @Override public final Audio song(String model, Songs.Request request) {
         String json = checked(model, request);
-        return call(model, Capability.SONG, (M m) -> generate(m, json));
+        return call(model, Capability.SONG, (M m) -> made(m, json, request));
+    }
+
+    /** {@link #generate}, a {@link ContextFullException} naming the limit it ran into ({@link #contextLimit}). */
+    private Audio made(M model, String json, Songs.Request request) {
+        try { return generate(model, json); }
+        catch (ContextFullException full) {
+            throw new ContextFullException(full.getMessage() + ": " + contextLimit(request), full);
+        }
     }
 
     @Override protected final Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
@@ -70,7 +88,7 @@ public abstract class SongProvider<M extends AutoCloseable> extends InProcessPro
             need(Capability.SONG);
             Songs.Request r = Songs.Request.of(request);
             String json = checked(id(), r);
-            return callAsyncStopping(id(), Capability.SONG, (M m) -> new Song(generate(m, json).track(), r.seed()));
+            return callAsyncStopping(id(), Capability.SONG, (M m) -> new Song(made(m, json, r).track(), r.seed()));
         }
     }
 }
