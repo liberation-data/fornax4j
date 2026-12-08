@@ -650,12 +650,16 @@ public final class Requests {
     public static final long MAX_STEMS_FRAMES = MAX_STEMS_SECONDS * 48_000L;
 
     /**
-     * A song to separate into stems, refused before it is sent or loaded: no samples, one no sound has (as for
+     * A song to separate into stems, refused before it is sent or loaded: a rate outside {@link #MIN_SAMPLE_RATE} to
+     * {@link #MAX_SAMPLE_RATE} (as a Fornax4j Server refuses its {@code file}'s), no samples, one no sound has (as for
      * {@link #audio}), or past {@link #MAX_STEMS_SECONDS} or {@link #MAX_STEMS_FRAMES}.
      *
      * @throws IllegalArgumentException for the first refused
      */
     public static Track stems(Track song) {
+        if (song.sampleRate() < MIN_SAMPLE_RATE || song.sampleRate() > MAX_SAMPLE_RATE)
+            throw new IllegalArgumentException("sampleRate must be from " + MIN_SAMPLE_RATE + " to " + MAX_SAMPLE_RATE
+                    + " Hz, not " + song.sampleRate());
         stemsLength(song.left().length, song.sampleRate());
         for (float[] side : List.of(song.left(), song.right()))
             for (int i = 0; i < side.length; i++)

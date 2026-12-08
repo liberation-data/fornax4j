@@ -700,6 +700,9 @@ class FornaxTest {
         try {
             var m = server.new RemoteModel("m", EnumSet.allOf(Capability.class));
             List<Message> hi = List.of(Message.user("Hi"));
+            var edit = ImageEditRequest.of("a kiln", List.of(Image.of(java.nio.ByteBuffer.allocate(33)
+                    .putLong(0x89504E470D0A1A0AL).putInt(13).putInt(0x49484452).putInt(64).putInt(48).array())));
+            var song = new Track(new float[1], new float[1], 44100);
             record Route(String what, List<Executable> calls, List<String> replies) {}
             for (Route r : List.of(
                     new Route("a model", List.of(() -> server.open("m")), List.of("{}", "[]", "{\"capabilities\":[\"chat\"]}")),
@@ -716,7 +719,22 @@ class FornaxTest {
                     new Route("a transcription", List.of(() -> m.transcribe(new float[16000], 16000)),
                             List.of("{}", "[]", "{\"text\":5}", "{\"language\":\"english\"}")),
                     new Route(null, List.of(() -> m.generate(ImageRequest.of("a kiln")), () -> unwrap(m.generateAsync(ImageRequest.of("a kiln")))),
-                            List.of("[]", "{\"data\":5}", "{\"data\":[5]}")))) {
+                            List.of("[]", "{\"data\":5}", "{\"data\":[5]}")),
+                    new Route(null, List.of(() -> m.edit(edit), () -> unwrap(m.editAsync(edit))),
+                            List.of("[]", "{\"data\":5}", "{\"data\":[5]}", "{\"data\":[{\"b64_json\":\"!\"}]}",
+                                    "{\"data\":[{\"b64_json\":\"AAAA\"}]}")),
+                    new Route("a score for each document", List.of(() -> m.rerank("a kiln", List.of("a", "b"))),
+                            List.of("{}", "[]", "{\"results\":5}", "{\"results\":[]}", "{\"results\":[5]}",
+                                    "{\"results\":[{\"index\":0}]}",
+                                    "{\"results\":[{\"index\":0,\"relevance_score\":1},{\"index\":2,\"relevance_score\":1}]}",
+                                    "{\"results\":[{\"index\":0,\"relevance_score\":1},{\"index\":0,\"relevance_score\":1}]}")),
+                    new Route("a song", List.of(() -> m.song(SongRequest.of("lo-fi")), () -> unwrap(m.songAsync(SongRequest.of("lo-fi")))),
+                            List.of("{}", "[]", "{\"audio\":\"\"}", "{\"seed\":1}", "{\"seed\":1,\"audio\":5}")),
+                    new Route(null, List.of(() -> m.song(SongRequest.of("lo-fi"))),
+                            List.of("{\"seed\":1,\"audio\":\"!\"}", "{\"seed\":1,\"audio\":\"AAAA\"}")),
+                    new Route("stems", List.of(() -> m.separate(song)),
+                            List.of("{}", "[]", "{\"stems\":5}", "{\"stems\":{}}", "{\"stems\":{\"a\":5}}")),
+                    new Route(null, List.of(() -> m.separate(song)), List.of("{\"stems\":{\"a\":\"AAAA\"}}")))) {
                 for (String reply : r.replies()) {
                     body.set(reply);
                     for (Executable call : r.calls()) {

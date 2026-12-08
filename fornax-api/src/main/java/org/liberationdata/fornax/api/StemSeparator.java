@@ -9,8 +9,9 @@ public interface StemSeparator extends Model {
     /**
      * The song's stems, each at its rate and length.
      *
-     * @throws IllegalArgumentException before anything is sent or loaded, for a song with no samples, or one longer than
-     *         15 minutes, or with more samples a side than 15 minutes at 48 kHz has (split it first)
+     * @throws IllegalArgumentException before anything is sent or loaded, for a song at a rate outside 8 to 384 kHz, with
+     *         no samples or one no sound has (NaN, infinite), or one longer than 15 minutes, or with more samples a side
+     *         than 15 minutes at 48 kHz has (split it first)
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
      *         be sent again as it is; the same message in-process and from a server. The next call loads the model
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})

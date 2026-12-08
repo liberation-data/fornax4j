@@ -2,6 +2,7 @@ package org.liberationdata.fornax.api.internal;
 
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.Track;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -112,5 +113,57 @@ class WavTest {
         assertEquals("a WAV file with no data", assertThrows(IllegalArgumentException.class, () -> Wav.speech(noData)).getMessage());
         byte[] cut = Arrays.copyOf(wav, wav.length - 1);   // a data chunk cut short: the whole samples there are
         assertEquals(0, Wav.speech(cut).samples().length);
+    }
+
+    /** A stereo WAV is its two sides, a mono one's samples on both, each on the 16-bit grid; more channels are refused. */
+    @Test
+    void readsATrackOfOneOrTwoChannels() {
+        Track t = Wav.track(Wav.write(48000, new float[] {0.5f, 0.9f}, new float[] {-0.25f, 1}));
+        assertEquals(48000, t.sampleRate());
+        assertArrayEquals(new float[] {Wav.sample16(Wav.pcm16(0.5f)), Wav.sample16(Wav.pcm16(0.9f))}, t.left());
+        assertArrayEquals(new float[] {Wav.sample16(Wav.pcm16(-0.25f)), Wav.sample16(Wav.pcm16(1))}, t.right());
+        Track mono = Wav.track(Wav.write(16000, new float[] {0.5f}));
+        assertArrayEquals(mono.left(), mono.right());
+        assertNotSame(mono.left(), mono.right());
+        assertEquals("a WAV of 3 channels, not mono or stereo",
+                assertThrows(IllegalArgumentException.class, () -> Wav.track(Wav.write(8000, new float[1], new float[1], new float[1])))
+                        .getMessage());
+        assertEquals("not a WAV file", assertThrows(IllegalArgumentException.class, () -> Track.of(new byte[10])).getMessage());
+    }
+
+    /** In-process audio goes through the WAV a server writes and its client reads: the same samples either way. */
+    @Test
+    void anInProcessTrackIsTheSamplesAServersClientReads() {
+        float[] l = {0.9f, -0.33f, 1.5f, Float.NaN}, r = {0.1f, 0, -2, 0.70001f};
+        Track client = Wav.track(Wav.write(44100, l, r));
+        Track inProcess = Wav.track(44100, l, r);
+        assertArrayEquals(client.left(), inProcess.left());
+        assertArrayEquals(client.right(), inProcess.right());
+        assertEquals(client.sampleRate(), inProcess.sampleRate());
+    }
+
+    /**
+     * A broken or hostile WAV allocates by the bytes there, never by what its header says: a data chunk that says it is
+     * longer than the file is read as far as the file goes, an odd byte left over is no sample, and a data chunk before
+     * its format is refused.
+     */
+    @Test
+    void aTrackIsReadByTheBytesThereNotTheHeader() {
+        byte[] wav = Wav.write(8000, new float[] {0.5f, 0.25f}, new float[] {-0.5f, -0.25f});
+        ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN).putInt(40, Integer.MAX_VALUE);
+        assertEquals(2, Wav.track(wav).left().length, "a data length past the file's end");
+        ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN).putInt(40, -1);
+        assertEquals(2, Wav.track(wav).left().length, "a data length of 4 GB");
+        assertEquals(1, Wav.track(Arrays.copyOf(wav, wav.length - 1)).left().length, "a frame cut short isn't read");
+        byte[] dataFirst = new byte[12 + 8 + 4 + 8 + 16];
+        ByteBuffer b = ByteBuffer.wrap(dataFirst).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes()).putInt(0).put("WAVE".getBytes()).put("data".getBytes()).putInt(4).putInt(0)
+                .put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 2).putInt(8000).putInt(32000)
+                .putShort((short) 4).putShort((short) 16);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> Wav.track(dataFirst)).getMessage()
+                .startsWith("not a 16-bit PCM WAV"));
+        byte[] zeroRate = Wav.write(8000, new float[1], new float[1]);
+        ByteBuffer.wrap(zeroRate).order(ByteOrder.LITTLE_ENDIAN).putInt(24, 0);
+        assertThrows(IllegalArgumentException.class, () -> Wav.track(zeroRate));
     }
 }

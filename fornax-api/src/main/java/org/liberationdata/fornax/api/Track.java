@@ -29,6 +29,9 @@ public record Track(float[] left, float[] right, int sampleRate) {
     /** How long it lasts. */
     public double seconds() { return left.length / (double) sampleRate; }
 
-    /** A WAV file's bytes: stereo 16-bit PCM at its own rate, as every Fornax WAV is written ({@link Wav#write}). */
+    /**
+     * A WAV file's bytes: stereo 16-bit PCM at its own rate, as every Fornax WAV is written ({@link Wav#write}, by
+     * 32767), so a sample past half scale may come out a step nearer zero than the WAV it was read from.
+     */
     public byte[] wav() { return Wav.write(sampleRate, left, right); }
 }

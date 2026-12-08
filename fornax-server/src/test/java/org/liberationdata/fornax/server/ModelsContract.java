@@ -393,19 +393,26 @@ abstract class ModelsContract {
 
     /**
      * A stems model splits a song into its stems, by name in the model's order, each at the song's rate and length: the
-     * fake's "a" is the song, "b" silence.
+     * fake's "a" is the song, "b" silence. The model separates the song as a client's WAV carries it to a server, and
+     * each stem comes back through the WAV a server sends: the same samples on both sides, a sample off the 16-bit grid
+     * (0.9) included.
      */
     @Test void aStemsModelSplitsASong() {
-        Track song = new Track(new float[] {0.5f, -0.25f}, new float[] {0.25f, 0}, 44100);
+        Track song = new Track(new float[] {0.5f, -0.25f, 0.9f}, new float[] {0.25f, 0, -0.9f}, 44100);
         Stems stems = fornax.stemSeparator(separator().toString()).separate(song);
         assertEquals(List.of("a", "b"), stems.names());
-        assertArrayEquals(song.left(), stems.get("a").left());
-        assertArrayEquals(song.right(), stems.get("a").right());
-        assertArrayEquals(new float[2], stems.get("b").left());
+        Track sent = Track.of(Track.of(song.wav()).wav());   // to the server in a WAV, and back in another
+        assertArrayEquals(sent.left(), stems.get("a").left());
+        assertArrayEquals(sent.right(), stems.get("a").right());
+        assertNotEquals(Track.of(song.wav()).left()[2], sent.left()[2], "a sample that moves a step on each WAV");
+        assertArrayEquals(new float[3], stems.get("b").left());
         assertEquals(44100, stems.get("b").sampleRate());
         assertThrows(IllegalArgumentException.class,
                 () -> fornax.stemSeparator(separator().toString()).separate(new Track(new float[0], new float[0], 44100)),
                 "no samples, refused before anything is sent or loaded");
+        assertThrows(IllegalArgumentException.class,
+                () -> fornax.stemSeparator(separator().toString()).separate(new Track(new float[1], new float[1], 4000)),
+                "a rate a server's form refuses, refused before anything is sent or loaded");
         assertEquals(List.of("STEMS:" + separator()), fake.loaded);
     }
 

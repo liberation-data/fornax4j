@@ -35,13 +35,14 @@ public interface Separations {
     Stems stems(String model, Audio audio);
 
     /**
-     * fornax-api's stems in-process: the song checked as a server checks it ({@link Requests#stems}), then
-     * {@link #stems(String, Audio)}'s, each stem handed back through the WAV a server sends ({@link Audio#track}).
+     * fornax-api's stems in-process: the song checked as a server checks it ({@link Requests#stems}) and read through
+     * the 16-bit WAV a client sends a server ({@link Track#wav}), so the model separates the samples a server's would;
+     * then {@link #stems(String, Audio)}'s, each stem handed back through the WAV a server sends ({@link Audio#track}).
      *
      * @throws IllegalArgumentException as {@link Requests#stems} and {@link #stems(String, Audio)} throw
      */
     default org.liberationdata.fornax.api.Stems stems(String model, Track song) {
-        Stems stems = stems(model, Audio.of(Requests.stems(song)));
+        Stems stems = stems(model, Audio.of(Track.of(Requests.stems(song).wav())));
         Map<String, Track> out = new LinkedHashMap<>();
         stems.asMap().forEach((name, stem) -> out.put(name, stem.track()));
         return new org.liberationdata.fornax.api.Stems(out);
