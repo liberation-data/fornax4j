@@ -107,6 +107,13 @@ final class RemoteServer {
     /** How often a download under way is asked after ({@code GET /v1/models/{id}}). */
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
 
+    /**
+     * How many polls of a download in a row may fail as a passing fault before its follower says so ({@link #follow}):
+     * the server lost for a moment (an I/O error, a timeout) or a proxy's 502, 503 or 504. Each waits twice as long as
+     * the last, from {@link #DOWNLOAD_POLL}: some 15 seconds in all before the fourth retry's failure stands (#466).
+     */
+    static final int DOWNLOAD_POLL_RETRIES = 4;
+
     private final URI base;   // ends in /v1
     /** {@link #base} as messages show it: never its user info, query or fragment ({@link FornaxConfig#shown}). */
     private final String shown;
@@ -287,7 +294,9 @@ final class RemoteServer {
      * for its 200 (on disk already), failed at once where its answer already says why (a download that failed before
      * the server answered), else followed by asking for the model ({@code GET /v1/models/{id}}) every
      * {@link #DOWNLOAD_POLL} on a virtual thread, {@code progress} told what its listing says, until it is no longer
-     * downloading: then done, or failed as its {@code state.error} says ({@link DownloadFailures}). Cancelling it is a
+     * downloading: then done, or failed as its {@code state.error} says ({@link DownloadFailures}). A poll that fails
+     * as a passing fault ({@link #passing}) is asked again, up to {@link #DOWNLOAD_POLL_RETRIES} times in a row, the
+     * server's download going on meanwhile; past that, the download's result is that failure. Cancelling it is a
      * {@code DELETE /v1/models/{id}/download}, which stops the server's download and deletes its partial files. A
      * {@code progress} that throws is told no more, as in-process: its failure isn't the download's.
      */
@@ -332,14 +341,22 @@ final class RemoteServer {
     /** Asks after a download under way until it is done, failed or cancelled, or this is closed. */
     private void follow(String id, Consumer<DownloadProgress> progress, CompletableFuture<ModelInfo> result) {
         try {
+            int failures = 0;
             while (!result.isDone()) {
-                Thread.sleep(DOWNLOAD_POLL);
+                // a retry's longer wait in steps of one poll's, so a cancel or a close ends it as promptly as a poll's
+                for (long n = 1L << failures; n > 0 && !result.isDone() && !closed; n--) Thread.sleep(DOWNLOAD_POLL);
+                if (result.isDone()) return;   // cancelled while waiting
                 Map<String, Object> listed;
                 try { listed = Json.map(json(get(modelPath(id)))); }
                 catch (UnknownModelException gone) {   // stopped by another client, and nothing of it on disk to list
                     result.completeExceptionally(new CancellationException(id + "'s download was cancelled"));
                     return;
+                } catch (RuntimeException e) {
+                    // the server's download goes on: a passing fault is asked again, a little later each time
+                    if (passing(e) && failures < DOWNLOAD_POLL_RETRIES) { failures++; continue; }
+                    throw e;
                 }
+                failures = 0;
                 ModelInfo m = info(listed);
                 if (m == null) throw notA("a model");
                 RuntimeException failed = failure(listed, id);
@@ -352,6 +369,17 @@ final class RemoteServer {
         } catch (RuntimeException e) {
             result.completeExceptionally(e);
         }
+    }
+
+    /**
+     * Whether a poll's failure may pass if asked again: the server not reached or lost on the way (not this closed), or
+     * a gateway's 502, 503 or 504 without an error code, a proxy's answer for a server behind it it couldn't reach for a
+     * moment (or a Fornax4j Server's own uncoded 503, its keys file unreadable for a moment). Anything else the server
+     * says (a 500, an error with a code, such as {@code model_failed} or {@code server_busy}) is its answer.
+     */
+    static boolean passing(RuntimeException e) {
+        if (e instanceof ServerUnreachableException) return true;
+        return e instanceof ServerFailedException f && f.code() == null && (f.status() == 502 || f.status() == 503 || f.status() == 504);
     }
 
     /**

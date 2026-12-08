@@ -36,7 +36,8 @@ public final class Download {
      * Hub hasn't, a {@link HubAccessDeniedException} for a repo the Hub won't give the downloader, a
      * {@link ServerRefusedException} for a Fornax4j Server that refuses the key meanwhile (one revoked), a
      * {@link ServerUnreachableException} for one lost meanwhile, a {@link ServerFailedException} for one that fails
-     * while asked after it, an {@link UnexpectedReplyException} for one that answers with something that isn't a
+     * while asked after it (one lost for a moment, or a proxy's 502, 503 or 504, is asked again for some 15 seconds
+     * first), an {@link UnexpectedReplyException} for one that answers with something that isn't a
      * model, a {@link java.util.concurrent.CancellationException} once cancelled, else an
      * {@link IllegalStateException} that says what the Hub or the disk refused.
      */
