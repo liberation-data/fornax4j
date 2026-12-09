@@ -74,7 +74,8 @@ try (Fornax fornax = Fornax.open()) {
   Take each as where the clip is now: a step may be skipped or told twice, so don't count calls. Cancelling the future
   stops the clip between steps.
 
-The sets are about 40 GB of weights, more than `Fornax`'s default 24 GB memory budget, and a set's size in the pool
+The sets are about 40 GB of weights, more than [`Fornax`'s default memory budget](/docs/guides/model-pool/#the-default-budget)
+on many machines, and a set's size in the pool
 counts what a clip takes besides. A call still loads it when the machine has that much memory free, as any call may go
 past the budget, unloading idle models first; `Fornax.load` and `pin`, which stay within the budget, refuse it.
 

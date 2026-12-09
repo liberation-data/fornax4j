@@ -131,12 +131,17 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"idle_minutes": 15, "devices": [...], "video": true}`: `load` is
+"idle_minutes": 15, "devices": [...], "video": true, "budget": {...}}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
 [context size](#context-size) and the estimate route answers, `idle_minutes` how long a model stays loaded unused
 before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle), and
 `video` whether it makes [video](#video) (fornax-sd's engine is in it and ffmpeg is installed).
+`budget` is the [model budget](/docs/guides/model-pool/#the-default-budget) and where it came from: `bytes`, `source`
+(`set` by `--budget-gb`, `machine` when worked out from this machine, or `default`, 24 GB, where its memory can't be
+read) and `reason`, the figures it came from, as the server's first lines say it too:
+`{"bytes": 69515984896, "source": "machine", "reason": "the GPU's share of it (VRAM and GTT), 64.7 GB, within this
+machine's 121.5 GB less the 16 GB floor"}`.
 `devices` names the devices models run on, as `fornax info` does, each as
 
 ```json
@@ -907,7 +912,8 @@ fornax server [-m MODEL]... [options]
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
   --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
-                       models and Qwen3-ASR (default 24)
+                       models and Qwen3-ASR (default: this machine's memory less the free-memory
+                       floor, within what its GPU may hold; 24 where it can't be read)
   --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                        at most all of it)
   --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:

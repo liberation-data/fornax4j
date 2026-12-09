@@ -50,10 +50,25 @@ public final class MemoryReader {
     public OptionalLong installed() { return system.installed(); }
 
     /**
+     * What the GPUs may hold in all ({@link GpuReader#share}): a pool's default budget is held to it ({@link Budget});
+     * empty where it, or the system's memory, can't be read.
+     */
+    public Optional<GpuShare> gpuShare() {
+        var installed = installed();
+        return installed.isEmpty() ? Optional.empty() : gpu.share(installed.getAsLong(), system);
+    }
+
+    /**
      * Each GPU's memory counters, where its driver gives them (amdgpu's, in sysfs): every process's use, not only this
      * one's. Empty elsewhere, as on a Mac, whose GPU has the system's memory.
      */
     public List<GpuCounters> gpus() { return gpu.counters(); }
+
+    /**
+     * What GPUs may hold: {@code bytes}, of the system's memory ({@code ofSystem}: a Mac, an APU) or of their own
+     * (cards); {@code what} says where the figure came from, for a person to read.
+     */
+    public record GpuShare(long bytes, boolean ofSystem, String what) {}
 
     /**
      * A GPU's memory counters, in bytes, each null where the driver doesn't give it.

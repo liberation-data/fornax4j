@@ -46,6 +46,29 @@ record AmdGpus(Path root) implements GpuReader {
                 new Memory.Vram(free, all, own, cards.stream().noneMatch(c -> c.kind == Kind.UNREAD))));
     }
 
+    /**
+     * An APU's (Strix Halo's): its own small part and the most of the system's its driver lets it map (GTT), within
+     * what is installed. Cards': their own memory, each card's, though a model's layers that don't fit there may run
+     * from the system's (slowly): a budget past the cards would be one models spill out of. An APU beside cards isn't
+     * counted: models go on the cards. Nothing beside a GPU whose memory or kind can't be read, or NVIDIA's.
+     */
+    @Override public Optional<MemoryReader.GpuShare> share(long installed, SystemReader system) {
+        List<Card> cards = new ArrayList<>();
+        for (var c : all()) cards.add(card(c));
+        if (Files.exists(root.resolve("proc/driver/nvidia")) || cards.isEmpty() || cards.contains(null)
+                || cards.stream().anyMatch(c -> c.kind == Kind.UNREAD)) return Optional.empty();
+        if (cards.stream().allMatch(c -> c.kind == Kind.SHARING)) {
+            long own = 0, mapped = 0;
+            for (Card c : cards) {
+                own += c.vramTotal;
+                mapped = Math.max(mapped, c.gttTotal);
+            }
+            return Optional.of(new MemoryReader.GpuShare(Math.min(installed, own + mapped), true, "the GPU's share of it (VRAM and GTT)"));
+        }
+        long own = cards.stream().filter(c -> c.kind == Kind.CARD).mapToLong(Card::vramTotal).sum();
+        return Optional.of(new MemoryReader.GpuShare(own, false, "the graphics card's own memory"));
+    }
+
     /** The GPUs that have amdgpu's counters, or any of them. */
     @Override public List<MemoryReader.GpuCounters> counters() {
         return all().stream().filter(c -> c.vramUsed() != null || c.vramTotal() != null || c.gttUsed() != null || c.gttTotal() != null).toList();

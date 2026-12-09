@@ -432,8 +432,10 @@ class CommandsTest {
         assertEquals(2, run("server", "--budget-gb", "8", "--pin-cap-gb", "9"));
         assertTrue(err.toString().contains("--pin-cap-gb can't be more than --budget-gb (8): pinned models are kept within the budget"),
                 err.toString());
-        assertEquals(2, run("server", "--pin-cap-gb", "25"));
-        assertTrue(err.toString().contains("--pin-cap-gb can't be more than --budget-gb (24)"), err.toString());
+        // no --budget-gb: this machine's, said with where it came from
+        assertEquals(2, run("server", "--pin-cap-gb", "100000"));
+        assertTrue(err.toString().contains("--pin-cap-gb can't be more than --budget-gb (a "), err.toString());
+        assertTrue(err.toString().contains(" model budget: "), err.toString());
         assertEquals(2, run("server", "--pin-cap-gb", "-1"));
         assertTrue(err.toString().contains("--pin-cap-gb must be 0 or more"), err.toString());
         assertEquals(2, run("server", "--load", "lazy"));

@@ -46,6 +46,12 @@ record MacMemory(Function<String, Long> sysctl) implements SystemReader {
         return total == null || total <= 0 ? OptionalLong.empty() : OptionalLong.of(total);
     }
 
+    /** {@code iogpu.wired_limit_mb}, where it was set: 0, its default, leaves Metal's own share. */
+    @Override public OptionalLong gpuLimit() {
+        Long mb = sysctl.apply("iogpu.wired_limit_mb");
+        return mb == null || mb <= 0 ? OptionalLong.empty() : OptionalLong.of(mb << 20);
+    }
+
     @Override public Memory.Trust trust() { return Memory.Trust.MAY_READ_LOW; }
 
     /** macOS's sysctlbyname. Not java.management, which the desktop app's runtime needn't have. */
