@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.api.internal.Requests;
+
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import java.io.ByteArrayInputStream;
@@ -16,7 +18,9 @@ import java.util.Set;
  * the same messages and tools (llama.cpp parses them as llama-server does), with OpenAI's {@code response_format},
  * {@code max_completion_tokens}, a {@code tool_choice} naming one function, {@code chat_template_kwargs} (passed to
  * the template, and its {@code enable_thinking} mapped to what the engine calls it) and {@code reasoning_effort} ("none"
- * or "minimal" turning thinking off when the request has no enable_thinking of its own). {@code stop} sequences are applied by the server ({@link Stops}).
+ * or "minimal" turning thinking off when the request has no enable_thinking of its own), and OpenAI's
+ * {@code frequency_penalty}, {@code presence_penalty} and {@code logit_bias} for llama.cpp's sampler. {@code stop}
+ * sequences are applied by the server ({@link Stops}).
  * A streamed request asks the engine for its reasoning as it comes too ({@code stream_reasoning}), to stream as
  * {@code reasoning_content} deltas, and for its tool calls as they are written ({@code stream_tool_calls}), to stream
  * as {@code tool_calls} deltas ({@link StreamedCalls}).
@@ -46,25 +50,18 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
      * down, and a small compressed image can say it is enormous. fornax-api's, so that in-process and remote refuse
      * the same images.
      */
-    static final long MAX_PIXELS = org.liberationdata.fornax.api.internal.Requests.MAX_CHAT_PIXELS;
+    static final long MAX_PIXELS = Requests.MAX_CHAT_PIXELS;
 
     /**
      * OpenAI's chat parameters the engine doesn't do yet, refused when a request asks for them rather than ignored, as
      * a client would otherwise take a reply made without them for one made with them (#393). Their values that ask for
-     * nothing pass, as SDKs send some by default: {@code false}, {@code 0}, an empty {@code logit_bias}, {@code
-     * modalities: ["text"]}.
+     * nothing pass, as SDKs send some by default: {@code false}, {@code 0}, {@code modalities: ["text"]}.
      */
     static void refuseWhatIsNotDone(Map<String, Object> body) {
         if (!nothing(body.get("logprobs"), false))
             throw ApiError.badRequest("logprobs aren't returned yet", "logprobs");
         if (!nothing(body.get("top_logprobs"), true))
             throw ApiError.badRequest("logprobs aren't returned yet", "top_logprobs");
-        for (String penalty : List.of("frequency_penalty", "presence_penalty"))
-            if (!nothing(body.get(penalty), true))
-                throw ApiError.badRequest(penalty + " isn't applied yet: leave it out or 0", penalty);
-        Object bias = body.get("logit_bias");
-        if (bias != null && !(bias instanceof Map<?, ?> m && m.isEmpty()))
-            throw ApiError.badRequest("logit_bias isn't applied yet: leave it out or {}", "logit_bias");
         Object modalities = body.get("modalities");
         if (modalities != null && !List.of("text").equals(modalities))
             throw ApiError.badRequest("modalities must be [\"text\"]: a chat reply is text (speech is /v1/audio/speech)", "modalities");
@@ -95,8 +92,8 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
 
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("messages", messages);
-        org.liberationdata.fornax.api.internal.Requests.ToolsChosen chosen;
-        try { chosen = org.liberationdata.fornax.api.internal.Requests.toolChoice(body.get("tool_choice"), Json.list(body.get("tools"))); }
+        Requests.ToolsChosen chosen;
+        try { chosen = Requests.toolChoice(body.get("tool_choice"), Json.list(body.get("tools"))); }
         catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "tool_choice"); }
         chosen.into(req);
         if (req.get("tools") != null) buildable(req.get("tools"), "tools");
@@ -108,6 +105,14 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         number(body, "temperature", 0, 2, req, "temperature");
         number(body, "top_p", 0, 1, req, "top_p");
         number(body, "min_p", 0, 1, req, "min_p");
+        // OpenAI's penalties and logit_bias, for llama.cpp's sampler (fornax-api's checks, so in-process refuses alike);
+        // a token id the model hasn't got the engine refuses, once it is loaded (#666)
+        number(body, "frequency_penalty", -Requests.MAX_PENALTY, Requests.MAX_PENALTY, req, "frequency_penalty");
+        number(body, "presence_penalty", -Requests.MAX_PENALTY, Requests.MAX_PENALTY, req, "presence_penalty");
+        Map<String, Object> bias;
+        try { bias = Requests.logitBias(body.get("logit_bias")); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "logit_bias"); }
+        if (bias != null) req.put("logit_bias", bias);
         Object topK = body.get("top_k");
         if (topK != null) req.put("top_k", whole(topK, "top_k", 0, Integer.MAX_VALUE));
         Object seed = body.get("seed");

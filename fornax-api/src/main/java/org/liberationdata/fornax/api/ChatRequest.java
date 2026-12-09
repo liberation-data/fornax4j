@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.api;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * What to ask a {@link Chat} ({@link Chat#chat(ChatRequest, java.util.function.Consumer)}): the conversation, and what
@@ -25,79 +26,131 @@ import java.util.List;
  * @param toolChoice     which tools the model may or must call ({@link ToolChoice}), or null to let it choose
  * @param parallelToolCalls false to have the model make at most one tool call a turn; true or null to let it make
  *                       several, where its template can
+ * @param frequencyPenalty OpenAI's {@code frequency_penalty}, from -2 to 2: taken from a token's logit for each time it
+ *                       has been generated, so that above 0 the model repeats itself less; null (or 0) for none. As
+ *                       llama.cpp's server, over the last 64 tokens generated
+ * @param presencePenalty OpenAI's {@code presence_penalty}, from -2 to 2: taken once from the logit of a token generated
+ *                       at all, so that above 0 the model moves to new words; null (or 0) for none, over the same 64
+ * @param logitBias      OpenAI's {@code logit_bias}: a number from -100 to 100 added to the logit of a token, by its id
+ *                       in the model's vocabulary (its tokenizer's); -100 all but bans it, 100 all but forces it. Empty
+ *                       (or null) for none. A token id the model hasn't got is refused when the model is asked, rather
+ *                       than dropped: in-process an {@link IllegalArgumentException}, on a server a 400
  */
 public record ChatRequest(List<Message> messages, List<Tool> tools, String responseSchema, Boolean thinking,
                           Double temperature, Double topP, Double minP, Integer maxTokens, Long seed,
-                          ToolChoice toolChoice, Boolean parallelToolCalls) {
+                          ToolChoice toolChoice, Boolean parallelToolCalls, Double frequencyPenalty,
+                          Double presencePenalty, Map<Integer, Double> logitBias) {
 
+    /** A null logitBias is none. */
     public ChatRequest {
         messages = List.copyOf(messages);
         tools = List.copyOf(tools);
+        logitBias = logitBias == null ? Map.of() : Map.copyOf(logitBias);
+    }
+
+    /** A request without penalties or logit biases, as before they were added. */
+    public ChatRequest(List<Message> messages, List<Tool> tools, String responseSchema, Boolean thinking,
+                       Double temperature, Double topP, Double minP, Integer maxTokens, Long seed,
+                       ToolChoice toolChoice, Boolean parallelToolCalls) {
+        this(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice,
+                parallelToolCalls, null, null, null);
     }
 
     /** A request without a tool choice or a parallel calls setting, as before they were added. */
     public ChatRequest(List<Message> messages, List<Tool> tools, String responseSchema, Boolean thinking,
                        Double temperature, Double topP, Double minP, Integer maxTokens, Long seed) {
-        this(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, null, null);
+        this(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, null, null, null, null, null);
     }
 
     /** These messages, everything else left to the model. */
     public static ChatRequest of(List<Message> messages) {
-        return new ChatRequest(messages, List.of(), null, null, null, null, null, null, null, null, null);
+        return new ChatRequest(messages, List.of(), null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     /** The same request for another conversation: the one a tool loop has grown, with the model's turn and the answers. */
     public ChatRequest withMessages(List<Message> messages) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** Tools the model may call: it answers with {@link Reply#toolCalls()} when it wants them run. */
     public ChatRequest withTools(List<Tool> tools) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** A JSON schema object the reply must follow: the reply's text is then JSON that does. */
     public ChatRequest withResponseSchema(String jsonSchema) {
-        return new ChatRequest(messages, tools, jsonSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, jsonSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** false: answer without reasoning first, where the model's template can turn it off; true: reason first. */
     public ChatRequest withThinking(boolean thinking) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** How freely it samples: from 0 (always the likeliest token) to 2. */
     public ChatRequest withTemperature(double temperature) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** Samples only from the likeliest tokens that together have this much of the probability: from 0 to 1. */
     public ChatRequest withTopP(double topP) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** Leaves out tokens less likely than this fraction of the likeliest one: from 0 to 1. */
     public ChatRequest withMinP(double minP) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** The most tokens to generate, the reasoning's included: 1 or more. */
     public ChatRequest withMaxTokens(int maxTokens) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** The sampling's seed: the same request and seed give the same answer on the same model and hardware. */
     public ChatRequest withSeed(long seed) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
+    }
+
+    /** Repeats less above 0, more below: OpenAI's {@code frequency_penalty}, from -2 to 2 (see {@link #frequencyPenalty()}). */
+    public ChatRequest withFrequencyPenalty(double frequencyPenalty) {
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
+    }
+
+    /** Moves to new tokens above 0: OpenAI's {@code presence_penalty}, from -2 to 2 (see {@link #presencePenalty()}). */
+    public ChatRequest withPresencePenalty(double presencePenalty) {
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
+    }
+
+    /**
+     * Makes tokens likelier or less likely, by their ids in the model's vocabulary: OpenAI's {@code logit_bias}, each
+     * bias from -100 to 100 (see {@link #logitBias()}).
+     */
+    public ChatRequest withLogitBias(Map<Integer, Double> logitBias) {
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** Which tools the model may or must call: {@link ToolChoice#NONE}, {@link ToolChoice#REQUIRED}, a named one, ... */
     public ChatRequest withToolChoice(ToolChoice toolChoice) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 
     /** false: at most one tool call a turn; true: as many as the model makes in one turn, where its template can. */
     public ChatRequest withParallelToolCalls(boolean parallelToolCalls) {
-        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls);
+        return new ChatRequest(messages, tools, responseSchema, thinking, temperature, topP, minP, maxTokens, seed, toolChoice, parallelToolCalls,
+                frequencyPenalty, presencePenalty, logitBias);
     }
 }

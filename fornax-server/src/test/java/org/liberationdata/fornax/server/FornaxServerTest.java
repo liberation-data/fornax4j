@@ -699,8 +699,9 @@ class FornaxServerTest {
     @Test void parametersNotDoneYetAreA400BeforeAnyModelIsAsked() throws Exception {
         String ask = "\"model\": \"qwen3-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
         for (String stream : List.of("false", "true"))
-            for (String[] bad : new String[][] {{"\"logprobs\": true", "logprobs"}, {"\"frequency_penalty\": 0.5", "frequency_penalty"},
-                    {"\"logit_bias\": {\"1\": 5}", "logit_bias"}, {"\"modalities\": [\"audio\"]", "modalities"}}) {
+            for (String[] bad : new String[][] {{"\"logprobs\": true", "logprobs"}, {"\"frequency_penalty\": 2.5", "frequency_penalty"},
+                    {"\"logit_bias\": {\"one\": 5}", "logit_bias"}, {"\"logit_bias\": {\"1\": 500}", "logit_bias"},
+                    {"\"modalities\": [\"audio\"]", "modalities"}}) {
                 var r = post("/v1/chat/completions", "{" + ask + ", \"stream\": " + stream + ", " + bad[0] + "}");
                 assertEquals(400, r.statusCode(), bad[0] + ": " + r.body());
                 assertEquals(bad[1], get(json(r), "error", "param"), bad[0]);
@@ -709,6 +710,21 @@ class FornaxServerTest {
         assertEquals(List.of(), engines.requests, "no model was asked");
         assertEquals(200, post("/v1/chat/completions", "{" + ask + ", \"logprobs\": false, \"frequency_penalty\": 0,"
                 + " \"logit_bias\": {}, \"modalities\": [\"text\"]}").statusCode());
+    }
+
+    /** OpenAI's penalties and logit_bias go on to the engine's sampler, streamed or not, where they were a 400 (#666). */
+    @Test void penaltiesAndLogitBiasReachTheEngine() throws Exception {
+        String ask = "\"model\": \"qwen3-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        for (String stream : List.of("false", "true")) {
+            var r = post("/v1/chat/completions", "{" + ask + ", \"stream\": " + stream + ", \"frequency_penalty\": 0.5,"
+                    + " \"presence_penalty\": -0.25, \"logit_bias\": {\"9454\": -100, \"15\": 3}}");
+            assertEquals(200, r.statusCode(), r.body());
+            Object req = org.liberationdata.fornax.Json.parse(engines.requests.getLast());
+            assertEquals(0.5, get(req, "frequency_penalty"), stream);
+            assertEquals(-0.25, get(req, "presence_penalty"), stream);
+            assertEquals(-100L, get(req, "logit_bias", "9454"), stream);
+            assertEquals(3L, get(req, "logit_bias", "15"), stream);
+        }
     }
 
     /**

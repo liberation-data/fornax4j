@@ -204,6 +204,10 @@ class JitLlmProviderTest {
                 () -> chat.chatAsync(hi.withTools(List.of(new Tool("f", null, "{\"type\":\"object\"}"))), d -> {})).getMessage());
         assertEquals("json_schema isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
                 () -> chat.chatAsync(hi.withResponseSchema("{\"type\":\"object\"}"), d -> {})).getMessage());
+        assertEquals("frequency_penalty isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
+                () -> chat.chatAsync(hi.withFrequencyPenalty(1), d -> {})).getMessage());
+        assertEquals("logit_bias isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
+                () -> chat.chatAsync(hi.withLogitBias(java.util.Map.of(15, -100.0)), d -> {})).getMessage());
         // an embedding the server would refuse, before its model is loaded
         assertEquals("texts can't be empty", assertThrows(IllegalArgumentException.class, () -> embedder.embed(List.of())).getMessage());
         assertEquals("texts can't have an empty string: it has no tokens to embed",

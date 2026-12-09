@@ -34,11 +34,16 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 
 // OpenAI-style chat with tool calling, through llama.cpp's chat templates and parsers (as llama-server does).
 // request_json: {"messages": [...], "tools": [...], "tool_choice": "auto|required|none", "parallel_tool_calls": bool,
-//                "max_tokens": n, "temperature": t, "top_p": p, "min_p": p, "top_k": k, "seed": s, "enable_thinking": bool,
+//                "max_tokens": n, "temperature": t, "top_p": p, "min_p": p, "top_k": k, "seed": s,
+//                "frequency_penalty": f, "presence_penalty": p, "logit_bias": {"token id": bias | false}, "enable_thinking": bool,
 //                "json_schema": {...}, "chat_template_kwargs": {...}, "reasoning_effort": "low|medium|high",
 //                "stream_reasoning": bool, "stream_tool_calls": bool, "thinks": bool}
 // messages and tools use OpenAI's chat completions format. "thinks": false is for a model that never thinks: no
 // reasoning is read from its reply, and a grammar has no thinking block before the answer.
+// The penalties are OpenAI's, over the last 64 tokens generated (as llama-server's); a logit_bias key that isn't a
+// token id of the model in plain digits, or a penalty or bias that isn't a number a float holds (a bias may be false,
+// which bans the token), fails the call with 7, as does false on an end-of-generation token under a grammar (llama.cpp's
+// refusal: the grammar could be left with nothing to sample). Under a grammar the grammar wins over a bias.
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
 //                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens"}}
 // cb (optional) receives each new piece of the message's content as it's parsed, and an empty piece for each token that
