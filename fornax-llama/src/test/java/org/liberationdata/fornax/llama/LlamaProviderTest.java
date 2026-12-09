@@ -310,6 +310,21 @@ class LlamaProviderTest {
         assertFalse(LlamaProvider.request(HI).contains("logprobs"));
     }
 
+    /** A handle's streamed chat takes the engine's tokens only for a request that asked for them (#683). */
+    @Test
+    void aStreamedHandleChatReadsLogprobsOnlyForARequestWithThem() throws Exception {
+        for (boolean asked : new boolean[] {true, false}) {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply r = LlamaProvider.streamedAsync(asked ? HI.withLogprobs(1) : HI, deltas::add, loadsThenRuns("model"),
+                    (String m, Consumer<String> onContent, Stopper stop) -> {
+                        onContent.accept("\u0003[" + token("a", -1) + "]");
+                        onContent.accept("a");
+                        return "{\"message\": {\"content\": \"a\"}, \"finish_reason\": \"stop\"}";
+                    }).get(10, TimeUnit.SECONDS);
+            assertEquals(asked ? List.of("a") : List.of(), r.logprobs().stream().map(t -> t.token()).toList(), "asked: " + asked);
+        }
+    }
+
     /** Cancelled while its model loaded: not started, as a serial model's cancel() reaches only a generation under way. */
     @Test
     void aStreamedChatCancelledBeforeItStartsIsntStarted() {
