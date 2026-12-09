@@ -744,6 +744,13 @@ class ModelPoolTest {
             new ModelPool(budget, null, ModelPool.defaultFloorBytes(sixteen), 0, sixteen, new Stranded()).close();
             assertEquals(List.of("WARNING the 24 GB budget is over this machine's 16 GB less the 4 GB floor: loads within"
                     + " the budget can leave less than the floor free"), said);
+            said.clear();
+            // in a 16 GB container on a 64 GB host, the limit is what the budget is held against, and what the warning names (#644)
+            var container = new MemoryReader(new MadeUp.Ram(new Memory.Room(60 * g, 64 * g), new Memory.Room(10 * g, 16 * g),
+                    Memory.Trust.FIRM), GpuReader.UNKNOWN);
+            new ModelPool(20 * g, null, ModelPool.defaultFloorBytes(container), 0, container, new Stranded()).close();
+            assertEquals(List.of("WARNING the 20 GB budget is over this container's 16 GB limit (of the machine's 64 GB) less"
+                    + " the 4 GB floor: loads within the budget can leave less than the floor free"), said);
         } finally {
             log.removeHandler(h);
         }

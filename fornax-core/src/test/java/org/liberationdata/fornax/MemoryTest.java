@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -266,6 +267,27 @@ class MemoryTest {
         room(7, 8, false);
         put("sys/fs/cgroup/a/b/memory.current", 9 * GB);
         room(0, 8, false);
+    }
+
+    /** What a pool's default budget and floor are worked out from: the lowest limit above this process, or the machine's (#644). */
+    @Test void allowedIsTheMachinesMemoryHeldToItsCgroupsLimit() throws IOException {
+        system(60, 64);
+        assertEquals(OptionalLong.of(64 * GB), MemoryReader.linux(root).allowed(), "no cgroup read: the machine's");
+        put("proc/self/cgroup", "0::/a/b\n");
+        put("sys/fs/cgroup/a/b/memory.max", "max\n");
+        assertEquals(OptionalLong.of(64 * GB), MemoryReader.linux(root).allowed());
+        put("sys/fs/cgroup/a/memory.max", 16 * GB);
+        put("sys/fs/cgroup/a/memory.current", 15 * GB);   // what is used doesn't change what is allowed
+        assertEquals(OptionalLong.of(16 * GB), MemoryReader.linux(root).allowed());
+        assertEquals(new Budget(12 * GB, Budget.Source.MACHINE, "this container's 16 GB limit (of the machine's 64 GB) less"
+                + " the 4 GB floor (the GPU's memory can't be read)"), Budget.of(MemoryReader.linux(root)));
+        put("sys/fs/cgroup/a/memory.max", 128 * GB);   // over the machine's memory
+        assertEquals(OptionalLong.of(64 * GB), MemoryReader.linux(root).allowed());
+        put("sys/fs/cgroup/a/memory.max", 0);   // a limit of nothing reads as no limit, not as a machine with none
+        assertEquals(OptionalLong.of(64 * GB), MemoryReader.linux(root).allowed());
+        put("sys/fs/cgroup/a/memory.max", 16 * GB);
+        put("proc/meminfo", "");
+        assertEquals(OptionalLong.empty(), MemoryReader.linux(root).allowed(), "nothing read: nothing allowed, the default budget");
     }
 
     @Test void aContainersOwnRootIsItsCgroup() throws IOException {

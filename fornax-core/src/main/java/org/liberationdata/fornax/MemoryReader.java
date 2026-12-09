@@ -50,6 +50,19 @@ public final class MemoryReader {
     public OptionalLong installed() { return system.installed(); }
 
     /**
+     * What of the system's memory this process may have: {@link #installed()}, held to a container's limit where there
+     * is one (a cgroup's {@code memory.max}, as {@link LinuxMemory} reads it), so a server in a 16 GB container on a
+     * 64 GB host has 16 GB. A pool's default floor and budget are worked out from it ({@link ModelPool#defaultFloorBytes},
+     * {@link Budget}). Empty where the installed memory can't be read.
+     */
+    public OptionalLong allowed() {
+        var installed = installed();
+        if (installed.isEmpty()) return installed;
+        long limit = system.read().map(r -> r.limited().total()).filter(t -> t > 0).orElse(Long.MAX_VALUE);
+        return OptionalLong.of(Math.min(installed.getAsLong(), limit));
+    }
+
+    /**
      * What the GPUs may hold in all ({@link GpuReader#share}): a pool's default budget is held to it ({@link Budget});
      * empty where it, or the system's memory, can't be read.
      */
