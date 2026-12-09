@@ -9,6 +9,7 @@ import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.VideoGeneration;
 
 import java.io.IOException;
@@ -418,18 +419,23 @@ final class Catalog {
      * The speech-to-text models: the catalogue's sets, in its order, Whisper large-v3-turbo first (the default), each by
      * its {@code transcription:} alias, so the studio's downloads find it. Their {@code words} default says whether the
      * model times each word, as its {@code word_times} trait does (Whisper does; Qwen3-ASR and LFM3-Audio give text alone, and
-     * refuse a request for word times or a language), and {@code fast} marks Qwen3-ASR 0.6B, about twice large-v3-turbo's
+     * refuse a request for word times), and {@code fast} marks Qwen3-ASR 0.6B, about twice large-v3-turbo's
      * speed (0.59 s a clip against 1.2 s, at a word error rate of 9.2% against 8.0%, in the speech-to-text guide's
-     * comparison).
+     * comparison). A model that gives text alone but whose prompt can name the language spoken (LFM3-Audio's) has a
+     * {@code languages} default, {@code [{"code", "name"}]} in order of name, the ones it may be asked for
+     * ({@link SpeechRecognition.Recogniser#languages}); Whisper takes any code and has none.
      */
     List<Model> transcriptionPresets() {
         List<Model> out = new ArrayList<>();
         for (ModelSet s : ModelCatalog.of(ModelSet.Kind.TRANSCRIPTION)) {
             String id = s.aliases().stream().filter(a -> a.startsWith("transcription:")).findFirst()
                     .orElseThrow(() -> new IllegalStateException(s.id() + " has no transcription: alias"));
-            out.add(new Model(id, Kind.transcription, s.title(), s.engine(), parts(s),
-                    Json.obj("words", ModelCatalog.declared(s).contains(Capability.WORD_TIMES),
-                            "fast", s.id().equals(FAST_TRANSCRIPTION)), s.license()));
+            var defaults = Json.obj("words", ModelCatalog.declared(s).contains(Capability.WORD_TIMES),
+                    "fast", s.id().equals(FAST_TRANSCRIPTION));
+            var languages = SpeechRecognition.Recogniser.of(s).languages();
+            if (!languages.isEmpty())
+                defaults.put("languages", languages.entrySet().stream().map(e -> Json.obj("code", e.getKey(), "name", e.getValue())).toList());
+            out.add(new Model(id, Kind.transcription, s.title(), s.engine(), parts(s), defaults, s.license()));
         }
         return out;
     }

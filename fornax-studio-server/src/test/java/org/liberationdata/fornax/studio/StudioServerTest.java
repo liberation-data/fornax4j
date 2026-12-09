@@ -1107,6 +1107,34 @@ class StudioServerTest {
         assertEquals("en", plain.get("language"));
     }
 
+    /** LFM3-Audio's prompt names the language spoken (#660): its 18, offered by name, asked for by code or name. */
+    @Test void lfm3AudioTakesOneOfItsLanguages() throws Exception {
+        put(dir.resolve("hub"), LlamaModel.Weights.LFM3_AUDIO.repo, LlamaModel.Weights.LFM3_AUDIO.modelFile);
+        put(dir.resolve("hub"), LlamaModel.Weights.LFM3_AUDIO.repo, LlamaModel.Weights.LFM3_AUDIO.mmprojFile);
+        @SuppressWarnings("unchecked") var defaults = (Map<String, Object>) model("transcription:lfm3-audio").get("defaults");
+        assertEquals(false, defaults.get("words"));
+        List<Object> languages = Json.list(defaults, "languages");
+        assertEquals(18, languages.size());
+        assertEquals(Map.of("code", "ar", "name", "Arabic"), languages.getFirst());   // in order of name
+        assertTrue(languages.contains(Map.of("code", "de", "name", "German")), languages.toString());
+        String audio = "\"audio\": \"" + wavDataUrl(1) + "\"";
+        var unknown = call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio + ", \"language\": \"xx\"}");
+        assertEquals(400, unknown.statusCode(), unknown.body());
+        assertTrue(unknown.body().contains("LFM3-Audio 2B (speech to text) doesn't know the language xx: it knows Arabic, Chinese,"),
+                unknown.body());
+        assertEquals(false, model("transcription:lfm3-audio").get("loaded"));   // refused before it loads
+        var german = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio
+                + ", \"language\": \"de\"}").body(), "done");
+        assertEquals("(stub) 1.0 seconds of audio.", german.get("text"));
+        assertEquals("German", german.get("language"));   // the name its prompt was given
+        assertEquals("Japanese", event(call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio
+                + ", \"language\": \"japanese\"}").body(), "done").get("language"));
+        assertNull(event(call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio
+                + ", \"language\": \"auto\"}").body(), "done").get("language"));   // left to the model
+        var words = call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio + ", \"words\": true}");
+        assertEquals(400, words.statusCode(), words.body());   // text alone, as before
+    }
+
     @Test void qwen3AsrIsFastAndTextOnlyAndRefusesWordsAndALanguage() throws Exception {
         var asr = model("transcription:qwen3-asr-0.6b");
         assertEquals(Map.of("words", false, "fast", true), asr.get("defaults"));
@@ -1119,13 +1147,7 @@ class StudioServerTest {
         var language = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio + ", \"language\": \"de\"}");
         assertEquals(400, language.statusCode());
         assertTrue(language.body().contains("detects the language itself"), language.body());
-        // LFM3-Audio's prompt can take a language, but Studio doesn't send one: the refusal says so
-        put(dir.resolve("hub"), LlamaModel.Weights.LFM3_AUDIO.repo, LlamaModel.Weights.LFM3_AUDIO.modelFile);
-        put(dir.resolve("hub"), LlamaModel.Weights.LFM3_AUDIO.repo, LlamaModel.Weights.LFM3_AUDIO.mmprojFile);
-        var lfm3 = call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio + ", \"language\": \"de\"}");
-        assertEquals(400, lfm3.statusCode(), lfm3.body());
-        assertTrue(lfm3.body().contains("LFM3-Audio 2B (speech to text) takes no language here: a language is for a Whisper model"),
-                lfm3.body());
+        assertNull(asr.get("defaults") instanceof Map<?, ?> d ? d.get("languages") : null);   // nothing to choose from
         assertEquals(false, model("transcription:qwen3-asr-0.6b").get("loaded"));   // refused before it loads
         var done = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio
                 + ", \"language\": \"auto\", \"words\": false}").body(), "done");

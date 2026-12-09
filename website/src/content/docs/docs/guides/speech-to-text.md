@@ -353,7 +353,8 @@ null)` asks each piece as its recogniser does, and `recogniser.ask(piece, langua
 its lead-in included. A language is a code (`de`, or `de-AT`: the region is ignored) or a name (`German`), in any
 case, and blank or `auto` is none; LFM3-Audio knows Arabic, Chinese, Danish, Dutch, English, Finnish, French, German,
 Greek, Hebrew, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Swedish and Turkish, and refuses any other before
-the model loads. `takesLanguage()` says whether a recogniser takes one, and Qwen3-ASR's refuses it. `leadInSeconds()` is how much later a time read from a padded piece is than in the audio given;
+the model loads. `takesLanguage()` says whether a recogniser takes one, and Qwen3-ASR's refuses it; `languages()` lists
+the ones it knows, code to name in order of name (none for Qwen3-ASR's), for a choice a person makes. `leadInSeconds()` is how much later a time read from a padded piece is than in the audio given;
 nothing here reads times from it yet, as it gives text alone.
 
 ## Gemma 4 E4B: chat about a recording
@@ -402,7 +403,8 @@ fornax transcribe talk.wav --model lfm3-audio-asr --language en # text only: --w
 
 Fornax4j Studio's backend transcribes with the same five models and the same limits (`POST /api/transcribe`, a WAV in):
 Whisper large-v3-turbo by default, with each word's times when asked, Whisper base.en, and Qwen3-ASR 0.6B, marked as
-the fast one, 1.7B or LFM3-Audio, for text alone (and without a language: Studio asks for none), long audio cut at pauses as above
+the fast one, 1.7B or LFM3-Audio, for text alone (LFM3-Audio in one of its 18 languages if asked, which its preset's
+`languages` default lists, `[{"code", "name"}]`; one it doesn't know is refused before it loads), long audio cut at pauses as above
 ([Fornax4j Studio](/docs/getting-started/#fornax4j-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
 WAV in base64 (8 minutes of 48 kHz stereo); 16 kHz mono is what the models hear. A longer one is refused (413). Its
 `done` event's `cutShort` is true when a piece of Qwen3-ASR's transcript may be cut short, where `fornax transcribe`

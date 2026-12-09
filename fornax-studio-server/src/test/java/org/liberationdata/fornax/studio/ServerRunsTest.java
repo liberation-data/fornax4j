@@ -52,6 +52,7 @@ class ServerRunsTest {
         served.put("ace-step-turbo", List.of("song"));
         served.put("whisper-base.en", List.of("transcription", "word_times"));
         served.put("qwen3-asr-0.6b", List.of("transcription"));
+        served.put("lfm3-audio-asr", List.of("transcription"));
         remote.served = served;
         // every kind stubbed here, so that a run on this computer would answer rather than fail: none must
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
@@ -370,5 +371,24 @@ class ServerRunsTest {
         assertEquals("", done.get("text"));
         assertEquals(remote.url(), done.get("ranOn"));
         assertTrue(remote.work.isEmpty(), "nothing asked of the server");
+    }
+
+    /**
+     * The server takes a language for LFM3-Audio (fornax4j#608), so Studio sends it, by the name its prompt is given; one
+     * it doesn't know is refused here, the server unasked (#660).
+     */
+    @Test void lfm3AudiosLanguageIsSentToTheServer() throws Exception {
+        var unknown = post("/api/transcribe", Json.obj("model", "transcription:lfm3-audio-asr", "audio", wav(1), "language", "xx"));
+        assertEquals(400, unknown.statusCode(), unknown.body());
+        assertTrue(unknown.body().contains("doesn't know the language xx"), unknown.body());
+        assertTrue(remote.work.isEmpty(), "nothing asked of the server");
+        var german = event(post("/api/transcribe", Json.obj("model", "transcription:lfm3-audio-asr", "audio", wav(1),
+                "language", "de")).body(), "done");
+        assertEquals(remote.url(), german.get("ranOn"));
+        assertEquals("German", remote.work.getFirst().get("language"));
+        var detected = event(post("/api/transcribe", Json.obj("model", "transcription:lfm3-audio-asr", "audio", wav(1),
+                "language", "auto")).body(), "done");
+        assertEquals(remote.url(), detected.get("ranOn"));
+        assertNull(remote.work.getLast().get("language"));
     }
 }
