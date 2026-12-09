@@ -63,7 +63,7 @@ final class ChatReference {
         }
     }
 
-    /** Whether the engine's devices are the CPU alone: the CPU build's ({@link Devices#list}). */
+    /** Whether the engine found no device but the CPU (a CPU build, or a GPU build with no usable GPU): {@link Devices#list}. */
     static boolean cpuOnly() {
         return Devices.list().stream().allMatch(d -> d.type() == Devices.Type.CPU);
     }
