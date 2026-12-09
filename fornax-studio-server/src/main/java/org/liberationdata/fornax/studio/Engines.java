@@ -11,6 +11,7 @@ import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.sd.Sd;
 import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.WhisperModel;
+import org.liberationdata.fornax.whisper.WhisperProvider;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
 import java.awt.Color;
@@ -92,6 +93,14 @@ final class Engines {
     interface Scribe extends AutoCloseable {
         Heard transcribe(Audio audio, String language, IntConsumer onProgress);
 
+        /**
+         * About what transcribing {@code audio} takes beside the model, which the studio holds against its budget while
+         * it runs (#670), as a server does (#460): Whisper's copies of the audio and its spectrogram. 0 for a
+         * model whose memory isn't counted: Qwen3-ASR and LFM3-Audio hear a piece at a time, as on a server, and a stub
+         * makes no copies.
+         */
+        default long workingBytes(Audio audio) { return 0; }
+
         @Override void close();
     }
 
@@ -145,6 +154,8 @@ final class Engines {
                 });
                 return new Heard(t.text().strip(), t.language(), t.words(), false);
             }
+
+            @Override public long workingBytes(Audio audio) { return WhisperProvider.workingBytes(audio); }
 
             @Override public void close() { model.close(); }
         };

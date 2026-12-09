@@ -72,15 +72,18 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
         // its own memory held against the budget too (#460)
         return call(model, Capability.TRANSCRIPTION, (WhisperModel m) -> holding(model, Capability.TRANSCRIPTION,
                 String.format(java.util.Locale.ROOT, "transcribing %.0f s of audio", audio.seconds()),
-                workingBytes(audio.left().length, audio.sampleRate()), () -> m.transcribe(audio, options)));
+                workingBytes(audio), () -> m.transcribe(audio, options)));
     }
 
     /**
-     * About what transcribing audio of {@code frames} at {@code sampleRate} takes beside the model (#460): its mono mix,
+     * About what transcribing {@code audio} takes beside the model (#460): its mono mix,
      * the 16 kHz copy, that copy's again for the engine, and whisper.cpp's spectrogram of it (up to 128 bands every
      * 10 ms). An hour of 48 kHz audio is about 1.2 GB. Here rather than on {@link WhisperModel}, whose class loads the
      * native library: this is arithmetic, worked out (and tested) without it.
      */
+    public static long workingBytes(Audio audio) { return workingBytes(audio.left().length, audio.sampleRate()); }
+
+    /** {@link #workingBytes(Audio)} for audio of {@code frames} at {@code sampleRate}. */
     static long workingBytes(long frames, int sampleRate) {
         long at16k = (long) Math.ceil(frames * (double) WhisperModel.SAMPLE_RATE / sampleRate);
         return Float.BYTES * (frames + 2 * at16k + 128 * (at16k / 160 + 1));

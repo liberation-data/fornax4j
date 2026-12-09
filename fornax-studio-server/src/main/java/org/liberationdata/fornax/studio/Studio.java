@@ -150,6 +150,14 @@ final class Studio implements AutoCloseable, ModelListing {
     /** Seconds the model's last load took, or null if this run hasn't loaded it. */
     Double loadSeconds(String id) { return loadSeconds.get(id); }
 
+    /**
+     * Holds {@code bytes} of the budget for a request's own memory while it runs ({@link ModelPool#hold}): a
+     * transcription's copies of its audio (#670), counted as a server counts them (#460), so a load meanwhile
+     * finds them taken. Admitted as a request's load is, unloading unused models to make room; refused with a
+     * {@link org.liberationdata.fornax.NoRoomException} naming {@code what} when there is none. Close it when done.
+     */
+    ModelPool.Hold hold(String what, long bytes) { return pool.hold(what, bytes); }
+
     boolean unload(String id) { return pool.unload(id); }
 
     /** Every model not in use; pinned ones only with {@code includePinned}, as {@link ModelPool#unloadAll(boolean)}. */

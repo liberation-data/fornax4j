@@ -1326,7 +1326,9 @@ public final class StudioServer {
                     heard = new Engines.Heard("", null, null, false);
                     seconds = 0;
                 } else {
-                    try (var lease = leaseSaying(sse, m, Engines.Scribe.class)) {
+                    try (var lease = leaseSaying(sse, m, Engines.Scribe.class);
+                         var held = studio.hold(String.format(java.util.Locale.ROOT, "%s transcribing %.0f s of audio",
+                                 m.id(), audio.seconds()), lease.model().workingBytes(audio))) {
                         sse.send("status", Json.obj("state", "generating"));
                         long t0 = System.nanoTime();
                         heard = lease.model().transcribe(audio, spoken, percent -> sse.stream("progress", Json.obj("percent", (long) percent)));

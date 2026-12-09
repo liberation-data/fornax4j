@@ -145,6 +145,31 @@ class StudioContextTest {
         assertFalse(listed(QWEN).get("loaded") == Boolean.TRUE, "nothing loaded");
     }
 
+    /**
+     * A transcription's own memory (#670) is held against the budget while it runs, as a server holds it (#460), so an
+     * estimate meanwhile finds it taken, and finds it back once given back. Whether one past the budget is let in hangs
+     * on the machine's free memory (the pool's floor), as a load's does, which ModelPoolTest covers with its own machine.
+     */
+    @Test void aRequestsOwnMemoryIsTakenFromTheBudgetWhileItRuns() throws Exception {
+        start(EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), 64L << 20);
+        assertEquals(64L << 20, available());
+        try (var held = studio.hold("whisper transcribing 60 s of audio", 10L << 20)) {
+            assertEquals(54L << 20, available(), "the budget left while it runs");
+        }
+        assertEquals(64L << 20, available(), "given back");
+        try (var none = studio.hold("nothing", 0)) {   // a model whose memory isn't counted holds nothing
+            assertEquals(64L << 20, available());
+        }
+    }
+
+    /** The budget an estimate finds free now. */
+    @SuppressWarnings("unchecked")
+    private long available() throws Exception {
+        var r = post("/api/models/estimate", Json.obj("id", QWEN, "contextLengths", List.of(8192)));
+        assertEquals(200, r.statusCode(), r.body());
+        return ((Number) ((List<Map<String, Object>>) Json.object(r.body()).get("estimates")).get(0).get("availableBytes")).longValue();
+    }
+
     @SuppressWarnings("unchecked")
     @Test void aSizeThatWontFitIsSaidSo() throws Exception {
         start(EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), 16L << 20);
