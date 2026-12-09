@@ -134,7 +134,7 @@ class BudgetTest {
 
     /** A container's limit holds the memory side of the rule, and the floor scales with it, not with the host (#644). */
     @Test void aContainersLimitHoldsTheBudget() {
-        assertEquals(new Budget(12 * GB, Budget.Source.MACHINE, "this container's 16 GB limit (of the machine's 64 GB) less"
+        assertEquals(new Budget(12 * GB, Budget.Source.MACHINE, "this process's 16 GB memory limit (of the machine's 64 GB) less"
                 + " the 4 GB floor (the GPU's memory can't be read)"), Budget.of(container(64 * GB, 16 * GB)));
         assertEquals(4 * GB, ModelPool.defaultFloorBytes(container(64 * GB, 16 * GB)), "a 16 GB floor would leave nothing");
         assertEquals(48 * GB, Budget.of(container(64 * GB, 128 * GB)).bytes(), "a limit over the machine's memory: the machine's");
@@ -143,8 +143,8 @@ class BudgetTest {
     /** What a card or an APU maps needn't be charged to a container's limit, so the limit holds only the memory side. */
     @Test void aContainersLimitWithAGpu() throws IOException {
         card(0, 1, 8 * GB, 8 * GB);
-        assertEquals(new Budget(8 * GB, Budget.Source.MACHINE, "the graphics card's own memory, 8 GB, within this container's"
-                + " 16 GB limit (of the machine's 64 GB) less the 4 GB floor"), Budget.of(container(64 * GB, 16 * GB)));
+        assertEquals(new Budget(8 * GB, Budget.Source.MACHINE, "the graphics card's own memory, 8 GB, within this process's"
+                + " 16 GB memory limit (of the machine's 64 GB) less the 4 GB floor"), Budget.of(container(64 * GB, 16 * GB)));
         card(0, 1, 24 * GB, 8 * GB);
         assertEquals(12 * GB, Budget.of(container(64 * GB, 16 * GB)).bytes(), "a card larger than the limit left: the limit's");
         card(0, 3, 4 * GB, 62200L << 20);   // sidepiece's APU, its server in a 32 GB container

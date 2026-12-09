@@ -61,13 +61,15 @@ public record Budget(long bytes, Source source, String reason) {
     }
 
     /**
-     * The memory a budget is worked out from, for a person to read: "this machine's 128 GB", or "this container's
-     * 16 GB limit (of the machine's 64 GB)" where a limit holds it ({@link MemoryReader#allowed}).
+     * The memory a budget is worked out from, for a person to read: "this machine's 128 GB", or "this process's
+     * 16 GB memory limit (of the machine's 64 GB)" where a limit holds it ({@link MemoryReader#allowed}).
+     * "Process", not "container": a cgroup's limit is a container's or a systemd scope's ({@code MemoryMax}) alike.
      */
     static String memory(MemoryReader memory) {
         long installed = memory.installed().orElse(0), allowed = memory.allowed().orElse(installed);
         return allowed < installed
-                ? "this container's " + NoRoomException.gb(allowed) + " limit (of the machine's " + NoRoomException.gb(installed) + ")"
+                ? "this process's " + NoRoomException.gb(allowed) + " memory limit (of the machine's "
+                        + NoRoomException.gb(installed) + ")"
                 : "this machine's " + NoRoomException.gb(installed);
     }
 

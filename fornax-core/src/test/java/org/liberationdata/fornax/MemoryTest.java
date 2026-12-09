@@ -279,7 +279,7 @@ class MemoryTest {
         put("sys/fs/cgroup/a/memory.max", 16 * GB);
         put("sys/fs/cgroup/a/memory.current", 15 * GB);   // what is used doesn't change what is allowed
         assertEquals(OptionalLong.of(16 * GB), MemoryReader.linux(root).allowed());
-        assertEquals(new Budget(12 * GB, Budget.Source.MACHINE, "this container's 16 GB limit (of the machine's 64 GB) less"
+        assertEquals(new Budget(12 * GB, Budget.Source.MACHINE, "this process's 16 GB memory limit (of the machine's 64 GB) less"
                 + " the 4 GB floor (the GPU's memory can't be read)"), Budget.of(MemoryReader.linux(root)));
         put("sys/fs/cgroup/a/memory.max", 128 * GB);   // over the machine's memory
         assertEquals(OptionalLong.of(64 * GB), MemoryReader.linux(root).allowed());

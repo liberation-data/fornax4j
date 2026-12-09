@@ -749,7 +749,7 @@ class ModelPoolTest {
             var container = new MemoryReader(new MadeUp.Ram(new Memory.Room(60 * g, 64 * g), new Memory.Room(10 * g, 16 * g),
                     Memory.Trust.FIRM), GpuReader.UNKNOWN);
             new ModelPool(20 * g, null, ModelPool.defaultFloorBytes(container), 0, container, new Stranded()).close();
-            assertEquals(List.of("WARNING the 20 GB budget is over this container's 16 GB limit (of the machine's 64 GB) less"
+            assertEquals(List.of("WARNING the 20 GB budget is over this process's 16 GB memory limit (of the machine's 64 GB) less"
                     + " the 4 GB floor: loads within the budget can leave less than the floor free"), said);
         } finally {
             log.removeHandler(h);
