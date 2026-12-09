@@ -629,9 +629,9 @@ public final class ModelPool implements AutoCloseable {
 
     static long defaultFloorBytes(MemoryReader memory) {
         long least = 16L << 30;
-        OptionalLong installed = memory.installed();
-        if (installed.isEmpty()) return least;
-        long ram = installed.getAsLong();
+        OptionalLong allowed = memory.allowed();   // a container's limit, not its host's memory: a 16 GB floor would fill a 16 GB one
+        if (allowed.isEmpty()) return least;
+        long ram = allowed.getAsLong();
         return Math.min(Math.max(least, ram / 8), ram / 4);
     }
 
@@ -645,11 +645,11 @@ public final class ModelPool implements AutoCloseable {
      * settings would otherwise warn on every open.
      */
     private static void warnIfTheFloorCantHold(long budget, long floor, MemoryReader memory) {
-        OptionalLong installed = memory.installed();
-        if (installed.isEmpty() || budget <= installed.getAsLong() - floor) return;
+        OptionalLong allowed = memory.allowed();
+        if (allowed.isEmpty() || budget <= allowed.getAsLong() - floor) return;
         if (!warned.add(List.of(budget, floor))) return;
         System.getLogger(ModelPool.class.getName()).log(System.Logger.Level.WARNING, "the " + NoRoomException.gb(budget)
-                + " budget is over this machine's " + NoRoomException.gb(installed.getAsLong()) + " less the "
+                + " budget is over " + Budget.memory(memory) + " less the "
                 + NoRoomException.gb(floor) + " floor: loads within the budget can leave less than the floor free");
     }
 

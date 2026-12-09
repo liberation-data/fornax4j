@@ -125,6 +125,11 @@ more than its GPUs may hold, as models are meant to run there:
 - **A GPU whose memory can't be read** (NVIDIA's isn't read yet): the machine's memory less the floor, said so.
 - **A machine whose memory can't be read**: 24 GB (`ModelPool.DEFAULT_BUDGET_BYTES`), with a warning.
 
+**In a container**, the machine's memory is the container's limit (cgroup v2's `memory.max`, the lowest above the
+process), where that is less: a server in a 16 GB container on a 64 GB host works its budget out from 16 GB, and its
+floor too, 4 GB rather than the host's 16 GB, which would leave nothing. The limit holds only that side of the rule:
+what a card or an APU maps needn't be charged to the container, so a GPU's share is still read from the host.
+
 There is no other cap. A model larger than the budget may still load, as before, with the memory check's notice. The
 server and Studio say the budget, and where it came from, in their first lines and in `/health` (`budget`).
 
@@ -137,6 +142,8 @@ server and Studio say the budget, and where it came from, in their first lines a
 | Strix Halo, 128 GB, 4 GB of VRAM and 60.7 GB of GTT | 64.7 GB (the GPU's share) |
 | Mac, 128 GB | 96 GB (Metal's share) |
 | Mac, 512 GB | 384 GB (Metal's share) |
+| 16 GB container on 64 GB, GPU not read | 12 GB (16 less the 4 GB floor) |
+| 16 GB container on 64 GB, 8 GB card | 8 GB (the card) |
 | memory not read | 24 GB |
 
 Of these, the Strix Halo and the 16 GB Mac are real machines' figures; the rest are worked out from what their drivers
