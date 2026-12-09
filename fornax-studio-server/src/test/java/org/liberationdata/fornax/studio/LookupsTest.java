@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
@@ -53,7 +54,11 @@ class LookupsTest {
     private final Map<String, Map<String, Object>> cards = new ConcurrentHashMap<>();
     /** The Authorization each request to the Hub's API carried ("none" for none), by path. */
     private final List<String> apiAuth = new CopyOnWriteArrayList<>();
-    private volatile long pauseMillis;
+    /**
+     * When set, each transfer stops after its first chunk until it is counted down: a download under way for as long as
+     * a test needs it, which pacing can't promise on a busy machine (#651).
+     */
+    private volatile CountDownLatch hold;
     /** Whether the Hub fails to give a card (a request with no query), while still giving the file list. */
     private volatile boolean cardFails;
     /** The Hub answers a name it has no public repo for with 401, as huggingface.co does; else 404. */
@@ -142,7 +147,8 @@ class LookupsTest {
                 for (int i = 0; i < content.length; i += 4096) {
                     out.write(content, i, Math.min(4096, content.length - i));
                     out.flush();
-                    if (pauseMillis > 0) Thread.sleep(pauseMillis);
+                    CountDownLatch h = hold;
+                    if (h != null) h.await();
                 }
             } catch (IOException | InterruptedException gone) {
                 // the client cancelled
@@ -159,6 +165,8 @@ class LookupsTest {
     }
 
     @AfterEach void stop() {
+        CountDownLatch h = hold;
+        if (h != null) h.countDown();   // a transfer still held: let it go, so the Hub stops
         server.stop();
         studio.close();
         hub.stop(0);
@@ -859,7 +867,7 @@ class LookupsTest {
     }
 
     @Test void aReferenceDownloadingIsFollowedAndCancelled() throws Exception {
-        pauseMillis = 20;
+        hold = new CountDownLatch(1);
         var events = new CopyOnWriteArrayList<String>();
         var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/models/pull"))
                 .POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.obj("id", "acme/tiny-GGUF:Q8_0")))).build();
