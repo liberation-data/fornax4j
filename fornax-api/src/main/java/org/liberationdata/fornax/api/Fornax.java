@@ -436,8 +436,22 @@ public final class Fornax implements AutoCloseable {
                     + "Fornax4j Server");
         if (c.module() == null)
             return new IllegalStateException(c + " isn't available in-process yet: set fornax.server to use a Fornax4j Server that has it");
+        String other = otherModule(c);
         return new IllegalStateException("No local provider for " + c + ": add org.fornax4j:" + c.module()
+                + (other == null ? "" : " or org.fornax4j:" + other)
                 + " (or org.fornax4j:fornax, every engine), or set fornax.server to use a Fornax4j Server");
+    }
+
+    /**
+     * For a trait two modules split by engine, the second, and which models it runs, as {@link Capability#module} names
+     * the first's: fornax-api has no catalogue to tell which a model needs, so the message names both (#580).
+     */
+    private static String otherModule(Capability c) {
+        return switch (c) {
+            case TRANSCRIPTION -> "fornax-llama for Qwen3-ASR (fornax-whisper for Whisper)";
+            case SONG -> "fornax-yue2 for YuE2 (fornax-acestep for ACE-Step)";
+            default -> null;
+        };
     }
 
     /** For a trait whose interface no Fornax4j Server serves: where it runs instead, as {@link #noProvider} says. */

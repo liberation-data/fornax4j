@@ -677,7 +677,8 @@ class FornaxTest {
                 assertTrue(e.getMessage().startsWith("No engine here to run a model in-process: add org.fornax4j:fornax (every engine)"),
                         e.getMessage());
                 var c = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
-                assertTrue(c.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper"), c.getMessage());
+                assertTrue(c.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper or "
+                        + "org.fornax4j:fornax-llama for Qwen3-ASR (fornax-whisper for Whisper) "), c.getMessage());
                 // the idle timeout is the engines' pool's: with none here it is that, not a timeout made up
                 assertTrue(fornax.reportsIdleTimeout("echo"));
                 var i = assertThrows(IllegalStateException.class, () -> fornax.idleTimeout("echo"));
@@ -871,7 +872,9 @@ class FornaxTest {
             Map<String, Executable> modules = new LinkedHashMap<>();
             modules.put("RERANK: add org.fornax4j:fornax-llama", () -> fornax.reranker("qwen3-reranker-0.6b"));
             modules.put("IMAGE_EDIT: add org.fornax4j:fornax-sd", () -> fornax.imageEditor("qwen-image-edit"));
-            modules.put("SONG: add org.fornax4j:fornax-acestep", () -> fornax.songMaker("ace-step-turbo"));
+            // songs and transcription are split by engine between two modules, so both are named (#580)
+            modules.put("SONG: add org.fornax4j:fornax-acestep or org.fornax4j:fornax-yue2 for YuE2 (fornax-acestep for ACE-Step) ",
+                    () -> fornax.songMaker("ace-step-turbo"));
             modules.put("STEMS: add org.fornax4j:fornax-demucs", () -> fornax.stemSeparator("htdemucs"));
             modules.forEach((message, e) -> {
                 String m = assertThrows(IllegalStateException.class, e).getMessage();

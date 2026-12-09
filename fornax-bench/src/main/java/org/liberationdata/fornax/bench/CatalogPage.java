@@ -154,16 +154,11 @@ public final class CatalogPage {
 
     /** The engine and module that run {@code m}; a new engine fails here until it is added, and its tile to the strip. */
     static Engine engine(ModelSet m) {
-        return switch (m.engine()) {
-            case "llama.cpp" -> new Engine("llama.cpp", "llama.cpp", m.kind() == Kind.SPEECH ? "fornax-tts" : "fornax-llama");
-            case "stable-diffusion.cpp" -> new Engine("stable-diffusion.cpp", "stable-diffusion.cpp", "fornax-sd");
-            case "acestep.cpp" -> new Engine("acestep.cpp", "acestep.cpp", "fornax-acestep");
-            case "yue2.cpp" -> new Engine("yue2.cpp", "yue2.cpp", "fornax-yue2");
-            case "whisper.cpp" -> new Engine("whisper.cpp", "whisper.cpp", "fornax-whisper");
-            case "onnxruntime" -> new Engine("onnxruntime", "ONNX Runtime", "fornax-onnx");
-            default -> throw new IllegalStateException(m.id() + " runs on " + m.engine()
-                    + ", which CatalogPage.engine doesn't know: add it, and its module's tile to website/src/lib/engines.ts");
-        };
+        String module = m.module();   // ModelSet's: the one place that names each engine's module
+        if (module == null)
+            throw new IllegalStateException(m.id() + " runs on " + m.engine() + ", which ModelSet.module doesn't know: add "
+                    + "it there, and its module's tile to website/src/lib/engines.ts");
+        return new Engine(m.engine(), "onnxruntime".equals(m.engine()) ? "ONNX Runtime" : m.engine(), module);
     }
 
     /** The memory estimate where none was measured: this many times the download. */

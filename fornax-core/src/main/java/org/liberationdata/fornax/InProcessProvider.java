@@ -412,19 +412,21 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
-     * {@link #runs(ModelSet)} for a model of one of its uses, false when another provider here runs it instead; but for
-     * transcription, which fornax-whisper's and fornax-llama's providers split by engine (#553), when none here does
-     * (fornax-llama on the classpath without fornax-whisper, asked for a Whisper model), the module to add, as
-     * {@code Fornax} said it before the split for a use no engine here has, rather than "no model here". Songs, split
-     * between fornax-acestep and fornax-yue2, leave another engine's set to the next provider as they did.
+     * {@link #runs(ModelSet)} for a model of one of its uses, false when another provider here runs it instead; but when
+     * none here does, the module to add, as {@code Fornax} says it for a use no engine here has, rather than "no model
+     * here": a use split between modules by engine (transcription: fornax-whisper's Whisper and fornax-llama's Qwen3-ASR,
+     * #553; songs: fornax-acestep and fornax-yue2, #580) with only one of them on the classpath, asked for the other's
+     * set ({@link ModelSet#module}). A model named by reference or path, which has no set, is transcription's alone to
+     * name: a whisper.cpp file, which only fornax-whisper's provider takes.
      *
      * @throws IllegalStateException naming the module that runs it, when no provider here does
      */
     private boolean runs(ModelSet set, Capability use, String id) {
         if (runs(set)) return true;
         String engine = set == null ? null : set.engine();
-        if (use != Capability.TRANSCRIPTION || runtime.runs(use, engine)) return false;
-        String module = "llama.cpp".equals(engine) ? "fornax-llama" : use.module();   // else Whisper's: fornax-whisper
+        if (runtime.runs(use, engine)) return false;   // another provider here runs it
+        String module = set != null ? set.module() : use == Capability.TRANSCRIPTION ? use.module() : null;
+        if (module == null) return false;
         throw new IllegalStateException("No local provider for " + use + (engine == null ? " of a model named by "
                 + "reference or path" : " on " + engine) + " (" + id + "): add org.fornax4j:" + module
                 + " (or org.fornax4j:fornax, every engine), or set fornax.server to use a Fornax4j Server");
