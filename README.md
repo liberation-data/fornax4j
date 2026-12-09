@@ -659,7 +659,14 @@ server, refuses a URL with user info, a query or a fragment (a 400), as saving o
 server is provided (a 409 with `"code": "server_provided"`), as Settings can't change it then. The key isn't given to ffmpeg, nor to Fornax's worker
 processes.
 A model the memory budget has no room for on this computer is `409 {"error", "code": "insufficient_memory"}`, its
-words naming the models that hold the memory.
+words naming the models that hold the memory. That budget is `fornax.studio.budget` / `FORNAX_STUDIO_BUDGET_GB` (GB),
+else the one Studio's Settings saved, else this machine's (#247) ([#638](https://github.com/liberation-data/fornax4j/issues/638)).
+`GET /api/settings/memory` says the budget in force (`budgetBytes`), who chose it (`source`: `property`,
+`environment`, `settings`, `machine` or `default`), the one saved (`savedGb`, or null) and the machine's
+(`automatic`: `bytes`, `source`, `reason`, as health says a budget); `POST
+/api/settings/memory/budget` (`{"budgetGb"}`, a number of GB above 0, or null to clear it) saves one in the home's
+`settings.json` for the next start, as the pool's budget is fixed while it runs, and the property or environment
+still wins over it. A saved file that can't be read is warned about and passed over, never refused.
 
 A model the catalogue doesn't name is added by its Hugging Face reference (fornax-studio#87). `/api/models/lookup`
 `{name}` says what the Hub has for it before anything downloads: the files the reference picks and their sizes, the

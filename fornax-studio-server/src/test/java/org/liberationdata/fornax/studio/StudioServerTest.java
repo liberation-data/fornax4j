@@ -451,6 +451,28 @@ class StudioServerTest {
         assertEquals((byte) 0x89, png.body()[0]);
     }
 
+    /** Settings saves a model budget for the next start, and says the one in force and who chose it (fornax4j#638). */
+    @Test void theModelBudgetIsSavedForTheNextStart() throws Exception {
+        var none = Json.object(call("GET", "/api/settings/memory", null).body());
+        assertEquals("machine", none.get("source"), "a test's Studio has its budget set, said as the machine's: " + none);
+        assertEquals(studio.budget().json(), none.get("automatic"));
+        assertNull(none.get("savedGb"));
+        var nowhere = call("POST", "/api/settings/memory/budget", "{\"budgetGb\": 48}");
+        assertEquals(500, nowhere.statusCode(), "a server with no home saves nothing: " + nowhere.body());
+
+        server.memory = new MemorySetting(dir.resolve(MemorySetting.FILE), studio.budget(), MemorySetting.Source.MACHINE, studio.budget());
+        var saved = call("POST", "/api/settings/memory/budget", "{\"budgetGb\": 48}");
+        assertEquals(200, saved.statusCode(), saved.body());
+        assertEquals(48.0, ((Number) Json.object(saved.body()).get("savedGb")).doubleValue());
+        assertEquals(studio.budget().bytes(), ((Number) Json.object(saved.body()).get("budgetBytes")).longValue(), "in force at the next start");
+        for (String bad : List.of("{\"budgetGb\": 0}", "{\"budgetGb\": \"48\"}", "{}")) {
+            var r = call("POST", "/api/settings/memory/budget", bad);
+            assertEquals(400, r.statusCode(), bad + ": " + r.body());
+        }
+        var cleared = call("POST", "/api/settings/memory/budget", "{\"budgetGb\": null}");
+        assertNull(Json.object(cleared.body()).get("savedGb"), cleared.body());
+    }
+
     /** Reference images go to the engine as OpenAI's images-edit request has them: one, or a list, beside the prompt. */
     @Test void referenceImagesReachTheEngine() throws Exception {
         String one = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"make it night\", \"steps\": 1,"
@@ -1427,16 +1449,6 @@ class StudioServerTest {
             assertTrue(e.getMessage().contains("the kinds it takes are chat, image, song, video, vision, transcription"),
                     e.getMessage());
         }
-    }
-
-    /** FORNAX_STUDIO_BUDGET_GB: a number of GB above 0, set; unset or blank, this machine's (#247); anything else refused. */
-    @Test
-    void theBudgetSettingTakesGbOrTheMachines() {
-        var machine = new org.liberationdata.fornax.Budget(7L << 30, org.liberationdata.fornax.Budget.Source.MACHINE, "made up");
-        assertSame(machine, StudioServer.budget("", () -> machine));
-        assertEquals(org.liberationdata.fornax.Budget.set(3L << 29), StudioServer.budget("1.5", () -> machine));
-        for (String bad : new String[] {"0", "-1", "Infinity", "NaN", "lots", "1e-12"})
-            assertThrows(IllegalArgumentException.class, () -> StudioServer.budget(bad, () -> machine), bad);
     }
 
     /** Health says the pool's budget and where it came from (#247): this one's, set by its test. */
