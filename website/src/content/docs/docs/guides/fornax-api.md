@@ -100,18 +100,18 @@ reply.cancel(true);   // in-process the engine stops; on a server the request is
 
 ### Logprobs
 
-`withLogprobs(top)` asks for each token of the answer with its log-probability and its `top` likeliest alternatives
-(0 to 20), as OpenAI's `logprobs` and `top_logprobs`: `reply.logprobs()` lists them in order, each a `TokenLogprob`
-with its `token()`, `logprob()`, `bytes()` and `top()` (likeliest first). The probabilities are the model's own, over
-its whole vocabulary, before temperature, `topP`, `minP`, the penalties and `logitBias`, so a sampled token may be less
+`withLogprobs(top)` asks for each token of the answer with its log-probability and its `top` likeliest alternatives (0
+to 20), as OpenAI's `logprobs` and `top_logprobs`: `reply.logprobs()` lists them in order, each a `TokenLogprob` with
+its `token()`, `logprob()`, `bytes()` and `top()` (likeliest first). The probabilities are the model's own, over its
+whole vocabulary, before temperature, `topP`, `minP`, the penalties and `logitBias`, so a sampled token may be less
 likely than an alternative. Streamed, a `TEXT` delta's `logprobs()` are the tokens that piece finishes (a piece may end
 part way through a token, and have none), and the deltas' tokens, joined, are the reply's. Only the answer's tokens are
-listed, not the reasoning's or a tool call's. A token holding part of a character (an emoji is often several tokens)
-has a `token()` without the bytes it doesn't finish, and U+FFFD for those an earlier token began, as llama.cpp's server
-writes it: join their `bytes()` for the exact text, which they always make. Without `withLogprobs` nothing has any, and an
-empty `logprobs()` otherwise means the answer had no text tokens (tool calls alone). It is the same in-process and from a
-Fornax4j Server, which must be one that has logprobs (an older one answers a 400, an `IllegalArgumentException`); jitllm
-refuses it, and so does a model whose template has no tool-call format, with tools.
+listed, not the reasoning's or a tool call's. A token holding part of a character (an emoji is often several tokens) has
+a `token()` without the bytes it doesn't finish, and U+FFFD for those an earlier token began, as llama.cpp's server
+writes it: join their `bytes()` for the exact text, which they always make. Without `withLogprobs` nothing has any, and
+an empty `logprobs()` otherwise means the answer had no text tokens (tool calls alone). It is the same in-process and
+from a Fornax4j Server, which must be one that has logprobs (an older one answers a 400, an `IllegalArgumentException`);
+jitllm refuses it, and so does a model whose template has no tool-call format, with tools.
 
 ## Tools
 
