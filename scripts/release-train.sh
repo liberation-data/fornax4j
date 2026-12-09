@@ -23,7 +23,7 @@ pin=$(fetch "$raw/liberation-data/fornax4j/HEAD/plugins/fornax4j/scripts/fornax"
 pin=$(sed -n 's/^VERSION=${FORNAX_SKILLS_VERSION:-\([0-9][0-9.]*\)}$/\1/p' <<< "$pin"); [ -n "$pin" ] || couldnt "the skills plugin's script isn't as expected"
 
 behind=()
-[ "$has" = "$tag" ] || behind+=("Fornax Studio's latest release is $has")
+[ "$has" = "$tag" ] || behind+=("Fornax4j Studio's latest release is $has")
 for kind in deb rpm dmg zip; do
   jq -e --arg k ".$kind" 'any(.assets[]?; .state == "uploaded" and (.name | endswith($k)))' <<< "$studio" > /dev/null || behind+=("Studio $has has no .$kind")
 done

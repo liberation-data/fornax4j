@@ -84,7 +84,7 @@ final class Pulls implements ModelDownloads {
     static Function<String, FornaxHub> hubs(Catalog catalog, URI endpoint) {
         return token -> {
             var b = FornaxHub.builder().cacheRoot(catalog.root()).modelFolders(new ModelFolders(catalog.folders())).endpoint(endpoint);
-            if (token != null && !token.isBlank()) b.token(token, "Fornax Studio");
+            if (token != null && !token.isBlank()) b.token(token, "Fornax4j Studio");
             return b.build();
         };
     }

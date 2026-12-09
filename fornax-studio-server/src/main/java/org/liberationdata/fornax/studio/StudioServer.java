@@ -362,7 +362,7 @@ public final class StudioServer {
     public static void main(String[] args) throws Exception {
         // Before any engine loads: an abort() would leave a core holding the prompts, the models and the secret. The
         // hard limit is inherited by what this starts (ffmpeg), which is intended: it handles the same frames and sound.
-        CoreDumps.offForThisServer("Fornax Studio's server");
+        CoreDumps.offForThisServer("Fornax4j Studio's server");
         // Every setting is read before anything starts, and a malformed one ends the start in one line saying which
         OptionalLong parent;
         int port;
@@ -1766,12 +1766,12 @@ public final class StudioServer {
         int port = http.getAddress().getPort();
         String host = ex.getRequestHeaders().getFirst("Host");
         if (!org.liberationdata.fornax.http.Loopback.host(host, port))
-            return "only Fornax Studio may call this server (wrong Host)";
-        if (ex.getRequestHeaders().containsKey("Origin")) return "only Fornax Studio may call this server (a web page's Origin)";
+            return "only Fornax4j Studio may call this server (wrong Host)";
+        if (ex.getRequestHeaders().containsKey("Origin")) return "only Fornax4j Studio may call this server (a web page's Origin)";
         if (secret != null && !ex.getRequestURI().getPath().equals("/api/health")) {
             String given = ex.getRequestHeaders().getFirst(SECRET_HEADER);
             if (given == null || !java.security.MessageDigest.isEqual(secret, given.getBytes(StandardCharsets.UTF_8)))
-                return "only Fornax Studio may call this server (no studio secret)";
+                return "only Fornax4j Studio may call this server (no studio secret)";
         }
         return null;
     }
