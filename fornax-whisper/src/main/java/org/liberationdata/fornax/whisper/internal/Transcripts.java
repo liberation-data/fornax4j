@@ -38,6 +38,29 @@ public interface Transcripts {
     Transcript transcript(String model, Audio audio, String language, String prompt);
 
     /**
+     * What a hold on the budget while transcribing {@code audio} is called, after the model's key, for a refusal to name
+     * ("transcribing 60 s of audio"): the server's and Fornax4j Studio's alike (#670).
+     */
+    static String transcribing(Audio audio) {
+        return String.format(java.util.Locale.ROOT, "transcribing %.0f s of audio", audio.seconds());
+    }
+
+    /**
+     * About what transcribing {@code audio} takes beside the model (#460), held against the budget while it runs, by
+     * the server's provider and Fornax4j Studio's own Whisper alike (#670): its mono mix, the 16 kHz copy, that copy's
+     * again for the engine, and whisper.cpp's spectrogram of it (up to 128 bands every 10 ms). An hour of 48 kHz audio
+     * is about 1.2 GB. Here rather than on {@link org.liberationdata.fornax.whisper.WhisperModel}, whose class loads
+     * the native library: this is arithmetic, worked out (and tested) without it.
+     */
+    static long workingBytes(Audio audio) { return workingBytes(audio.left().length, audio.sampleRate()); }
+
+    /** {@link #workingBytes(Audio)} for audio of {@code frames} at {@code sampleRate}. */
+    static long workingBytes(long frames, int sampleRate) {
+        long at16k = (long) Math.ceil(frames * (double) org.liberationdata.fornax.whisper.WhisperModel.SAMPLE_RATE / sampleRate);
+        return Float.BYTES * (frames + 2 * at16k + 128 * (at16k / 160 + 1));
+    }
+
+    /**
      * A transcript as fornax-api's {@link Transcription}, as in-process Whisper gives it and a server's client reads it
      * from {@code verbose_json}: its text stripped; its language put through the server's name for it and back, so the
      * two say the same; and its {@link #words}.
