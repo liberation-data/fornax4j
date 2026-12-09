@@ -92,7 +92,7 @@ class PlacementTest {
     @Test void aServerWithNoMarkerIsProvided() {
         try (var p = of("FORNAX_SERVER", server.url() + "/", "FORNAX_API_KEY", "fxk_secret")) {
             assertEquals(Json.obj("placement", "server", "server", server.url(), "provided", true, "valid", true,
-                    "problem", null, "local", "on", "features", SERVER_FEATURES), p.status());
+                    "problem", null, "local", "on", "features", SERVER_FEATURES, "devices", List.of()), p.status());
         }
         try (var p = of("FORNAX_SERVER", "local")) { assertEquals(Arrays.asList("local", null, true), said(p)); }
     }
@@ -144,7 +144,7 @@ class PlacementTest {
     /** Set in Settings, a URL that isn't one starts the backend invalid: shown as far as it is a URL, and never asked. */
     @Test void aSettingsServerThatIsntAUrlStartsInvalid() {
         Map<String, Object> notShown = Json.obj("placement", "server", "server", null, "provided", false, "valid", false,
-                "problem", Placement.NOT_A_URL, "local", "on", "features", SERVER_FEATURES);
+                "problem", Placement.NOT_A_URL, "local", "on", "features", SERVER_FEATURES, "devices", List.of());
         for (String url : List.of("not a url", "gpu-box:8080", "http://"))
             try (var p = of("FORNAX_SERVER", url, Placement.MARKER, "settings", "FORNAX_API_KEY", "fxk_secret")) {
                 assertEquals(notShown, p.status(), url);
@@ -162,7 +162,7 @@ class PlacementTest {
         try (var p = of("FORNAX_SERVER", "http://gpu-box:8080/v1/", Placement.MARKER, "settings",
                 "FORNAX_API_KEY", "fxk_secret")) {
             assertEquals(Json.obj("placement", "server", "server", "http://gpu-box:8080/v1", "provided", false, "valid", false,
-                    "problem", Placement.KEY_IN_CLEAR, "local", "on", "features", SERVER_FEATURES), p.status());
+                    "problem", Placement.KEY_IN_CLEAR, "local", "on", "features", SERVER_FEATURES, "devices", List.of()), p.status());
             assertFalse(Json.write(p.status()).contains("fxk_secret"));
         }
         try (var p = of("FORNAX_SERVER", "http://gpu-box:8080", Placement.MARKER, "settings")) {

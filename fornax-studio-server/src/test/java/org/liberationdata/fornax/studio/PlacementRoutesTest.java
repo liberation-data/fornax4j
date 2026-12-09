@@ -421,7 +421,7 @@ class PlacementRoutesTest {
         var r = call("GET", "/api/placement", null);
         assertEquals(200, r.statusCode());
         assertEquals(Json.obj("placement", "server", "server", remote.url(), "provided", true, "valid", true, "problem", null,
-                "local", "off", "features", PlacementTest.SERVER_FEATURES), Json.object(r.body()));
+                "local", "off", "features", PlacementTest.SERVER_FEATURES, "devices", List.of()), Json.object(r.body()));
         assertFalse(r.body().contains("fxk_"), r.body());
     }
 
@@ -436,7 +436,7 @@ class PlacementRoutesTest {
         var status = call("GET", "/api/placement", null);
         assertEquals(200, status.statusCode());
         assertEquals(Json.obj("placement", "server", "server", "http://gpu-box:8080", "provided", false, "valid", false,
-                "problem", Placement.KEY_IN_CLEAR, "local", "on", "features", PlacementTest.SERVER_FEATURES), Json.object(status.body()));
+                "problem", Placement.KEY_IN_CLEAR, "local", "on", "features", PlacementTest.SERVER_FEATURES, "devices", List.of()), Json.object(status.body()));
         assertEachPlacedRequestIsRefusedWith(Placement.KEY_IN_CLEAR);
 
         var load = call("POST", "/api/models/load", "{\"id\": \"" + OTHER + "\"}");
@@ -487,7 +487,7 @@ class PlacementRoutesTest {
                 Placement.MARKER, "settings")::get));
         var status = call("GET", "/api/placement", null);
         assertEquals(Json.obj("placement", "server", "server", remote.url(), "provided", false, "valid", false,
-                "problem", Placement.CHECK_URL_PARTS, "local", "on", "features", PlacementTest.SERVER_FEATURES), Json.object(status.body()));
+                "problem", Placement.CHECK_URL_PARTS, "local", "on", "features", PlacementTest.SERVER_FEATURES, "devices", List.of()), Json.object(status.body()));
         assertFalse(status.body().contains("pw") || status.body().contains("fxk_"), status.body());
         assertEachPlacedRequestIsRefusedWith(Placement.CHECK_URL_PARTS);
         assertEquals(0, remote.requests.get(), "never asked");

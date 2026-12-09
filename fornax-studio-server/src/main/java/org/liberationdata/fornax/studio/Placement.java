@@ -283,13 +283,14 @@ final class Placement implements AutoCloseable {
      * Settings that can't be used), {@code local} ({@code on} or {@code off}) and {@code features} (where each feature
      * runs, {@link Features#of}); and with a server whose health says its idle timeout, {@code idleMinutes}: how long an
      * unpinned model stays loaded unused there, or null when it never unloads one for being idle ({@link Idle}). Absent
-     * where that isn't known. Never the key. The server's health is asked once for all of it.
+     * where that isn't known. {@code devices}: what models run on there, as its health says ({@link #devices}), empty
+     * where it doesn't. Never the key. The server's health is asked once for all of it.
      */
     Map<String, Object> status() {
         Health health = onServer() ? health() : Health.UNKNOWN;
         Map<String, Object> out = Json.obj("placement", onServer() ? "server" : "local", "server", shown,
                 "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off",
-                "features", Features.of(this, health));
+                "features", Features.of(this, health), "devices", health.devices());
         if (health.idle().said()) out.put("idleMinutes", health.idle().minutes());
         return out;
     }
@@ -477,14 +478,53 @@ final class Placement implements AutoCloseable {
      *                     sent, so that the context picker isn't offered against it
      * @param idle         the server's idle timeout, where its health says it ({@link Idle}), so that Load and Pin can
      *                     say when a model unloads there
+     * @param devices      what models run on there, as its health says ({@link #devices}): empty where it doesn't
      */
-    record Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle) {
+    record Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle, List<Map<String, Object>> devices) {
         static final Health UNKNOWN = new Health(null, null, null);
 
-        /** What the server said, its idle timeout not said. */
+        Health {
+            devices = List.copyOf(devices);
+        }
+
+        /** What the server said, its idle timeout and devices not said. */
         Health(Boolean downloads, Boolean loads, Boolean contextSizes) {
             this(downloads, loads, contextSizes, Idle.UNSAID);
         }
+
+        /** What the server said, its devices not said. */
+        Health(Boolean downloads, Boolean loads, Boolean contextSizes, Idle idle) {
+            this(downloads, loads, contextSizes, idle, List.of());
+        }
+    }
+
+    /** The most devices taken from a server's health, and the longest text of one: what About has room for. */
+    static final int MOST_DEVICES = 16, LONGEST_TEXT = 200;
+
+    /**
+     * The devices a server's {@code /health} says models run on there ({@code "devices"}, fornax4j#622), as
+     * {@code name}, {@code backend}, {@code type} and {@code label}: each a string, or null where it isn't one, and
+     * no longer than {@link #LONGEST_TEXT}. A device without a label is left out; at most {@link #MOST_DEVICES}. Empty
+     * for a server from before the list, or one that says something else. They are shown, as About's
+     * "Models run on", so nothing but these strings is taken.
+     */
+    static List<Map<String, Object>> devices(Map<String, Object> health) {
+        if (!(health.get("devices") instanceof List<?> listed)) return List.of();
+        return listed.stream().filter(d -> d instanceof Map<?, ?> m && text(m.get("label")) != null).limit(MOST_DEVICES)
+                .map(d -> (Map<?, ?>) d)
+                .map(d -> Json.obj("name", text(d.get("name")), "backend", text(d.get("backend")),
+                        "type", text(d.get("type")), "label", text(d.get("label"))))
+                .toList();
+    }
+
+    /**
+     * {@code v} where it is a string with something in it, cut to {@link #LONGEST_TEXT}; else null. A control character
+     * in it is {@code ?}, so that what a server says stays one line in About.
+     */
+    private static String text(Object v) {
+        if (!(v instanceof String s) || s.isBlank()) return null;
+        String t = s.strip().replaceAll("\\p{Cc}", "?");
+        return t.length() <= LONGEST_TEXT ? t : t.substring(0, LONGEST_TEXT - 1) + "…";
     }
 
     /**
@@ -508,7 +548,8 @@ final class Placement implements AutoCloseable {
     /**
      * The server's {@code GET /health}, as {@link #downloads} and {@link #loads} read it. Asked each time, for at most
      * {@link #askTimeout}, with the server's key (its health needs one when the server has keys), sent to that server
-     * alone, as no redirect is followed. Only the fields' types are read: nothing the server says is shown.
+     * alone, as no redirect is followed. Only the fields' types are read, and nothing the server says is shown but its
+     * devices' names, backends, types and labels ({@link #devices}).
      */
     Health health() {
         if (fornax == null) return Health.UNKNOWN;
@@ -521,7 +562,8 @@ final class Placement implements AutoCloseable {
             if (r.statusCode() != 200) return Health.UNKNOWN;
             Map<String, Object> said = Json.object(r.body());
             return new Health(said.get("downloads") instanceof Boolean b ? b : Boolean.FALSE,
-                    said.get("load") instanceof String, Boolean.TRUE.equals(said.get("context_sizes")), Idle.of(said));
+                    said.get("load") instanceof String, Boolean.TRUE.equals(said.get("context_sizes")), Idle.of(said),
+                    devices(said));
         } catch (IOException | IllegalArgumentException e) {   // can't be reached, or answered with something else
             return Health.UNKNOWN;
         } catch (InterruptedException e) {

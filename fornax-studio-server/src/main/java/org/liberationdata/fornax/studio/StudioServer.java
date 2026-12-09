@@ -27,6 +27,7 @@ import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.internal.ExifOrientation;
 import org.liberationdata.fornax.internal.StoppedWaiting;
+import org.liberationdata.fornax.llama.Devices;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
@@ -55,6 +56,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.TreeSet;
@@ -80,8 +82,9 @@ import java.util.regex.Pattern;
  * The backend Fornax Studio (the desktop app) starts: Fornax's engines behind a small HTTP API on localhost, JDK only.
  *
  * <pre>
- * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", "fornaxCommit", "engines": [{"name", "version"}], ...};
- *                                   the first three null when not known (yet), engines empty (BuildFacts)
+ * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", "fornaxCommit", "engines": [{"name", "version"}],
+ *                                   "devices": [{"name", "backend", "type", "label"}], ...}; the first three null when not known (yet),
+ *                                   engines empty (BuildFacts), devices empty until read, where they can't be, and with a server ({@link #devicesHere})
  * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}), each with its capabilities ("tools" for a chat model that calls them), what is loaded, and the memory in use
  * POST /api/models/load   {id, contextLength?}  loads a model into the pool, with a context of that many tokens where it takes one (takesContext), else the default; with a server, on the server, strictly (nothing unloaded for it): {id, loaded, pinned, underway (still loading there after a wait), server} ({@link ModelListing#load})
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
@@ -105,7 +108,7 @@ import java.util.regex.Pattern;
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features", and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
  * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
  *
@@ -178,6 +181,11 @@ public final class StudioServer {
      * If that fails, health answers all the same, with null.
      */
     private final CompletableFuture<String> gpuBackend = new CompletableFuture<>();
+    /**
+     * What models run on here, as health says it ({@link #devices}): read in the background with {@link #gpuBackend},
+     * as listing them starts the engine's GPU runtime; empty until then, and where they can't be listed.
+     */
+    private final CompletableFuture<List<Map<String, Object>>> devices = new CompletableFuture<>();
     /** The secret every request but health must carry, or null for none ({@code FORNAX_STUDIO_SECRET}). */
     private final byte[] secret;
     static final String SECRET_HEADER = "X-Fornax-Studio-Secret";
@@ -305,11 +313,22 @@ public final class StudioServer {
 
     int port() { return http.getAddress().getPort(); }
 
-    void start() { start(() -> gpuBackend(List.of("fornax_llama", "stable-diffusion"))); }
+    /**
+     * Starts answering, with health's {@code gpuBackend} read in the background and no {@code devices}: listing them loads
+     * the engine library, which a test's server mustn't ({@link #main} lists them, {@link #start(Supplier, Supplier)}).
+     */
+    void start() { start(StudioServer::gpuBackend, List::of); }
 
-    /** backend: what reads the {@code gpuBackend} health gives (a test's own). */
-    void start(Supplier<String> backend) {
+    /** backend: what reads the {@code gpuBackend} health gives (a test's own); no {@code devices}. */
+    void start(Supplier<String> backend) { start(backend, List::of); }
+
+    /** gpuBackend for this build's engine libraries. */
+    private static String gpuBackend() { return gpuBackend(List.of("fornax_llama", "stable-diffusion")); }
+
+    /** backend: what reads the {@code gpuBackend} health gives (a test's own); devices, what reads its {@code devices}. */
+    void start(Supplier<String> backend, Supplier<List<Map<String, Object>>> devices) {
         gpuBackend.completeAsync(backend);
+        this.devices.completeAsync(devices);
         http.start();
     }
 
@@ -364,7 +383,7 @@ public final class StudioServer {
                     p -> p.onExit().thenRun(() -> System.exit(0)),
                     () -> System.exit(0));
         }
-        server.start();
+        server.start(StudioServer::gpuBackend, () -> server.devicesHere(Devices::list));
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
                 + ", budget " + budget / (1L << 30) + " GB" + (stubs.isEmpty() ? "" : ", stubs " + stubs)
@@ -498,7 +517,8 @@ public final class StudioServer {
                 "cacheRoot", studio.catalog().root().toString(), "stubs", studio.stubs().stream().map(Enum::name).sorted().toList(),
                 "ffmpeg", ffmpeg, "fornaxVersion", StudioServer.class.getPackage().getImplementationVersion(),
                 "gpuBackend", gpuBackend.exceptionally(e -> null).getNow(null), "fornaxCommit", BUILD.commit(),
-                "engines", BUILD.shipped(BuildFacts::located).stream().map(e -> Json.obj("name", e.name(), "version", e.version())).toList()));
+                "engines", BUILD.shipped(BuildFacts::located).stream().map(e -> Json.obj("name", e.name(), "version", e.version())).toList(),
+                "devices", devices.exceptionally(e -> List.of()).getNow(List.of())));
     }
 
     /** What this jar is built from, for health. */
@@ -518,6 +538,32 @@ public final class StudioServer {
             }
         }
         return found.isEmpty() ? null : String.join(", ", found);
+    }
+
+    /**
+     * The devices models run on here ({@link #devices(Supplier)}), or none where models run on a server: About then says
+     * the server's ({@link Placement#status}), and listing them would start this computer's GPU runtime for nothing (on
+     * a CUDA or HIP build, a context on each GPU). The app starts the backend again when the server changes.
+     */
+    List<Map<String, Object>> devicesHere(Supplier<List<Devices.Device>> list) {
+        return placement.onServer() ? List.of() : devices(list);
+    }
+
+    /**
+     * The devices models run on here, as {@link Devices#list} reads them, in the shape a Fornax4j Server's
+     * {@code /health} gives them ({@link Placement#devices}): {@code name}, {@code backend}, {@code type} ({@code cpu},
+     * {@code gpu}, {@code integrated_gpu}, {@code accelerator} or {@code other}) and {@code label}, one line for people.
+     * Empty where they can't be listed: no engine library, or one from before the list. {@code list} reads them
+     * ({@link Devices#list}, or a test's own), and throws as it does.
+     */
+    static List<Map<String, Object>> devices(Supplier<List<Devices.Device>> list) {
+        try {
+            return list.get().stream().map(d -> Json.obj("name", d.name(), "backend", d.backend(),
+                    "type", d.type().name().toLowerCase(Locale.ROOT), "label", d.label())).toList();
+        } catch (IllegalStateException | LinkageError e) {
+            System.err.println("[fornax-studio] the devices models run on can't be listed, so About can't say them: " + e.getMessage());
+            return List.of();
+        }
     }
 
     /** Loads a model where models run ({@link #models}); here, while models here are on ({@link Placement#requireLocal}). */
