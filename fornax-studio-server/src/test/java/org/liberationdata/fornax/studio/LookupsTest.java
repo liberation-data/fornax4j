@@ -548,7 +548,7 @@ class LookupsTest {
         URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
         Path cache = dir.resolve("hub-env");
         var pulls = new Pulls(PullsTest.SETS, token -> FornaxHub.builder().cacheRoot(cache).modelFolders(ModelFolders.none())
-                .endpoint(endpoint).token(token != null ? token : REVOKED, token != null ? "Fornax Studio" : "HF_TOKEN")
+                .endpoint(endpoint).token(token != null ? token : REVOKED, token != null ? "Fornax4j Studio" : "HF_TOKEN")
                 .offline(false).retryDelay(Duration.ofMillis(10)).catalogue(PullsTest.SETS).build(), endpoint);
         var withEnvironment = new StudioServer(studio, 0, null, pulls);
         withEnvironment.start();

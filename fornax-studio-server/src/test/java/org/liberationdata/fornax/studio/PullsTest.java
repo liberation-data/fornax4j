@@ -523,7 +523,7 @@ class PullsTest {
         Process p = pb.start();
         String out = new String(p.getInputStream().readAllBytes());
         assertEquals(0, p.waitFor(), out);
-        assertTrue(out.contains("The token from Fornax Studio was sent"), out);
+        assertTrue(out.contains("The token from Fornax4j Studio was sent"), out);
         assertTrue(out.contains("forgotten 50000"), out);
         assertFalse(out.contains(TOKEN) || out.contains("hf_cannot_read_it"), out);
     }
