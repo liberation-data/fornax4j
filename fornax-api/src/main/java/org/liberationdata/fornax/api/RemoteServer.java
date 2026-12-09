@@ -477,7 +477,8 @@ final class RemoteServer {
      * A model as the server lists it, or null for something that isn't one (no id): its traits, its state
      * ({@code state.status}, else the older {@code loaded}), its {@code resident_bytes}, {@code size_bytes} and
      * {@code disk_bytes}, whether it is {@code pinned}, why its last download failed ({@code state.error}), and its
-     * {@code context_length} and {@code max_context_length}. What a server doesn't say is the not-loaded model's: an older
+     * {@code context_length} and {@code max_context_length}, its {@code kind} and its {@code title} (its id, from a
+     * server from before titles were listed). What a server doesn't say is the not-loaded model's: an older
      * server, without the model routes, holds nothing it can say; a size it leaves out (a model not wholly on disk, or a
      * server from before sizes were listed) is -1, not known.
      */
@@ -493,7 +494,8 @@ final class RemoteServer {
         return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), size(m.get("size_bytes")),
                 size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), downloadError(m, id),
                 tokens(m.get("context_length")), tokens(m.get("max_context_length")),
-                m.get("kind") instanceof String kind && !kind.isBlank() ? kind : null);
+                m.get("kind") instanceof String kind && !kind.isBlank() ? kind : null,
+                m.get("title") instanceof String title ? title : null);
     }
 
     /** A count of tokens the server gave, or -1, not known, for none (or for something that isn't one). */

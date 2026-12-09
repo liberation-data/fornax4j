@@ -805,6 +805,8 @@ class FornaxServerTest {
         assertEquals("qwen3-4b", get(j, "data", 0, "id"));
         assertEquals("model", get(j, "data", 0, "object"));
         assertEquals("fornax", get(j, "data", 0, "owned_by"));
+        assertEquals("Qwen3 4B", get(j, "data", 0, "title"), "the model's own name, from its file");
+        assertEquals("flux2-klein", get(j, "data", 1, "title"), "none in its file: its id");
         assertEquals(true, get(j, "data", 0, "loaded"));
         assertEquals("loaded", get(j, "data", 0, "state", "status"));
         assertEquals("image", get(j, "data", 1, "kind"));
@@ -818,7 +820,7 @@ class FornaxServerTest {
         // sizes not known: left out, not null or -1, as a client takes a size there as known
         Map<?, ?> klein = (Map<?, ?>) get(j, "data", 1);
         assertFalse(klein.containsKey("size_bytes") || klein.containsKey("disk_bytes"), klein.toString());
-        assertEquals(List.of("id", "object", "created", "owned_by", "kind", "loaded", "state", "resident_bytes",
+        assertEquals(List.of("id", "object", "created", "owned_by", "title", "kind", "loaded", "state", "resident_bytes",
                 "size_bytes", "disk_bytes", "pinned", "context_length", "max_context_length", "capabilities"),
                 List.copyOf(((Map<?, ?>) get(j, "data", 0)).keySet()), "the sizes beside resident_bytes");
         assertEquals("flux2-klein", get(json(getPath("/v1/models/flux2-klein")), "id"));

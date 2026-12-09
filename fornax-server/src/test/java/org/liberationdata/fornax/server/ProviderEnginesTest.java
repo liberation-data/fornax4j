@@ -735,11 +735,13 @@ class ProviderEnginesTest {
         }
         Path embed = Files.write(dir.resolve("my-embed.gguf"), header(512));
         Path reranker = Files.write(dir.resolve("my-scorer.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3",
-                "qwen3.pooling_type", 4L, "qwen3.embedding_length", 1024, "qwen3.context_length", 32768));
+                "qwen3.pooling_type", 4L, "qwen3.embedding_length", 1024, "qwen3.context_length", 32768,
+                "general.name", "My Scorer"));
         try (var e = engines(false, embed.toString(), reranker.toString())) {
             assertEquals(new ModelFacts(null, 32768), factsOf(e, "qwen3-0.6b"));
             assertEquals(new ModelFacts(512, 32768), factsOf(e, embed.toString()));
-            assertEquals(new ModelFacts(null, 32768), factsOf(e, reranker.toString()), "a reranker's context, but no vectors");
+            assertEquals(new ModelFacts(null, 32768, "My Scorer"), factsOf(e, reranker.toString()),
+                    "a reranker's context and its own name (its title), but no vectors");
             assertTrue(e.models().stream().noneMatch(Engines.Listed::loaded));
             Files.write(embed, GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.embedding_length", 256));
             assertEquals(new ModelFacts(256, null), factsOf(e, embed.toString()), "a replaced file is read again");
