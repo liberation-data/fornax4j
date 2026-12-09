@@ -1434,14 +1434,14 @@ class ProviderEnginesTest {
             var interruptedAfter = new java.util.concurrent.atomic.AtomicBoolean(true);
             var next = new java.util.concurrent.atomic.AtomicReference<Video>();
             var nextJob = e.checkVideo("ltx-2.5-distilled", VideoRequest.of("a kiln").withFrames(9).withSeed(1));
-            Thread maker = Thread.ofPlatform().start(() -> {
+            Thread maker = Thread.ofPlatform().daemon().start(() -> {
                 try { e.video(job, p -> {}, stop); }
                 catch (Throwable x) { thrown.set(x); }
                 interruptedAfter.set(Thread.currentThread().isInterrupted());
                 next.set(e.video(nextJob, p -> {}, new Stopper()));   // the next clip, its set on disk, on the same thread
             });
-            assertTrue(downloading.await(30, TimeUnit.SECONDS), "the set's download began");
-            stop.stop();
+            try { assertTrue(downloading.await(30, TimeUnit.SECONDS), "the set's download began"); }
+            finally { stop.stop(); }   // also when it didn't: the maker never waits on for ever
             maker.join(30_000);
             assertFalse(maker.isAlive(), "the maker went on without the download ending");
             assertInstanceOf(CancellationException.class, thrown.get());
