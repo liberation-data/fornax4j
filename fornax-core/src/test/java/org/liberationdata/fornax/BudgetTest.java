@@ -99,6 +99,10 @@ class BudgetTest {
         Files.createDirectories(root.resolve("proc/driver/nvidia"));
         card(0, 1, 8 * GB, 8 * GB);
         assertEquals(112 * GB, Budget.of(linux(128 * GB)).bytes());
+        Files.delete(root.resolve("proc/driver/nvidia"));
+        card(0, 1, 0, 8 * GB);   // a card that says it has none: no share to hold the budget to
+        assertEquals(new Budget(112 * GB, Budget.Source.MACHINE, "this machine's 128 GB less the 16 GB floor (the GPU's memory can't be read)"),
+                Budget.of(linux(128 * GB)));
         assertEquals(24 * GB, Budget.of(new MemoryReader(new MadeUp.Ram(new Memory.Room(32 * GB, 32 * GB), Memory.Trust.FIRM),
                 GpuReader.UNKNOWN)).bytes());
     }

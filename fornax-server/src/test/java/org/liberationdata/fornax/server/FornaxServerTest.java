@@ -2199,6 +2199,11 @@ class FornaxServerTest {
                 () -> FornaxServer.builder().port(0).budgetBytes(10).pinCapBytes(11).build());
         assertEquals("pinCapBytes (11) can't be more than budgetBytes (10): pinned models are kept within the budget",
                 e.getMessage());
+        // a budget not set says where it came from (#247)
+        var machine = new org.liberationdata.fornax.Budget(10, org.liberationdata.fornax.Budget.Source.MACHINE, "made up");
+        assertEquals("pinCapBytes (11) can't be more than budgetBytes (10, made up): pinned models are kept within the budget",
+                assertThrows(IllegalArgumentException.class,
+                        () -> FornaxServer.builder().port(0).budget(machine).pinCapBytes(11).build()).getMessage());
         assertEquals(10, FornaxServer.builder().budgetBytes(10).pinCapBytes(10).settings().pinCapBytes());
         assertEquals(5, FornaxServer.builder().budgetBytes(10).settings().pinCapBytes(), "half the budget, not given");
     }
