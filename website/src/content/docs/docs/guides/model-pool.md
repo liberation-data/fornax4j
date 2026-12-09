@@ -58,8 +58,8 @@ Closing the pool unloads everything.
   models may take at most the pin cap, half the budget unless you choose.
 - **Over the budget only while the machine keeps its floor.** If the models in use and the pinned ones leave too little
   of the budget, the load may still go over it, but only if the machine's free memory, less the model, stays at or
-  above the free-memory floor: an eighth of its memory and at least 16 GiB, but at most a quarter of it
-  (`ModelPool.defaultFloorBytes()`; 16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's
+  above the free-memory floor: an eighth of its memory (a container's limit, in one) and at least 16 GiB, but at most a
+  quarter of it (`ModelPool.defaultFloorBytes()`; 16 GiB where the machine's memory can't be read). On a Mac, free memory is macOS's
   own memory-pressure level, the figure it goes by when it kills a process. Otherwise, or where free memory can't be
   read, `acquire` throws a `NoRoomException` that says what the model needs, what is free and which models hold the
   rest, pinned ones included (`needed()`, `available()`, `budget()`, `floor()`, `holders()`). Nothing is unloaded for a

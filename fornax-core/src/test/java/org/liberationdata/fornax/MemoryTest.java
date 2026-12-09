@@ -283,6 +283,11 @@ class MemoryTest {
                 + " the 4 GB floor (the GPU's memory can't be read)"), Budget.of(MemoryReader.linux(root)));
         put("sys/fs/cgroup/a/memory.max", 128 * GB);   // over the machine's memory
         assertEquals(OptionalLong.of(64 * GB), MemoryReader.linux(root).allowed());
+        put("sys/fs/cgroup/a/memory.max", 0);   // a limit of nothing reads as no limit, not as a machine with none
+        assertEquals(OptionalLong.of(64 * GB), MemoryReader.linux(root).allowed());
+        put("sys/fs/cgroup/a/memory.max", 16 * GB);
+        put("proc/meminfo", "");
+        assertEquals(OptionalLong.empty(), MemoryReader.linux(root).allowed(), "nothing read: nothing allowed, the default budget");
     }
 
     @Test void aContainersOwnRootIsItsCgroup() throws IOException {
