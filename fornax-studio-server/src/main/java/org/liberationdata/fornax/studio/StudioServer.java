@@ -110,7 +110,7 @@ import java.util.regex.Pattern;
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
  * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
- * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings or default), savedGb, defaultGb} ({@link MemorySetting})
+ * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings, machine or default), savedGb, automatic (the machine's budget: bytes, source, reason)} ({@link MemorySetting})
  * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0
  * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
@@ -488,7 +488,7 @@ public final class StudioServer {
     /**
      * The pool's budget, and who chose it: the property, then the environment (a malformed one refused, as every start
      * setting is), then what Settings saved in {@code file} (one that can't be read passed over, with a warning), then
-     * {@link MemorySetting#DEFAULT_GB}.
+     * this machine's ({@link Budget#ofThisMachine}), which the status gives as {@code automatic} whichever is in force.
      */
     static MemorySetting memory(Path file, PrintStream err) { return memory(file, err, Budget::ofThisMachine); }
 
