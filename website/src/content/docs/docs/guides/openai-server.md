@@ -846,8 +846,8 @@ names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-mode
 not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
 sets of every kind the server serves from its Get models (chat, vision, embedding, image, song, speech and
 transcription, Qwen3-ASR's and the embedding sets `qwen3-embedding-0.6b` and `bge-m3` among them; not video yet, which
-Studio makes on its own computer), and gets them through this route, with its progress, cancel and refusals as for a
-chat model; it gets an embedding model the server knows by another name by that name too.
+Studio makes on its own computer), and gets them through this route by their ids, with its progress, cancel and
+refusals as for a chat model.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/download

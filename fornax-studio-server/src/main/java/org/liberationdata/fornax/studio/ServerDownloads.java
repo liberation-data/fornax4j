@@ -32,9 +32,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * serves is offered ({@link #offered}): chat, vision, embedding, image, song, speech and transcription, the kinds Studio
  * lists and manages there ({@link ServerModels#kinds}, #560), Qwen3-ASR's transcription sets among them (#553), and the
  * embedding sets (#671), which Studio runs only on a server; not video, which a server serves now (#554) but Studio
- * doesn't list or run there yet. The catalogue has no stems or rerank sets: an embedding model the server knows by a
- * short name ({@link #embedding}) is got by that name, as the server's own download route takes it (#572); any other
- * model outside the catalogue by its Hugging Face reference. A set of
+ * doesn't list or run there yet. The catalogue has no stems or rerank sets: a model outside the catalogue is got by
+ * its Hugging Face reference (an embedding model the server knows by a short name, {@link #embedding}, by that name,
+ * #572, though each such name is the catalogue's embedding set's now). A set of
  * several files (an image model's diffusion model, VAE and text encoder; ACE-Step's with its LM) goes to the server by
  * its id, which downloads every part it hasn't got as one download. Progress is the server's listing, polled by
  * fornax-api's client: the bytes it has of the bytes it needs (of every part it downloads, a set's), the rate worked

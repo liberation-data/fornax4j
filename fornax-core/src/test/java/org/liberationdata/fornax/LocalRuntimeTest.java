@@ -329,23 +329,26 @@ class LocalRuntimeTest {
 
     /**
      * Another commit's bge-m3 that links to the blob of the pinned file's sha256 is the pinned file, as a catalogue
-     * file's copy is: listed, found, and served offline from that snapshot.
+     * file's copy is: listed, found, and served offline from that snapshot. So is Qwen3 Embedding's, pinned since #671:
+     * one downloaded from its repo's main before then, at another commit, is still found, not downloaded again.
      */
     @Test
     void anotherCommitsLinkToThePinnedEmbeddingsBlobIsIt() throws Exception {
-        String reference = LocalRuntime.EMBEDDINGS.get("bge-m3");
-        var ref = ModelRef.parse(reference);
-        Path repo = dir.resolve("hf/models--" + ref.repo().replace("/", "--"));
-        Path blob = repo.resolve("blobs/" + LocalRuntime.EMBEDDING_SHA256.get(reference));
-        Files.createDirectories(blob.getParent());
-        Files.write(blob, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
-        Path file = repo.resolve("snapshots/" + "0".repeat(40) + "/" + ref.tag());
-        Files.createDirectories(file.getParent());
-        Files.createSymbolicLink(file, file.getParent().relativize(blob));
-        try (var r = new LocalRuntime(settings(List.of()))) {
-            assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().anyMatch(h -> h.id().equals("bge-m3")));
-            assertEquals(Optional.of(file), r.models().embeddingFile("bge-m3"));
-            assertEquals(file, r.models().find("bge-m3", Capability.EMBEDDING, true).file("gguf"), "offline: no Hub needed");
+        for (String name : List.of("bge-m3", "qwen3-embedding-0.6b")) {
+            String reference = LocalRuntime.EMBEDDINGS.get(name);
+            var ref = ModelRef.parse(reference);
+            Path repo = dir.resolve("hf/models--" + ref.repo().replace("/", "--"));
+            Path blob = repo.resolve("blobs/" + LocalRuntime.EMBEDDING_SHA256.get(reference));
+            Files.createDirectories(blob.getParent());
+            Files.write(blob, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+            Path file = repo.resolve("snapshots/" + "0".repeat(40) + "/" + ref.tag());
+            Files.createDirectories(file.getParent());
+            Files.createSymbolicLink(file, file.getParent().relativize(blob));
+            try (var r = new LocalRuntime(settings(List.of()))) {
+                assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().anyMatch(h -> h.id().equals(name)), name);
+                assertEquals(Optional.of(file), r.models().embeddingFile(name));
+                assertEquals(file, r.models().find(name, Capability.EMBEDDING, true).file("gguf"), "offline: no Hub needed");
+            }
         }
     }
 

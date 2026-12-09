@@ -949,8 +949,10 @@ public final class LlamaModel implements FailableModel {
     }
 
     // TRANSCRIPTION: the speech recognition sets (Qwen3-ASR) are a GGUF and its mmproj; Whisper's, with no GGUF, are refused.
+    // EMBEDDING: an embedding set (bge-m3) is one GGUF, loaded in Mode.EMBED (#671).
     private static final ModelReferences.Engine ENGINE = new ModelReferences.Engine("LlamaModel",
-            "language, vision and speech recognition models", Set.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION, ModelSet.Kind.TRANSCRIPTION),
+            "language, vision, embedding and speech recognition models",
+            Set.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION, ModelSet.Kind.EMBEDDING, ModelSet.Kind.TRANSCRIPTION),
             Set.of("gguf"), "a GGUF language model");
 
     /**

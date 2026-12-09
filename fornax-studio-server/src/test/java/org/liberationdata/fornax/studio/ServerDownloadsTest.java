@@ -465,12 +465,14 @@ class ServerDownloadsTest {
 
     /**
      * An embedding model the server knows by a short name goes to the server's download route by that name, in its own
-     * case, as the server's route takes it, not as a reference the Hub would refuse (#572).
+     * case, as the server's route takes it, not as a reference the Hub would refuse (#572). It is the catalogue's set
+     * of that name since #671, so its row is the one downloading, not a reference followed apart from the sets.
      */
     @Test void anEmbeddingModelGoesToTheServerByItsShortName() throws Exception {
         var stream = pullAsync(" BGE-M3 ");
         await(() -> !remote.downloads.isEmpty(), "the download route");
-        assertEquals(List.of("bge-m3"), Json.object(call("GET", "/api/catalogue", null).body()).get("following"));
+        assertEquals(List.of(), Json.object(call("GET", "/api/catalogue", null).body()).get("following"));
+        assertEquals(true, catalogued("bge-m3").get("downloading"));
         remote.finish("bge-m3", null, null);
         event(stream.get(10, TimeUnit.SECONDS), "done");
         assertEquals(List.of("POST bge-m3"), remote.downloads);

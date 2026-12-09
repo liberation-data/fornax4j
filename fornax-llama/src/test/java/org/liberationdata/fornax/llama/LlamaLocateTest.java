@@ -51,6 +51,23 @@ class LlamaLocateTest {
         }
     }
 
+    /**
+     * An embedding set's alias (#671) is a model LlamaModel loads, in {@link LlamaModel.Mode#EMBED}: its one file at the
+     * commit it pins, with no mmproj, rather than refused as a kind LlamaModel doesn't load. Offline: it is on disk.
+     */
+    @Test
+    void anEmbeddingSetsAliasIsItsFile() throws Exception {
+        var w = LlamaModel.Weights.BGE_M3;
+        Path file = dir.resolve("models--" + w.repo.replace("/", "--") + "/snapshots/" + w.revision + "/" + w.modelFile);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "gguf");
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir).modelFolders(ModelFolders.none()).token(null).offline(true).build();
+        assertArrayEquals(new String[]{file.toString(), null}, LlamaModel.locate("BGE-M3", null, LlamaModel.Mode.EMBED, hub));
+        var e = assertThrows(IllegalArgumentException.class, () -> LlamaModel.locate("kokoro", null, LlamaModel.Mode.CHAT, hub));
+        assertTrue(e.getMessage().endsWith("LlamaModel loads language, vision, embedding and speech recognition models"),
+                e.getMessage());
+    }
+
     @Test
     void aReferenceToAGgufIsDownloadedAndItsPathReturned() throws Exception {
         String commit = "0123456789abcdef0123456789abcdef01234567";
