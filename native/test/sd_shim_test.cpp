@@ -59,6 +59,7 @@ extern "C" {
 const char * sd_get_last_error(void) { return "sd.cpp's own message"; }
 sd_status_t sd_ctx_create(const sd_ctx_opt_t *, sd_ctx_t ** out) {
     if (g_next == next::status) return SD_STATUS_LOAD_FAILED;
+    if (g_next == next::throws) throw std::runtime_error("a model it couldn't read");
     *out = &g_ctx;
     return SD_STATUS_OK;
 }
@@ -69,7 +70,10 @@ void sd_ctx_free(sd_ctx_t *) {
 sd_status_t sd_generate_image(sd_ctx_t *, const sd_img_gen_opt_t *, sd_result_t ** out) { return (sd_status_t) act(out); }
 sd_status_t sd_generate_video(sd_ctx_t *, const sd_vid_gen_opt_t *, sd_result_t ** out) { return (sd_status_t) act(out); }
 sd_status_t sd_upscaler_create(const sd_upscaler_opt_t *, sd_upscaler_t ** out) { *out = &g_upscaler; return SD_STATUS_OK; }
-void sd_upscaler_free(sd_upscaler_t *) { g_frees++; }
+void sd_upscaler_free(sd_upscaler_t *) {
+    g_frees++;
+    if (g_next == next::flag) g_threw = true;
+}
 sd_status_t sd_upscale(sd_upscaler_t *, const sd_upscale_opt_t *, sd_result_t ** out) { return (sd_status_t) act(out); }
 void sd_result_free(sd_result_t * r) { if (r) { g_results--; delete r; } }
 }
@@ -142,6 +146,20 @@ int main() {
         check(fornax_sd_ctx_create(nullptr, nullptr) == SD_STATUS_INVALID_ARGUMENT, "and a null out is refused");
         check(fornax_sd_generate_image(nullptr, nullptr, &r) == SD_STATUS_INVALID_ARGUMENT, "as is a null handle");
         check(fornax_sd_ctx_free(nullptr) == 0, "and closing none does nothing");
+        g_next = next::throws;
+        check(fornax_sd_ctx_create(nullptr, &h) == SD_STATUS_LOAD_FAILED && !h, "a load that throws gives no handle");
+        check(strcmp(fornax_sd_last_error(), "a model it couldn't read") == 0, "with the exception's message");
+    }
+    {
+        reset();
+        fornax_sd_upscaler * u = nullptr;
+        fornax_sd_upscaler_create(nullptr, &u);
+        g_next = next::flag;
+        check(fornax_sd_upscale(u, nullptr, &r) == FORNAX_SD_DEAD && !r && g_results == 0, "an upscaler's pass fails part-way");
+        check(fornax_sd_upscaler_free(u) == FORNAX_SD_DEAD && g_frees == 1, "and a close whose free failed part-way keeps it");
+        check(fornax_sd_upscaler_free(u) == FORNAX_SD_DEAD && g_frees == 1, "freeing nothing more");
+        check(strstr(fornax_sd_last_error(), "memory is kept") != nullptr, "saying its memory is kept");
+        __lsan_ignore_object(u);
     }
     printf("%s\n", g_failures ? "FAILED" : "all ok");
     return g_failures ? 1 : 0;

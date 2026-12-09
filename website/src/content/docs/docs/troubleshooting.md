@@ -64,8 +64,8 @@ ComfyUI never hits this, because PyTorch on ROCm launches many small kernels ins
 ## "A computation in this model failed"
 
 When the GPU runs out of memory or fails while a model computes, the model can't be used any more, as the GPU may still
-have been working on its memory. Language models, speech, speech to text, stem separation and songs handle that like
-this, on the backends that report it:
+have been working on its memory. Language models, speech, speech to text, stem separation, songs, images, video and
+upscaling handle that like this, on the backends that report it:
 
 - The call in progress fails with a `ModelFailedException` (an `IllegalStateException`, as before), and so does every
   later call on that model. With slots, every request running on it fails, and those queued. `failed()` is then true.
@@ -97,8 +97,6 @@ the backend's message as its cause, and the next one runs in a new worker. Your 
 | Metal | as above |
 | HIP, CUDA | the engine ends the process. Isolate the model to lose only its worker |
 | CPU | as above |
-
-Images and video aren't covered yet: there, such a failure may end the process.
 
 ## Device lost or ring timeout on long video
 
