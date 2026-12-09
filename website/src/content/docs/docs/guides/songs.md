@@ -141,7 +141,8 @@ the song's frames, 25 a second: 15,000 for 600 seconds, the longest. That leaves
 about 5,500 tokens for a 600-second song, about 11,500 for a 360-second one, and more for a shorter one. yue2.cpp's own
 frame budget stops at 9000 (360 seconds), and a `duration` lowers it but never raises it, so `fornax song` and the
 server raise it for a longer song (`"semantic_sampling": {"max_tokens": ...}`, 25 a second), up to 600 seconds, the
-longest either refuses past. A request you write yourself for `Yue2Model` does the same to go
+longest either takes. The length is the most a song lasts: YuE2 may end one sooner, writing its end of song (a
+400-second request on Vulkan ended at 299 seconds). A request you write yourself for `Yue2Model` does the same to go
 past 360 seconds. How many characters YuE2's tokenizer makes a token hasn't been measured, so how much of the 8192
 characters the server takes
 fits isn't known. A style and lyrics too long for it throw a `ContextFullException` naming the limit, whether yue2.cpp's

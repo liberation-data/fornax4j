@@ -39,7 +39,7 @@ final class Song {
 
               --lyrics FILE        the words to sing, with section tags such as [Verse] and [Chorus]; - reads stdin;
                                    [Instrumental] makes an instrumental
-              --seconds N          length (default 30)
+              --seconds N          length (default 30, at most 600)
               --seed N             default random; the seed is printed, to make the same song again
               --out FILE           where to write it (default song.wav here, numbered rather than overwrite one;
                                    a folder, or a name ending in /, puts song.wav in it)
