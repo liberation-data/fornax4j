@@ -191,9 +191,12 @@ class ChatRequestTest {
         for (String fine : List.of("\"logprobs\": false", "\"logprobs\": null", "\"top_logprobs\": 0", "\"frequency_penalty\": 0",
                 "\"presence_penalty\": 0.0", "\"logit_bias\": {}", "\"modalities\": [\"text\"]", "\"audio\": null", "\"user\": \"u1\""))
             assertDoesNotThrow(() -> of("{" + MSG + ", " + fine + "}"), fine);
+    }
+
+    @Test void aToolMessagesNameReachesTheTemplate() {
         Object e = engine("{\"messages\": [{\"role\": \"user\", \"content\": \"Time?\"}, {\"role\": \"tool\", \"name\": \"get_time\","
                 + " \"tool_call_id\": \"c1\", \"content\": \"12:00\"}]}");
-        assertEquals("get_time", get(e, "messages", 1, "name"), "a tool message's name reaches the template, as llama-server's does");
+        assertEquals("get_time", get(e, "messages", 1, "name"), "as llama-server passes it");
     }
 
     /** Formats ImageIO reads but the engine can't decode are refused by their header, as a non-image is. */
