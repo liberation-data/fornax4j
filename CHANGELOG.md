@@ -1,5 +1,403 @@
 # Changelog
 
+## 0.3.9 (2026-12-09)
+
+A chat model can be loaded and pinned at the context it needs, on Fornax4j Server and through fornax-api, and a
+client can weigh each size's memory before it loads; a chat model's KV cache now counts in the memory budget on one
+slot too. fornax-api, in preview, calls rerankers, image edits, songs and stems, makes video in-process, and types
+every failure of a server. Fornax4j Server transcribes with Qwen3-ASR, and transcriptions carry word times. Fornax4j
+Studio with a Fornax4j Server lists, gets and runs every kind of model the server serves. `tool_choice` and
+`parallel_tool_calls` are now kept to, a streamed reply streams its tool calls as OpenAI does, tools work with a
+response format, `/health` and `fornax info` name the devices models run on, and each release attaches its docs as
+Markdown.
+
+### Behaviour changes
+
+- **`context_length` in `GET /v1/models` is the context a language model has**, not the one it was trained for, which
+  is now `max_context_length`; a `--ctx` past the trained window gives the window. See Fornax4j Server below.
+  ([#525](https://github.com/liberation-data/fornax4j/issues/525))
+- **A chat model's KV cache counts in the memory budget on one slot too**, so fewer models fit in the same
+  `--budget-gb`, and its `size_bytes` and `resident_bytes` include the KV cache. See Fornax4j Server.
+  ([#525](https://github.com/liberation-data/fornax4j/issues/525))
+- **fornax-api's `ModelInfo` and `Transcription` have more components** (`contextLength`, `maxContextLength`, `kind`;
+  `words`), so a record pattern on them no longer compiles, and `equals` compares the new ones too. The old
+  constructors are kept (`new Transcription(text, language)` makes one with no words). fornax-api is a preview. See
+  fornax-api below.
+  ([#525](https://github.com/liberation-data/fornax4j/issues/525),
+  [#579](https://github.com/liberation-data/fornax4j/issues/579))
+- **`tool_choice: "required"` (or a function by name) and `parallel_tool_calls: false` are kept to**: the call now
+  comes first, and one call a turn where parallel calls are off. `required` with no tools is a 400, where the engine
+  answered in words. See Tools and model traits.
+  ([#390](https://github.com/liberation-data/fornax4j/issues/390),
+  [#391](https://github.com/liberation-data/fornax4j/issues/391))
+- **A streamed chat reply streams its tool calls as they are written**, as OpenAI does, where they came whole at the
+  end; fornax-api gives them as `TOOL_CALL` deltas, so a `switch` over `ChatDelta.Kind` with no `default` needs a
+  case for it, and a record pattern on `ChatDelta` a fourth component. See Tools and model traits.
+  ([#392](https://github.com/liberation-data/fornax4j/issues/392))
+- **Tools with a `response_format` are kept together**: a required call is the reply, and under `"auto"` the model
+  calls a tool or answers to the schema, where the schema won and the tools were dropped without a word. See Tools
+  and model traits. ([#603](https://github.com/liberation-data/fornax4j/issues/603))
+- **Image models run with flash attention on**, unless the model's options set it, so the same request and seed draw
+  the same picture every run. Where the timing used to choose plain attention, a picture can differ slightly from
+  before; `flash_attn_mode: "auto"` restores the timing. See Engines.
+  ([#574](https://github.com/liberation-data/fornax4j/issues/574))
+- **A GGUF that is only an encoder for another model (`t5encoder`, `clip`) is refused**, in-process and by Fornax4j
+  Server (a 400 on `model`), where it was taken for a chat model, and Fornax4j Studio no longer lists one as a chat
+  model. See Tools and model traits.
+  ([#590](https://github.com/liberation-data/fornax4j/issues/590))
+- **A missing model's error names `fornax pull <name>`** for a catalogue model, not `hf download`, and so does
+  `downloadCommand()`. See Engines. ([#543](https://github.com/liberation-data/fornax4j/issues/543))
+- **A YuE2 song with no room left in its language model's context is a 400 `context_length_exceeded`**, not a 500,
+  and every song refused so names the limit it ran into. See Fixes.
+  ([#557](https://github.com/liberation-data/fornax4j/issues/557),
+  [#586](https://github.com/liberation-data/fornax4j/issues/586))
+- **Fornax4j Studio's server refuses to start on a malformed setting** (a port, a budget such as `NaN` or 0, an idle
+  or shutdown time, a parent process id, or a `FORNAX_STUDIO_STUB` kind no stub answers), saying which in one line and
+  exiting with status 1, where it accepted some and printed a stack trace for others. See Fornax4j Studio's backend.
+  ([#568](https://github.com/liberation-data/fornax4j/issues/568),
+  [#571](https://github.com/liberation-data/fornax4j/issues/571),
+  [fornax-studio#108](https://github.com/liberation-data/fornax-studio/issues/108))
+- **Fornax4j Studio's home moves from `~/.kiln-studio` to `~/.fornax-studio`**, once, when the new one doesn't exist
+  yet. See Fornax4j Studio's backend.
+  ([fornax-studio#163](https://github.com/liberation-data/fornax-studio/issues/163))
+
+### fornax-api (preview)
+
+- fornax-api types the rest of a Fornax4j Server's failures, as it typed a refused key
+  ([#515](https://github.com/liberation-data/fornax4j/issues/515)), from every call on it, a streamed chat's included,
+  so that a client tells them apart by type rather than by their words. `ServerFailedException`: the server's own
+  error that no other type stands for (a 500 or 502, another 409, its download route turned off, an error event in a
+  streamed chat), with `server()`, `status()`, `code()` and `serverMessage()`, the server's words apart from
+  fornax-api's. `UnexpectedReplyException`: a success that isn't what was asked for (not JSON, not a model, a chat
+  completion, embeddings or a transcription, not the images or the speech asked for), rather than a
+  `NullPointerException` or `ClassCastException` for JSON of the wrong shape, in fornax-api's words, with `server()`.
+  `ServerUnreachableException`: a server that can't be reached, or is lost during a call, with `server()`. Each names
+  the server without user info, a query or a fragment, and is the `IllegalStateException` or `UncheckedIOException` it
+  was before, with the same message. Fornax4j Studio's backend says each by its type, the server's words under its
+  name as they are, rather than by reading fornax-api's naming of the server off the front of a message.
+- fornax-api has `ContextFullException`, an `IllegalArgumentException`, for a request longer than the context its
+  model was loaded with: a chat's conversation, or a song's prompt and lyrics. Through a server it is the 400
+  `context_length_exceeded`, read by its code alone, as an error status or as an error event in a streamed chat, where
+  it was a plain `IllegalArgumentException`; in-process, fornax-llama's chat throws it for a prompt past the context,
+  and fornax-core's `ContextFullException`, which the song engines throw, is one now. An app can tell it from the
+  request's other faults and offer a shorter request, or a load with a larger `context_length`
+  ([#525](https://github.com/liberation-data/fornax4j/issues/525)), as Fornax4j Studio asked
+  ([fornax-studio#117](https://github.com/liberation-data/fornax-studio/issues/117)).
+- fornax-api calls rerankers, image edits, songs and stems, in-process and on a Fornax4j Server
+  ([#555](https://github.com/liberation-data/fornax4j/issues/555)): `Reranker` (`rerank(query, documents)`, a
+  `Ranking` of each document's score, best first), `ImageEditor` (`edit(ImageEditRequest)` and `editAsync`, the images
+  given as PNGs), `SongMaker` (`song(SongRequest)` and `songAsync`, a `Song`: its `Track` and seed) and
+  `StemSeparator` (`separate(track)`, the `Stems` by name), given by `Fornax.reranker(id)`, `imageEditor(id)`,
+  `songMaker(id)` and `stemSeparator(id)` or `Model.as(...)` for the `RERANK`, `IMAGE_EDIT`, `SONG` and `STEMS` traits.
+  In-process they run on fornax-llama, fornax-sd, fornax-acestep and fornax-yue2, and fornax-demucs; remotely on the
+  server's `/v1/rerank`, `/v1/images/edits`, `/v1/audio/songs` and `/v1/audio/stems`. A request is checked alike on
+  both sides before anything is sent or loaded, and a server's 409 `model_not_loaded` is `NotLoadedException`.
+- Video through fornax-api, in-process ([#554](https://github.com/liberation-data/fornax4j/issues/554), part 1):
+  `Capability.VIDEO` is called through `VideoMaker` (`Fornax.videoMaker(id)`), with `video(VideoRequest)` and
+  `videoAsync(request, progress)`, whose `VideoProgress` says the phase (queued, loading, generating, encoding), the
+  place in the line while queued where it is known, the step of each stage and the fraction done, as the clip goes
+  (a step may be skipped or told twice); cancelling its future stops the clip between steps. A `Video` is the clip's
+  mp4 bytes with its size, frames, fps, length, seed and whether it has sound. fornax-sd's new `VideoProvider` runs the
+  catalogue's LTX-2.5 sets with each set's recommended recipe, the one Fornax4j Studio uses (moved out of Studio, so
+  the two render the same clip): two-stage for `ltx-2.5-distilled`, one pass for `ltx-2.5-dev`, and Studio's
+  defaults. `Fornax.models()` lists downloaded video sets with `video`. **ffmpeg is required**: it writes the mp4, and
+  without it a call fails at once, naming it. A Fornax4j Server doesn't list or run video yet, and refuses a video set
+  on every model route alike, a download's cancel among them; its route comes next. `Fornax.videoMaker(id)` for a
+  model the config puts on a server is an `IllegalStateException` saying to run it in-process, before any request.
+- fornax-api's `Transcription` carries each word with its start and end in seconds
+  ([#579](https://github.com/liberation-data/fornax4j/issues/579)): `words()`, a list of `Transcription.Word`
+  (`text`, `start`, `end`), the same in-process, where Whisper's words come from `WhisperModel`, as from a Fornax4j
+  Server, whose `verbose_json` `words` the client now reads. A model that gives text alone (Qwen3-ASR), or a server
+  from before, gives no words. A reply whose words are malformed (not a list of words each with a start and an end,
+  a time negative or not finite, an end before its start, or more words than the text has characters) is
+  `UnexpectedReplyException`. `new Transcription(text, language)` still makes one, with no words.
+
+### Tools and model traits
+
+- A required tool call is now kept to: `tool_choice: "required"`, or a function by name, held Qwen3 and other models
+  whose template writes each call as a `<tool_call>` block to calling a tool, but let them write text first, which ran
+  on until `max_tokens` and called nothing. The call now comes first, after any reasoning (a llama.cpp patch). The
+  server also takes `tool_choice` as `allowed_tools`, its `mode` with those tools alone, which OpenAI's Java SDK (and
+  so Spring AI) can send, and fornax-api's `ChatRequest` takes it too, `withToolChoice(ToolChoice.REQUIRED)` or
+  `ToolChoice.of("get_weather")`, in-process and remote alike. `required` with no tools, which the engine dropped to
+  answer in words, is now refused (a 400) ([#390](https://github.com/liberation-data/fornax4j/issues/390)).
+- `parallel_tool_calls: false` now holds the model to one tool call a turn: Qwen3 and other models whose template
+  writes each call as a `<tool_call>` block made as many as they liked (a llama.cpp patch). fornax-api's `ChatRequest`
+  takes it too (`withParallelToolCalls(false)`). With parallel calls allowed, every call of a turn comes back, each
+  with an id of its own, streamed or not, in-process and remote
+  ([#391](https://github.com/liberation-data/fornax4j/issues/391)).
+- A transcription model says whether it times its words
+  ([#582](https://github.com/liberation-data/fornax4j/issues/582)): fornax-api's `Capability.WORD_TIMES`, listed as
+  `"word_times"` in a Fornax4j Server's `GET /v1/models` `capabilities`, beside `transcription`, for Whisper's sets and
+  any whisper.cpp file, and not for Qwen3-ASR's, which give text alone. `Fornax.models(Capability.WORD_TIMES)` finds
+  them in-process or on a server alike, and Fornax4j Studio's `GET /api/models` and `GET /api/catalogue` carry it in
+  their `capabilities`, so a client knows before a run whether to offer word times. A server from before it lists it
+  for no model, so its absence means "no, or not known".
+- A GGUF that is an encoder for another model to use, with no use of its own, is refused by fornax-api in-process
+  and by a Fornax4j Server, where it was taken for a chat model: a text encoder that image and video models use
+  (`general.architecture` `t5encoder`, such as UMT5-XXL), or a `clip` encoder (a projector, or an image model's text
+  encoder) ([#590](https://github.com/liberation-data/fornax4j/issues/590)). In-process, opening or calling it throws
+  a `ModelRefusedException`, and a Fornax4j Server answers a 400 on `model` (by path or reference, a `-m` or a load),
+  saying what it is: "a text encoder that image and video models use (t5encoder), not a model to run on its own".
+  `GgufHeader.encoderOnly` and `LocalModels.encoder` tell one by its header, by the architectures
+  `GgufHeader.ENCODER_ARCHITECTURES` names, the one set Fornax4j Studio's chat listing asks too.
+- A streamed chat reply now streams its tool calls as they are written, as OpenAI does: a call's index, id and name
+  first, then its arguments in pieces, one call's pieces before the next call's, so that LangChain4j, Spring AI and
+  OpenAI's Java SDK read them. They used to come whole at the end. fornax-api gives them as `TOOL_CALL` deltas, each
+  with the call so far (`ChatDelta.call()`); a delta's text stays the answer's alone. A `switch` over
+  `ChatDelta.Kind` with no `default` needs a `TOOL_CALL` case, and a record pattern on `ChatDelta` a fourth component
+  ([#392](https://github.com/liberation-data/fornax4j/issues/392)).
+- Tools with a `response_format` (fornax-api's `withResponseSchema`) now work together, as OpenAI's do: the schema is
+  the answer's, so a required call is the reply, and under `tool_choice: "auto"` the model either calls a tool or
+  answers to the schema. The schema used to win alone, and the tools were dropped without a word, a required call
+  among them (a llama.cpp patch; [#603](https://github.com/liberation-data/fornax4j/issues/603)).
+
+### Fornax4j Server
+
+- A chat model can be loaded with the context it needs
+  ([#525](https://github.com/liberation-data/fornax4j/issues/525)), not only the server's `--ctx`:
+  `POST /v1/models/{id}/load` and `/pin` take an optional body, `{"context_length": N}`, and fornax-api has
+  `Fornax.load(id, contextLength)` and `pin(id, contextLength)`, in-process and through a server alike. The KV cache
+  for that size counts in what the load is held to. A size past the model's trained window is a 400
+  `context_too_large` with `max_context_length` (`ContextLengthException`, whose `reason()` says which of the two
+  400s it is, read by the server's code, the fields beside it optional:
+  [#532](https://github.com/liberation-data/fornax4j/issues/532)); one for a model that takes none (an embedding
+  model, a reranker, a model that isn't a language model) a 400 `context_length_unsupported`; one for a model loaded
+  with another size, or asked for while a load with another is under way, a 409 `context_mismatch` with the size it
+  has (`ContextMismatchException`), the model kept; and one that doesn't fit the `insufficient_memory` 409, which now
+  has `budget_bytes` and the model's `max_context_length` too, as fornax-api's `NoRoomException.budgetBytes()` and
+  `maxContextLength()`. `--engine jitllm` takes no size (`context_length_unsupported`): its KV cache can't be sized
+  ahead of a load. A pin refused for the pin cap is still the `insufficient_memory` 409, now with `pin_cap_bytes`
+  (`NoRoomException.pinCapBytes()`), which no other refusal has.
+  `GET /v1/models/{id}/estimate?context_length=N` (up to 16 sizes) and `Fornax.estimate(id, sizes...)` say what each
+  size would take (`memory_bytes`), the budget and what is free of it, and whether it fits, with the reason where it
+  doesn't, worked out by the load's own sizing; and whether a pin of it would be let in (`pin_fits`, `pinFits()`), by
+  the pin's own check, with the pin cap and what the other pinned models hold (`pin_cap_bytes`, `pinned_bytes`) and
+  the reason where it wouldn't (`pin_reason`, `pinReason()`: those, or `pin_cap_exceeded`), as a size within the
+  budget may be over the pin cap ([#539](https://github.com/liberation-data/fornax4j/issues/539)). A pin's size is
+  saved in `pins.json` (`context_lengths`) and the model pinned again with it at start; a file without sizes pins at
+  the default as before. `GET /health` says `"context_sizes": true`, as a server from before sizes, which drops a size
+  and loads the model at its `--ctx`, doesn't; fornax-api asks it once for each server before a sized load, pin or
+  estimate, and against a server that doesn't say it throws `UnsupportedByServerException` without sending anything.
+  `Fornax.takesContextSizes(id)` asks the same, for an app to offer a size only where one is taken
+  ([#533](https://github.com/liberation-data/fornax4j/issues/533)).
+- `context_length` in `GET /v1/models` is now the context a language model has here, each slot's (what it was loaded
+  with, or what a load without a size would give it), not the one it was trained for, which is now
+  `max_context_length` ([#525](https://github.com/liberation-data/fornax4j/issues/525)). A client that read the
+  trained window from `context_length` reads `max_context_length` instead. fornax-api's `ModelInfo` has both, as
+  `contextLength` and `maxContextLength`, and the listing's `kind` too. A model is never loaded with more than its
+  trained window: a `--ctx` (or context size setting) past it gives the window, as `--ctx 0` does.
+- A llama.cpp chat model's KV cache now counts in what it takes of the memory budget on one slot too, for the default
+  context as for a size asked for ([#525](https://github.com/liberation-data/fornax4j/issues/525)): it was counted
+  only with `--parallel` above 1, so a model on one slot was held to its files alone, and more models were let in
+  than the memory had room for. Fewer models now fit in the same budget, and a chat model's `size_bytes` and
+  `resident_bytes` in `GET /v1/models` (`sizeBytes()` and `residentBytes()` in fornax-api) include its KV cache. To
+  keep more models loaded, raise the budget (`--budget-gb`), or give them less context: a smaller `--ctx`, or a
+  smaller `context_length` in a load or pin. Sizing it reads the model's header through the llama engine library, so a
+  listing of chat models now loads that library on one slot too (it starts no GPU backend), unless
+  `fornax.isolation=process` reads headers in its helper process.
+- A client can find out how long an idle model stays loaded
+  ([#542](https://github.com/liberation-data/fornax4j/issues/542)): Fornax4j Server's `GET /health` gains
+  `idle_minutes`, its `--idle-minutes` (`null` for `--idle-minutes 0`, which never unloads a model for being idle), and
+  fornax-api has `Fornax.idleTimeout(id)`, an `Optional<Duration>` (empty for never), and `reportsIdleTimeout(id)`,
+  in-process (the pool's timeout, always reported) and through a server alike. On a server from before the field,
+  `idleTimeout(id)` throws `UnsupportedByServerException` with the feature `idle_minutes`, as the context sizes do.
+  fornax-api asks a server's `/health` once for both.
+- `GET /health` gives the devices llama.cpp would run a model on as `devices`
+  ([#611](https://github.com/liberation-data/fornax4j/issues/611)). `Devices.list()` (fornax-llama) names them without
+  loading a model: each one's name, backend (Vulkan, Metal, HIP, CUDA, CPU), type (GPU, integrated GPU, CPU,
+  accelerator), total and free memory, and, for Vulkan, its driver (such as `radv Mesa 26.2.8`), absent where it can't
+  be told, never guessed; and a one-line `label()`. `fornax info`'s Backend line names them, such as "AMD Radeon 8060S
+  Graphics (RADV STRIX_HALO) (Vulkan, radv Mesa 26.2.8, 70 GB)", where it said `unknown` unless a folder or jar name
+  told it. With `fornax.isolation=process` they are listed in the helper process that reads headers.
+- Fornax4j Server lists and serves Qwen3-ASR (`qwen3-asr-0.6b`, `qwen3-asr-1.7b`) on `/v1/audio/transcriptions`
+  ([#553](https://github.com/liberation-data/fornax4j/issues/553)), as `kind: transcription` with
+  `capabilities: ["transcription"]`, loaded, pinned and refused under `--load explicit` as any model is, and counted
+  in the memory budget as its GGUF, its audio mmproj and an 8192-token KV cache. It gives text alone: `json` and
+  `text` as Whisper's, and `verbose_json` without `segments` or `words` and with `language` null; `srt`, `vtt`,
+  `timestamp_granularities`, `language` and `prompt` are a 400 that says why. fornax-api's `Transcriber` runs it too,
+  in-process through fornax-llama's new `SpeechRecognitionProvider` or on a server, its `Transcription`'s language
+  null and a language asked for refused. With only one of fornax-llama and fornax-whisper on the classpath, a model
+  the other runs says which module to add, as before, rather than "no model here".
+
+### Fornax4j Studio's backend
+
+- Fornax4j Studio connected to a Fornax4j Server lists, loads, unloads and pins every kind of model the server
+  serves, not only chat, vision and embedding models: its image (drawing or editing), song, speech, transcription,
+  stems and rerank models too, each with its state, sizes, pin and the `capabilities` the server lists it with
+  ([#558](https://github.com/liberation-data/fornax4j/issues/558)). Its speech, stems and rerank models are there for
+  the server's other clients, and nothing runs on this computer instead. Its Get models lists the image, song, speech
+  and transcription sets as the server has them, Qwen3-ASR's among them
+  ([#553](https://github.com/liberation-data/fornax4j/issues/553)), and downloads one to the server through its
+  download route, as a chat model, with its progress, cancel and refusals
+  ([#560](https://github.com/liberation-data/fornax4j/issues/560)). A set of several files (an image model with its
+  VAE and text encoder, ACE-Step with its LM) downloads as one, by its id. Video sets stay out until the server serves
+  video; embedding, stems and rerank models are got by their Hugging Face reference, as before, an embedding model by
+  a short name too (below).
+- Fornax4j Studio runs images, songs and transcription on a Fornax4j Server
+  ([fornax-studio#143](https://github.com/liberation-data/fornax-studio/issues/143)): in server placement
+  `/api/placement` says `server` for `image`, `song` and `transcription` (video stays unsupported), and `/api/image`,
+  `/api/song` and `/api/transcribe` run on the model the server serves through fornax-api's typed calls
+  (`/v1/images/generations`, `/v1/images/edits` with reference images, `/v1/audio/songs`,
+  `/v1/audio/transcriptions`), writing the result to Studio's outputs as a run on this computer does, with `ranOn`
+  saying where. A run there streams no progress, and its `done` leaves out what the server doesn't say (an image's
+  steps and guidance where the server chose them, a song's resolved request and score, a word's probability, and a
+  transcription's word times where the server timed none); a model the server doesn't serve is a 409
+  `model_not_served`, and its refusals (`insufficient_memory`, `model_not_loaded`) end the stream with an `error` in
+  the server's words, as a chat's do.
+- Fornax4j Studio can load and pin a model at a context size you choose, and weigh sizes before it does
+  ([#531](https://github.com/liberation-data/fornax4j/issues/531), for
+  [fornax-studio#103](https://github.com/liberation-data/fornax-studio/issues/103)): Studio's server takes an optional
+  `contextLength` on `POST /api/models/load` and `/pin`, lists each language model's `contextLength` and
+  `maxContextLength`, and answers `POST /api/models/estimate` with what each size would take and whether it fits; with
+  a server, also whether a pin would, by the server's pin cap (`pinFits`, `pinReason`, `pinCapBytes`, `pinnedBytes`),
+  and a pin refused for that cap is the `insufficient_memory` 409 with `pinCapBytes`. A prompt longer than the
+  model's context ends a chat's stream with an `error` event coded `context_length_exceeded`, here or on a server, so
+  Studio can offer a larger context.
+- Fornax4j Studio's `/api/placement` gives `idleMinutes` where the server's `/health` says its idle timeout
+  ([#542](https://github.com/liberation-data/fornax4j/issues/542)): how long an unpinned model stays loaded unused
+  there, or null for a server that never unloads one, so that Studio's Load and Pin can say when a model unloads.
+- Fornax4j Studio's `GET /api/models` gives each model a Fornax4j Server serves its `residentBytes`: what the model
+  holds of the server's memory while loading or loaded, KV cache included
+  ([#545](https://github.com/liberation-data/fornax4j/issues/545), for
+  [fornax-studio#131](https://github.com/liberation-data/fornax-studio/issues/131)). It is 0 for a model that holds
+  nothing, and for a server whose listing doesn't say.
+- Fornax4j Studio's model lists say which chat models call tools
+  ([#540](https://github.com/liberation-data/fornax4j/issues/540), for
+  [fornax-studio#122](https://github.com/liberation-data/fornax-studio/issues/122)): each model in Studio's server's
+  `GET /api/models` and each set in `GET /api/catalogue` has `capabilities`, its traits as a Fornax4j Server's
+  `GET /v1/models` names them, `"tools"` for a chat model that calls tools (`"generic_tools"` too where Fornax4j calls
+  them through its generic format). They come from where the website's Tools segment does: what the catalogue declares
+  for its sets (`ModelCatalog.declared`), and for any other GGUF what llama.cpp reads from its chat template once it is
+  downloaded; with a server, what the server lists. `LlamaModel.templateTraits(gguf)` gives that reading of a GGUF's
+  template to a caller that lists models itself.
+- Fornax4j Studio's lookup of a model added by reference says what the GGUF is
+  ([#541](https://github.com/liberation-data/fornax4j/issues/541)), so Studio can sort an added embedding model under
+  Embedding: `POST /api/models/lookup` gains `poolingType`, the GGUF's `<arch>.pooling_type` (`none`, `mean`, `cls`,
+  `last` or `rank`; `null` when the header has none), and `kind`, what Fornax4j Server's `/v1/models` will say the
+  model is once downloaded, worked out by the same code (`chat`, `embedding`, `rerank`, ...). Both are read from the
+  start of the model's GGUF on the Hub (a range request of 256 KiB at most, up to its tokenizer's keys), not a
+  download, and are `null` when that header can't be read.
+- Fornax4j Studio, with a Fornax4j Server, takes an embedding model the server knows by a short name (`bge-m3`,
+  `qwen3-embedding-0.6b`) by that name: Get models downloads it on the server as the server's own download route does
+  ([#572](https://github.com/liberation-data/fornax4j/issues/572)), and the Add a model sheet's lookup answers as for
+  its pinned Hugging Face reference, with its licence, kind and files, and the sheet gets that reference
+  ([#598](https://github.com/liberation-data/fornax4j/issues/598)). Both took only a full Hugging Face reference
+  before.
+- Fornax4j Studio lists an embedding model a Fornax4j Server serves outside the catalogue by a readable title made of
+  its id, the GGUF file's stem or else the repo's name without its owner and `-GGUF` (`bge-m3-q8_0` for
+  `ggml-org/bge-m3-Q8_0-GGUF@9eba04c…:bge-m3-q8_0.gguf`), rather than by the whole id; a catalogue set keeps its title
+  ([fornax-studio#107](https://github.com/liberation-data/fornax-studio/issues/107)).
+- Fornax4j Studio leaves encoders for other models out
+  ([#589](https://github.com/liberation-data/fornax4j/issues/589),
+  [#590](https://github.com/liberation-data/fornax4j/issues/590),
+  [#594](https://github.com/liberation-data/fornax4j/issues/594)): a GGUF whose header's architecture is encoder-only
+  (`t5encoder`, as UMT5-XXL's that image and video models use, or `clip`) is left out of the cache's chat models, so
+  Models offers no chat Load for it. `/api/models/lookup` refuses one with a 422, `reason` `ENCODER`, before anything
+  downloads, an mmproj named alone by its tag included; and so a repo of several GGUFs that are all encoders, named
+  without a tag (such as `city96/umt5-xxl-encoder-gguf`), worded for the repo ("holds text encoders that image and
+  video models use (t5encoder), not models to run on their own"), where it asked for one of them to be named and
+  refused it only once named, and a tag that matches several encoders, worded for the tag ("matches text encoders
+  ..."). The header of the first of them (an mmproj skipped) decides, read unless the Hub's card gives a model's
+  architecture for a repo named without a tag; a repo whose first model isn't an encoder, or whose header can't be
+  read, is still asked to name one.
+- Fornax4j Studio's `/api/health` says what its backend was built from: `fornaxCommit`, and `engines`, each engine's
+  upstream release or commit with how many Fornax4j patches it carries (such as `llama.cpp` "22b9912 + 19 Fornax4j
+  patches"), recorded when the jar is built, so the About window no longer shows them as unknown. A home made before
+  the rename, `~/.kiln-studio`, is moved to `~/.fornax-studio` once, when that doesn't exist yet; if it can't be
+  moved, the old one is kept and a warning says why
+  ([fornax-studio#163](https://github.com/liberation-data/fornax-studio/issues/163)).
+- Fornax4j Studio's server started with a malformed setting says which in one line, naming the setting as it was
+  given (the system property or the environment variable) and its value, and exits with status 1 before it starts
+  anything, where it printed a stack trace ([#571](https://github.com/liberation-data/fornax4j/issues/571)): a port
+  that isn't one from 0 to 65535, a budget that isn't a number of GB above 0 (`NaN`, 0, a negative or an infinite one
+  got through before), an idle or shutdown time that isn't a whole number, 0 or more, and a `FORNAX_STUDIO_PARENT_PID`
+  that isn't a process id, where it printed a `NumberFormatException` stack trace (unset or blank is still no parent;
+  [#568](https://github.com/liberation-data/fornax4j/issues/568)). A `FORNAX_STUDIO_STUB` kind that no stub answers,
+  such as `embedding`, is refused too, naming the kinds it takes, where it was accepted and did nothing
+  ([fornax-studio#108](https://github.com/liberation-data/fornax-studio/issues/108)).
+
+### Engines
+
+- Images are now reproducible run to run: the same request and seed draw the same picture, in-process and on a
+  server, whatever else the machine is doing ([#574](https://github.com/liberation-data/fornax4j/issues/574)).
+  stable-diffusion.cpp chose flash attention by timing it against plain attention as each model loaded, and where the
+  two timed close (on Metal, within 5%) the machine's load decided, so a draw came out one of two slightly different
+  pictures. Flash attention is now on unless the model's options set `flash_attn_mode` (or the older `flash_attn` or
+  `diffusion_flash_attn`): `"auto"` there restores the timing. Measured the same speed on Metal and Vulkan, with less
+  memory where the timing had chosen plain attention.
+- A missing model's error names `fornax pull <name>` when the model is in the catalogue
+  ([#543](https://github.com/liberation-data/fornax4j/issues/543)): `HfCache.require`'s failure ("fetch it with: …"),
+  and so `LlamaModel.Weights`, `TtsModel.Weights`, `WhisperModel.Weights`, `WhisperModel.VadWeights`,
+  `DemucsModel.Weights` and `VisionWeights` when a file is missing, and their `downloadCommand()`, say
+  `fornax pull qwen3-4b` for a file a catalogue model pulls, at the commit the catalogue pins it to. Any other file
+  still gets the `hf download` command, as does a catalogue file whose part is on disk as another copy (another
+  repo's, or one in a model folder), which a pull would take instead of downloading the file.
+  `HfCache.fetchCommand(...)` builds that hint, and `ModelCatalog.pulling(files)` names the catalogue model that pulls
+  the files; `HfCache.downloadCommand(...)` still gives the `hf download` command, for any file.
+- fornax-core's `EngineFailure.typed` turns an engine's failure into the exception the providers throw for it: a
+  prompt longer than the context as `ContextFullException`, the request's other faults as `IllegalArgumentException`,
+  the engine's failure kept as the cause. It is public for code that runs an engine's model directly, such as Fornax4j
+  Studio's server, which gets the raw `IllegalStateException` from `LlamaModel`
+  ([#538](https://github.com/liberation-data/fornax4j/issues/538)).
+- `DiffusionModel.generateVideo(request, onStep)` and `generateVideoAsync(request, onStep)` tell a run's own sink its
+  sampling steps, as well as the process-wide one, so two models generating at once each tell their own caller
+  ([#554](https://github.com/liberation-data/fornax4j/issues/554)).
+
+### Docs
+
+- **The docs as Markdown, pinned to each release.** Every release attaches `fornax4j-docs-<version>.zip`: the
+  website's docs pages as plain Markdown, at paths that mirror fornax4j.org's (`docs/guides/cli.md` is
+  `https://fornax4j.org/docs/guides/cli/`), with components flattened to text and links absolute, and an `index.md`
+  and an `index.json` (format 1) listing every page's path, title and URL. Its sha256 is in `SHA256SUMS` and in
+  `fornax4j-docs-<version>.zip.sha256`. The format is stable, documented in `RELEASING.md`, and any change to it is
+  called out here. fornax4j.org serves the same pages as `/llms.txt` and `/llms-full.txt`
+  ([#617](https://github.com/liberation-data/fornax4j/issues/617)).
+- The README, the site's guides, the hello-fornax sample and the examples' usage text fetch a catalogue model with
+  `fornax pull <name>` (pinned to the commit the catalogue tested), not `hf download`
+  ([#543](https://github.com/liberation-data/fornax4j/issues/543)). `hf download` stays only for files the catalogue
+  doesn't hold (the embedders and rerankers, all-MiniLM-L6-v2, HTDemucs, Real-ESRGAN, LoRAs and OCRia-1's prompt), as
+  the fallback; both use the same Hugging Face cache.
+- The docs now say plainly that Fornax4j's native and GPU memory isn't garbage-collected: a model that is never closed
+  holds its weights until the JVM exits, so close it, use try-with-resources, or let a `ModelPool` own it
+  ([#615](https://github.com/liberation-data/fornax4j/issues/615)).
+
+### Fixes
+
+- A chat model's KV cache is counted as llama.cpp loads it, each slot's context rounded up to a multiple of 256 tokens
+  ([#525](https://github.com/liberation-data/fornax4j/issues/525)): a `--ctx` with `--parallel` that isn't one was held
+  to up to 255 tokens a slot less than it takes. A load's new `context_length` is counted the same way.
+- A Fornax4j Server request that read a model's load progress just as that load ended (`GET /v1/models` beside a load)
+  could lose its connection without an answer ([#525](https://github.com/liberation-data/fornax4j/issues/525)): the
+  progress's memory, freed as the request read it, left the request's thread interrupted, and its reply's write then
+  failed. A read and the free no longer overlap.
+- Fornax4j Server keeps the models named by `org/name:TAG` reference that a client added (a reranker, a stems model,
+  any GGUF downloaded with `POST /v1/models/{id}/download`, or loaded or pinned by its route) in its data directory,
+  as `requested.json` beside `pins.json`, and serves them again after a restart: listed as `not_loaded` and loadable,
+  without `--allow-downloads` and with `--load explicit` too. One whose files are gone from the cache at start is
+  dropped and not listed. Before, such a model left `/v1/models` at the next start
+  ([#552](https://github.com/liberation-data/fornax4j/issues/552)).
+- `Fornax.download` against a server keeps following the download through a passing fault: a poll of its progress
+  that fails because the server was lost for a moment, or a proxy answered 502, 503 or 504, is asked again, waiting
+  longer each time, up to four times in a row (some 15 seconds), before the download's result fails as that poll
+  did. One such poll failed the result while the server's download went on
+  ([#466](https://github.com/liberation-data/fornax4j/issues/466)).
+- A song request too long for its set's language model now says the limit it ran into: the `context_length_exceeded`
+  400 (and the `ContextFullException` in-process) names the LM's context in tokens (8192 for ACE-Step's lyric LM,
+  24,576 for YuE2's), what shares it (the plan or score the LM writes, and the song's audio codes or frames a second,
+  counted for the song's length), and what to shorten. The server passes the message on as the provider gives it, so
+  a client of the server reads what an in-process caller does. `GET /v1/models` still gives song sets no
+  `context_length` or `max_context_length`, now on purpose and documented: their context is the engine's, which no
+  load changes and a client can't count lyrics against. `AceStepModel.LM_CONTEXT` and `Yue2Model.LM_CONTEXT` name the
+  contexts ([#557](https://github.com/liberation-data/fornax4j/issues/557)).
+- A YuE2 song request whose style and lyrics leave the language model no room for a stage's tokens is refused as too
+  long for the context, the `context_length_exceeded` 400 (`ContextFullException` in-process), naming the limit as
+  other song requests too long for it do; it failed as a 500, `pipeline_generate failed`, when yue2.cpp's own check
+  found it before it ran ([#586](https://github.com/liberation-data/fornax4j/issues/586)).
+- Fornax4j Studio: with a Fornax4j Server whose health doesn't say it takes context sizes (0.3.8 and older), Load
+  and Pin no longer offer sizes the server refuses; they load and pin at its default
+  ([fornax-studio#177](https://github.com/liberation-data/fornax-studio/issues/177)).
+
 ## 0.3.8 (2026-12-08)
 
 Fornax4j Server edits images (`POST /v1/images/edits`), in OpenAI's shape. fornax-api tells a server that refuses its
