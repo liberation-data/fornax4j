@@ -175,6 +175,43 @@ class StudioServerTest {
         }
     }
 
+    /**
+     * Health says what models run on here, as read in the background (fornax4j#625): none until read, none where they
+     * can't be, and none from a server started without them, as a test's is.
+     */
+    @Test void healthSaysTheDevicesModelsRunOnOnceRead() throws Exception {
+        assertEquals(List.of(), Json.object(call("GET", "/api/health", null).body()).get("devices"), "none read");
+        var go = new CountDownLatch(1);
+        var gpu = Json.obj("name", "Vulkan0", "backend", "Vulkan", "type", "integrated_gpu",
+                "label", "AMD Radeon 8060S Graphics (Vulkan, radv Mesa 26.2.8, 70 GB)");
+        var listing = new StudioServer(studio, 0);
+        try {
+            listing.start(() -> null, () -> {
+                try { go.await(20, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return List.of(gpu);
+            });
+            assertEquals(List.of(), Json.object(health(client, listing).body()).get("devices"), "not read yet");
+            go.countDown();
+            Object devices = List.of();
+            for (long end = System.nanoTime() + 20_000_000_000L; devices.equals(List.of()) && System.nanoTime() < end; Thread.sleep(10))
+                devices = Json.object(health(client, listing).body()).get("devices");
+            assertEquals(List.of(gpu), devices);
+        } finally {
+            listing.stop();
+        }
+        var failed = new StudioServer(studio, 0);
+        try {
+            failed.start(() -> null, () -> { throw new IllegalStateException("no engine library"); });
+            Thread.sleep(50);
+            var r = health(client, failed);
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals(List.of(), Json.object(r.body()).get("devices"));
+        } finally {
+            failed.stop();
+        }
+    }
+
     @Test void healthAnswersAndTheServerStopsWhileTheLibrariesAreRead() throws Exception {
         var go = new CountDownLatch(1);
         var slow = new StudioServer(studio, 0);

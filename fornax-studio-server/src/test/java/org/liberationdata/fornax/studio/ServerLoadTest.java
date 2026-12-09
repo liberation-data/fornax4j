@@ -359,6 +359,42 @@ class ServerLoadTest {
     }
 
     /**
+     * /api/placement says what models run on the server, as its health's {@code devices} says (fornax4j#625): each
+     * one's name, backend, type and label, strings only, cut short, at most {@link Placement#MOST_DEVICES}; none for a
+     * server that doesn't say, says something else, or has no health.
+     */
+    @Test void thePlacementSaysTheDevicesModelsRunOnThere() throws Exception {
+        String base = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"context_sizes\": true";
+        try {
+            remote.health = base + ", \"devices\": [{\"name\": \"Vulkan0\", \"description\": \"AMD Radeon 8060S Graphics\","
+                    + " \"backend\": \"Vulkan\", \"type\": \"integrated_gpu\", \"driver\": {\"name\": \"radv\", \"info\": \"Mesa\"},"
+                    + " \"memory_total\": 75161927680, \"label\": \"AMD Radeon 8060S Graphics (Vulkan, radv Mesa, 70 GB)\"},"
+                    + " {\"name\": \"CPU\", \"backend\": \"CPU\", \"type\": \"cpu\", \"label\": \"AMD RYZEN AI MAX+ 395 (CPU, 130 GB)\"},"
+                    + " {\"name\": \"x\", \"label\": 7}, \"not a device\", {\"name\": 1, \"label\": \" BLAS \"}]}";
+            assertEquals(List.of(
+                    Json.obj("name", "Vulkan0", "backend", "Vulkan", "type", "integrated_gpu",
+                            "label", "AMD Radeon 8060S Graphics (Vulkan, radv Mesa, 70 GB)"),
+                    Json.obj("name", "CPU", "backend", "CPU", "type", "cpu", "label", "AMD RYZEN AI MAX+ 395 (CPU, 130 GB)"),
+                    Json.obj("name", null, "backend", null, "type", null, "label", "BLAS")),
+                    get("/api/placement").get("devices"), "a device without a label is left out, and nothing but strings taken");
+            remote.health = base + ", \"devices\": [{\"label\": \"" + "x".repeat(500) + "\"}]}";
+            var label = (String) ((Map<?, ?>) ((List<?>) get("/api/placement").get("devices")).get(0)).get("label");
+            assertEquals(Placement.LONGEST_TEXT, label.length());
+            assertTrue(label.endsWith("…"), label);
+            remote.health = base + ", \"devices\": [" + String.join(", ", java.util.Collections.nCopies(40, "{\"label\": \"GPU\"}")) + "]}";
+            assertEquals(Placement.MOST_DEVICES, ((List<?>) get("/api/placement").get("devices")).size());
+            for (String unsaid : List.of(base + "}", base + ", \"devices\": \"Vulkan\"}", "not json")) {
+                remote.health = unsaid;
+                assertEquals(List.of(), get("/api/placement").get("devices"), unsaid);
+            }
+            remote.health = null;
+            assertEquals(List.of(), get("/api/placement").get("devices"), "no health route");
+        } finally {
+            remote.health = base + "}";
+        }
+    }
+
+    /**
      * The health's {@code idle_minutes} (fornax4j#542) is how long an unpinned model stays loaded unused there: a number of
      * minutes, a fraction for less than one, or null for a server that never unloads an idle model; /api/placement gives
      * it as {@code idleMinutes}. A server that doesn't say, or says something else, gives none, so nothing is said of it.
