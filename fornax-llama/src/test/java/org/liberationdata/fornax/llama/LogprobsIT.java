@@ -161,6 +161,30 @@ class LogprobsIT {
     }
 
     /**
+     * A template with a tool-call format (Qwen3's): the call's tokens, and its markup's, aren't the content's, and the
+     * tokens listed are the content's exactly (none before the call, here), streamed or not; it thinks first, as
+     * the 0.6B calls the tool more surely so.
+     */
+    private static void toolCallsAreLeftOut(LlamaModel m) {
+        String tools = "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"description\":"
+                + "\"Current weather for a city\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":"
+                + "{\"type\":\"string\"}},\"required\":[\"city\"]}}}],\"logprobs\":true,\"top_logprobs\":1";
+        for (String q : List.of("What's the weather in Nashville right now?")) {
+            Object r = Json.parse(m.chatJson(ask(q, 800, true, tools), null));
+            assertInstanceOf(List.class, Json.get(r, "message", "tool_calls"), "it called the tool: " + r);
+            assertArrayEquals(content(r).getBytes(StandardCharsets.UTF_8), bytes(logprobs(r)), String.valueOf(r));
+            List<Object> tokens = new ArrayList<>();
+            StringBuilder streamed = new StringBuilder();
+            String reply = m.chatJson(ask(q, 800, true, tools + ",\"stream_tool_calls\":true"), piece -> {
+                if (!piece.isEmpty() && piece.charAt(0) == JsonChat.LOGPROBS_MARK) tokens.addAll(list(Json.parse(piece.substring(1))));
+                else if (!piece.isEmpty() && piece.charAt(0) != JsonChat.TOOL_CALL_MARK) streamed.append(piece);
+            });
+            assertArrayEquals(content(Json.parse(reply)).getBytes(StandardCharsets.UTF_8), bytes(logprobs(Json.parse(reply))), reply);
+            assertArrayEquals(streamed.toString().getBytes(StandardCharsets.UTF_8), bytes(tokens), "streamed: " + reply);
+        }
+    }
+
+    /**
      * A character the vocabulary splits over several tokens (an emoji often is): each token's bytes are its own, its text
      * valid UTF-8 (U+FFFD for a byte that can't start a character, nothing for one it doesn't finish, as llama-server),
      * and the bytes put together are the content's.
@@ -178,7 +202,10 @@ class LogprobsIT {
         assertTrue(split, "some token holds part of a character: " + r);
     }
 
-    /** Network input: logprobs that isn't a boolean, or top_logprobs outside 0 to 20 or without logprobs, fails with 7. */
+    /**
+     * Network input: logprobs that isn't a boolean, or top_logprobs outside 0 to 20 or above 0 without logprobs, fails
+     * with 7; top_logprobs 0 without logprobs asks for nothing, and passes with none (#393).
+     */
     private static void badValuesAreRefused(LlamaModel m) {
         for (String[] bad : new String[][] {{"\"logprobs\":1", "logprobs must be true or false"},
                 {"\"logprobs\":\"true\"", "logprobs must be true or false"},
@@ -188,16 +215,20 @@ class LogprobsIT {
                 {"\"logprobs\":true,\"top_logprobs\":2.5", "top_logprobs must be a whole number from 0 to 20"},
                 {"\"logprobs\":true,\"top_logprobs\":\"3\"", "top_logprobs must be a whole number from 0 to 20"},
                 {"\"top_logprobs\":3", "top_logprobs needs logprobs: true"},
-                {"\"logprobs\":false,\"top_logprobs\":0", "top_logprobs needs logprobs: true"}}) {
+                {"\"logprobs\":false,\"top_logprobs\":1", "top_logprobs needs logprobs: true"},
+                {"\"top_logprobs\":21", "top_logprobs must be a whole number from 0 to 20"}}) {
             var e = assertThrows(IllegalStateException.class, () -> m.chatJson(ask(CAPITAL, 4, false, bad[0]), null), bad[0]);
             assertTrue(e.getMessage().contains("(rc=7)") && e.getMessage().endsWith(bad[1]), e.getMessage());
         }
+        for (String nothing : List.of("\"top_logprobs\":0", "\"logprobs\":false,\"top_logprobs\":0", "\"logprobs\":null,\"top_logprobs\":null"))
+            assertNull(Json.get(Json.parse(m.chatJson(ask(CAPITAL, 2, false, nothing), null)), "logprobs"), nothing);
     }
 
     @Test void logprobsOnASerialModel() {
         try (LlamaModel m = model(0)) {
             checks(m);
             reasoningIsLeftOut(m);
+            toolCallsAreLeftOut(m);
             splitCharactersKeepTheirBytes(m);
             badValuesAreRefused(m);
         }
@@ -207,6 +238,7 @@ class LogprobsIT {
         try (LlamaModel m = model(2)) {
             checks(m);
             reasoningIsLeftOut(m);
+            toolCallsAreLeftOut(m);
             splitCharactersKeepTheirBytes(m);
             badValuesAreRefused(m);
         }

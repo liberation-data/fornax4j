@@ -213,7 +213,7 @@ next call's (some clients, LangChain4j's among them, refuse calls whose pieces a
 language engine, or tools in the generic format, the thinking and the calls come whole after the content, each call
 in one delta. A tool call's `id` is unique to it, for the `tool` message that answers it.
 `logprobs: true` gives each token of the reply's content with its log-probability, in `choices[].logprobs.content`
-as OpenAI's, and `top_logprobs` (0 to 20, only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
+as OpenAI's, and `top_logprobs` (0 to 20; above 0 only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
 `{"token", "logprob", "bytes", "top_logprobs": [{"token", "logprob", "bytes"}, ...]}`, likeliest first. Streamed, each
 chunk of content has its tokens in its own `logprobs.content`. The probabilities are the model's own, over its whole
 vocabulary, before temperature, `top_p`, `top_k`, `min_p`, the penalties and `logit_bias`, as OpenAI's and
@@ -226,8 +226,8 @@ has no tool-call format, with tools: they go through Fornax4j's generic format, 
 
 `n` must be 1. A request that asks for what the server doesn't do yet is a 400 naming the parameter, rather than a
 reply made without it: audio out (`modalities` other than `["text"]`, or `audio`; speech is
-[`/v1/audio/speech`](#speech-and-transcription)). Their values that ask for nothing (`["text"]`, a null `audio`) pass,
-as OpenAI's SDKs may send them.
+[`/v1/audio/speech`](#speech-and-transcription)). Their values that ask for nothing (`["text"]`, a null `audio`, and
+`top_logprobs: 0` without `logprobs: true`) pass, as OpenAI's SDKs may send them.
 
 A request that loads its model says so first, in comments, before any data: `: fornax loading` as the load begins
 and `: fornax loaded 3.214` (the seconds it took) once it is done. OpenAI's clients skip comments, as server-sent events

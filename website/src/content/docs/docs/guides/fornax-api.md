@@ -408,4 +408,5 @@ after the call with `withToolChoice(ToolChoice.AUTO)`.
 
 Not there yet: OpenAI's `stop` sequences, `reasoning_effort`, logprobs, `n`
 above 1, `top_k`, other `chat_template_kwargs` than thinking, and JPEG images (convert to PNG); a Fornax4j Server
-takes them all but `n` from other clients (its logprobs aren't in fornax-api's `Reply` yet).
+takes them all but `n` from other clients (its logprobs aren't in fornax-api's `Reply` yet:
+[#683](https://github.com/liberation-data/fornax4j/issues/683)).

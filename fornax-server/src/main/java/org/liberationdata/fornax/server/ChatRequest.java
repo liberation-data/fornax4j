@@ -72,8 +72,9 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
 
     /**
      * OpenAI's {@code logprobs} and {@code top_logprobs}: the alternatives to list for each token, 0 to 20, or -1 for no
-     * logprobs. As OpenAI, {@code top_logprobs} is refused without {@code logprobs: true}, even 0: a client that sends it
-     * expects alternatives, and would read none as the model having had none to give.
+     * logprobs. Without {@code logprobs: true}, a {@code top_logprobs} of 0 asks for nothing and passes, as SDKs may send
+     * it by default (#393); one above 0 is refused, as OpenAI refuses it: the client expects alternatives, and would read
+     * none as the model having had none to give.
      */
     static int topLogprobs(Map<String, Object> body) {
         Object on = body.get("logprobs");
@@ -81,8 +82,9 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         Object top = body.get("top_logprobs");
         if (top == null) return Boolean.TRUE.equals(on) ? 0 : -1;
         long n = whole(top, "top_logprobs", 0, MAX_TOP_LOGPROBS);
-        if (!Boolean.TRUE.equals(on)) throw ApiError.badRequest("top_logprobs needs logprobs: true", "top_logprobs");
-        return (int) n;
+        if (Boolean.TRUE.equals(on)) return (int) n;
+        if (n == 0) return -1;
+        throw ApiError.badRequest("top_logprobs needs logprobs: true", "top_logprobs");
     }
 
     /** {@code body} as a request for chatJson; {@code defaultModel} (or null) when it names none. */

@@ -617,19 +617,20 @@ common_params_sampling chat_sampling(const common_json & req, const common_chat_
 const int MAX_TOP_LOGPROBS = 20;
 
 // A request's "logprobs" and "top_logprobs", OpenAI's: the alternatives to list for each token, 0 to 20, or -1 for no
-// logprobs. Network input: anything else is refused (an exception: rc 7), top_logprobs without "logprobs": true among
-// it, as OpenAI refuses it.
+// logprobs. Network input: anything else is refused (an exception: rc 7), a top_logprobs above 0 without "logprobs":
+// true among it, as OpenAI refuses it; 0 without it asks for nothing, and passes (as fornax-server, #393).
 int chat_logprobs_top(const common_json & req) {
     auto given = [&](const char * key) { return req.contains(key) && !req.at(key).is_null(); };
     const bool on = given("logprobs") && req.at("logprobs").is_boolean() && req.at("logprobs").get<bool>();
     if (given("logprobs") && !req.at("logprobs").is_boolean()) throw std::invalid_argument("logprobs must be true or false");
     if (!given("top_logprobs")) return on ? 0 : -1;
-    if (!on) throw std::invalid_argument("top_logprobs needs logprobs: true");
     const common_json & top = req.at("top_logprobs");
     const int64_t n = top.is_number_integer() ? top.get<int64_t>() : -1;  // an unsigned past int64's range reads negative
     if (n < 0 || n > MAX_TOP_LOGPROBS)
         throw std::invalid_argument("top_logprobs must be a whole number from 0 to " + std::to_string(MAX_TOP_LOGPROBS));
-    return (int) n;
+    if (on) return (int) n;
+    if (n == 0) return -1;
+    throw std::invalid_argument("top_logprobs needs logprobs: true");
 }
 
 // A log-probability as JSON takes it: a NaN or an infinity would be written as null, where a client reads a number. As

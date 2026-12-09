@@ -51,7 +51,7 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // n_probs). Only the content's tokens are listed: not the reasoning's, a tool call's, the template's markup or the end of
 // generation. bytes are a token's own; token is its text, less the bytes of a character it doesn't finish, with U+FFFD for
 // a byte that can't start one (as llama-server). A logprobs that isn't a boolean, or a top_logprobs that isn't a whole
-// number from 0 to 20 or comes without "logprobs": true, fails the call with 7.
+// number from 0 to 20 or is above 0 without "logprobs": true, fails the call with 7; 0 without it asks for nothing.
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
 //                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens"},
 //                      "logprobs": [...] (with "logprobs": true)}

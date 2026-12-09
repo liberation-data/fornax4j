@@ -185,7 +185,8 @@ class ChatRequestTest {
             assertEquals(400, e.status, bad[0]);
             assertEquals(bad[1], e.param, bad[0]);
         }
-        for (String fine : List.of("\"logprobs\": false", "\"logprobs\": null", "\"top_logprobs\": null", "\"frequency_penalty\": 0",
+        for (String fine : List.of("\"logprobs\": false", "\"logprobs\": null", "\"top_logprobs\": null", "\"top_logprobs\": 0",
+                "\"logprobs\": false, \"top_logprobs\": 0", "\"frequency_penalty\": 0",
                 "\"presence_penalty\": 0.0", "\"logit_bias\": {}", "\"modalities\": [\"text\"]", "\"audio\": null", "\"user\": \"u1\""))
             assertDoesNotThrow(() -> of("{" + MSG + ", " + fine + "}"), fine);
     }
@@ -198,7 +199,8 @@ class ChatRequestTest {
         assertTrue(of("{" + MSG + ", \"logprobs\": true}").logprobs());
         Object top = engine("{" + MSG + ", \"logprobs\": true, \"top_logprobs\": 20}");
         assertEquals(20L, get(top, "top_logprobs"));
-        for (String none : List.of("", ", \"logprobs\": false", ", \"logprobs\": null, \"top_logprobs\": null")) {
+        for (String none : List.of("", ", \"logprobs\": false", ", \"logprobs\": null, \"top_logprobs\": null",
+                ", \"top_logprobs\": 0", ", \"logprobs\": false, \"top_logprobs\": 0")) {
             Object e = engine("{" + MSG + none + "}");
             assertNull(get(e, "logprobs"), none);
             assertNull(get(e, "top_logprobs"), none);
@@ -207,8 +209,8 @@ class ChatRequestTest {
     }
 
     /**
-     * logprobs must be a boolean, and top_logprobs a whole number from 0 to 20 with logprobs: true, as OpenAI's (a 400
-     * otherwise, even for top_logprobs 0 alone): network input, checked before any model is asked (#667).
+     * logprobs must be a boolean, and top_logprobs a whole number from 0 to 20, above 0 only with logprobs: true, as
+     * OpenAI's (a 400 otherwise; 0 alone asks for nothing, #393): network input, checked before any model is asked (#667).
      */
     @Test void logprobsOutOfRangeAreRefused() {
         for (String[] bad : new String[][] {
@@ -220,7 +222,8 @@ class ChatRequestTest {
                 {"\"logprobs\": true, \"top_logprobs\": \"5\"", "top_logprobs", "top_logprobs must be a whole number (0 or more)"},
                 {"\"logprobs\": true, \"top_logprobs\": 1e30", "top_logprobs", "top_logprobs must be a whole number (0 or more)"},
                 {"\"top_logprobs\": 5", "top_logprobs", "top_logprobs needs logprobs: true"},
-                {"\"top_logprobs\": 0", "top_logprobs", "top_logprobs needs logprobs: true"},
+                {"\"top_logprobs\": 1", "top_logprobs", "top_logprobs needs logprobs: true"},
+                {"\"top_logprobs\": 21", "top_logprobs", "top_logprobs can be at most 20"},
                 {"\"logprobs\": false, \"top_logprobs\": 3", "top_logprobs", "top_logprobs needs logprobs: true"}}) {
             ApiError e = assertThrows(ApiError.class, () -> of("{" + MSG + ", " + bad[0] + "}"), bad[0]);
             assertEquals(400, e.status, bad[0]);

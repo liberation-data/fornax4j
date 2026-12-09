@@ -556,7 +556,7 @@ public final class FornaxServer implements AutoCloseable {
         try {
             res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(),
                     req.stops().isEmpty() ? null : piece -> {   // the reply has the logprobs whole: their pieces aren't content
-                        if ((piece.isEmpty() || piece.charAt(0) != JsonChat.LOGPROBS_MARK) && stops.accept(piece)) stopper.stop();
+                        if (!(req.logprobs() && Logprobs.marked(piece)) && stops.accept(piece)) stopper.stop();
                     }, stopper,
                     LoadListener.NONE);
         } finally { generating.remove(stopper); }
@@ -616,8 +616,8 @@ public final class FornaxServer implements AutoCloseable {
                     delta.accept(Json.obj("reasoning_content", piece.substring(1)));
                 } else if (!piece.isEmpty() && piece.charAt(0) == JsonChat.TOOL_CALL_MARK) {
                     calls.piece(piece.substring(1));
-                } else if (!piece.isEmpty() && piece.charAt(0) == JsonChat.LOGPROBS_MARK) {
-                    if (logprobs != null) logprobs.add(piece.substring(1));
+                } else if (logprobs != null && Logprobs.marked(piece)) {
+                    logprobs.add(piece.substring(1));
                 } else if (stops.accept(piece)) stopper.stop();
             }, stopper, LoadListener.of(() -> sse.comment(ChatAssembly.LOADING_COMMENT), took -> {
                 sse.comment(ChatAssembly.loadedComment(took));

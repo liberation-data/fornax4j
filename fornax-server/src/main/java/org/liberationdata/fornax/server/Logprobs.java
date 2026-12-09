@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.server;
 
+import org.liberationdata.fornax.internal.JsonChat;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -20,6 +22,12 @@ final class Logprobs {
 
     private final ArrayDeque<Queued> queued = new ArrayDeque<>();
     private long added, sent;   // bytes: of the content the tokens added make, and of the content sent
+
+    /**
+     * Whether the engine's piece is tokens ({@link JsonChat#LOGPROBS_MARK}). Only for a request with {@code logprobs:
+     * true}: without it the engine sends none, and a piece that starts with that byte is content.
+     */
+    static boolean marked(String piece) { return !piece.isEmpty() && piece.charAt(0) == JsonChat.LOGPROBS_MARK; }
 
     /** The engine's next tokens, a JSON array (the piece after {@code JsonChat.LOGPROBS_MARK}). */
     void add(String tokensJson) {
