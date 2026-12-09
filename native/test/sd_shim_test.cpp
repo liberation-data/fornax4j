@@ -19,7 +19,7 @@ void check(bool ok, const char * what) {
 }
 
 // What the next stubbed call does
-enum class next { ok, flag, gpu, lose, throws, status };
+enum class next { ok, flag, gpu, lose, throws, status, empty };
 next g_next = next::ok;
 int g_runs = 0, g_frees = 0, g_results = 0;
 }  // namespace
@@ -44,6 +44,7 @@ static sd_upscaler g_upscaler{2};
 
 static int act(sd_result_t ** out) {
     g_runs++;
+    if (g_next == next::empty) return SD_STATUS_OK;  // OK, and nothing made
     if (out) { *out = new sd_result{g_runs}; g_results++; }  // a result is made, as a run that went wrong late makes one
     switch (g_next) {
         case next::flag: g_threw = true; return SD_STATUS_OK;  // the engine caught it and went on
@@ -59,6 +60,7 @@ extern "C" {
 const char * sd_get_last_error(void) { return "sd.cpp's own message"; }
 sd_status_t sd_ctx_create(const sd_ctx_opt_t *, sd_ctx_t ** out) {
     if (g_next == next::status) return SD_STATUS_LOAD_FAILED;
+    if (g_next == next::empty) return SD_STATUS_OK;  // OK, and no context
     if (g_next == next::throws) throw std::runtime_error("a model it couldn't read");
     if (g_next == next::flag) { g_threw = true; return SD_STATUS_LOAD_FAILED; }  // a compute of its failed part-way, which freed nothing
     *out = &g_ctx;
@@ -70,7 +72,9 @@ void sd_ctx_free(sd_ctx_t *) {
 }
 sd_status_t sd_generate_image(sd_ctx_t *, const sd_img_gen_opt_t *, sd_result_t ** out) { return (sd_status_t) act(out); }
 sd_status_t sd_generate_video(sd_ctx_t *, const sd_vid_gen_opt_t *, sd_result_t ** out) { return (sd_status_t) act(out); }
-sd_status_t sd_upscaler_create(const sd_upscaler_opt_t *, sd_upscaler_t ** out) { *out = &g_upscaler; return SD_STATUS_OK; }
+sd_status_t sd_upscaler_create(const sd_upscaler_opt_t *, sd_upscaler_t ** out) {
+    if (g_next == next::empty) return SD_STATUS_OK;
+    *out = &g_upscaler; return SD_STATUS_OK; }
 void sd_upscaler_free(sd_upscaler_t *) {
     g_frees++;
     if (g_next == next::flag) g_threw = true;
@@ -160,6 +164,22 @@ int main() {
         g_next = next::throws;
         check(fornax_sd_ctx_create(nullptr, &h) == SD_STATUS_LOAD_FAILED && !h, "a load that throws gives no handle");
         check(strcmp(fornax_sd_last_error(), "a model it couldn't read") == 0, "with the exception's message");
+    }
+    {   // an OK that made nothing is a failure, not a success to read
+        reset();
+        fornax_sd_ctx * h = nullptr;
+        fornax_sd_ctx_create(nullptr, &h);
+        g_next = next::empty;
+        check(fornax_sd_generate_image(h, nullptr, &r) == SD_STATUS_GENERATION_FAILED && !r, "a run that is OK with no result fails");
+        check(strstr(fornax_sd_last_error(), "no result") != nullptr, "saying so");
+        g_next = next::ok;
+        check(fornax_sd_generate_image(h, nullptr, &r) == SD_STATUS_OK && r, "and the model goes on: nothing of the GPU's failed");
+        sd_result_free(r);
+        fornax_sd_ctx_free(h);
+        g_next = next::empty;
+        check(fornax_sd_ctx_create(nullptr, &h) == SD_STATUS_LOAD_FAILED && !h, "a load that is OK with no context gives no handle");
+        fornax_sd_upscaler * u = nullptr;
+        check(fornax_sd_upscaler_create(nullptr, &u) == SD_STATUS_LOAD_FAILED && !u, "nor does an upscaler");
     }
     {
         reset();

@@ -24,9 +24,10 @@ int fail(const std::string & what, int rc) {
     return rc;
 }
 
-// A load: sd.cpp frees what a failed one took. Refused on a lost device, or once too many failed part-way (load_scope)
-template <class H, class Create>
-int load(H ** out, Create && create) noexcept {
+// A load: sd.cpp frees what a failed one took. Refused on a lost device, or once too many failed part-way (load_scope).
+// An OK that leaves the engine's handle (H's member) null is a failed load: no handle is given out that holds nothing
+template <class H, class P, class Create>
+int load(H ** out, P H::* member, Create && create) noexcept {
     t_error.clear();
     if (!out) return fail("out is required", SD_STATUS_INVALID_ARGUMENT);
     *out = nullptr;
@@ -42,6 +43,7 @@ int load(H ** out, Create && create) noexcept {
     } catch (...) {
         rc = fail("an engine call failed", SD_STATUS_LOAD_FAILED);
     }
+    if (rc == SD_STATUS_OK && !(h->*member)) rc = fail("the engine loaded nothing", SD_STATUS_LOAD_FAILED);
     if (rc != SD_STATUS_OK) {
         delete h;
         return rc;
@@ -63,6 +65,8 @@ int run(fornax_failed::breaker & model, sd_result_t ** out, Run && call) noexcep
         sd_result_free(*out);  // host memory only
         *out = nullptr;
     }
+    // an OK with no result would reach the caller as a success it can't read
+    if (rc == SD_STATUS_OK && !*out) return fail("the engine made no result", SD_STATUS_GENERATION_FAILED);
     return rc;
 }
 
@@ -78,7 +82,7 @@ extern "C" {
 const char * fornax_sd_last_error(void) { return t_error.empty() ? sd_get_last_error() : t_error.c_str(); }
 
 int fornax_sd_ctx_create(const sd_ctx_opt_t * opt, fornax_sd_ctx ** out) {
-    return load(out, [&](fornax_sd_ctx * h) { return (int) sd_ctx_create(opt, &h->ctx); });
+    return load(out, &fornax_sd_ctx::ctx, [&](fornax_sd_ctx * h) { return (int) sd_ctx_create(opt, &h->ctx); });
 }
 
 sd_ctx_t * fornax_sd_ctx_get(fornax_sd_ctx * h) { return h ? h->ctx : nullptr; }
@@ -101,7 +105,8 @@ int fornax_sd_ctx_free(fornax_sd_ctx * h) {
 }
 
 int fornax_sd_upscaler_create(const sd_upscaler_opt_t * opt, fornax_sd_upscaler ** out) {
-    return load(out, [&](fornax_sd_upscaler * h) { return (int) sd_upscaler_create(opt, &h->upscaler); });
+    return load(out, &fornax_sd_upscaler::upscaler,
+                [&](fornax_sd_upscaler * h) { return (int) sd_upscaler_create(opt, &h->upscaler); });
 }
 
 sd_upscaler_t * fornax_sd_upscaler_get(fornax_sd_upscaler * h) { return h ? h->upscaler : nullptr; }

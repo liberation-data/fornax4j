@@ -6,8 +6,9 @@
 //
 // Each call returns sd.cpp's own status, or FORNAX_SD_DEAD: a computation of the model's failed part-way, in this call or
 // an earlier one. A model refused so stays refused, every call at once, before anything is recorded; close it, and load it
-// again (or restart, when the message says to). A result the call made is then freed, and *out left null. What a call
-// failed for is fornax_sd_last_error(): the shim's own message when it refused or caught something, else sd.cpp's.
+// again (or restart, when the message says to). A result the call made is then freed, and *out left null. An OK that
+// made no result (or, for a load, no model) is a failure too, never a null to read. What a call failed for is
+// fornax_sd_last_error(): the shim's own message when it refused or caught something, else sd.cpp's.
 #pragma once
 #include "stable-diffusion.h"
 
