@@ -1,0 +1,24 @@
+CMake: Fornax's fornax_sd shim is built into the library (fornax#592)
+
+The shim guards stable-diffusion.cpp's compute and free calls (fornax-sd/native/fornax_sd.cpp, native/fornax_failed.h).
+It reads ggml's flags (patch 0029), Metal count (0030) and lost device (0025), each bound when the library is linked, to
+its own ggml's, so it has to be in the same library as that ggml. build.sh passes its source as FORNAX_SD_SHIM; without
+it the library builds as before.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -491,6 +491,14 @@
+     CXX_VISIBILITY_PRESET hidden
+     VISIBILITY_INLINES_HIDDEN ON)
+ 
++# Fornax: its shim (fornax_sd), built into this library so that it reads this library's own ggml (its flags, its Metal
++# count, its lost device). FORNAX_SD_SHIM is the shim's source; FORNAX_NATIVE_DIR, the headers it shares with Fornax's
++# other shims.
++if (FORNAX_SD_SHIM)
++    target_sources(${SD_LIB} PRIVATE ${FORNAX_SD_SHIM})
++    target_include_directories(${SD_LIB} PRIVATE ${FORNAX_NATIVE_DIR})
++endif()
++
+ 
+ if (SD_BUILD_EXAMPLES)
+     add_subdirectory(examples)

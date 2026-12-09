@@ -82,13 +82,13 @@ class SdCallbacksTest {
         requireNatives();
         try (var t = new ModelThread("sd", () -> {}, () -> {}, null)) {
             assertThrows(Sd.SdException.class, () -> t.run(call -> {
-                DiffusionModel.checkRun(call, Sd.SD_STATUS_BUSY, "generate");   // not stopped: busy is a failure
+                DiffusionModel.checkRun(call, Sd.SD_STATUS_BUSY, "generate", new Breaker());   // not stopped: busy is a failure
                 return null;
             }));
             var stopped = assertThrows(CancellationException.class, () -> t.run(call -> {
                 t.cancel();
                 assertTrue(call.stopRequested());
-                DiffusionModel.checkRun(call, Sd.SD_STATUS_BUSY, "generate");
+                DiffusionModel.checkRun(call, Sd.SD_STATUS_BUSY, "generate", new Breaker());
                 return null;
             }));
             assertEquals("generate was cancelled", stopped.getMessage());

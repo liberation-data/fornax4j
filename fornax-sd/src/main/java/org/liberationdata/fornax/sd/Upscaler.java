@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.sd;
 
 import org.liberationdata.fornax.Call;
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.ModelThread;
 
 import java.awt.image.BufferedImage;
@@ -30,13 +31,15 @@ import static java.lang.foreign.ValueLayout.ADDRESS;
  * }
  * }</pre>
  */
-public final class Upscaler implements AutoCloseable {
+public final class Upscaler implements FailableModel {
 
     /** stable-diffusion.cpp's default tile edge, in input pixels. */
     public static final int DEFAULT_TILE_SIZE = 128;
 
-    private final MemorySegment upscaler;
+    /** The shim's handle (fornax_sd_upscaler), for the load, the passes and the free. */
+    private final MemorySegment handle;
     private final int scale;
+    private final Breaker breaker = new Breaker();
     private final ModelThread thread;
 
     public Upscaler(Path model) { this(model, DEFAULT_TILE_SIZE); }
@@ -48,30 +51,31 @@ public final class Upscaler implements AutoCloseable {
     public Upscaler(Path model, int tileSize) {
         if (tileSize < 1) throw new IllegalArgumentException("tileSize must be at least 1, was " + tileSize);
         try (Arena tmp = Arena.ofConfined()) {
-            Sd.LOST.check();   // a library whose device was lost loads nothing more
             MemorySegment opt = (MemorySegment) Sd.upscaler_opt_create.invokeExact();
             try {
                 DiffusionModel.applyAll(opt, Map.of("model_path", model.toAbsolutePath().toString(), "tile_size", tileSize), tmp);
                 MemorySegment out = tmp.allocate(ADDRESS);
-                Sd.check((int) Sd.upscaler_create.invokeExact(opt, out), "sd_upscaler_create");
-                upscaler = out.get(ADDRESS, 0);
+                // refused on a library whose device was lost: it loads nothing more
+                Sd.checkShim((int) Sd.upscaler_create.invokeExact(opt, out), "sd_upscaler_create");
+                handle = out.get(ADDRESS, 0);
             } finally {
                 Sd.opt_free.invokeExact(opt);
             }
+            MemorySegment upscaler = (MemorySegment) Sd.upscaler_of.invokeExact(handle);
             try {
                 Sd.watchUpscalerProgress(upscaler);
             } catch (Throwable t) {
-                Sd.upscaler_free.invokeExact(upscaler);
+                int ignored = (int) Sd.upscaler_free.invokeExact(handle);
                 throw t;
             }
             scale = (int) Sd.upscaler_get_scale.invokeExact(upscaler);
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        MemorySegment u = upscaler;
+        MemorySegment h = handle;
         var file = model.getFileName();
         thread = new ModelThread(file == null ? "upscaler" : file.toString(), () -> {
-            try { Sd.upscaler_free.invokeExact(u); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { breaker.closed((int) Sd.upscaler_free.invokeExact(h)); } catch (Throwable t) { throw new RuntimeException(t); }
         }, () -> {
-            try { Sd.upscaler_cancel.invokeExact(u); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { Sd.upscaler_cancel.invokeExact((MemorySegment) Sd.upscaler_of.invokeExact(h)); } catch (Throwable t) { throw new RuntimeException(t); }
         }, null);
     }
 
@@ -91,8 +95,9 @@ public final class Upscaler implements AutoCloseable {
      * Enlarges {@code image} by {@code factor}, which must be a power of the model's scale (4 or 16 for a 4x model):
      * the model runs once per power. The engine refuses results over 16384 pixels a side or 64 megapixels.
      *
-     * @throws IllegalStateException when the GPU device was lost, before or during the run: no image is returned, and
-     *         every later run and load fails the same way until the process restarts
+     * @throws org.liberationdata.fornax.ModelFailedException when a computation in the model failed part-way, in this
+     *         pass or an earlier one (a lost device among them): no image is returned, and every later pass fails the
+     *         same way ({@link #failed()})
      * @throws CancellationException when {@link #cancel()} stopped it
      */
     public BufferedImage upscale(BufferedImage image, int factor) {
@@ -112,7 +117,6 @@ public final class Upscaler implements AutoCloseable {
     private BufferedImage upscaleOn(Call call, BufferedImage image, int repeats) {
         Sd.CALL.set(call);  // so a log sink that throws fails this call rather than printing
         try (Arena tmp = Arena.ofConfined()) {
-            Sd.LOST.check();
             MemorySegment tensor = DiffusionModel.toTensor(image, tmp);  // first: if it fails there is no opt to leak
             MemorySegment opt = (MemorySegment) Sd.upscale_opt_create.invokeExact();
             try {
@@ -120,10 +124,10 @@ public final class Upscaler implements AutoCloseable {
                 Sd.check((int) Sd.opt_set_tensor.invokeExact(opt, tmp.allocateFrom("image"), tensor), "set image");
                 MemorySegment out = tmp.allocate(ADDRESS);
                 out.set(ADDRESS, 0, MemorySegment.NULL);
-                int status = (int) Sd.upscale.invokeExact(upscaler, opt, out);
+                int status = (int) Sd.upscale.invokeExact(handle, opt, out);
                 MemorySegment result = out.get(ADDRESS, 0);
                 try {
-                    DiffusionModel.checkRun(call, status, "sd_upscale");
+                    DiffusionModel.checkRun(call, status, "sd_upscale", breaker);
                     return DiffusionModel.fromTensor((MemorySegment) Sd.result_get_image.invokeExact(result, 0L));
                 } finally {
                     if (!result.equals(MemorySegment.NULL)) Sd.result_free.invokeExact(result);
@@ -151,4 +155,12 @@ public final class Upscaler implements AutoCloseable {
 
     /** Stops a pass in progress at its next tile and waits for it, then frees the model. Idempotent, and safe from any thread. */
     @Override public void close() { thread.close(); }
+
+    /** Whether a computation in it failed part-way, so that every pass throws a ModelFailedException. From any thread. */
+    @Override public boolean failed() { return breaker.failed(); }
+
+    @Override public String failure() { return breaker.failure(); }
+
+    /** Whether its close kept its memory: the free failed part-way, as on a lost device. */
+    @Override public boolean keepsMemory() { return breaker.kept(); }
 }

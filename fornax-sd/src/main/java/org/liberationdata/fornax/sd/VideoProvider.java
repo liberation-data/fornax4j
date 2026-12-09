@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.sd;
 
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.api.Capability;
@@ -60,20 +61,30 @@ public final class VideoProvider extends InProcessProvider {
 
     /**
      * A loaded set, as the provider calls it: stable-diffusion.cpp's model ({@link #engine}), or a test's stand-in, so
-     * that the provider's wiring runs without the native library.
+     * that the provider's wiring runs without the native library. A {@link FailableModel}, as its model is: one whose
+     * computation failed part-way isn't lent again, but closed, and the next call loads the set again.
      */
-    interface Engine extends AutoCloseable {
+    interface Engine extends FailableModel {
         /** The clip, on the model's own thread, telling {@code onStep} each step; cancelling the future stops the run. */
         CompletableFuture<DiffusionModel.Video> film(DiffusionModel.VideoRequest request, Sd.ProgressSink onStep);
 
         /** Stops the run in progress, from another thread. */
         void cancel();
 
+        /** A test's stand-in that never fails needn't say so. */
+        @Override default boolean failed() { return false; }
+
         @Override void close();
     }
 
     /** What the pool holds: the engine, and the set's files, for the upscaler two-stage refines with. */
-    private record Loaded(Engine engine, Found found) implements AutoCloseable {
+    private record Loaded(Engine engine, Found found) implements FailableModel {
+        @Override public boolean failed() { return engine.failed(); }
+
+        @Override public String failure() { return engine.failure(); }
+
+        @Override public boolean keepsMemory() { return engine.keepsMemory(); }
+
         @Override public void close() { engine.close(); }
     }
 
@@ -98,6 +109,12 @@ public final class VideoProvider extends InProcessProvider {
             }
 
             @Override public void cancel() { model.cancel(); }
+
+            @Override public boolean failed() { return model.failed(); }
+
+            @Override public String failure() { return model.failure(); }
+
+            @Override public boolean keepsMemory() { return model.keepsMemory(); }
 
             @Override public void close() { model.close(); }
         };

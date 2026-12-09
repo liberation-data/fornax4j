@@ -3,6 +3,7 @@ package org.liberationdata.fornax.sd;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.Call;
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.GreyLevels;
 import org.liberationdata.fornax.ModelThread;
 import org.liberationdata.fornax.api.internal.Requests;
@@ -38,8 +39,12 @@ import static java.lang.foreign.ValueLayout.*;
  * its carrier. {@link #cancel()} stops a run between steps (it then throws a {@link CancellationException}), and
  * {@link #close()} is safe from any thread. The log and progress sinks are process-wide, and run on the generating
  * thread.
+ *
+ * <p>A run whose computation failed part-way (a GPU fault, a lost device) throws a
+ * {@link org.liberationdata.fornax.ModelFailedException}, and so does every later one, at once: close the model and
+ * load it again, or restart when its message says to ({@link #failed()}, as every engine's models do).
  */
-public final class DiffusionModel implements AutoCloseable {
+public final class DiffusionModel implements FailableModel {
 
     /**
      * Context-level options: model paths and runtime flags (keys from docs/guides/c_api.md). A path option (a key
@@ -301,7 +306,11 @@ public final class DiffusionModel implements AutoCloseable {
         public double seconds() { return fps == 0 ? 0 : frames.size() / (double) fps; }
     }
 
+    /** The shim's handle (fornax_sd_ctx), for the loads, runs and frees. */
+    private final MemorySegment handle;
+    /** Its sd_ctx_t, for sd.cpp's other calls. */
     private final MemorySegment ctx;
+    private final Breaker breaker = new Breaker();
     private final Arena arena = Arena.ofShared();
     private final ModelThread thread;
     /** The only files sd.cpp may open, whatever a prompt names. */
@@ -311,22 +320,24 @@ public final class DiffusionModel implements AutoCloseable {
         Map<String, Object> options = reproducible(config.resolved());
         files = new FileAccess(options);
         try (Arena tmp = Arena.ofConfined()) {
-            Sd.LOST.check();   // a library whose device was lost loads nothing more
             MemorySegment opt = (MemorySegment) Sd.ctx_opt_create.invokeExact();
             try {
                 applyAll(opt, options, tmp);
                 MemorySegment out = tmp.allocate(ADDRESS);
-                Sd.check((int) Sd.ctx_create.invokeExact(opt, out), "sd_ctx_create");
+                // refused on a library whose device was lost: it loads nothing more
+                Sd.checkShim((int) Sd.ctx_create.invokeExact(opt, out), "sd_ctx_create");
                 MemorySegment made = out.get(ADDRESS, 0);
+                MemorySegment c = (MemorySegment) Sd.ctx_of.invokeExact(made);
                 try {
-                    Sd.check((int) Sd.ctx_set_file_access_callback.invokeExact(made, files.stub(arena), MemorySegment.NULL),
+                    Sd.check((int) Sd.ctx_set_file_access_callback.invokeExact(c, files.stub(arena), MemorySegment.NULL),
                             "sd_ctx_set_file_access_callback");
-                    Sd.watchProgress(made);
+                    Sd.watchProgress(c);
                 } catch (Throwable t) {   // never a model that may open anything
-                    Sd.ctx_free.invokeExact(made);
+                    int ignored = (int) Sd.ctx_free.invokeExact(made);
                     throw t;
                 }
-                ctx = made;
+                handle = made;
+                ctx = c;
             } finally {
                 Sd.opt_free.invokeExact(opt);
             }
@@ -337,9 +348,9 @@ public final class DiffusionModel implements AutoCloseable {
         }
         var file = java.nio.file.Path.of(String.valueOf(options.getOrDefault("diffusion_model_path",
                 options.getOrDefault("model_path", "sd")))).getFileName();
-        MemorySegment c = ctx;
+        MemorySegment c = ctx, h = handle;
         thread = new ModelThread(file == null ? "sd" : file.toString(), () -> {
-            try { Sd.ctx_free.invokeExact(c); } catch (Throwable t) { throw new RuntimeException(t); }
+            try { breaker.closed((int) Sd.ctx_free.invokeExact(h)); } catch (Throwable t) { throw new RuntimeException(t); }
             arena.close();
         }, () -> {
             try { Sd.cancel_generation.invokeExact(c, Sd.SD_CANCEL_ALL); } catch (Throwable t) { throw new RuntimeException(t); }
@@ -368,19 +379,20 @@ public final class DiffusionModel implements AutoCloseable {
     }
 
     /**
-     * A status from a generate call: a lost device first (the run may have returned 0 with a result of zeros, and
-     * nothing else will work until a restart), then a sink's exception, then cancellation, then any other failure.
+     * A status from a shim's run: a computation that failed part-way first ({@link Breaker#run}: a lost device among
+     * them, where the run may have returned 0 with a result of zeros, which the shim dropped), then a sink's exception,
+     * then cancellation, then any other failure.
      * {@link Upscaler} checks its runs here too. A call that was being stopped and found its context busy was
      * cancelled too: the cancel holds the context's lock for a moment, and a run beginning in that moment gives up as
      * busy (calls on one model run one at a time, so nothing else can make it busy). A cancel is always a
      * CancellationException.
      */
-    static void checkRun(Call call, int status, String what) {
-        Sd.LOST.check();
+    static void checkRun(Call call, int status, String what, Breaker breaker) {
+        breaker.run(status, what);
         call.rethrow();
         if (status == Sd.SD_STATUS_CANCELLED || status == Sd.SD_STATUS_BUSY && call.stopRequested())
             throw new CancellationException(what + " was cancelled");
-        Sd.check(status, what);
+        Sd.checkShim(status, what);
     }
 
     /**
@@ -408,14 +420,14 @@ public final class DiffusionModel implements AutoCloseable {
     /**
      * Generates images.
      *
-     * @throws IllegalStateException when the GPU device was lost, before or during the run: no image is returned, and
-     *         every later run and load fails the same way until the process restarts
+     * @throws org.liberationdata.fornax.ModelFailedException when a computation in the model failed part-way, in this
+     *         run or an earlier one (a lost device among them): no image is returned, and every later run fails the same
+     *         way ({@link #failed()})
      */
     public List<BufferedImage> generate(Request r) { return thread.run(c -> generateOn(c, r)); }
 
     private List<BufferedImage> generateOn(Call call, Request r) {
         Map<String, Object> o = r.options();
-        Sd.LOST.check();   // nothing starts on a device that was lost
         Sd.CALL.set(call);
         try (Arena tmp = Arena.ofConfined()) {
             files.request(o, r.loras());
@@ -439,10 +451,10 @@ public final class DiffusionModel implements AutoCloseable {
                     Sd.check((int) Sd.opt_set_loras.invokeExact(opt, tmp.allocateFrom("loras"), loraArray(r.loras(), tmp), (long) r.loras().size()), "set loras");
                 MemorySegment out = tmp.allocate(ADDRESS);
                 out.set(ADDRESS, 0, MemorySegment.NULL);
-                int status = (int) Sd.generate_image.invokeExact(ctx, opt, out);
+                int status = (int) Sd.generate_image.invokeExact(handle, opt, out);
                 MemorySegment result = out.get(ADDRESS, 0);
                 try {
-                    checkRun(call, status, "sd_generate_image");
+                    checkRun(call, status, "sd_generate_image", breaker);
                     long n = (long) Sd.result_get_image_count.invokeExact(result);
                     var images = new ArrayList<BufferedImage>();
                     for (long i = 0; i < n; i++) images.add(fromTensor((MemorySegment) Sd.result_get_image.invokeExact(result, i)));
@@ -480,8 +492,9 @@ public final class DiffusionModel implements AutoCloseable {
     /**
      * Generates a video.
      *
-     * @throws IllegalStateException when the GPU device was lost, before or during the run: no video is returned, and
-     *         every later run and load fails the same way until the process restarts
+     * @throws org.liberationdata.fornax.ModelFailedException when a computation in the model failed part-way, in this
+     *         run or an earlier one (a lost device among them): no video is returned, and every later run fails the same
+     *         way ({@link #failed()})
      */
     public Video generateVideo(VideoRequest r) { return generateVideo(r, null); }
 
@@ -499,7 +512,6 @@ public final class DiffusionModel implements AutoCloseable {
 
     private Video generateVideoOn(Call call, VideoRequest r, Sd.ProgressSink onStep) {
         Map<String, Object> o = videoOptions(r);   // once: extra is the caller's map, and the files allowed are these
-        Sd.LOST.check();   // nothing starts on a device that was lost
         Sd.CALL.set(call);
         Sd.STEPS.set(onStep);
         try (Arena tmp = Arena.ofConfined()) {
@@ -520,10 +532,10 @@ public final class DiffusionModel implements AutoCloseable {
                 }
                 MemorySegment out = tmp.allocate(ADDRESS);
                 out.set(ADDRESS, 0, MemorySegment.NULL);
-                int status = (int) Sd.generate_video.invokeExact(ctx, opt, out);
+                int status = (int) Sd.generate_video.invokeExact(handle, opt, out);
                 MemorySegment result = out.get(ADDRESS, 0);
                 try {
-                    checkRun(call, status, "sd_generate_video");
+                    checkRun(call, status, "sd_generate_video", breaker);
                     long n = (long) Sd.result_get_image_count.invokeExact(result);
                     var frames = new ArrayList<BufferedImage>((int) n);
                     for (long i = 0; i < n; i++) frames.add(fromTensor((MemorySegment) Sd.result_get_image.invokeExact(result, i)));
@@ -729,4 +741,12 @@ public final class DiffusionModel implements AutoCloseable {
      * @throws IllegalStateException if called from inside a log or progress sink during this model's run
      */
     @Override public void close() { thread.close(); }
+
+    /** Whether a computation in it failed part-way, so that every run throws a ModelFailedException. From any thread. */
+    @Override public boolean failed() { return breaker.failed(); }
+
+    @Override public String failure() { return breaker.failure(); }
+
+    /** Whether its close kept its memory: the free failed part-way, as on a lost device. */
+    @Override public boolean keepsMemory() { return breaker.kept(); }
 }
