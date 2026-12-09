@@ -16,8 +16,8 @@ public interface Transcriber extends Model {
      *
      * @throws IllegalArgumentException before anything is sent or loaded, for no samples, a sample that is NaN or
      *         infinite, or a rate below 8 kHz or above 384 kHz (resampling sizes the work by it); and for a language
-     *         the model doesn't know, or any language for one without {@link Capability#LANGUAGE}, which detects it
-     *         itself and takes none
+     *         the model doesn't know, or any language for one that detects it itself and takes none, which doesn't list
+     *         {@link Capability#LANGUAGE}
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
      *         be sent again as it is; the same message in-process and from a server. The next call loads the model
      *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
