@@ -119,13 +119,30 @@ class ChatTemplatesTest {
     @Test
     void llamaModelReadsTemplatesAsTheProvidersDo() throws Exception {
         Path f = Files.write(dir.resolve("not-a-gguf.gguf"), new byte[] {1, 2, 3, 4});
-        assertEquals(Set.of(), LlamaModel.templateTraits(f));
-        assertEquals(ChatTemplates.SHARED.traits(f), LlamaModel.templateTraits(f));
+        allowingCpu(() -> {
+            assertEquals(Set.of(), LlamaModel.templateTraits(f));
+            assertEquals(ChatTemplates.SHARED.traits(f), LlamaModel.templateTraits(f));
+        });
     }
 
     /** A path with no file (a model not downloaded yet, or deleted since it was listed) has no traits and isn't kept. */
     @Test
     void llamaModelReadsNoTemplateFromAFileThatIsNotThere() {
-        assertEquals(Set.of(), LlamaModel.templateTraits(dir.resolve("gone.gguf")));
+        allowingCpu(() -> assertEquals(Set.of(), LlamaModel.templateTraits(dir.resolve("gone.gguf"))));
+    }
+
+    /**
+     * Runs a read that may load the engine library, which needs no GPU, with Fornax's GPU check allowing the CPU, as
+     * GgufHeaderIT does: CI's runners have none. Refused there, the library's classes would fail to initialise for the
+     * rest of this JVM, and every later test that loads it (GgufHeaderIT's among them) would fail with them.
+     */
+    private static void allowingCpu(Runnable read) {
+        String allowCpu = System.setProperty("fornax.allowCpu", "true");
+        try {
+            read.run();
+        } finally {
+            if (allowCpu == null) System.clearProperty("fornax.allowCpu");
+            else System.setProperty("fornax.allowCpu", allowCpu);
+        }
     }
 }
