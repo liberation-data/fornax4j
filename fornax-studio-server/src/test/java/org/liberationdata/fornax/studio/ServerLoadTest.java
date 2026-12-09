@@ -481,6 +481,34 @@ class ServerLoadTest {
         assertNull(embedder.get("maxContextLength"));
     }
 
+    /**
+     * A server from before sizes (its health doesn't say {@code "context_sizes": true}: 0.3.8 and older) refuses a load,
+     * pin or estimate with one, so none of its models takes one: Load and Pin offer no size, and load at its default
+     * (fornax-studio#177). Its context is still listed, for the row.
+     */
+    @Test void aServerFromBeforeSizesListsNoModelAsTakingOne() throws Exception {
+        String before = remote.health;
+        try {
+            for (String health : List.of("{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true}",
+                    "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true, \"context_sizes\": \"yes\"}",
+                    "not json")) {
+                remote.health = health;
+                var chat = listed("chat:qwen3-0.6b");
+                assertEquals(false, chat.get("takesContext"), health);
+                assertEquals(false, listed("vision:qwen3-vl-4b").get("takesContext"), health);
+                assertEquals(8192, ((Number) chat.get("contextLength")).intValue(), "still listed, for the row: " + health);
+            }
+            remote.health = null;
+            assertEquals(false, listed("chat:qwen3-0.6b").get("takesContext"), "no health route");
+            remote.health = "{\"status\": \"ok\", \"load\": \"on-request\", \"downloads\": true}";
+            var r = post("/api/models/load", Json.write(Json.obj("id", "chat:qwen3-0.6b")));
+            assertEquals(200, r.statusCode(), "a load without a size, at the server's default: " + r.body());
+        } finally {
+            remote.health = before;
+        }
+        assertEquals(true, listed("chat:qwen3-0.6b").get("takesContext"), "a server that says so");
+    }
+
     @Test void loadsAndPinsWithTheSizeChosenAndListsItLoadedWithIt() throws Exception {
         var r = sized("/api/models/load", "chat:qwen3-0.6b", 32768);
         assertEquals(200, r.statusCode(), r.body());
