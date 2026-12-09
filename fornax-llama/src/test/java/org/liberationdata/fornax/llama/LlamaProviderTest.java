@@ -206,7 +206,7 @@ class LlamaProviderTest {
     @Test
     void streamsTheReasoningApartFromTheAnswer() {
         List<ChatDelta> deltas = new java.util.concurrent.CopyOnWriteArrayList<>();
-        Reply r = LlamaProvider.streamed(new ChatAssembly(deltas::add), onContent -> {
+        Reply r = LlamaProvider.streamed(new ChatAssembly(deltas::add), false, onContent -> {
             onContent.accept("\u0001Two and ");
             onContent.accept("\u0001two.");
             onContent.accept("4");
@@ -230,13 +230,13 @@ class LlamaProviderTest {
 
     @Test
     void aStreamedFailureIsToldAsThePlainOnesAre() {
-        var tooLong = assertThrows(IllegalArgumentException.class, () -> LlamaProvider.streamed(new ChatAssembly(d -> {}), onContent -> {
+        var tooLong = assertThrows(IllegalArgumentException.class, () -> LlamaProvider.streamed(new ChatAssembly(d -> {}), false, onContent -> {
             throw new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192");
         }));
         assertEquals("prompt (9000 tokens) exceeds context 8192", tooLong.getMessage());
         var engine = new IllegalStateException("llama chat failed (rc=1): out of memory");
         assertSame(engine, assertThrows(IllegalStateException.class,
-                () -> LlamaProvider.streamed(new ChatAssembly(d -> {}), onContent -> { throw engine; })));
+                () -> LlamaProvider.streamed(new ChatAssembly(d -> {}), false, onContent -> { throw engine; })));
     }
 
     /**
@@ -246,16 +246,68 @@ class LlamaProviderTest {
     @Test
     void aCallbackThatThrowsFailsTheStreamedChatWithItsException() {
         var gone = new IllegalStateException("the page has gone");
-        assertSame(gone, assertThrows(IllegalStateException.class, () -> LlamaProvider.streamed(new ChatAssembly(d -> { throw gone; }), onContent -> {
+        assertSame(gone, assertThrows(IllegalStateException.class, () -> LlamaProvider.streamed(new ChatAssembly(d -> { throw gone; }), false, onContent -> {
             try { onContent.accept("4"); }
             catch (RuntimeException e) { throw new IllegalStateException("llama chat failed (rc=1): cancelled", e); }
             return "{}";
         })));
-        assertSame(gone, assertThrows(IllegalStateException.class, () -> LlamaProvider.streamed(new ChatAssembly(d -> { throw gone; }), onContent -> {
+        assertSame(gone, assertThrows(IllegalStateException.class, () -> LlamaProvider.streamed(new ChatAssembly(d -> { throw gone; }), false, onContent -> {
             try { onContent.accept("4"); }
             catch (RuntimeException swallowed) { /* a slot's subscription, cancelled */ }
             return "{\"message\": {\"content\": \"4\"}, \"finish_reason\": \"stop\"}";
         })));
+    }
+
+    /** A token as the engine lists one for logprobs: its text, logprob and UTF-8 bytes, with one alternative. */
+    private static String token(String text, double logprob) {
+        StringBuilder bytes = new StringBuilder();
+        for (byte b : text.getBytes(java.nio.charset.StandardCharsets.UTF_8)) bytes.append(bytes.isEmpty() ? "" : ",").append(b & 0xff);
+        return "{\"token\":" + Json.quote(text) + ",\"logprob\":" + logprob + ",\"bytes\":[" + bytes
+                + "],\"top_logprobs\":[{\"token\":\"?\",\"logprob\":" + (logprob - 1) + ",\"bytes\":[63]}]}";
+    }
+
+    /**
+     * withLogprobs asks the engine for them as the server does, and its marked tokens go on with the pieces of the answer
+     * that finish them, by their bytes; those the reply has beyond the streamed (content given only at the end) go with
+     * the rest of the content; the reply has them all, as the pieces had them (#683).
+     */
+    @Test
+    void theEnginesTokensGoWithThePiecesThatFinishThem() {
+        assertEquals("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"logprobs\":true,\"top_logprobs\":2,"
+                + "\"stream_reasoning\":true,\"stream_tool_calls\":true}", LlamaProvider.request(HI.withLogprobs(2)));
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        Reply r = LlamaProvider.streamed(new ChatAssembly(deltas::add), true, onContent -> {
+            onContent.accept("\u0001thinking");                      // the reasoning's tokens aren't listed
+            onContent.accept("\u0003[" + token("He", -0.5) + "]");
+            onContent.accept("H");                                    // half a token: none yet
+            onContent.accept("e");
+            onContent.accept("\u0003[" + token("llo", -0.25) + "," + token(" there", -1) + "]");
+            onContent.accept("llo there");
+            return "{\"message\": {\"content\": \"Hello there!\"}, \"finish_reason\": \"stop\", \"logprobs\": ["
+                    + token("He", -0.5) + "," + token("llo", -0.25) + "," + token(" there", -1) + "," + token("!", -2) + "]}";
+        });
+        List<ChatDelta> text = deltas.stream().filter(d -> d.kind() == ChatDelta.Kind.TEXT).toList();
+        assertEquals(List.of("H", "e", "llo there", "!"), text.stream().map(ChatDelta::text).toList());
+        assertEquals(List.of(List.of(), List.of("He"), List.of("llo", " there"), List.of("!")),
+                text.stream().map(d -> d.logprobs().stream().map(t -> t.token()).toList()).toList());
+        assertEquals(text.stream().flatMap(d -> d.logprobs().stream()).toList(), r.logprobs(), "the pieces' tokens, joined");
+        assertEquals(-0.5, r.logprobs().getFirst().logprob());
+        assertArrayEquals("He".getBytes(java.nio.charset.StandardCharsets.UTF_8), r.logprobs().getFirst().bytes());
+        assertEquals("?", r.logprobs().getFirst().top().getFirst().token());
+        assertTrue(deltas.stream().filter(d -> d.kind() != ChatDelta.Kind.TEXT).allMatch(d -> d.logprobs().isEmpty()));
+    }
+
+    /** Without withLogprobs the engine sends none: a piece that starts with their mark's byte is content (#667). */
+    @Test
+    void withoutLogprobsTheirMarkIsContent() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        Reply r = LlamaProvider.streamed(new ChatAssembly(deltas::add), false, onContent -> {
+            onContent.accept("\u0003a");
+            return "{\"message\": {\"content\": \"\\u0003a\"}, \"finish_reason\": \"stop\"}";
+        });
+        assertEquals("\u0003a", r.text());
+        assertEquals(List.of(), r.logprobs());
+        assertFalse(LlamaProvider.request(HI).contains("logprobs"));
     }
 
     /** Cancelled while its model loaded: not started, as a serial model's cancel() reaches only a generation under way. */
@@ -264,7 +316,7 @@ class LlamaProviderTest {
         var into = new ChatAssembly(d -> {});
         into.cancel();
         assertThrows(java.util.concurrent.CancellationException.class,
-                () -> LlamaProvider.streamed(into, onContent -> fail("the engine was asked")));
+                () -> LlamaProvider.streamed(into, false, onContent -> fail("the engine was asked")));
     }
 
     /** Its callback threw for the model's load, which was kept, as the load was the pool's: not started, and thrown. */
@@ -274,7 +326,7 @@ class LlamaProviderTest {
         var into = new ChatAssembly(d -> { throw gone; });
         into.loading();
         assertSame(gone, assertThrows(IllegalStateException.class,
-                () -> LlamaProvider.streamed(into, onContent -> fail("the engine was asked"))));
+                () -> LlamaProvider.streamed(into, false, onContent -> fail("the engine was asked"))));
     }
 
     /**
@@ -288,7 +340,7 @@ class LlamaProviderTest {
         var go = new CountDownLatch(1);
         var ended = new CountDownLatch(1);
         var stopped = new AtomicBoolean();
-        CompletableFuture<Reply> reply = LlamaProvider.streamedAsync(deltas::add, loadsThenRuns("model"),
+        CompletableFuture<Reply> reply = LlamaProvider.streamedAsync(HI, deltas::add, loadsThenRuns("model"),
                 (String m, Consumer<String> onContent, Stopper stop) -> {
                     try {
                         return stop.during(() -> stopped.set(true), () -> {
@@ -313,10 +365,10 @@ class LlamaProviderTest {
     @Test
     void aStreamedHandleChatFailsAsItsRunFailed() {
         var refused = new IllegalArgumentException("tinyllama can't call tools");
-        var failed = assertThrows(ExecutionException.class, () -> LlamaProvider.streamedAsync(d -> {}, loadsThenRuns("model"),
+        var failed = assertThrows(ExecutionException.class, () -> LlamaProvider.streamedAsync(HI, d -> {}, loadsThenRuns("model"),
                 (String m, Consumer<String> onContent, Stopper stop) -> { throw refused; }).get(10, TimeUnit.SECONDS));
         assertSame(refused, failed.getCause());
-        var tooLong = assertThrows(ExecutionException.class, () -> LlamaProvider.streamedAsync(d -> {}, loadsThenRuns("model"),
+        var tooLong = assertThrows(ExecutionException.class, () -> LlamaProvider.streamedAsync(HI, d -> {}, loadsThenRuns("model"),
                 (String m, Consumer<String> onContent, Stopper stop) -> {
                     throw new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192");
                 }).get(10, TimeUnit.SECONDS));
@@ -325,6 +377,7 @@ class LlamaProviderTest {
     }
 
     private static final Duration LOAD = Duration.ofMillis(5);
+    private static final ChatRequest HI = ChatRequest.of(List.of(Message.user("hi")));
 
     /** A provider's callAsync as the pool runs it, on a thread of its own: the model's load told, then the work on it. */
     private static <M> LlamaProvider.ChatCall<M> loadsThenRuns(M model) {
@@ -740,7 +793,7 @@ class LlamaProviderTest {
         String cut = "{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\": \\\"Par\"},\"finish_reason\":\"length\"}";
         List<ChatDelta> deltas = new java.util.concurrent.CopyOnWriteArrayList<>();
         var x = assertThrows(IllegalArgumentException.class,
-                () -> LlamaProvider.streamed(new ChatAssembly(deltas::add), onContent -> GenericTools.reply(cut, onContent, false)));
+                () -> LlamaProvider.streamed(new ChatAssembly(deltas::add), false, onContent -> GenericTools.reply(cut, onContent, false)));
         assertEquals("the reply was cut off at max_tokens (finish_reason \"length\") before its tool call or answer was "
                 + "complete: raise max_tokens", x.getMessage());
         assertTrue(deltas.stream().noneMatch(d -> d.kind() == ChatDelta.Kind.TEXT), deltas.toString());

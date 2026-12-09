@@ -102,6 +102,7 @@ public final class Requests {
             if (bias.getKey() < 0) throw new IllegalArgumentException(LOGIT_BIAS_KEYS + ", not " + bias.getKey());
             bias(bias.getValue());
         }
+        if (r.logprobs() != null) topLogprobs(r.logprobs());
         if (r.maxTokens() != null && r.maxTokens() < 1)
             throw new IllegalArgumentException("max_tokens must be a whole number (1 or more)");
         if (r.responseSchema() != null) schema(r.responseSchema());
@@ -158,6 +159,24 @@ public final class Requests {
 
     private static void bias(double b) {
         if (!(b >= -MAX_LOGIT_BIAS && b <= MAX_LOGIT_BIAS)) throw new IllegalArgumentException(LOGIT_BIAS_VALUES);
+    }
+
+    /** The most alternatives a token's logprobs may list, as OpenAI's {@code top_logprobs}. */
+    public static final int MAX_TOP_LOGPROBS = 20;
+
+    /**
+     * A request's {@code top_logprobs}, the alternatives to list with each token, checked as a Fornax4j Server checks
+     * it: a whole number from 0 to 20, as OpenAI's (#667, #683).
+     *
+     * @return it, as an int
+     * @throws IllegalArgumentException for another value (a JSON number with a fraction, a string), or one out of range
+     */
+    public static int topLogprobs(Object top) {
+        if (!(top instanceof Long || top instanceof Integer) || ((Number) top).longValue() < 0)
+            throw new IllegalArgumentException("top_logprobs must be a whole number (0 or more)");
+        long n = ((Number) top).longValue();
+        if (n > MAX_TOP_LOGPROBS) throw new IllegalArgumentException("top_logprobs can be at most " + MAX_TOP_LOGPROBS);
+        return (int) n;
     }
 
     /**
@@ -322,6 +341,10 @@ public final class Requests {
             Map<String, Object> bias = new LinkedHashMap<>();
             new java.util.TreeMap<>(r.logitBias()).forEach((id, b) -> bias.put(String.valueOf(id), b));
             to.put("logit_bias", bias);
+        }
+        if (r.logprobs() != null) {   // as OpenAI's, which the server passes on to the engine as it is (#667)
+            to.put("logprobs", true);
+            to.put("top_logprobs", r.logprobs());
         }
     }
 

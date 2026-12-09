@@ -14,6 +14,7 @@ import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Reply;
 import org.liberationdata.fornax.api.ServerRefusedException;
 import org.liberationdata.fornax.api.Tool;
+import org.liberationdata.fornax.api.TokenLogprob;
 import org.liberationdata.fornax.api.ToolCall;
 import org.liberationdata.fornax.hub.ModelFacts;
 
@@ -112,6 +113,33 @@ class ApiChatTest {
             if (d.kind() == ChatDelta.Kind.LOADING) throw gone;
         })));
         assertEquals(List.of(ChatDelta.loading()), deltas, "nothing after it");
+    }
+
+    /**
+     * fornax-api's withLogprobs reaches the engine through the server, and its tokens come back with the pieces that
+     * finish them, joined as the reply's, their bytes the text's; the reasoning's pieces have none (#683).
+     */
+    @Test void logprobsComeBackWithTheirPieces() {
+        engines.reasoning = List.of("Greet.");
+        engines.pieces = List.of("Caf", "\u00e9 ", "\uD83E\uDD8A");   // an emoji: four bytes, one token here
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        Reply r = fornax.chat("qwen3-4b").chat(ChatRequest.of(ASK).withLogprobs(1), deltas::add);
+        assertEquals(true, get(engineRequest(0), "logprobs"));
+        assertEquals(1L, get(engineRequest(0), "top_logprobs"));
+        List<ChatDelta> text = deltas.stream().filter(d -> d.kind() == ChatDelta.Kind.TEXT).toList();
+        assertEquals(List.of(List.of("Caf"), List.of("\u00e9 "), List.of("\uD83E\uDD8A")),
+                text.stream().map(d -> d.logprobs().stream().map(TokenLogprob::token).toList()).toList());
+        assertEquals(text.stream().flatMap(d -> d.logprobs().stream()).toList(), r.logprobs());
+        var bytes = new java.io.ByteArrayOutputStream();
+        r.logprobs().forEach(t -> bytes.writeBytes(t.bytes()));
+        assertArrayEquals(r.text().getBytes(java.nio.charset.StandardCharsets.UTF_8), bytes.toByteArray());
+        assertEquals(-0.25, r.logprobs().getFirst().logprob());
+        assertEquals(List.of(new TokenLogprob("?", -1.25, new byte[] {63})), r.logprobs().getFirst().top());
+        assertTrue(deltas.stream().filter(d -> d.kind() != ChatDelta.Kind.TEXT).allMatch(d -> d.logprobs().isEmpty()));
+
+        Reply none = fornax.chat("qwen3-4b").chat(ChatRequest.of(ASK), d -> {});
+        assertEquals(List.of(), none.logprobs());
+        assertNull(get(engineRequest(1), "logprobs"));
     }
 
     @Test void sendsWhatTheEngineTakes() {

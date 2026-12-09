@@ -2,6 +2,7 @@ package org.liberationdata.fornax.api.internal;
 
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.TokenLogprob;
 import org.liberationdata.fornax.api.ToolCall;
 
 import java.time.Duration;
@@ -25,6 +26,11 @@ import java.util.regex.Pattern;
  * it. Once {@link #cancel}led, no new piece goes on; one already being given to the callback, on the engine's or the
  * stream's thread, may still arrive.
  *
+ * <p>For a request with logprobs, a piece of the answer goes on with the tokens it finishes
+ * ({@link ChatDelta#logprobs()}), and the reply has those the pieces had, so that the pieces' tokens, joined, are the
+ * reply's: from a server, each chunk's own ({@link #content(String, List)}); in-process, the engine's, lined up with the
+ * pieces by their bytes ({@link #engineLogprobs}, {@link ContentTokens}).
+ *
  * <p>A load ({@link #loading}, {@link #loaded}) goes on to the callback too, and restarts the generation's clock, so
  * that the reply's first token and tokens a second are the model's, not its load's ({@link Reply}). The callback's
  * exception for a load is kept, not thrown: the load is the pool's, which would take it for a model that failed to
@@ -39,6 +45,9 @@ public final class ChatAssembly {
     private long first;
     private final StringBuilder text = new StringBuilder(), reasoning = new StringBuilder();
     private final TreeMap<Integer, String[]> calls = new TreeMap<>();   // index -> id, name, arguments so far
+    private final ContentTokens engineTokens = new ContentTokens();   // in-process: the engine's, by the pieces' bytes
+    private final List<TokenLogprob> pending = new ArrayList<>();    // tokens for the next piece of the answer
+    private final List<TokenLogprob> logprobs = new ArrayList<>();   // tokens given on with the pieces, for the reply
     private String finish;
     private int promptTokens, completionTokens;
     private volatile boolean cancelled;
@@ -56,8 +65,26 @@ public final class ChatAssembly {
     /** Whether the caller has cancelled: work not yet started needn't be. */
     public boolean cancelled() { return cancelled; }
 
-    /** A piece of the answer. */
-    public synchronized void content(String piece) { give(piece, false, text); }
+    /** A piece of the answer, with the engine's tokens it finishes where the engine gave some ({@link #engineLogprobs}). */
+    public synchronized void content(String piece) { content(piece, null); }
+
+    /**
+     * A piece of the answer and its tokens (null for none), as a server's chunk has them in its {@code logprobs}: they
+     * go on with it, and with the engine's it finishes. Tokens with no piece (an empty one) go on with the next.
+     */
+    public synchronized void content(String piece, List<TokenLogprob> tokens) {
+        if (tokens != null) pending.addAll(tokens);
+        if (piece == null || piece.isEmpty()) return;
+        pending.addAll(ContentTokens.of(engineTokens.sent(piece)));
+        give(piece, false, text);
+    }
+
+    /**
+     * The engine's tokens for the pieces of the answer that come next, a JSON array as OpenAI's
+     * {@code logprobs.content} lists them: the piece after its {@code LOGPROBS_MARK}, for a request with logprobs. Each
+     * goes on with the piece that brings its last byte.
+     */
+    public synchronized void engineLogprobs(String json) { engineTokens.add(json); }
 
     /** A piece of the reasoning. */
     public synchronized void reasoning(String piece) { give(piece, true, reasoning); }
@@ -66,7 +93,16 @@ public final class ChatAssembly {
         if (piece == null || piece.isEmpty() || cancelled) return;
         if (first == 0) first = System.nanoTime();
         into.append(piece);
-        try { onDelta.accept(new ChatDelta(piece, isReasoning)); }
+        List<TokenLogprob> tokens = List.of();
+        if (!isReasoning && !pending.isEmpty()) {
+            tokens = List.copyOf(pending);
+            pending.clear();
+            logprobs.addAll(tokens);
+        }
+        try {
+            onDelta.accept(new ChatDelta(isReasoning ? ChatDelta.Kind.REASONING : ChatDelta.Kind.TEXT, piece,
+                    Duration.ZERO, null, tokens));
+        }
         catch (RuntimeException | Error e) { failed = e; throw e; }
     }
 
@@ -202,12 +238,16 @@ public final class ChatAssembly {
     }
 
     /**
-     * An engine's whole reply ({@code chatJson}'s {@code {"message", "finish_reason", "usage"}}) after its pieces: the
-     * content it has beyond the pieces streamed (none, unless the engine streamed less), its reasoning if none came as
-     * pieces (an engine that doesn't stream it, as a server sends it then), its tool calls, finish reason and usage.
+     * An engine's whole reply ({@code chatJson}'s {@code {"message", "finish_reason", "usage", "logprobs"}}) after its
+     * pieces: the content it has beyond the pieces streamed (none, unless the engine streamed less), with its tokens
+     * that weren't streamed, its reasoning if none came as pieces (an engine that doesn't stream it, as a server sends
+     * it then), its tool calls, finish reason and usage.
      */
     public synchronized void engineReply(String json) {
         Object r = Json.parse(json);
+        List<Object> tokens = Json.list(Json.get(r, "logprobs"));   // the streamed ones first, then those that weren't
+        if (tokens != null && tokens.size() > engineTokens.added())
+            engineTokens.add(new ArrayList<>(tokens.subList(engineTokens.added(), tokens.size())));
         if (Json.get(r, "message", "content") instanceof String content && content.startsWith(text.toString()))
             content(content.substring(text.length()));
         if (!reasoningStreamed() && Json.get(r, "message", "reasoning_content") instanceof String thought) reasoning(thought);
@@ -243,7 +283,8 @@ public final class ChatAssembly {
     }
 
     /**
-     * The reply, timed now; each tool call with an id of its own ({@link Requests#toolCallId}).
+     * The reply, timed now; each tool call with an id of its own ({@link Requests#toolCallId}), and the tokens that
+     * went on with the pieces: a token no piece finished (of an answer cut short) isn't among them.
      *
      * @throws RuntimeException the callback's exception, or Error, if it threw one
      */
@@ -256,7 +297,7 @@ public final class ChatAssembly {
         return new Reply(text.toString(), reasoning.toString(), out, finish, promptTokens, completionTokens,
                 Duration.ofNanos(generating - start),
                 Duration.ofNanos(Math.max(0, (first == 0 ? end : first) - generating)),   // 0 for a piece before a load
-                Duration.ofNanos(end - start));
+                Duration.ofNanos(end - start), logprobs);
     }
 
     /** Throws the callback's exception, if it threw one: what stopped the reply, rather than what the engine made of that. */

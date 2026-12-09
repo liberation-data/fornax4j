@@ -376,13 +376,20 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * <p>Handles run it through {@link #streamedAsync}, fornax-jitllm's too, whose engine gives the same pieces and
      * reply (#567).
      *
+     * <p>With {@code logprobs} (the request asked for them: {@link ChatRequest#logprobs()}) the engine's tokens
+     * ({@link JsonChat#LOGPROBS_MARK}, and its reply's {@code logprobs}) go on with the pieces of the answer that
+     * finish them, and the reply has them ({@link ChatAssembly#engineLogprobs}).
+     *
      * @param engine runs the request, giving each piece to the consumer, and returns {@code chatJson}'s reply
      */
-    static Reply streamed(ChatAssembly into, Function<Consumer<String>, String> engine) {
+    static Reply streamed(ChatAssembly into, boolean logprobs, Function<Consumer<String>, String> engine) {
         into.rethrow();
         if (into.cancelled()) throw new CancellationException("cancelled before it started");
         String json;
-        try { json = engine.apply(ChatRequests.demux(into::content, into::reasoning, into::enginePiece)); }
+        try {
+            json = engine.apply(ChatRequests.demux(into::content, into::reasoning, into::enginePiece,
+                    logprobs ? into::engineLogprobs : null));
+        }
         catch (RuntimeException e) {
             into.rethrow();
             throw e instanceof IllegalStateException ise ? EngineFailure.typed(ise) : e;
@@ -413,15 +420,19 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * whose callback threw for the load, and fails the future as {@code streamed} throws: a refusal of its own (an
      * {@link IllegalArgumentException}, as llama.cpp's tool check once the model is downloaded) as it is.
      *
-     * @param call the provider's {@code callAsync} for the model, which is protected
-     * @param run  the request on the leased model
+     * @param request what was asked: with {@link ChatRequest#logprobs()}, the engine's tokens go on with the pieces
+     *                ({@link #streamed})
+     * @param call    the provider's {@code callAsync} for the model, which is protected
+     * @param run     the request on the leased model
      */
-    public static <M> CompletableFuture<Reply> streamedAsync(Consumer<ChatDelta> onDelta, ChatCall<M> call, ChatRun<M> run) {
+    public static <M> CompletableFuture<Reply> streamedAsync(ChatRequest request, Consumer<ChatDelta> onDelta,
+                                                             ChatCall<M> call, ChatRun<M> run) {
+        boolean logprobs = request.logprobs() != null;
         var into = new ChatAssembly(onDelta);
         CompletableFuture<Reply> reply = call.callAsync(LoadListener.of(into::loading, into::loaded), (m, out) -> {
             Stopper stop = new Stopper();
             out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
-            return streamed(into, onContent -> run.run(m, onContent, stop));
+            return streamed(into, logprobs, onContent -> run.run(m, onContent, stop));
         });
         reply.whenComplete((r, e) -> { if (reply.isCancelled()) into.cancel(); });
         return reply;
@@ -486,7 +497,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             String engineRequest = request(request);   // the tools' schemas first, as a server checks them first
             boolean tools = !request.tools().isEmpty();
             if (tools) checkTools(id(), engineRequest);
-            return streamedAsync(onDelta, (loads, work) -> callAsync(id(), Capability.CHAT, loads, work),
+            return streamedAsync(request, onDelta, (loads, work) -> callAsync(id(), Capability.CHAT, loads, work),
                     (LlamaModel m, Consumer<String> onContent, Stopper stop) -> {
                         if (tools) checkTools(id(), engineRequest);   // downloaded by this call: its template is here now
                         return chatOn(m, id(), engineRequest, onContent, stop);
