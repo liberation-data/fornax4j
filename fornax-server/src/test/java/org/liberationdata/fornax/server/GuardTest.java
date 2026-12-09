@@ -6,13 +6,17 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.Socket;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Who may call the server: not a DNS-rebound name (a foreign Host) while it is on loopback, not a web page (an Origin)
@@ -38,7 +42,13 @@ class GuardTest {
 
     /** {@link #send} to the server on {@code port}: for other tests that need a header Java's HttpClient won't send. */
     static String send(int port, String method, String path, String body, String... headers) throws IOException {
-        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+        return send(InetAddress.getLoopbackAddress(), port, method, path, body, headers);
+    }
+
+    /** {@link #send} to the server on {@code port} at {@code address}. */
+    static String send(InetAddress address, int port, String method, String path, String body, String... headers)
+            throws IOException {
+        try (Socket s = new Socket(address, port)) {
             StringBuilder req = new StringBuilder(method + " " + path + " HTTP/1.1\r\n");
             for (String h : headers) req.append(h).append("\r\n");
             byte[] b = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
@@ -142,9 +152,29 @@ class GuardTest {
         assertEquals(200, r.statusCode(), server.url() + ": " + r.body());
     }
 
+    /**
+     * Sent to an address of this machine's other than loopback, where only a socket on all addresses listens: on
+     * macOS (where Java's server sockets reuse addresses) another test's server on 127.0.0.1 may have the same port,
+     * and a request to loopback goes to it (#649).
+     */
     @Test void onAnotherAddressAnyHostIsServed() throws Exception {
+        InetAddress lan = lanAddress();
+        assumeTrue(lan != null, "this machine has no address but loopback");
         start(FornaxServer.builder().host("0.0.0.0"));
-        assertEquals(200, status(send("POST", "/v1/chat/completions", CHAT, "Host: fornax.lan:" + server.port())));
+        assertEquals(200, status(send(lan, server.port(), "POST", "/v1/chat/completions", CHAT, "Host: fornax.lan:" + server.port())));
+        assertEquals(1, engines.requests.size(), "this test's server answered");
+    }
+
+    /** An IPv4 address of this machine's, on an interface that is up, other than loopback; null if it has none. */
+    static InetAddress lanAddress() throws SocketException {
+        return NetworkInterface.networkInterfaces().filter(GuardTest::isUp)
+                .flatMap(NetworkInterface::inetAddresses)
+                .filter(a -> a instanceof Inet4Address && !a.isLoopbackAddress() && !a.isLinkLocalAddress())
+                .findFirst().orElse(null);
+    }
+
+    private static boolean isUp(NetworkInterface i) {
+        try { return i.isUp(); } catch (SocketException e) { return false; }
     }
 
     @Test void aWebPagesRequestIsRefused() throws Exception {
