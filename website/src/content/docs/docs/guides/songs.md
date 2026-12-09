@@ -140,9 +140,10 @@ Its LM's context (`Yue2Model.LM_CONTEXT`) holds a song's style and lyrics, the s
 the song's frames, 25 a second: 15,000 for 600 seconds, the longest. That leaves the style and lyrics, in its template,
 about 5,500 tokens for a 600-second song, about 11,500 for a 360-second one, and more for a shorter one. yue2.cpp's own
 frame budget stops at 9000 (360 seconds), and a `duration` lowers it but never raises it, so `fornax song` and the
-server raise it for a longer song (`"semantic_sampling": {"max_tokens": ...}`, 25 a second). A request you write
-yourself for `Yue2Model` does the same to go past 360 seconds. How many
-characters YuE2's tokenizer makes a token hasn't been measured, so how much of the 8192 characters the server takes
+server raise it for a longer song (`"semantic_sampling": {"max_tokens": ...}`, 25 a second), up to 600 seconds, the
+longest either refuses past. A request you write yourself for `Yue2Model` does the same to go
+past 360 seconds. How many characters YuE2's tokenizer makes a token hasn't been measured, so how much of the 8192
+characters the server takes
 fits isn't known. A style and lyrics too long for it throw a `ContextFullException` naming the limit, whether yue2.cpp's
 own check finds them too long before it runs or the LM does as it runs.
 

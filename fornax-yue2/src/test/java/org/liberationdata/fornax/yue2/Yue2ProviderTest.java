@@ -174,6 +174,13 @@ class Yue2ProviderTest {
         String at600 = Yue2Provider.request("rock", null, Songs.MAX_SECONDS, 9, null);
         assertEquals(15000L, Json.get(Json.parse(at600), "semantic_sampling", "max_tokens"));
         assertEquals(9025L, Json.get(Json.parse(Yue2Provider.request("rock", null, 361, 9, 16)), "semantic_sampling", "max_tokens"));
+        // fornax song's --seconds has no bound of its own: past 600 the budget stays 600 seconds', within what the
+        // memory and the LM's context are sized for, and a length yue2.cpp refuses is refused by its duration
+        for (int seconds : new int[] {601, 1000, 2_000_000})
+            assertEquals(15000L, Json.get(Json.parse(Yue2Provider.request("rock", null, seconds, 9, null)), "semantic_sampling", "max_tokens"),
+                    seconds + " seconds");
+        assertEquals("duration must be at most 1000000 seconds", assertThrows(IllegalArgumentException.class,
+                () -> Yue2Model.checked(Yue2Provider.request("rock", null, 2_000_000, 9, null))).getMessage());
         assertEquals(Json.parse(at600), Json.parse(Yue2Model.checked(at600)), "within what yue2.cpp takes (the LM's context)");
         assertTrue(Yue2Provider.frames(Songs.MAX_SECONDS) + Yue2Model.SCORE_TOKENS < Yue2Model.LM_CONTEXT,
                 "the longest song and its score fit the LM's context, with room for the prompt");

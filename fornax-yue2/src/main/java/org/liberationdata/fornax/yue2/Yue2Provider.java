@@ -106,12 +106,15 @@ public final class Yue2Provider extends SongProvider<Yue2Model> {
 
     /**
      * yue2.cpp's request JSON, for {@code fornax song} and Fornax4j Server alike. Lyrics null: YuE2 writes its own. A
-     * song over 360 seconds raises yue2.cpp's frame budget to its length ({@link #frames}), which the duration alone can't.
+     * song over 360 seconds raises yue2.cpp's frame budget to its length ({@link #frames}), which the duration alone
+     * can't, up to {@link Songs#MAX_SECONDS}'s: what its working memory and the LM's context are sized for. The server and
+     * {@code fornax song} refuse a longer song first; one past it here gets that budget, and yue2.cpp's own check of its
+     * duration.
      *
      * @param steps the diffusion steps, or null for the engine's own
      */
     public static String request(String style, String lyrics, int seconds, long seed, Integer steps) {
-        int frames = frames(seconds);
+        int frames = frames(Math.min(seconds, Songs.MAX_SECONDS));
         return "{\"style\": " + Json.quote(style) + ", \"lyrics\": " + Json.quote(lyrics == null ? "" : lyrics)
                 + ", \"duration\": " + seconds + ", \"seed\": " + seed + ", \"lm_seed\": " + seed
                 + (frames > Yue2Model.SONG_FRAMES ? ", \"semantic_sampling\": {\"max_tokens\": " + frames + "}" : "")
