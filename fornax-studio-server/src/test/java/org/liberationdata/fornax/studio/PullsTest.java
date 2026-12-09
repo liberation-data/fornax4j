@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -52,6 +53,11 @@ class PullsTest {
     /** Bytes sent between pauses, and the pause, to make a download slow enough to watch or cancel. */
     private volatile int chunk = 1 << 20;
     private volatile long pauseMillis = 0;
+    /**
+     * When set, each transfer stops after its first chunk until it is counted down: a download under way for as long
+     * as a test needs it, where pacing alone ({@link #pauseMillis}) lets a busy machine finish it first (#651).
+     */
+    private volatile CountDownLatch hold;
     private volatile long reserveBytes = 0;
 
     static final List<ModelSet> SETS = List.of(
@@ -90,6 +96,8 @@ class PullsTest {
                 for (int i = from; i < content.length; i += chunk) {
                     out.write(content, i, Math.min(chunk, content.length - i));
                     out.flush();
+                    CountDownLatch h = hold;
+                    if (h != null) h.await();
                     if (pauseMillis > 0) Thread.sleep(pauseMillis);
                 }
             } catch (Exception gone) { /* the client cancelled */ }
@@ -107,6 +115,8 @@ class PullsTest {
     }
 
     @AfterEach void stop() {
+        CountDownLatch h = hold;
+        if (h != null) h.countDown();   // a transfer still held: let it go, so the Hub stops
         server.stop();
         studio.close();
         hub.stop(0);
@@ -290,7 +300,7 @@ class PullsTest {
 
     @Test void cancelStopsTheDownloadAndKeepsWhatArrived() throws Exception {
         chunk = 10_000;
-        pauseMillis = 50;
+        hold = new CountDownLatch(1);
         List<String> events = new CopyOnWriteArrayList<>();
         var done = pullStreaming("{\"id\": \"tiny\"}", events);
         await(() -> events.stream().anyMatch(e -> e.startsWith("progress ") && e.contains("DOWNLOADING")));
@@ -304,18 +314,21 @@ class PullsTest {
         assertEquals(false, entry("tiny").get("downloading"));
         assertEquals(false, Json.object(call("POST", "/api/models/pull/cancel", "{\"id\": \"tiny\"}").body()).get("cancelled"));
         // the next pull resumes it
-        pauseMillis = 0;
+        hold.countDown();
+        hold = null;
         assertTrue(call("POST", "/api/models/pull", "{\"id\": \"tiny\"}").body().contains("event: done"));
         assertEquals("PRESENT", entry("tiny").get("state"));
     }
 
     @Test void aSecondRequestWatchesTheDownloadUnderWay() throws Exception {
         chunk = 10_000;
-        pauseMillis = 20;
+        hold = new CountDownLatch(1);
         List<String> first = new CopyOnWriteArrayList<>(), second = new CopyOnWriteArrayList<>();
         var a = pullStreaming("{\"id\": \"tiny\"}", first);
         await(() -> first.stream().anyMatch(e -> e.startsWith("progress ")));
         var b = pullStreaming("{\"id\": \"song:tiny\"}", second);
+        await(() -> !second.isEmpty());   // attached while the first is held
+        hold.countDown();
         a.get(30, TimeUnit.SECONDS);
         b.get(30, TimeUnit.SECONDS);
         assertTrue(first.getFirst().startsWith("start "), first.toString());
@@ -340,7 +353,7 @@ class PullsTest {
 
     @Test void stoppingTheServerStopsItsDownloads() throws Exception {
         chunk = 10_000;
-        pauseMillis = 50;
+        hold = new CountDownLatch(1);
         List<String> events = new CopyOnWriteArrayList<>();
         pullStreaming("{\"id\": \"tiny\"}", events);
         await(() -> events.stream().anyMatch(e -> e.startsWith("progress ") && e.contains("DOWNLOADING")));
