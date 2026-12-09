@@ -123,7 +123,7 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 |---|---|
 | `LlamaModel` | a GGUF language model: `new LlamaModel(gguf)` or `(gguf, gpuLayers, contextSize)`; `(gguf, gpuLayers, contextSize, slots)` runs that many requests at once (see [slots](/docs/guides/language-models/#many-requests-at-once-slots)) |
 | `chat(messages, options[, onPiece])` | a chat reply, optionally streamed; returns a `Result` |
-| `chatJson(requestJson, onContent)` | an OpenAI-format request and reply, with tool calls and `json_schema` |
+| `chatJson(requestJson, onContent)` | an OpenAI-format request and reply, with tool calls and `json_schema`; with `"logprobs": true` (and `"top_logprobs"`, 0 to 20) the reply's `"logprobs"` lists the content's tokens as OpenAI's `logprobs.content`, and `onContent` gets each piece's just before it, after a `\u0003` |
 | `complete(prompt, options, onPiece)` | raw completion of a prompt you've formatted |
 | `cancel()` | stops the call in progress (every one, with slots), from any thread |
 | `chatAsync(messages, options[, subscriber])`, `chatStream(messages, options)` | `chat` on the model's own thread: a `CompletableFuture<Result>`, optionally streaming to a `Flow.Subscriber`; or a cold `Flow.Publisher<String>` |

@@ -19,8 +19,9 @@ import java.util.Set;
  * {@code max_completion_tokens}, a {@code tool_choice} naming one function, {@code chat_template_kwargs} (passed to
  * the template, and its {@code enable_thinking} mapped to what the engine calls it) and {@code reasoning_effort} ("none"
  * or "minimal" turning thinking off when the request has no enable_thinking of its own), and OpenAI's
- * {@code frequency_penalty}, {@code presence_penalty} and {@code logit_bias} for llama.cpp's sampler. {@code stop}
- * sequences are applied by the server ({@link Stops}).
+ * {@code frequency_penalty}, {@code presence_penalty} and {@code logit_bias} for llama.cpp's sampler, and its
+ * {@code logprobs} and {@code top_logprobs} ({@link #topLogprobs}). {@code stop} sequences are applied by the server
+ * ({@link Stops}).
  * A streamed request asks the engine for its reasoning as it comes too ({@code stream_reasoning}), to stream as
  * {@code reasoning_content} deltas, and for its tool calls as they are written ({@code stream_tool_calls}), to stream
  * as {@code tool_calls} deltas ({@link StreamedCalls}).
@@ -33,9 +34,10 @@ import java.util.Set;
  * @param images       whether a message has an image (the model must take them)
  * @param tools        whether the model may call tools: some given, and a tool_choice other than "none" (the model must
  *                     list {@code tools}, or they are refused rather than dropped)
+ * @param logprobs     {@code logprobs: true}: the reply's tokens with their log-probabilities ({@link Logprobs})
  */
 record ChatRequest(String model, String engineJson, boolean stream, boolean includeUsage, List<String> stops, boolean images,
-                   boolean tools) {
+                   boolean tools, boolean logprobs) {
 
     /** Message content part types the engine reads. */
     private static final Set<String> PARTS = Set.of("text", "image_url");
@@ -55,13 +57,9 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
     /**
      * OpenAI's chat parameters the engine doesn't do yet, refused when a request asks for them rather than ignored, as
      * a client would otherwise take a reply made without them for one made with them (#393). Their values that ask for
-     * nothing pass, as SDKs send some by default: {@code false}, {@code 0}, {@code modalities: ["text"]}.
+     * nothing pass, as SDKs send them by default: {@code modalities: ["text"]}, a null {@code audio}.
      */
     static void refuseWhatIsNotDone(Map<String, Object> body) {
-        if (!nothing(body.get("logprobs"), false))
-            throw ApiError.badRequest("logprobs aren't returned yet", "logprobs");
-        if (!nothing(body.get("top_logprobs"), true))
-            throw ApiError.badRequest("logprobs aren't returned yet", "top_logprobs");
         Object modalities = body.get("modalities");
         if (modalities != null && !List.of("text").equals(modalities))
             throw ApiError.badRequest("modalities must be [\"text\"]: a chat reply is text (speech is /v1/audio/speech)", "modalities");
@@ -69,9 +67,24 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
             throw ApiError.badRequest("a chat reply is text: for speech, /v1/audio/speech", "audio");
     }
 
-    /** Whether {@code value} asks for nothing: null, false, or (where {@code zero}) a number that is 0. */
-    private static boolean nothing(Object value, boolean zero) {
-        return value == null || Boolean.FALSE.equals(value) || zero && value instanceof Number n && n.doubleValue() == 0;
+    /** The most alternatives a token's logprobs may list, as OpenAI's {@code top_logprobs}. */
+    static final int MAX_TOP_LOGPROBS = 20;
+
+    /**
+     * OpenAI's {@code logprobs} and {@code top_logprobs}: the alternatives to list for each token, 0 to 20, or -1 for no
+     * logprobs. Without {@code logprobs: true}, a {@code top_logprobs} of 0 asks for nothing and passes, as SDKs may send
+     * it by default (#393); one above 0 is refused, as OpenAI refuses it: the client expects alternatives, and would read
+     * none as the model having had none to give.
+     */
+    static int topLogprobs(Map<String, Object> body) {
+        Object on = body.get("logprobs");
+        if (on != null && !(on instanceof Boolean)) throw ApiError.badRequest("logprobs must be true or false", "logprobs");
+        Object top = body.get("top_logprobs");
+        if (top == null) return Boolean.TRUE.equals(on) ? 0 : -1;
+        long n = whole(top, "top_logprobs", 0, MAX_TOP_LOGPROBS);
+        if (Boolean.TRUE.equals(on)) return (int) n;
+        if (n == 0) return -1;
+        throw ApiError.badRequest("top_logprobs needs logprobs: true", "top_logprobs");
     }
 
     /** {@code body} as a request for chatJson; {@code defaultModel} (or null) when it names none. */
@@ -113,6 +126,11 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         try { bias = Requests.logitBias(body.get("logit_bias")); }
         catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "logit_bias"); }
         if (bias != null) req.put("logit_bias", bias);
+        int top = topLogprobs(body);
+        if (top >= 0) {   // the engine lists the content's tokens (#667)
+            req.put("logprobs", true);
+            req.put("top_logprobs", top);
+        }
         Object topK = body.get("top_k");
         if (topK != null) req.put("top_k", whole(topK, "top_k", 0, Integer.MAX_VALUE));
         Object seed = body.get("seed");
@@ -140,7 +158,7 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         }
         boolean usage = Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(body.get("stream_options"), "include_usage"));
         boolean callsTools = req.get("tools") != null && !"none".equals(req.get("tool_choice"));
-        return new ChatRequest(model, Json.write(req), stream, usage, stops(body.get("stop")), images, callsTools);
+        return new ChatRequest(model, Json.write(req), stream, usage, stops(body.get("stop")), images, callsTools, top >= 0);
     }
 
     /** The model the body names, else the default, else a 400. */

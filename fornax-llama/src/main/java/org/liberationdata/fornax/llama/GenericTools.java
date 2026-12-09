@@ -101,13 +101,18 @@ final class GenericTools {
      * there as that tool alone, required.
      *
      * @param model the model's name, for the refusal
-     * @throws IllegalArgumentException for a request with a response schema too ({@code json_schema})
+     * @throws IllegalArgumentException for a request with a response schema too ({@code json_schema}), or with
+     *                                  {@code logprobs}: the tokens generated are the format's JSON, not the answer's
+     *                                  text alone, so their logprobs would be for text the client never sees
      */
     static String request(String model, String requestJson) {
         Map<String, Object> req = new LinkedHashMap<>(Json.map(Json.parse(requestJson)));
         if (req.get("json_schema") != null)
             throw new IllegalArgumentException(model + " can't take tools and a response schema together: its chat "
                     + "template has no tool-call format, so its tools are called through a response schema of their own");
+        if (Boolean.TRUE.equals(req.get("logprobs")))
+            throw new IllegalArgumentException(model + " can't return logprobs with tools: its chat template has no "
+                    + "tool-call format, so its answer is written inside JSON of Fornax4j's own");
         List<Object> tools = Json.list(req.remove("tools"));
         boolean required = "required".equals(req.remove("tool_choice"));
         req.remove("parallel_tool_calls");   // one call a turn

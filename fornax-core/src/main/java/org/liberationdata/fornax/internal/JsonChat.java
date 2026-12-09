@@ -50,6 +50,14 @@ public interface JsonChat {
     char TOOL_CALL_MARK = '\u0002';
 
     /**
+     * What starts the logprobs that {@link #chatJson} gives {@code onContent} for a request with {@code "logprobs":
+     * true}, as the native engine's {@code LOGPROBS_MARK}: then a JSON array of tokens, as OpenAI's
+     * {@code logprobs.content} lists them, those the piece of content just after it brings (#667). The whole reply has
+     * them all, as {@code "logprobs"}; an engine that can't give them refuses the request (jitllm).
+     */
+    char LOGPROBS_MARK = '\u0003';
+
+    /**
      * Refuses a chat or embedding model this engine can't run before anything is loaded or downloaded, so that a stream
      * can still answer with an error status: a model the engine doesn't run, or, for chat, images to a model that isn't
      * a vision model.

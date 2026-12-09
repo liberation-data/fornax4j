@@ -555,7 +555,9 @@ public final class FornaxServer implements AutoCloseable {
         generating.add(stopper);
         try {
             res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(),
-                    req.stops().isEmpty() ? null : piece -> { if (stops.accept(piece)) stopper.stop(); }, stopper,
+                    req.stops().isEmpty() ? null : piece -> {   // the reply has the logprobs whole: their pieces aren't content
+                        if (!(req.logprobs() && Logprobs.marked(piece)) && stops.accept(piece)) stopper.stop();
+                    }, stopper,
                     LoadListener.NONE);
         } finally { generating.remove(stopper); }
         Map<String, Object> r = Json.map(org.liberationdata.fornax.Json.parse(res));
@@ -566,8 +568,9 @@ public final class FornaxServer implements AutoCloseable {
             message.put("content", stops.text());
             finish = "stop";
         }
+        Object logprobs = req.logprobs() ? Logprobs.of(Logprobs.within(r.get("logprobs"), message.get("content"))) : null;
         json(ex, 200, Json.obj("id", id, "object", "chat.completion", "created", created, "model", req.model(),
-                "choices", List.of(Json.obj("index", 0, "message", message, "logprobs", null, "finish_reason", finish)),
+                "choices", List.of(Json.obj("index", 0, "message", message, "logprobs", logprobs, "finish_reason", finish)),
                 "usage", usage(r.get("usage"))));
     }
 
@@ -577,7 +580,8 @@ public final class FornaxServer implements AutoCloseable {
      * ({@link JsonChat#REASONING_MARK}) and of a tool call ({@link JsonChat#TOOL_CALL_MARK}); one that doesn't stream
      * them (jitllm) gives them whole, sent after the content. A tool call goes as OpenAI streams one: its index, id,
      * type and name first, then its {@code arguments} in pieces, each call's pieces before the next call's ({@link
-     * StreamedCalls}).
+     * StreamedCalls}). With {@code logprobs: true} each piece of content has its tokens' ({@link Logprobs}), which the
+     * engine gives just before it ({@link JsonChat#LOGPROBS_MARK}).
      *
      * <p>A request that loads its model says so first, in comments, which OpenAI's clients skip:
      * {@code : fornax loading} as the load begins and {@code : fornax loaded 3.214} (its seconds) once it is done,
@@ -592,15 +596,18 @@ public final class FornaxServer implements AutoCloseable {
         generating.add(stopper);
         Sse sse = new Sse(ex, stopper::stop);
         boolean[] roleSent = {false};
-        Consumer<Map<String, Object>> delta = d -> {
+        java.util.function.BiConsumer<Map<String, Object>, Object> send = (d, logprobs) -> {
             if (!roleSent[0]) {
                 roleSent[0] = true;
-                sse.data(chunk(id, created, req.model(), Json.obj("role", "assistant", "content", ""), null));
+                sse.data(chunk(id, created, req.model(), Json.obj("role", "assistant", "content", ""), null, null));
             }
-            sse.data(chunk(id, created, req.model(), d, null));
+            sse.data(chunk(id, created, req.model(), d, logprobs, null));
         };
+        Consumer<Map<String, Object>> delta = d -> send.accept(d, null);
         try {
-            Stops stops = new Stops(req.stops(), piece -> delta.accept(Json.obj("content", piece)));
+            Logprobs logprobs = req.logprobs() ? new Logprobs() : null;
+            Stops stops = new Stops(req.stops(), piece -> send.accept(Json.obj("content", piece),
+                    logprobs == null ? null : Logprobs.of(logprobs.sent(piece))));
             boolean[] reasoned = {false};
             StreamedCalls calls = new StreamedCalls(delta);
             String res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(), piece -> {
@@ -609,6 +616,8 @@ public final class FornaxServer implements AutoCloseable {
                     delta.accept(Json.obj("reasoning_content", piece.substring(1)));
                 } else if (!piece.isEmpty() && piece.charAt(0) == JsonChat.TOOL_CALL_MARK) {
                     calls.piece(piece.substring(1));
+                } else if (logprobs != null && Logprobs.marked(piece)) {
+                    logprobs.add(piece.substring(1));
                 } else if (stops.accept(piece)) stopper.stop();
             }, stopper, LoadListener.of(() -> sse.comment(ChatAssembly.LOADING_COMMENT), took -> {
                 sse.comment(ChatAssembly.loadedComment(took));
@@ -624,7 +633,7 @@ public final class FornaxServer implements AutoCloseable {
                 delta.accept(Json.obj("reasoning_content", s));
             calls.rest(Json.list(message.get("tool_calls")));
             if (!roleSent[0]) delta.accept(Json.obj("content", ""));
-            sse.data(chunk(id, created, req.model(), Json.obj(), stops.stopped() ? "stop" : r.get("finish_reason")));
+            sse.data(chunk(id, created, req.model(), Json.obj(), null, stops.stopped() ? "stop" : r.get("finish_reason")));
             if (req.includeUsage())
                 sse.data(Json.obj("id", id, "object", "chat.completion.chunk", "created", created, "model", req.model(),
                         "choices", List.of(), "usage", usage(r.get("usage"))));
@@ -664,9 +673,10 @@ public final class FornaxServer implements AutoCloseable {
         }
     }
 
-    private static Map<String, Object> chunk(String id, long created, String model, Map<String, Object> delta, Object finish) {
+    private static Map<String, Object> chunk(String id, long created, String model, Map<String, Object> delta,
+                                             Object logprobs, Object finish) {
         return Json.obj("id", id, "object", "chat.completion.chunk", "created", created, "model", model,
-                "choices", List.of(Json.obj("index", 0, "delta", delta, "logprobs", null, "finish_reason", finish)));
+                "choices", List.of(Json.obj("index", 0, "delta", delta, "logprobs", logprobs, "finish_reason", finish)));
     }
 
     private static Map<String, Object> usage(Object u) {
@@ -1638,7 +1648,7 @@ public final class FornaxServer implements AutoCloseable {
         LLAMA_CPP,
         /**
          * jitllm (fornax-jitllm), a Java engine on the GPU through TornadoVM: chat, streaming and embeddings. A request
-         * with tools, a JSON schema, images, penalties or a logit_bias is refused (400); vision models are llama.cpp's; one request at a time
+         * with tools, a JSON schema, images, penalties, a logit_bias or logprobs is refused (400); vision models are llama.cpp's; one request at a time
          * per model; {@code min_p} and {@code top_k} are ignored (it samples with temperature and top-p). Needs a
          * TornadoVM SDK ({@code TORNADOVM_HOME}).
          */

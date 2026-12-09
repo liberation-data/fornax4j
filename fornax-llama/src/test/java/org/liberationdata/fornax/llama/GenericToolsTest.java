@@ -238,6 +238,16 @@ class GenericToolsTest {
                 + "format, so its tools are called through a response schema of their own", x.getMessage());
     }
 
+    /** The format's tokens are its JSON, not the answer alone: logprobs for them would be for text never shown (#667). */
+    @Test void toolsAndLogprobsTogetherAreRefused() {
+        var x = assertThrows(IllegalArgumentException.class, () -> GenericTools.request("gemma-2-2b", """
+            {"messages":[{"role":"user","content":"x"}],"tools":%s,"logprobs":true,"top_logprobs":2}""".formatted(TOOLS)));
+        assertEquals("gemma-2-2b can't return logprobs with tools: its chat template has no tool-call format, so its "
+                + "answer is written inside JSON of Fornax4j's own", x.getMessage());
+        assertDoesNotThrow(() -> GenericTools.request("gemma-2-2b", """
+            {"messages":[{"role":"user","content":"x"}],"tools":%s,"logprobs":false}""".formatted(TOOLS)));
+    }
+
     @Test void aToolCallReplyBecomesToolCalls() {
         List<String> streamed = new ArrayList<>();
         Object call = Json.parse(GenericTools.reply("""

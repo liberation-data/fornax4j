@@ -245,8 +245,8 @@ public final class JitLlmModel implements AutoCloseable {
      * {"message": {"role": "assistant", "content": "...", "reasoning_content": "..."},
      *  "finish_reason": "stop|length", "usage": {"prompt_tokens": n, "completion_tokens": n}}
      * </pre>
-     * onContent (optional) streams the content. A request with tools, images, a JSON schema, a penalty other than 0 or a
-     * {@code logit_bias} is refused.
+     * onContent (optional) streams the content. A request with tools, images, a JSON schema, a penalty other than 0, a
+     * {@code logit_bias} or {@code logprobs: true} is refused.
      */
     public String chatJson(String requestJson, Consumer<String> onContent) {
         return thread.run(c -> chatJsonOn(c, requestJson, onContent));

@@ -186,8 +186,9 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /**
      * {@link #checkTools(String)}, and what the generic format refuses ({@link GenericTools#request}: a response
-     * schema with the tools) for a model whose template has no tool-call format, before anything loads: read from its
-     * GGUF, or for a catalogue model not downloaded yet, from what the catalogue declares ({@code GENERIC_TOOLS}).
+     * schema or logprobs with the tools) for a model whose template has no tool-call format, before anything loads:
+     * read from its GGUF, or for a catalogue model not downloaded yet, from what the catalogue declares
+     * ({@code GENERIC_TOOLS}).
      */
     void checkTools(String model, String requestJson) {
         checkTools(model);

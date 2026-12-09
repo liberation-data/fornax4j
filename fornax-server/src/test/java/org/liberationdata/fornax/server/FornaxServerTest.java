@@ -699,7 +699,8 @@ class FornaxServerTest {
     @Test void parametersNotDoneYetAreA400BeforeAnyModelIsAsked() throws Exception {
         String ask = "\"model\": \"qwen3-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
         for (String stream : List.of("false", "true"))
-            for (String[] bad : new String[][] {{"\"logprobs\": true", "logprobs"}, {"\"frequency_penalty\": 2.5", "frequency_penalty"},
+            for (String[] bad : new String[][] {{"\"logprobs\": 1", "logprobs"}, {"\"top_logprobs\": 2", "top_logprobs"},
+                    {"\"logprobs\": true, \"top_logprobs\": 21", "top_logprobs"}, {"\"frequency_penalty\": 2.5", "frequency_penalty"},
                     {"\"logit_bias\": {\"one\": 5}", "logit_bias"}, {"\"logit_bias\": {\"1\": 500}", "logit_bias"},
                     {"\"modalities\": [\"audio\"]", "modalities"}}) {
                 var r = post("/v1/chat/completions", "{" + ask + ", \"stream\": " + stream + ", " + bad[0] + "}");
@@ -708,8 +709,77 @@ class FornaxServerTest {
                 assertEquals("invalid_request_error", get(json(r), "error", "type"), bad[0]);
             }
         assertEquals(List.of(), engines.requests, "no model was asked");
-        assertEquals(200, post("/v1/chat/completions", "{" + ask + ", \"logprobs\": false, \"frequency_penalty\": 0,"
-                + " \"logit_bias\": {}, \"modalities\": [\"text\"]}").statusCode());
+        var fine = post("/v1/chat/completions", "{" + ask + ", \"logprobs\": false, \"top_logprobs\": 0, \"frequency_penalty\": 0,"
+                + " \"logit_bias\": {}, \"modalities\": [\"text\"]}");
+        assertEquals(200, fine.statusCode(), fine.body());
+        assertNull(get(json(fine), "choices", 0, "logprobs"), "top_logprobs 0 alone asks for nothing (#393)");
+        assertNull(get(org.liberationdata.fornax.Json.parse(engines.requests.getLast()), "top_logprobs"));
+    }
+
+    /**
+     * logprobs: true gives each token of the content with its logprob and alternatives, as OpenAI's choices[].logprobs
+     * ({"content": [...], "refusal": null}): whole when not streamed, and with each piece of content streamed, the
+     * engine's tokens before it going out with it; without it, logprobs is null (#667).
+     */
+    @Test void logprobsComeWithTheContent() throws Exception {
+        String ask = "\"model\": \"qwen3-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        Object j = json(post("/v1/chat/completions", "{" + ask + ", \"logprobs\": true, \"top_logprobs\": 1}"));
+        assertEquals(true, get(org.liberationdata.fornax.Json.parse(engines.requests.getLast()), "logprobs"));
+        assertEquals(1L, get(org.liberationdata.fornax.Json.parse(engines.requests.getLast()), "top_logprobs"));
+        assertEquals(3, ((List<?>) get(j, "choices", 0, "logprobs", "content")).size());
+        assertEquals("Hel", get(j, "choices", 0, "logprobs", "content", 0, "token"));
+        assertEquals(-0.25, get(j, "choices", 0, "logprobs", "content", 0, "logprob"));
+        assertEquals(List.of(72L, 101L, 108L), get(j, "choices", 0, "logprobs", "content", 0, "bytes"));
+        assertEquals("?", get(j, "choices", 0, "logprobs", "content", 0, "top_logprobs", 0, "token"));
+        assertEquals("!", get(j, "choices", 0, "logprobs", "content", 2, "token"));
+        assertTrue(((Map<?, ?>) get(j, "choices", 0, "logprobs")).containsKey("refusal"));
+        assertNull(get(j, "choices", 0, "logprobs", "refusal"));
+        assertNull(get(json(post("/v1/chat/completions", "{" + ask + "}")), "choices", 0, "logprobs"));
+
+        var s = post("/v1/chat/completions", "{" + ask + ", \"stream\": true, \"logprobs\": true}");
+        StringBuilder content = new StringBuilder();
+        List<Object> tokens = new ArrayList<>();
+        for (Object e : events(s.body())) {
+            if (get(e, "choices", 0, "delta", "content") instanceof String c && !c.isEmpty()) {
+                content.append(c);
+                List<?> those = (List<?>) get(e, "choices", 0, "logprobs", "content");
+                assertEquals(1, those.size(), "each piece its token");
+                assertEquals(c, get(those.getFirst(), "token"));
+                tokens.addAll(those);
+            } else assertNull(get(e, "choices", 0, "logprobs"), "a chunk without content has none");
+        }
+        assertEquals("Hello!", content.toString());
+        assertEquals(3, tokens.size());
+        assertFalse(content.toString().contains("\u0003"), "the engine's mark never reaches the client");
+    }
+
+    /** A stop sequence cuts the logprobs with the content: a token it cut, even in part, goes with what was cut (#667). */
+    @Test void aStopSequenceCutsTheLogprobs() throws Exception {
+        engines.pieces = List.of("one, ", "tw", "o, th", "ree");
+        String ask = "\"stop\": [\"two\"], \"logprobs\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Count\"}]";
+        Object j = json(post("/v1/chat/completions", "{" + ask + "}"));
+        assertEquals("one, ", get(j, "choices", 0, "message", "content"));
+        assertEquals(List.of("one, "), ((List<?>) get(j, "choices", 0, "logprobs", "content")).stream().map(t -> get(t, "token")).toList());
+
+        List<Object> streamed = new ArrayList<>();
+        for (Object e : events(post("/v1/chat/completions", "{" + ask + ", \"stream\": true}").body()))
+            if (get(e, "choices", 0, "logprobs", "content") instanceof List<?> l) streamed.addAll(l);
+        assertEquals(List.of("one, "), streamed.stream().map(t -> get(t, "token")).toList());
+    }
+
+    /**
+     * Without logprobs: true the engine sends no logprobs, so content that starts with their mark's byte (a model's
+     * byte-fallback token can be one) is content, streamed or cut by a stop sequence, not dropped (#667).
+     */
+    @Test void contentStartingWithTheLogprobsMarkIsContentWithoutLogprobs() throws Exception {
+        engines.pieces = List.of("\u0003a", "b. STOP", "c");
+        String ask = "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        StringBuilder streamed = new StringBuilder();
+        for (Object e : events(post("/v1/chat/completions", "{" + ask + ", \"stream\": true}").body()))
+            if (get(e, "choices", 0, "delta", "content") instanceof String c) streamed.append(c);
+        assertEquals("\u0003ab. STOPc", streamed.toString());
+        Object j = json(post("/v1/chat/completions", "{" + ask + ", \"stop\": [\"STOP\"]}"));
+        assertEquals("\u0003ab. ", get(j, "choices", 0, "message", "content"));
     }
 
     /** OpenAI's penalties and logit_bias go on to the engine's sampler, streamed or not, where they were a 400 (#666). */
