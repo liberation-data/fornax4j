@@ -6,7 +6,7 @@ import java.util.Map;
 
 /**
  * What a GGUF's header says of a model, without loading it: the width of its embeddings, the longest context it was
- * trained for, and its own name ({@code general.name}, "BGE M3"), trimmed. Each is null where the header doesn't say,
+ * trained for, and its own name ({@code general.name}, "BGE M3"), trimmed, where it is one to show ({@link #name}). Each is null where the header doesn't say,
  * rather than guessed, and all are where the header is damaged or cut short ({@link GgufHeader#contents} refuses it):
  * what it lost could change what the rest means.
  */
@@ -29,7 +29,21 @@ public record ModelFacts(Integer dimensions, Integer contextLength, String name)
         }
         if (!(h.get("general.architecture") instanceof String arch)) return NONE;
         return new ModelFacts(embeds ? dimensions(h, arch) : null, positive(h.get(arch + ".context_length")),
-                h.get("general.name") instanceof String n && !n.isBlank() ? n.strip() : null);
+                name(h.get("general.name")));
+    }
+
+    /** The longest {@code general.name} taken as a name: a header may hold 1 MiB there, and every listing carries it. */
+    static final int MAX_NAME = 256;
+
+    /**
+     * {@code general.name}, trimmed, if it is one to show people; else none, so the model is shown by its id. One with a
+     * control character ({@link RepoIndex#CONTROL}: a terminal escape, a line break) or longer than {@link #MAX_NAME}
+     * isn't: the file is anyone's, and its name goes as it is to every client that lists models.
+     */
+    private static String name(Object v) {
+        if (!(v instanceof String s)) return null;
+        String n = s.strip();
+        return n.isEmpty() || n.length() > MAX_NAME || RepoIndex.CONTROL.matcher(n).find() ? null : n;
     }
 
     /**

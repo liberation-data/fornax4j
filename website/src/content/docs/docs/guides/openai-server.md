@@ -58,8 +58,9 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 | `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
 
-Each model in `GET /v1/models` has a `title` to show people: the model's own name, as its GGUF's header gives it
-(`general.name`, "BGE M3"), read with the rest of the header below and kept until the file changes, else its `id`. A
+Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
+its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
+changes, else its `id` (also for a name with a control character, or longer than 256 characters). A
 request still names a model by its `id`. Each has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
 (`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `stems`, `song`, `video`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`

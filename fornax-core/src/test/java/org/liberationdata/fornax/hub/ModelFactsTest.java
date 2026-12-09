@@ -30,6 +30,17 @@ class ModelFactsTest {
         assertEquals(null, facts(false, "general.architecture", "qwen3", "general.name", 7).name());
     }
 
+    /**
+     * A name that is no name to show people is none, and the listing titles the model by its id: one with a control
+     * character (a terminal escape, a line break inside it), or one longer than a name is (a header may hold 1 MiB).
+     */
+    @Test void aNameNotFitToShowIsNone() throws Exception {
+        assertEquals(null, facts(false, "general.architecture", "qwen3", "general.name", "BGE\u001b[2J M3").name());
+        assertEquals(null, facts(false, "general.architecture", "qwen3", "general.name", "BGE\nM3").name());
+        assertEquals(null, facts(false, "general.architecture", "qwen3", "general.name", "x".repeat(257)).name());
+        assertEquals("x".repeat(256), facts(false, "general.architecture", "qwen3", "general.name", "x".repeat(256)).name());
+    }
+
     @Test void aChatModelHasNoDimensions() throws Exception {
         assertEquals(new ModelFacts(null, 4096), facts(false, "general.architecture", "qwen3",
                 "qwen3.embedding_length", 1024, "qwen3.context_length", 4096));

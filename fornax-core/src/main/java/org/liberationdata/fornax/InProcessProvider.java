@@ -317,7 +317,7 @@ public abstract class InProcessProvider implements LocalProvider {
             } else if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
                 out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
                         ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned(), null, -1, -1,
-                        LocalModels.kind(d.id(), use)));
+                        LocalModels.kind(d.id(), use), m != null ? m.title() : null));   // its title kept, as a server's is
         }
         return List.copyOf(out.values());
     }
