@@ -651,7 +651,7 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * What a language, embedding or reranking model's GGUF says of it ({@link ModelFacts}), if it is here (nothing is
-     * fetched): its width and its trained window. Each file is read once, and again once it changes. A reranker's
+     * fetched): its width, its trained window and its own name. Each file is read once, and again once it changes. A reranker's
      * dimensions aren't given: it scores, and makes no vectors.
      */
     public ModelFacts facts(String id, Capability use) {
@@ -776,16 +776,30 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public static ModelInfo info(String id, Capability use, Set<Capability> traits, ModelPool.Entry e, Sizes sizes,
             Contexts contexts) {
-        return info(id, traits, e, sizes, contexts, LocalModels.kind(id, use));
+        return info(id, use, traits, e, sizes, contexts, null);
+    }
+
+    /**
+     * {@link #info(String, Capability, Set, ModelPool.Entry, Sizes, Contexts)}, titled with the model's own name
+     * ({@link ModelFacts#name}), where its file gives one (null for its id).
+     */
+    public static ModelInfo info(String id, Capability use, Set<Capability> traits, ModelPool.Entry e, Sizes sizes,
+            Contexts contexts, String title) {
+        return info(id, traits, e, sizes, contexts, LocalModels.kind(id, use), title);
     }
 
     private static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e, Sizes sizes, Contexts contexts,
             String kind) {
+        return info(id, traits, e, sizes, contexts, kind, null);
+    }
+
+    private static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e, Sizes sizes, Contexts contexts,
+            String kind, String title) {
         ModelInfo.State state = e == null ? ModelInfo.State.NOT_LOADED : e.loaded() ? ModelInfo.State.LOADED
                 : e.loading() ? ModelInfo.State.LOADING : ModelInfo.State.NOT_LOADED;
         return new ModelInfo(id, traits, state, state == ModelInfo.State.NOT_LOADED ? 0 : e.sizeBytes(),
                 sizes.sizeBytes(), sizes.diskBytes(), e != null && e.pinned(), null, contexts.contextLength(),
-                contexts.maxContextLength(), kind);
+                contexts.maxContextLength(), kind, title);
     }
 
     /** Logs "loaded ... in ...s" once a load it is told of is done, as {@link #warm} logs each. */

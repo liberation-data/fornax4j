@@ -21,6 +21,15 @@ class ModelFactsTest {
                 "qwen3.embedding_length", 1024, "qwen3.context_length", 32768));
     }
 
+    /** {@code general.name} is the model's own name, as /v1/models' title says it; none, or a blank one, is no name. */
+    @Test void theModelsOwnName() throws Exception {
+        assertEquals(new ModelFacts(1024, null, "BGE M3"), facts(true, "general.architecture", "bert",
+                "bert.embedding_length", 1024, "general.name", "  BGE M3\n"));
+        assertEquals(null, facts(false, "general.architecture", "qwen3", "qwen3.context_length", 4096).name());
+        assertEquals(null, facts(false, "general.architecture", "qwen3", "general.name", " ").name());
+        assertEquals(null, facts(false, "general.architecture", "qwen3", "general.name", 7).name());
+    }
+
     @Test void aChatModelHasNoDimensions() throws Exception {
         assertEquals(new ModelFacts(null, 4096), facts(false, "general.architecture", "qwen3",
                 "qwen3.embedding_length", 1024, "qwen3.context_length", 4096));

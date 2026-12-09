@@ -11,7 +11,7 @@ import java.util.Set;
  * of the memory budget, what loading it would take of that budget and of the disk, whether it is pinned, and a language
  * model's context. The same in-process and from a Fornax4j Server, whose {@code GET /v1/models} says them as
  * {@code state}, {@code resident_bytes}, {@code size_bytes}, {@code disk_bytes}, {@code pinned},
- * {@code context_length}, {@code max_context_length} and {@code kind}.
+ * {@code context_length}, {@code max_context_length}, {@code kind} and {@code title}.
  *
  * <p>{@code sizeBytes} is there so that a caller choosing what to load (ordering models by size, or warning that one
  * won't fit in the memory free) needn't try a load to find out: it is the figure a load is held to, and the one a
@@ -51,10 +51,13 @@ import java.util.Set;
  *                      catalogue set where it has one, else by what it is used for. Unlike {@code capabilities}, which
  *                      say what may be asked of it here, it says what the model is. Null where not known (a server from
  *                      before kinds were listed)
+ * @param title         a name to show people for it: the model's own, as its file names it ("BGE M3", from a GGUF's
+ *                      {@code general.name}), else its {@code id}. Never null: given none, or a blank one, it is the
+ *                      id. Only for showing: a model is always asked for by its id
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                         long diskBytes, boolean pinned, DownloadError downloadError, int contextLength,
-                        int maxContextLength, String kind) {
+                        int maxContextLength, String kind, String title) {
 
     /**
      * Whether a model is loaded now, being loaded (by a call, or by {@link Fornax#load}), being downloaded
@@ -87,9 +90,18 @@ public record ModelInfo(String id, Set<Capability> capabilities, State state, lo
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(state, "state");
         capabilities = Set.copyOf(capabilities);
+        title = title == null || title.isBlank() ? id : title.strip();
     }
 
-    /** A model of no context known (-1 for both), and of no kind known. */
+    /** A model titled by its id. */
+    public ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
+                     long diskBytes, boolean pinned, DownloadError downloadError, int contextLength,
+                     int maxContextLength, String kind) {
+        this(id, capabilities, state, residentBytes, sizeBytes, diskBytes, pinned, downloadError, contextLength,
+                maxContextLength, kind, null);
+    }
+
+    /** A model of no context known (-1 for both), and of no kind known, titled by its id. */
     public ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                      long diskBytes, boolean pinned, DownloadError downloadError) {
         this(id, capabilities, state, residentBytes, sizeBytes, diskBytes, pinned, downloadError, -1, -1, null);
