@@ -57,7 +57,8 @@ try (Fornax fornax = Fornax.open()) {
 
 - **The request.** `VideoRequest.of(prompt)` is Studio's default clip: a 672x448 draft, 49 frames at 24 fps (about
   two seconds), the set's own steps and guidance, a random seed, with sound. Sides are multiples of 16 from 128 to
-  1536, frames are 8n + 1 from 9 up, and fps is from 1 to 60. These are checked before anything loads.
+  1536, frames are 8n + 1 from 9 to 313 (the longest clip Fornax4j has rendered), width × height × frames is at most
+  1536 × 1536 × 49 (672x448 reaches 313 frames), and fps is from 1 to 60. These are checked before anything loads.
 - **The size is the draft's.** `ltx-2.5-distilled` refines its draft at twice the size, so its clip is twice the
   request's; `ltx-2.5-dev` renders at the request's size. LTX's sides are multiples of 32, so a side that isn't is
   rounded to one, halves up (a 144 draft is 160). The `Video` says the clip's `width()` and `height()`.
@@ -75,11 +76,33 @@ try (Fornax fornax = Fornax.open()) {
 
 The sets are about 40 GB of weights, more than `Fornax`'s default 24 GB memory budget, and a set's size in the pool
 counts what a clip takes besides. A call still loads it when the machine has that much memory free, as any call may go
-past the budget, unloading idle models first; `Fornax.load` and `pin`, which stay within the budget, refuse it. A video
-model runs in-process only for now: a Fornax4j Server route for it is on the way
-([#554](https://github.com/liberation-data/fornax4j/issues/554)). Until then, `fornax.videoMaker(id)` for a model your
-config puts on a server is an `IllegalStateException` saying so, before any request: set
-`fornax.model.<id>.server=local` to run it here.
+past the budget, unloading idle models first; `Fornax.load` and `pin`, which stay within the budget, refuse it.
+
+### On a server
+
+A video model runs on a [Fornax4j Server](/docs/guides/openai-server/#video) too: where your config puts the model on
+one (`fornax.server`), `fornax.videoMaker(id)` makes the clip there, with the same `VideoRequest` and the same `Video`
+back. The server makes it as a job, which fornax-api polls about once a second and whose mp4 it fetches once made, so
+nothing is held open while the clip renders.
+
+- **ffmpeg is the server's** to have, not yours: without it there, the call is an `IllegalArgumentException` (the
+  server's 400 `ffmpeg_not_found`), before anything loads. `GET /health` says `"video": true` where the server makes video.
+- **Progress** is the job's: `QUEUED` with its real `queuePosition()` while other clips go first (the server makes one
+  at a time, in the order asked), then `LOADING`, `GENERATING` with its steps and stages, and `ENCODING`, as each poll
+  finds it.
+- **Cancelling** the future deletes the job, which stops the server's clip between steps, as in-process.
+- **Once its mp4 is fetched** the job is deleted on the server, freeing its place and storage there at once rather than
+  when it would expire, an hour later. Closing the `Fornax` deletes the jobs it is still following (waiting at most two
+  seconds for the server), so a clip no one will fetch isn't left being made.
+- **A full server** is a `ServerBusyException`: 4 clips waiting already, or 2 GB of finished clips or 100 jobs kept
+  (each for an hour after it is done). Its `retryAfter()` says when to try again.
+- **Memory**: the server needs `--budget-gb` raised for a set (a clip at the default size takes about 45 GB in all,
+  more than its default 24). Under `--load explicit`, load the set first (`fornax.load(id)`); a clip of one not loaded is
+  a `NotLoadedException`.
+
+```bash
+fornax server -m ltx-2.5-distilled --budget-gb 64
+```
 
 The rest of this page uses `DiffusionModel` directly, for full control of the request.
 

@@ -227,7 +227,7 @@ class ServerDownloadsTest {
         assertEquals("MISSING", downloading.get("state"));
         assertEquals(true, downloading.get("downloading"));
         assertEquals(remote.url(), downloading.get("server"));
-        assertNull(catalogued("ltx-2.5-distilled"), "a video set isn't offered: no server serves video yet (#554)");
+        assertNull(catalogued("ltx-2.5-distilled"), "a video set isn't offered: Studio doesn't list or make video on a server yet (#554)");
         assertEquals(List.of("chat", "tools"), downloading.get("capabilities"),
                 "as the catalogue declares it, downloaded or not, as this computer's catalogue lists it (fornax4j#540)");
         assertEquals(List.of("chat", "vision", "tools"), catalogued("qwen3-vl-4b").get("capabilities"));

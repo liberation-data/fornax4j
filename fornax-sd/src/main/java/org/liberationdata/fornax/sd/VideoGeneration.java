@@ -127,10 +127,18 @@ public final class VideoGeneration {
      */
     public static BufferedImage keyframe(BufferedImage first, int width, int height, boolean twoStage, String ffmpeg)
             throws IOException {
-        width = (width + 16) / 32 * 32;
-        height = (height + 16) / 32 * 32;
-        if (!twoStage) return Keyframe.cover(first, width, height);
-        return Mp4.preprocess(Keyframe.cover(first, width * 2, height * 2), KEYFRAME_CRF, ffmpeg);
+        BufferedImage cover = Keyframe.cover(first, clipSide(width, twoStage), clipSide(height, twoStage));
+        return twoStage ? Mp4.preprocess(cover, KEYFRAME_CRF, ffmpeg) : cover;
+    }
+
+    /**
+     * A side of the clip the recipe makes of a request's side (the draft's): LTX's sides are multiples of 32, which the
+     * engine rounds others to (halves up: 144 is drafted at 160), and two-stage refines at twice the draft. What a Fornax4j
+     * Server says a clip's size will be before it is made.
+     */
+    public static int clipSide(int side, boolean twoStage) {
+        int drafted = (side + 16) / 32 * 32;
+        return twoStage ? drafted * 2 : drafted;
     }
 
     /**

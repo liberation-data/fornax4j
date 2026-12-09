@@ -234,10 +234,17 @@ class RequestsTest {
             assertEquals(size, refused(() -> Requests.video(ok.withSize(s[0], s[1]))), s[0] + "x" + s[1]);
         Requests.video(ok.withSize(128, 1536));
         Requests.video(ok.withSize(1536, 128));
-        for (int frames : new int[] {1, 8, 10, 48, 50})
-            assertEquals("frames are 8n + 1, from 9 up", refused(() -> Requests.video(ok.withFrames(frames))), "" + frames);
+        for (int frames : new int[] {1, 8, 10, 48, 50, 321, Integer.MAX_VALUE})
+            assertEquals("frames are 8n + 1, from 9 to 313", refused(() -> Requests.video(ok.withFrames(frames))), "" + frames);
         Requests.video(ok.withFrames(9));
         Requests.video(ok.withFrames(313));
+        // the clip's frames are held whole before they are encoded: a large size is a short clip
+        Requests.video(ok.withSize(1536, 1536));
+        Requests.video(ok.withSize(128, 128).withFrames(313));
+        String volume = "a clip of 1536x1536 and 57 frames is too large: width x height x frames is at most 115605504 "
+                + "(1536x1536 at 49 frames). Make it smaller or shorter";
+        assertEquals(volume, refused(() -> Requests.video(ok.withSize(1536, 1536).withFrames(57))));
+        assertThrows(IllegalArgumentException.class, () -> Requests.video(ok.withSize(1536, 1536).withFrames(313)));
         for (int fps : new int[] {0, 61})
             assertEquals("fps is from 1 to 60", refused(() -> Requests.video(ok.withFps(fps))), "" + fps);
         Requests.video(ok.withFps(1).withFps(60));

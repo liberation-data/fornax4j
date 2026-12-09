@@ -97,7 +97,7 @@ import java.util.regex.Pattern;
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
  * POST /api/image                  generates an image, from reference images too (status, progress, done | error); with a server, there (status, done | error)
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error); with a server, there
- * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, a 409 (no server serves video yet)
+ * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, a 409 (Studio doesn't make video there yet)
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home

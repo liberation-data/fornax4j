@@ -31,7 +31,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * download not failed), and downloading while its listing says so, whoever started it. Every set of a kind the server
  * serves is offered ({@link #offered}): chat, vision, image, song, speech and transcription, the kinds Studio lists and
  * manages there ({@link ServerModels#kinds}, #560), Qwen3-ASR's transcription sets among them (#553); not video, which
- * no server serves yet (#554). The catalogue has no
+ * a server serves now (#554) but Studio doesn't list or run there yet. The catalogue has no
  * embedding, stems or rerank sets: an embedding model the server knows by a short name ({@code bge-m3},
  * {@link #embedding}) is got by that name, as the server's own download route takes it (#572); any other model outside
  * the catalogue by its Hugging Face reference. A set of
@@ -53,7 +53,8 @@ final class ServerDownloads implements ModelDownloads {
      * ({@link ServerModels#SERVER_KINDS}), so it is listed once it is there, that the server's download route takes, as
      * a route of the server runs it ({@link ModelCatalog#hasServerEndpoint}, the server's own check, which refuses any
      * other set with a 400 before anything downloads). Every set of those kinds, Qwen3-ASR's among them (#553); not
-     * video (#554), detection, segmentation or a voice activity detector.
+     * video (served since #554, but not a kind Studio lists on a server yet), detection, segmentation or a voice
+     * activity detector.
      */
     static boolean offered(ModelSet s) {
         Catalog.Kind kind = kind(s.kind());

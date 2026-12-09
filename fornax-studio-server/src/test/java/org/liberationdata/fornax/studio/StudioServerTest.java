@@ -1391,6 +1391,9 @@ class StudioServerTest {
         assertEquals(400, call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"x\", \"width\": 100}").statusCode());
         assertEquals(400, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"caption\": \" \"}").statusCode());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"frames\": 50}").statusCode());
+        var tooLong = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"frames\": 321}");
+        assertEquals(400, tooLong.statusCode(), tooLong.body());   // fornax-api's cap, Studio's too (#554)
+        assertTrue(tooLong.body().contains("from 9 to 313"), tooLong.body());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"width\": 100}").statusCode());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \"bm90IGFuIGltYWdl\"}").statusCode());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-dev\", \"prompt\": \"x\"}").statusCode());

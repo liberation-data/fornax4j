@@ -10,9 +10,10 @@ import java.util.function.Consumer;
  *
  * <p>A clip comes back as an mp4, made with <b>ffmpeg</b>, which must be installed: on the {@code PATH}, or where
  * Homebrew puts it. The sets are about 40 GB of weights, gated on the Hugging Face Hub (accept Lightricks' terms and set
- * {@code HF_TOKEN} to download them), and a clip takes minutes on a GPU. For now it runs in-process only
- * ({@code org.fornax4j:fornax-sd}): a Fornax4j Server has no video route yet, so {@code Fornax.videoMaker} for a model
- * the config puts on a server throws an {@link IllegalStateException} saying so, before any request.
+ * {@code HF_TOKEN} to download them), and a clip takes minutes on a GPU. It runs in-process
+ * ({@code org.fornax4j:fornax-sd}), or on a Fornax4j Server, as a job there ({@code POST /v1/videos}) that this client
+ * polls about once a second and whose mp4 it fetches once made; there, ffmpeg is the server's to have, a request may be
+ * refused for a full line with a {@link ServerBusyException}, and cancelling stops the server's work too.
  */
 public interface VideoMaker extends Model {
 
@@ -25,11 +26,13 @@ public interface VideoMaker extends Model {
      *
      * @throws IllegalArgumentException before anything is loaded, for a blank prompt, one with a NUL in it or one of
      *         more than 4000 characters, a side that isn't a multiple of 16 from 128 to 1536, frames that aren't 8n + 1
-     *         from 9 up, fps outside 1 to 60, steps outside 1 to 100, a negative, NaN or infinite cfg scale, a negative
+     *         from 9 to 313, a width x height x frames past 1536 x 1536 x 49, fps outside 1 to 60, steps outside 1 to 100, a negative, NaN or infinite cfg scale, a negative
      *         seed, or a first frame that isn't a PNG, is past 50 MB or 16 megapixels, has a side under 64 or is more
      *         than 2.4 times as long as it is wide (or wide as it is long); and for a cfg scale other than 1 for the
      *         distilled set, which is made for 1 alone
-     * @throws IllegalStateException before anything is loaded, when ffmpeg, which makes the mp4, isn't installed
+     * @throws IllegalStateException before anything is loaded, when ffmpeg, which makes the mp4, isn't installed (on a
+     *         server, the server's refusal: an {@link IllegalArgumentException}, as its 400 is); a
+     *         {@link ServerBusyException} from a server whose line or storage is full
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
      *         be sent again as it is. The next call loads the model again, unless the device was lost
      *         ({@link ModelFailedException#deviceLost()})
