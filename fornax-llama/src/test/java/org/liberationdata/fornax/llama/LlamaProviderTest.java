@@ -394,16 +394,19 @@ class LlamaProviderTest {
         assertSame(failed, EngineFailure.typed(failed));
     }
 
-    /** The embedding models every runtime knows by name are fornax-llama's own weights: the two can't drift apart. */
+    /**
+     * The embedding models every runtime knows by name (the catalogue's embedding sets) are fornax-llama's own weights,
+     * each pinned to the same commit and sha256: the two can't drift apart.
+     */
     @Test
     void theRuntimesKnownEmbeddingsAreLlamasWeights() {
         var qwen = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
         var bge = LlamaModel.Weights.BGE_M3;
+        String qwenRef = qwen.repo + "@" + qwen.revision + ":" + qwen.modelFile;
         String bgeRef = bge.repo + "@" + bge.revision + ":" + bge.modelFile;
-        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", qwen.repo + ":" + qwen.modelFile, "bge-m3", bgeRef),
-                LocalRuntime.EMBEDDINGS);
-        assertEquals(java.util.Map.of(bgeRef, bge.sha256), LocalRuntime.EMBEDDING_SHA256);
-        assertNull(qwen.revision, "the repo's main, as its reference has it");
+        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", qwenRef, "bge-m3", bgeRef), LocalRuntime.EMBEDDINGS);
+        assertEquals(java.util.Map.of(qwenRef, qwen.sha256, bgeRef, bge.sha256), LocalRuntime.EMBEDDING_SHA256);
+        assertEquals(qwen, LlamaModel.Weights.named("qwen3-embedding-0.6b"));
         assertEquals(bge, LlamaModel.Weights.named("bge-m3"));
         // in this order every run, so lists and refusals name them the same way (Map.of's order changes run to run)
         assertEquals(List.of("qwen3-embedding-0.6b", "bge-m3"), List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
@@ -416,7 +419,7 @@ class LlamaProviderTest {
     @Test
     void pinnedWeightsAreTheirCommitsFile() throws Exception {
         var w = LlamaModel.Weights.BGE_M3;
-        assertEquals("hf download " + w.repo + " " + w.modelFile + " --revision " + w.revision, w.downloadCommand());
+        assertEquals("fornax pull bge-m3", w.downloadCommand(), "the catalogue's set, at the same commit");
         Path repo = dir.resolve("models--" + w.repo.replace("/", "--"));
         Path other = Files.createDirectories(repo.resolve("snapshots/" + "0".repeat(40))).resolve(w.modelFile);
         Files.writeString(other, "another version");
@@ -443,8 +446,10 @@ class LlamaProviderTest {
         var w = LlamaModel.Weights.DEEPSEEK_R1_32B;
         assertEquals("fornax pull deepseek-r1-32b", w.downloadCommand());
         assertEquals("fornax pull gemma4-e4b", LlamaModel.Weights.GEMMA4_E4B.downloadCommand(), "its model and mmproj");
-        var e = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
+        var e = LlamaModel.Weights.QWEN3_RERANKER_0_6B;
         assertEquals("hf download " + e.repo + " " + e.modelFile, e.downloadCommand(), "not in the catalogue");
+        assertEquals("fornax pull qwen3-embedding-0.6b", LlamaModel.Weights.QWEN3_EMBEDDING_0_6B.downloadCommand(),
+                "in the catalogue since #671");
         String pin = org.liberationdata.fornax.hub.ModelCatalog.source(w.repo, w.modelFile).orElseThrow().revision();
         assertEquals("fornax pull deepseek-r1-32b", LlamaModel.Weights.downloadCommand(w.repo, w.modelFile, null, pin));
         assertEquals("hf download " + w.repo + " " + w.modelFile + " --revision " + "a".repeat(40),

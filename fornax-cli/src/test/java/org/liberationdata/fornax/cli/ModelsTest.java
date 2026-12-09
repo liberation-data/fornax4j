@@ -289,6 +289,22 @@ class ModelsTest {
         assertTrue(s.contains("Voice activity detection (fornax transcribe --vad):\n  silero-vad"), s);
     }
 
+    /**
+     * An embedding set is listed under the server that serves it (#671), as no fornax command embeds, once: its repo's
+     * GGUF isn't listed again among the other models in the cache.
+     */
+    @Test
+    void listShowsTheEmbeddingSetsUnderTheServer() throws Exception {
+        var hub = hub();
+        put(hub.cacheRoot(), "ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf");
+        var out = new ByteArrayOutputStream();
+        assertEquals(0, Listing.run(hub, new PrintStream(out, true, StandardCharsets.UTF_8)));
+        String s = out.toString(StandardCharsets.UTF_8);
+        assertTrue(s.contains("Embeddings (fornax server -m <alias>, then POST /v1/embeddings):\n  bge-m3 "), s);
+        assertEquals(1, s.lines().filter(l -> l.contains("bge-m3")).count(), "listed once: " + s);
+        assertTrue(s.contains("Not downloaded (fornax pull <alias>): ") && s.contains("qwen3-embedding-0.6b"), s);
+    }
+
     /** transcribe --vad pulls silero-vad when it isn't downloaded (offline here, so the pull stops), before Whisper loads. */
     @Test
     void transcribeVadPullsSileroVadFirst() throws Exception {

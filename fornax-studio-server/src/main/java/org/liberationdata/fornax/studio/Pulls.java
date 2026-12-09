@@ -118,16 +118,27 @@ final class Pulls implements ModelDownloads {
         return s;
     }
 
-    /** Fornax's catalogue, as this lists it. */
+    /** Fornax's catalogue, every set, as {@link ServerDownloads} offers it too: what this offers is {@link #offered}'s. */
     List<ModelSet> sets() { return sets; }
 
     /**
+     * Whether a catalogue set is offered to get on this computer: every set but an embedding model, which Studio runs
+     * only on a Fornax4j Server ({@link Catalog.Kind}), so one downloaded here would sit unused; {@link ServerDownloads}
+     * offers those.
+     */
+    static boolean offered(ModelSet s) { return s.kind() != ModelSet.Kind.EMBEDDING; }
+
+    /**
      * The set's id, for one named by its id or alias ({@link #set}), or a Hugging Face reference as written
-     * ({@link #reference}), which is resolved against the Hub only when it is planned or downloaded.
+     * ({@link #reference}), which is resolved against the Hub only when it is planned or downloaded; never a set this
+     * doesn't offer ({@link #offered}).
      */
     @Override public String id(String name) {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("id is required");
         ModelSet s = named(name);
+        if (s != null && !offered(s))
+            throw new IllegalArgumentException(s.id() + " isn't downloaded to this computer: Studio runs "
+                    + s.kind().noun() + "s on a Fornax4j Server, so get it there");
         return s != null ? s.id() : reference(name).toString();
     }
 
@@ -178,11 +189,12 @@ final class Pulls implements ModelDownloads {
                 .orElseThrow(() -> new IllegalArgumentException("no model set named " + name));
     }
 
-    /** Every set: what of it is on disk (no network), its licence, whether its repo is gated, and whether it is downloading. */
+    /** Every set offered ({@link #offered}): what of it is on disk (no network), its licence, whether its repo is gated, and whether it is downloading. */
     @Override public List<Object> catalogue() {
         FornaxHub hub = hubs.apply(null);
         List<Object> out = new ArrayList<>();
         for (ModelSet s : sets) {
+            if (!offered(s)) continue;
             ModelStatus st = hub.status(s);
             List<Object> parts = new ArrayList<>();
             for (var p : st.parts())

@@ -291,6 +291,8 @@ class CommandsTest {
                 Pull.tryIt(ModelCatalog.require("grounding-dino-tiny")));
         assertTrue(Pull.tryIt(ModelCatalog.require("sam2.1-tiny")).contains("fornax-onnx"));
         assertEquals("Try it: fornax transcribe --vad speech.wav", Pull.tryIt(ModelCatalog.require("silero-vad")));
+        // no fornax command embeds: the server does (#671)
+        assertEquals("Try it: fornax server -m bge-m3, then POST /v1/embeddings", Pull.tryIt(ModelCatalog.require("bge-m3")));
     }
 
     @Test

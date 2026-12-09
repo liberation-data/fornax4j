@@ -14,12 +14,13 @@ Both are a `LlamaModel` loaded in another `Mode`. They run through llama.cpp's p
 
 ## Embed
 
-The embedding and reranking models on this page aren't in Fornax4j's [catalogue](/docs/guides/models/#the-catalogue),
-so they have no `fornax pull` name. Fetch each by repo and file name: with `fornax pull` and the same two arguments, or
-with the Hugging Face CLI, as below. Both use the same Hugging Face cache.
+Qwen3-Embedding 0.6B and bge-m3 are in Fornax4j's [catalogue](/docs/guides/models/#the-catalogue), as `EMBEDDING`
+sets, so `fornax pull` fetches each by its name, at the commit the catalogue pins. The other embedding and reranking
+models on this page aren't, so they have no `fornax pull` name: fetch each by repo and file name, with `fornax pull`
+and the same two arguments, or with the Hugging Face CLI. Both use the same Hugging Face cache.
 
 ```sh
-hf download Qwen/Qwen3-Embedding-0.6B-GGUF Qwen3-Embedding-0.6B-Q8_0.gguf
+fornax pull qwen3-embedding-0.6b
 ```
 
 <!-- snippet: Embeddings#embed -->
@@ -115,7 +116,7 @@ BAAI's bge-m3 is for retrieval across languages: a text and its translation embe
 one language finds passages in another. 1024-dimension vectors, 100+ languages, from a 0.6 GB GGUF. MIT.
 
 ```sh
-hf download ggml-org/bge-m3-Q8_0-GGUF bge-m3-q8_0.gguf --revision 9eba04c5d75ba5a1595e45de734d36bef4e5cb98
+fornax pull bge-m3
 ```
 
 Load it as the others, `new LlamaModel(Weights.BGE_M3, Mode.EMBED)`, or by name: `fornax.embedder("bge-m3")`, or

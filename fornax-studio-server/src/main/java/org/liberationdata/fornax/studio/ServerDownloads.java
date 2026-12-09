@@ -29,12 +29,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * <p>The catalogue is the server's: a set is downloaded when the server lists it ready (not downloading, its last
  * download not failed), and downloading while its listing says so, whoever started it. Every set of a kind the server
- * serves is offered ({@link #offered}): chat, vision, image, song, speech and transcription, the kinds Studio lists and
- * manages there ({@link ServerModels#kinds}, #560), Qwen3-ASR's transcription sets among them (#553); not video, which
- * a server serves now (#554) but Studio doesn't list or run there yet. The catalogue has no
- * embedding, stems or rerank sets: an embedding model the server knows by a short name ({@code bge-m3},
- * {@link #embedding}) is got by that name, as the server's own download route takes it (#572); any other model outside
- * the catalogue by its Hugging Face reference. A set of
+ * serves is offered ({@link #offered}): chat, vision, embedding, image, song, speech and transcription, the kinds Studio
+ * lists and manages there ({@link ServerModels#kinds}, #560), Qwen3-ASR's transcription sets among them (#553), and the
+ * embedding sets (#671), which Studio runs only on a server; not video, which a server serves now (#554) but Studio
+ * doesn't list or run there yet. The catalogue has no stems or rerank sets: a model outside the catalogue is got by
+ * its Hugging Face reference (an embedding model the server knows by a short name, {@link #embedding}, by that name,
+ * #572, though each such name is the catalogue's embedding set's now). A set of
  * several files (an image model's diffusion model, VAE and text encoder; ACE-Step's with its LM) goes to the server by
  * its id, which downloads every part it hasn't got as one download. Progress is the server's listing, polled by
  * fornax-api's client: the bytes it has of the bytes it needs (of every part it downloads, a set's), the rate worked
@@ -52,7 +52,8 @@ final class ServerDownloads implements ModelDownloads {
      * Whether a catalogue set is offered to get on the server: one of a kind Studio lists there
      * ({@link ServerModels#SERVER_KINDS}), so it is listed once it is there, that the server's download route takes, as
      * a route of the server runs it ({@link ModelCatalog#hasServerEndpoint}, the server's own check, which refuses any
-     * other set with a 400 before anything downloads). Every set of those kinds, Qwen3-ASR's among them (#553); not
+     * other set with a 400 before anything downloads). Every set of those kinds, Qwen3-ASR's and the embedding sets
+     * among them (#553, #671); not
      * video (served since #554, but not a kind Studio lists on a server yet), detection, segmentation or a voice
      * activity detector.
      */
@@ -66,6 +67,7 @@ final class ServerDownloads implements ModelDownloads {
         return switch (kind) {
             case CHAT -> Catalog.Kind.chat;
             case VISION -> Catalog.Kind.vision;
+            case EMBEDDING -> Catalog.Kind.embedding;
             case IMAGE -> Catalog.Kind.image;
             case SONG -> Catalog.Kind.song;
             case SPEECH -> Catalog.Kind.speech;

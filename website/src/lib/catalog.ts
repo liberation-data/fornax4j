@@ -136,7 +136,7 @@ export const declaredTraits = (c: Catalog): string[] => [...new Set(c.models.fla
 
 /** The guide that shows how to use a model of each kind. */
 const GUIDES: Record<string, string> = {
-    chat: 'language-models', vision: 'vision', speech: 'speech', transcription: 'speech-to-text', image: 'images', song: 'songs',
+    chat: 'language-models', vision: 'vision', embedding: 'embeddings', speech: 'speech', transcription: 'speech-to-text', image: 'images', song: 'songs',
     video: 'video', detection: 'detection', segmentation: 'detection', vad: 'speech-to-text',
 };
 export const guideFor = (kind: string): string => `/docs/guides/${GUIDES[kind] ?? 'models'}/`;

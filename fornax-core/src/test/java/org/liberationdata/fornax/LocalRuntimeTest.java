@@ -11,6 +11,7 @@ import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelRef;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.PullListener;
 
 import java.io.UncheckedIOException;
@@ -18,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -77,7 +79,8 @@ class LocalRuntimeTest {
         assertEquals(List.of(), d.models());
         assertTrue(d.allowDownloads());
         assertEquals(LocalRuntime.Loading.ON_REQUEST, d.loading(), "a call loads the model it names");
-        assertEquals(Map.of("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf",
+        assertEquals(Map.of("qwen3-embedding-0.6b",
+                "Qwen/Qwen3-Embedding-0.6B-GGUF@370f27d7550e0def9b39c1f16d3fbaa13aa67728:Qwen3-Embedding-0.6B-Q8_0.gguf",
                 "bge-m3", "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf"), d.embeddings());
         assertEquals(LocalRuntime.EMBEDDING_SHA256, d.embeddingSha256());
         assertSame(LocalModels.Wording.IN_PROCESS, d.wording());
@@ -207,13 +210,11 @@ class LocalRuntimeTest {
             assertEquals(Capability.EMBEDDING, r.models().use("bge-m3"), "known by name, though its name doesn't say");
             var absent = assertThrows(UnknownModelException.class, () -> r.models().find("BGE-M3", Capability.EMBEDDING, false));
             assertTrue(absent.getMessage().startsWith("no model bge-m3 here: it isn't downloaded"), absent.getMessage());
-            // fornax pull takes an alias or a reference, not these names: the refusal gives the reference
-            assertTrue(absent.getMessage().contains("Download it first: fornax pull " + LocalRuntime.EMBEDDINGS.get("bge-m3")
-                    + "."), absent.getMessage());
+            // catalogue sets since #671, which fornax pull takes by name: the refusal gives it
+            assertTrue(absent.getMessage().contains("Download it first: fornax pull bge-m3."), absent.getMessage());
             var qwen = assertThrows(UnknownModelException.class,
                     () -> r.models().find("qwen3-embedding-0.6b", Capability.EMBEDDING, false));
-            assertTrue(qwen.getMessage().contains("fornax pull Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf."),
-                    qwen.getMessage());
+            assertTrue(qwen.getMessage().contains("fornax pull qwen3-embedding-0.6b."), qwen.getMessage());
             var chat = assertThrows(IllegalArgumentException.class, () -> r.models().find("qwen3-4b", Capability.EMBEDDING, false));
             assertTrue(chat.getMessage().endsWith("; embeddings take qwen3-embedding-0.6b, bge-m3, or an embedding GGUF by "
                     + "org/name:TAG or path"), "both, in their order: " + chat.getMessage());
@@ -235,6 +236,76 @@ class LocalRuntimeTest {
     }
 
     /**
+     * The embedding models known by name are the catalogue's embedding sets (#671), read from them: each name its set's
+     * id, each reference its set's one file at the commit it pins, each hash its sha256, in the catalogue's order.
+     */
+    @Test
+    void theKnownEmbeddingsAreTheCataloguesEmbeddingSets() throws Exception {
+        Map<String, String> fromSets = new java.util.LinkedHashMap<>();
+        Map<String, String> hashes = new java.util.HashMap<>();
+        for (var set : ModelCatalog.of(ModelSet.Kind.EMBEDDING)) {
+            var f = set.parts().getFirst().primary();
+            fromSets.put(set.id(), f.repo() + "@" + f.revision() + ":" + f.file());
+            hashes.put(fromSets.get(set.id()), f.sha256());
+        }
+        assertEquals(List.of("qwen3-embedding-0.6b", "bge-m3"), List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
+        assertEquals(fromSets, LocalRuntime.EMBEDDINGS);
+        assertEquals(hashes, LocalRuntime.EMBEDDING_SHA256);
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            for (String name : List.of("qwen3-embedding-0.6b", "bge-m3")) {
+                // fornax pull's and the download route's set: the catalogue's, the file a load by name finds
+                assertEquals(ModelCatalog.require(name), r.models().downloadable(name.toUpperCase(Locale.ROOT)));
+                assertEquals(name, r.downloadId(name.toUpperCase(Locale.ROOT)));
+                assertEquals(Capability.EMBEDDING, r.models().use(name));
+            }
+        }
+    }
+
+    /**
+     * Now that bge-m3 is a catalogue set too, what is said of it still says it is an embedding model: its use by name
+     * alone, its kind for any use, and a chat request for it is refused, naming it one, before anything is downloaded.
+     */
+    @Test
+    void anEmbeddingSetIsAnEmbeddingModelWhateverItIsAskedFor() {
+        assertEquals(Capability.EMBEDDING, LocalModels.use("bge-m3", Map.of()));
+        assertEquals(Capability.EMBEDDING, LocalModels.use("qwen3-embedding-0.6b", Optional.empty()));
+        assertEquals("embedding", LocalModels.kind("bge-m3", Capability.EMBEDDING));
+        assertEquals("embedding", LocalModels.kind("bge-m3", Capability.CHAT), "its set's kind");
+        assertEquals(Set.of(Capability.EMBEDDING), LocalModels.traits(Capability.EMBEDDING, ModelCatalog.require("bge-m3")));
+        assertEquals(Set.of(), LocalModels.traits(Capability.CHAT, ModelCatalog.require("bge-m3")), "nothing to chat with");
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            var chat = assertThrows(IllegalArgumentException.class, () -> r.models().find("bge-m3", Capability.CHAT, false));
+            assertTrue(chat.getMessage().startsWith("bge-m3 is an embedding model; chat takes qwen3-0.6b, "), chat.getMessage());
+            var image = assertThrows(IllegalArgumentException.class, () -> r.models().find("BGE-M3", Capability.IMAGE, false));
+            assertTrue(image.getMessage().startsWith("bge-m3 is an embedding model; image generation takes "), image.getMessage());
+        }
+        // a runtime that wasn't given it by name doesn't serve it, and says so, not that it is of the wrong kind
+        var d = settings(List.of());
+        try (var r = new LocalRuntime(new LocalRuntime.Settings(d.hub(), d.budgetBytes(), null, d.contextSize(), 1, d.models(),
+                false, Map.of(), Map.of(), d.wording(), d.pulls(), d.log()))) {
+            var e = assertThrows(UnknownModelException.class, () -> r.models().find("bge-m3", Capability.EMBEDDING, false));
+            assertTrue(e.getMessage().startsWith("no model bge-m3 here: it isn't among the embedding models this application "
+                    + "knows by name; embeddings take an embedding GGUF by org/name:TAG or path"), e.getMessage());
+        }
+    }
+
+    /** A downloaded embedding set is listed once, as the embedding model it is, whatever uses are listed. */
+    @Test
+    void aDownloadedEmbeddingSetIsListedOnce() throws Exception {
+        var ref = ModelRef.parse(LocalRuntime.EMBEDDINGS.get("bge-m3"));
+        Path file = dir.resolve("hf/models--" + ref.repo().replace("/", "--") + "/snapshots/" + ref.revision() + "/" + ref.tag());
+        Files.createDirectories(file.getParent());
+        Files.write(file, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            var listed = r.models().here(LocalModels.USES).stream().filter(h -> h.id().equals("bge-m3")).toList();
+            assertEquals(1, listed.size(), listed.toString());
+            assertEquals(Capability.EMBEDDING, listed.getFirst().use());
+            assertEquals(Set.of(Capability.EMBEDDING), listed.getFirst().traits());
+            assertTrue(r.models().here(Set.of(Capability.CHAT)).stream().noneMatch(h -> h.id().equals("bge-m3")), "not a chat model");
+        }
+    }
+
+    /**
      * Another commit's bge-m3 (an {@code hf download} without its revision, once main moves on) isn't the pinned file:
      * it isn't listed or served as downloaded, since loading it would fetch the pinned one.
      */
@@ -252,29 +323,32 @@ class LocalRuntimeTest {
             assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().noneMatch(h -> h.id().equals("bge-m3")));
             var e = assertThrows(UnknownModelException.class, () -> r.models().find("bge-m3", Capability.EMBEDDING, false));
             assertTrue(e.getMessage().startsWith("no model bge-m3 here: it isn't downloaded"), e.getMessage());
-            assertTrue(e.getMessage().contains("fornax pull " + LocalRuntime.EMBEDDINGS.get("bge-m3")), "the pinned one: " + e.getMessage());
+            assertTrue(e.getMessage().contains("fornax pull bge-m3."), "the catalogue's, the pinned one: " + e.getMessage());
         }
     }
 
     /**
      * Another commit's bge-m3 that links to the blob of the pinned file's sha256 is the pinned file, as a catalogue
-     * file's copy is: listed, found, and served offline from that snapshot.
+     * file's copy is: listed, found, and served offline from that snapshot. So is Qwen3 Embedding's, pinned since #671:
+     * one downloaded from its repo's main before then, at another commit, is still found, not downloaded again.
      */
     @Test
     void anotherCommitsLinkToThePinnedEmbeddingsBlobIsIt() throws Exception {
-        String reference = LocalRuntime.EMBEDDINGS.get("bge-m3");
-        var ref = ModelRef.parse(reference);
-        Path repo = dir.resolve("hf/models--" + ref.repo().replace("/", "--"));
-        Path blob = repo.resolve("blobs/" + LocalRuntime.EMBEDDING_SHA256.get(reference));
-        Files.createDirectories(blob.getParent());
-        Files.write(blob, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
-        Path file = repo.resolve("snapshots/" + "0".repeat(40) + "/" + ref.tag());
-        Files.createDirectories(file.getParent());
-        Files.createSymbolicLink(file, file.getParent().relativize(blob));
-        try (var r = new LocalRuntime(settings(List.of()))) {
-            assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().anyMatch(h -> h.id().equals("bge-m3")));
-            assertEquals(Optional.of(file), r.models().embeddingFile("bge-m3"));
-            assertEquals(file, r.models().find("bge-m3", Capability.EMBEDDING, true).file("gguf"), "offline: no Hub needed");
+        for (String name : List.of("bge-m3", "qwen3-embedding-0.6b")) {
+            String reference = LocalRuntime.EMBEDDINGS.get(name);
+            var ref = ModelRef.parse(reference);
+            Path repo = dir.resolve("hf/models--" + ref.repo().replace("/", "--"));
+            Path blob = repo.resolve("blobs/" + LocalRuntime.EMBEDDING_SHA256.get(reference));
+            Files.createDirectories(blob.getParent());
+            Files.write(blob, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+            Path file = repo.resolve("snapshots/" + "0".repeat(40) + "/" + ref.tag());
+            Files.createDirectories(file.getParent());
+            Files.createSymbolicLink(file, file.getParent().relativize(blob));
+            try (var r = new LocalRuntime(settings(List.of()))) {
+                assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().anyMatch(h -> h.id().equals(name)), name);
+                assertEquals(Optional.of(file), r.models().embeddingFile(name));
+                assertEquals(file, r.models().find(name, Capability.EMBEDDING, true).file("gguf"), "offline: no Hub needed");
+            }
         }
     }
 

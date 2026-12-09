@@ -144,7 +144,7 @@ record CatalogueBenchmarks(int schemaVersion, String about, Map<String, String> 
             case CHAT, VISION -> "chat";
             case IMAGE -> "image";
             case SPEECH, TRANSCRIPTION, SONG, VAD -> "audio";
-            case VIDEO, DETECTION, SEGMENTATION -> "none (not measured)";
+            case EMBEDDING, VIDEO, DETECTION, SEGMENTATION -> "none (not measured)";
         };
     }
 }

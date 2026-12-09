@@ -19,8 +19,9 @@ import java.util.stream.Stream;
  * Searches a folder of text files: splits them into passages, embeds the passages with Qwen3-Embedding, finds the
  * passages nearest the query, and reranks those with Qwen3-Reranker. Everything in memory, no vector database.
  * Usage: Search [folder] ["query"] [-Dk=5] [-Drerank=false]. Defaults: the repository's docs/ and a sample question.
- * Models (not in Fornax4j's catalogue, so fetched by repo and file, with fornax pull or, as here, the Hugging Face CLI):
- *         hf download Qwen/Qwen3-Embedding-0.6B-GGUF Qwen3-Embedding-0.6B-Q8_0.gguf
+ * Models: the embedder is in Fornax4j's catalogue; the reranker isn't, so it is fetched by repo and file, with
+ * fornax pull or, as here, the Hugging Face CLI:
+ *         fornax pull qwen3-embedding-0.6b
  *         hf download ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF qwen3-reranker-0.6b-q8_0.gguf
  */
 public class Search {

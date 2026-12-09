@@ -4,6 +4,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -463,17 +465,43 @@ class ServerDownloadsTest {
 
     /**
      * An embedding model the server knows by a short name goes to the server's download route by that name, in its own
-     * case, as the server's route takes it, not as a reference the Hub would refuse (#572).
+     * case, as the server's route takes it, not as a reference the Hub would refuse (#572). It is the catalogue's set
+     * of that name since #671, so its row is the one downloading, not a reference followed apart from the sets.
      */
     @Test void anEmbeddingModelGoesToTheServerByItsShortName() throws Exception {
         var stream = pullAsync(" BGE-M3 ");
         await(() -> !remote.downloads.isEmpty(), "the download route");
-        assertEquals(List.of("bge-m3"), Json.object(call("GET", "/api/catalogue", null).body()).get("following"));
+        assertEquals(List.of(), Json.object(call("GET", "/api/catalogue", null).body()).get("following"));
+        assertEquals(true, catalogued("bge-m3").get("downloading"));
         remote.finish("bge-m3", null, null);
         event(stream.get(10, TimeUnit.SECONDS), "done");
         assertEquals(List.of("POST bge-m3"), remote.downloads);
         assertEquals("qwen3-embedding-0.6b", ServerDownloads.embedding("Qwen3-Embedding-0.6B"));
         assertNull(ServerDownloads.embedding("bge-m4"));
+    }
+
+    /**
+     * The catalogue's embedding sets (#671) are offered on a server, as Studio lists and loads the server's embedders,
+     * kind {@code embedding}, with the one file each pins and what the catalogue declares; and one goes to the server's
+     * download route by its id, as any set does.
+     */
+    @Test void theEmbeddingSetsAreOfferedOnTheServer() throws Exception {
+        remote.served = Map.of("bge-m3", List.of("embedding"));
+        for (String id : List.of("qwen3-embedding-0.6b", "bge-m3")) {
+            assertTrue(ServerDownloads.offered(ModelCatalog.require(id)), id);
+            var set = catalogued(id);
+            assertEquals("embedding", set.get("kind"), id);
+            assertEquals(List.of("embedding"), set.get("capabilities"), id);
+            assertEquals(1, ((List<?>) set.get("parts")).size(), id);
+        }
+        assertEquals("PRESENT", catalogued("bge-m3").get("state"), "as the server has it");
+        assertEquals("MISSING", catalogued("qwen3-embedding-0.6b").get("state"));
+        assertEquals(Catalog.Kind.embedding, ServerDownloads.kind(ModelSet.Kind.EMBEDDING));
+        var stream = pullAsync("qwen3-embedding-0.6b");
+        await(() -> remote.downloads.contains("POST qwen3-embedding-0.6b"), "the download route");
+        remote.finish("qwen3-embedding-0.6b", null, null);
+        event(stream.get(10, TimeUnit.SECONDS), "done");
+        assertEquals(List.of("POST qwen3-embedding-0.6b"), remote.downloads);
     }
 
     /**
@@ -550,8 +578,8 @@ class ServerDownloadsTest {
         @SuppressWarnings("unchecked")
         var kinds = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
                 .map(m -> ((Map<String, Object>) m).get("kind")).collect(java.util.stream.Collectors.toSet());
-        assertEquals(java.util.Set.of("chat", "vision", "image", "song", "speech", "transcription"), kinds,
-                "the catalogue has no embedding, stems or rerank sets: those are got by reference");
+        assertEquals(java.util.Set.of("chat", "vision", "embedding", "image", "song", "speech", "transcription"), kinds,
+                "the catalogue has no stems or rerank sets: those are got by reference");
         assertTrue(remote.downloads.isEmpty(), "listing downloads nothing");
     }
 

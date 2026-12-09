@@ -502,6 +502,26 @@ class PullsTest {
         assertEquals("PRESENT", entry.get("state"), entry.toString());
     }
 
+    /**
+     * Studio runs no embedding model on this computer, only on a Fornax4j Server (#671): its local catalogue doesn't
+     * offer the catalogue's embedding sets, and a plan or pull of one is refused, saying where to get it, before the
+     * Hub is asked; every other kind is offered, detection and the voice activity detector among them.
+     */
+    @Test void theEmbeddingSetsArentOfferedOnThisComputer() throws Exception {
+        var standard = Pulls.standard(new Catalog(dir.resolve("hub"), List.of()));
+        @SuppressWarnings("unchecked") var ids = standard.catalogue().stream().map(m -> ((Map<String, Object>) m).get("id")).toList();
+        assertFalse(ids.contains("bge-m3") || ids.contains("qwen3-embedding-0.6b"), ids.toString());
+        assertTrue(ids.containsAll(List.of("qwen3-4b", "grounding-dino-tiny", "silero-vad")), ids.toString());
+        assertEquals(org.liberationdata.fornax.hub.ModelCatalog.all().size() - 2, ids.size(), "all but the two embedding sets");
+        for (String id : List.of("bge-m3", "Qwen3-Embedding-0.6B")) {
+            var e = assertThrows(IllegalArgumentException.class, () -> standard.id(id));
+            assertTrue(e.getMessage().endsWith(" isn't downloaded to this computer: Studio runs embedding models on a Fornax4j "
+                    + "Server, so get it there"), e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> standard.plan(id, null));
+        }
+        assertTrue(standard.sets().stream().anyMatch(s -> s.id().equals("bge-m3")), "still the server's to offer");
+    }
+
     /** Plans the gated set with the app's token, then with it forgotten; in a JVM of its own, to set hf's login. */
     static final class KeptThenForgotten {
         public static void main(String[] a) throws Exception {

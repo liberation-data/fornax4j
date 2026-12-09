@@ -74,7 +74,7 @@ public final class CatalogPage {
             new Segment("video", "Video", List.of(Capability.VIDEO), List.of(Kind.VIDEO)),
             new Segment("audio", "Audio", List.of(Capability.SPEECH, Capability.TRANSCRIPTION, Capability.SONG, Capability.STEMS),
                     List.of(Kind.SPEECH, Kind.TRANSCRIPTION, Kind.SONG, Kind.VAD)),
-            new Segment("embeddings", "Embeddings", List.of(Capability.EMBEDDING, Capability.RERANK), List.of()));
+            new Segment("embeddings", "Embeddings", List.of(Capability.EMBEDDING, Capability.RERANK), List.of(Kind.EMBEDDING)));
 
     /**
      * The models the landing page shows, in the order it shows them: each segment takes the first six of these it has
@@ -87,7 +87,8 @@ public final class CatalogPage {
             "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b",
             "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo",
             "ltx-2.5-distilled", "ltx-2.5-dev",
-            "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2");
+            "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2",
+            "qwen3-embedding-0.6b", "bge-m3");
 
     /**
      * One line about a model, for its card. A model with none gets its kind and engine ("A chat model, on llama.cpp"),
@@ -113,6 +114,8 @@ public final class CatalogPage {
             Map.entry("gemma4-26b", "Google's Gemma 4 mixture of experts: chat and images."),
             Map.entry("qwen3.8-27b", "Chat and images, for 32 GB machines."),
             Map.entry("inkling-2-mini", "Chat and images, for 32 GB machines."),
+            Map.entry("qwen3-embedding-0.6b", "Text embeddings for search and RAG, in 100+ languages."),
+            Map.entry("bge-m3", "Text embeddings in 100+ languages: a text and its translation land close together."),
             Map.entry("kokoro", "Fast, natural text to speech with built-in voices."),
             Map.entry("zonos3-mini", "Text to speech with 27 voices, British and Irish English among them."),
             Map.entry("voxcpm2", "Text to speech that designs a voice from a description."),

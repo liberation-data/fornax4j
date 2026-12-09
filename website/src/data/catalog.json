@@ -28,9 +28,9 @@
   }, {
     "id" : "embeddings",
     "label" : "Embeddings",
-    "count" : 0
+    "count" : 2
   } ],
-  "featured" : [ "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3-0.6b", "hy-mt3-7b", "gpt-oss-120b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b", "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo", "ltx-2.5-distilled", "ltx-2.5-dev", "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2" ],
+  "featured" : [ "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3-0.6b", "hy-mt3-7b", "gpt-oss-120b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b", "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo", "ltx-2.5-distilled", "ltx-2.5-dev", "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2", "qwen3-embedding-0.6b", "bge-m3" ],
   "models" : [ {
     "id" : "qwen3-0.6b",
     "aliases" : [ ],
@@ -894,6 +894,78 @@
       "bytes" : 32953136579,
       "basis" : "measured",
       "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "qwen3-embedding-0.6b",
+    "aliases" : [ ],
+    "title" : "Qwen3 Embedding 0.6B",
+    "kind" : "embedding",
+    "engine" : {
+      "id" : "llama.cpp",
+      "name" : "llama.cpp",
+      "module" : "fornax-llama"
+    },
+    "line" : "Text embeddings for search and RAG, in 100+ languages.",
+    "capabilities" : [ "embedding" ],
+    "segments" : [ "embeddings" ],
+    "featured" : true,
+    "gated" : false,
+    "license" : {
+      "name" : "apache-2.0",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "Qwen/Qwen3-Embedding-0.6B-GGUF",
+      "revision" : "370f27d7550e0def9b39c1f16d3fbaa13aa67728"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "Qwen/Qwen3-Embedding-0.6B-GGUF",
+      "file" : "Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "revision" : "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+      "bytes" : 639150592
+    } ],
+    "downloadBytes" : 639150592,
+    "memory" : {
+      "bytes" : 766980710,
+      "basis" : "estimate",
+      "note" : "estimate: 1.2 × the download"
+    }
+  }, {
+    "id" : "bge-m3",
+    "aliases" : [ ],
+    "title" : "BGE-M3",
+    "kind" : "embedding",
+    "engine" : {
+      "id" : "llama.cpp",
+      "name" : "llama.cpp",
+      "module" : "fornax-llama"
+    },
+    "line" : "Text embeddings in 100+ languages: a text and its translation land close together.",
+    "capabilities" : [ "embedding" ],
+    "segments" : [ "embeddings" ],
+    "featured" : true,
+    "gated" : false,
+    "license" : {
+      "name" : "mit",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "ggml-org/bge-m3-Q8_0-GGUF",
+      "revision" : "9eba04c5d75ba5a1595e45de734d36bef4e5cb98"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "ggml-org/bge-m3-Q8_0-GGUF",
+      "file" : "bge-m3-q8_0.gguf",
+      "revision" : "9eba04c5d75ba5a1595e45de734d36bef4e5cb98",
+      "bytes" : 634553760
+    } ],
+    "downloadBytes" : 634553760,
+    "memory" : {
+      "bytes" : 761464512,
+      "basis" : "estimate",
+      "note" : "estimate: 1.2 × the download"
     }
   }, {
     "id" : "kokoro",
@@ -2114,6 +2186,12 @@
         "Qwen3-0.6B-Q8_0.gguf" : 639446688
       }
     },
+    "Qwen/Qwen3-Embedding-0.6B-GGUF@370f27d7550e0def9b39c1f16d3fbaa13aa67728" : {
+      "license" : "apache-2.0",
+      "files" : {
+        "Qwen3-Embedding-0.6B-Q8_0.gguf" : 639150592
+      }
+    },
     "Qwen/Qwen3-VL-4B-Instruct-GGUF@1cd86afb9a95c410a6038ab3b40d8b578c892266" : {
       "license" : "apache-2.0",
       "files" : {
@@ -2218,6 +2296,12 @@
       "files" : {
         "ZONOS3-Mini-Q8_0.gguf" : 854726208,
         "mmproj-ZONOS3-Mini-F32.gguf" : 1142502880
+      }
+    },
+    "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98" : {
+      "license" : "mit",
+      "files" : {
+        "bge-m3-q8_0.gguf" : 634553760
       }
     },
     "ggml-org/gemma-4-E4B-it-GGUF@8903cb408c7df39cde2ed15fac397e6d7be92951" : {

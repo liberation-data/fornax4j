@@ -54,19 +54,26 @@ import java.util.function.Consumer;
 public final class LocalRuntime implements AutoCloseable {
 
     /**
-     * The embedding models known by name, each to its {@code org/name[@revision]:file} reference: fornax-llama's
-     * {@code LlamaModel.Weights.QWEN3_EMBEDDING_0_6B} and {@code BGE_M3}, which a test there pins this to. Here rather
-     * than in fornax-llama, as whichever provider makes the runtime first makes its {@link LocalModels}, and that need
-     * not be llama's. bge-m3's is at the commit it was checked at, so a download is that file ({@link #EMBEDDING_SHA256}
-     * has its hash). In this order, so lists and messages name them the same way every run.
+     * The embedding models known by name, each to its {@code org/name@revision:file} reference: the catalogue's
+     * embedding sets ({@link ModelCatalog#of} {@link ModelSet.Kind#EMBEDDING}), read from it so the two can't drift
+     * apart, each at the commit its set pins, so a download is that file ({@link #EMBEDDING_SHA256} has its hash).
+     * fornax-llama's {@code LlamaModel.Weights.QWEN3_EMBEDDING_0_6B} and {@code BGE_M3} are the same files, which a test
+     * there pins this to. Here rather than in fornax-llama, as whichever provider makes the runtime first makes its
+     * {@link LocalModels}, and that need not be llama's. In the catalogue's order, so lists and messages name them the
+     * same way every run.
      */
     public static final Map<String, String> EMBEDDINGS = embeddings();
 
     private static Map<String, String> embeddings() {
         Map<String, String> m = new LinkedHashMap<>();
-        m.put("qwen3-embedding-0.6b", "Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf");
-        m.put("bge-m3", "ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf");
+        for (ModelSet s : ModelCatalog.of(ModelSet.Kind.EMBEDDING)) m.put(s.id(), reference(s));
         return Collections.unmodifiableMap(m);
+    }
+
+    /** An embedding set's one file as a reference, at the commit the catalogue pins it to. */
+    private static String reference(ModelSet s) {
+        ModelSet.Source f = s.parts().getFirst().primary();
+        return new ModelRef(f.repo(), f.revision(), f.file()).toString();
     }
 
     /**
@@ -75,8 +82,9 @@ public final class LocalRuntime implements AutoCloseable {
      * is it too, as a catalogue file's is. By reference rather than by name, as the hash is the file's at that commit,
      * not whatever a caller calls bge-m3.
      */
-    public static final Map<String, String> EMBEDDING_SHA256 = Map.of(EMBEDDINGS.get("bge-m3"),
-            "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173");
+    public static final Map<String, String> EMBEDDING_SHA256 = ModelCatalog.of(ModelSet.Kind.EMBEDDING).stream()
+            .collect(java.util.stream.Collectors.toUnmodifiableMap(LocalRuntime::reference,
+                    s -> s.parts().getFirst().primary().sha256()));
 
     /**
      * How models are found and kept: one record, so a server states every choice once and the defaults are in one place.
