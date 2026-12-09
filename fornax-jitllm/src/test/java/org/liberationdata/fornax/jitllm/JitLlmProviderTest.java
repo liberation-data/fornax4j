@@ -9,6 +9,14 @@ import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelRefusedException;
 import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.Reranker;
+import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.Message;
+import org.liberationdata.fornax.api.Embedder;
+import org.liberationdata.fornax.api.ChatRequest;
+import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -157,6 +165,64 @@ class JitLlmProviderTest {
             Found f = new Found("EMBEDDING:bge-m3", "bge-m3", Capability.EMBEDDING, Map.of("gguf", bert), null);
             var refused = assertThrows(IllegalArgumentException.class, () -> p.load(f));
             assertFalse(refused instanceof ModelRefusedException, "the lease makes it one, as it does the lookup's");
+            assertEquals("bge-m3 is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", refused.getMessage());
+        }
+    }
+
+    /**
+     * A model it opens is fornax-api's Chat or Embedder, as its traits say, and refuses an interface they don't list as
+     * every provider does, where it was a name and traits only and a cast failed (#567).
+     */
+    @Test void aModelIsTheInterfacesItsTraitsListAndNoOther() {
+        try (var p = provider(1)) {
+            Model chat = p.open("qwen3-4b");
+            assertTrue(chat.capabilities().contains(Capability.CHAT), chat.capabilities().toString());
+            assertSame(chat, chat.as(Chat.class));
+            assertEquals(Capability.RERANK, assertThrows(UnsupportedCapabilityException.class, () -> chat.as(Reranker.class)).asked());
+            Model embedder = p.open("qwen3-embedding-0.6b");
+            assertTrue(embedder.capabilities().contains(Capability.EMBEDDING), embedder.capabilities().toString());
+            assertSame(embedder, embedder.as(Embedder.class));
+            assertEquals(Capability.CHAT, assertThrows(UnsupportedCapabilityException.class, () -> embedder.as(Chat.class)).asked());
+            assertThrows(UnsupportedCapabilityException.class, () -> ((Chat) embedder).chat(List.of(Message.user("hi"))));
+            assertThrows(UnsupportedCapabilityException.class, () -> ((Embedder) chat).embed(List.of("a")));
+        }
+    }
+
+    /** A chat or embedding fornax-api asks for is refused as the server refuses it, before anything loads. */
+    @Test void aHandlesRequestIsRefusedBeforeLoadingAnything() {
+        var p = provider(1);
+        Chat chat = p.open("qwen3-4b").as(Chat.class);
+        Embedder embedder = p.open("qwen3-embedding-0.6b").as(Embedder.class);
+        assertEquals("messages can't be empty",
+                assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ChatRequest.of(List.of()), d -> {})).getMessage());
+        assertEquals("temperature must be a number from 0 to 2", assertThrows(IllegalArgumentException.class,
+                () -> chat.chat(ChatRequest.of(List.of(Message.user("hi"))).withTemperature(3), d -> {})).getMessage());
+        // what jitllm can't take, with its message: not a load (offline, of a model that isn't here) first
+        var hi = ChatRequest.of(List.of(Message.user("hi")));
+        assertEquals("tools aren't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
+                () -> chat.chatAsync(hi.withTools(List.of(new Tool("f", null, "{\"type\":\"object\"}"))), d -> {})).getMessage());
+        assertEquals("json_schema isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
+                () -> chat.chatAsync(hi.withResponseSchema("{\"type\":\"object\"}"), d -> {})).getMessage());
+        // an embedding the server would refuse, before its model is loaded
+        assertEquals("texts can't be empty", assertThrows(IllegalArgumentException.class, () -> embedder.embed(List.of())).getMessage());
+        assertEquals("texts can't have an empty string: it has no tokens to embed",
+                assertThrows(IllegalArgumentException.class, () -> embedder.embed(List.of("a", ""))).getMessage());
+        assertEquals("texts can't have a NUL character in them",
+                assertThrows(IllegalArgumentException.class, () -> embedder.embed(List.of("a\0"))).getMessage());
+        p.close();
+        assertEquals("this Fornax is closed",
+                assertThrows(IllegalStateException.class, () -> chat.chat(List.of(Message.user("hi")))).getMessage());
+        assertEquals("this Fornax is closed",
+                assertThrows(IllegalStateException.class, () -> embedder.embed(List.of("a"))).getMessage());
+    }
+
+    /** A BERT embedding model (bge-m3) opened as an Embedder is refused for itself, as the server refuses it: jitllm has no BERT. */
+    @Test void aBertModelsHandleRefusesItsEmbedding() throws Exception {
+        Files.write(Files.createDirectories(dir.resolve("models")).resolve("bge-m3-q8_0.gguf"), BERT);
+        try (var p = provider(1)) {
+            Embedder bge = p.open("bge-m3").as(Embedder.class);
+            var refused = assertThrows(ModelRefusedException.class, () -> bge.embed(List.of("a")));
             assertEquals("bge-m3 is a BERT model, which this server's language engine (jitllm) doesn't run; "
                     + "the llama.cpp engine does", refused.getMessage());
         }

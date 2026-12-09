@@ -6,9 +6,17 @@ import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelRefusedException;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.ChatDelta;
+import org.liberationdata.fornax.api.ChatRequest;
+import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.internal.ChatAssembly;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
@@ -16,11 +24,13 @@ import org.liberationdata.fornax.internal.JsonChat;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.llama.LlamaProvider;
 
 import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -29,8 +39,9 @@ import java.util.function.Consumer;
  * {@code LlamaProvider}, so the two engines share one pool, one {@code close()} and one way of finding models.
  *
  * <p>Not found through {@link java.util.ServiceLoader}: jitllm has no fornax-api plan yet, so {@code Fornax.open()}
- * doesn't run it, and a {@link #model} it opens is a name and traits only, without fornax-api's {@code Chat} or
- * {@code Embedder}. The server makes it from its {@link Factory} when its language engine is jitllm.
+ * doesn't run it. The server makes it from its {@link Factory} when its language engine is jitllm, and a model the
+ * server's own {@code Fornax} opens on it (Studio's, say) is fornax-api's {@code Chat} and {@code Embedder}, run as the
+ * server's routes run them ({@link Handle}).
  *
  * <p>jitllm has no slots: a model answers one request at a time, and a runtime with {@code parallel} above 1 is
  * refused. It runs no vision models and no BERT models (bge-m3), and takes no images.
@@ -174,8 +185,48 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
         return EngineFailure.code(e).isPresent() ? new IllegalArgumentException(EngineFailure.withoutCode(e), e) : e;
     }
 
-    /** A model by name and traits: the server runs it through the provider's {@link JsonChat}, not through a handle. */
-    static final class Handle extends InProcessProvider.Handle {
+    /**
+     * A chat or embedding model, as fornax-api's {@link Chat} and {@link Embedder}: every interface jitllm has, its
+     * traits saying which it may be used as. A chat goes to the engine as a server's request does, through llama.cpp's
+     * handles' own request and reply ({@link LlamaProvider#request(ChatRequest)}, {@link LlamaProvider#streamed}). A
+     * request jitllm can't take (tools, a response schema) is refused with jitllm's message, as a server's 400 gives it,
+     * but before anything is loaded or downloaded, as fornax-api's chat refuses a request (#567).
+     */
+    final class Handle extends InProcessProvider.Handle implements Chat, Embedder {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+        @Override public Reply chat(List<Message> messages) { return chat(ChatRequest.of(messages), d -> {}); }
+
+        @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
+            return chatAsync(ChatRequest.of(messages), d -> {});
+        }
+
+        /**
+         * One request at a time: cancelling the future stops this one, through the model's {@code cancel()}, as a
+         * server's client that hangs up stops it. Its load is told to {@code onDelta} as the pool runs it.
+         */
+        @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
+            Requests.chat(request, this::need);
+            String engineRequest = LlamaProvider.request(request);
+            try { ChatJson.parse(engineRequest); }   // what jitllm can't take, before its model is loaded for nothing
+            catch (IllegalStateException e) { throw EngineFailure.typed(e); }
+            var into = new ChatAssembly(onDelta);
+            LoadListener loads = LoadListener.of(into::loading, into::loaded);
+            CompletableFuture<Reply> reply = callAsync(id(), Capability.CHAT, loads,
+                    (JitLlmModel m, CompletableFuture<Reply> out) -> {
+                        Stopper stop = new Stopper();
+                        out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
+                        return LlamaProvider.streamed(into,
+                                onContent -> stop.during(m::cancel, () -> m.chatJson(engineRequest, onContent)));
+                    });
+            reply.whenComplete((r, e) -> { if (reply.isCancelled()) into.cancel(); });
+            return reply;
+        }
+
+        /** A text longer than the context is the request's fault, as on a server ({@link #embedError}). */
+        @Override public Embeddings embed(List<String> texts) {
+            need(Capability.EMBEDDING);
+            return JitLlmProvider.this.embed(id(), Requests.texts(texts));
+        }
     }
 }
