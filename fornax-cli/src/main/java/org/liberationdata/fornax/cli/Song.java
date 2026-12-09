@@ -3,6 +3,7 @@ package org.liberationdata.fornax.cli;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.acestep.AceStepProvider;
+import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -38,7 +39,7 @@ final class Song {
 
               --lyrics FILE        the words to sing, with section tags such as [Verse] and [Chorus]; - reads stdin;
                                    [Instrumental] makes an instrumental
-              --seconds N          length (default 30)
+              --seconds N          length (default 30, at most 600)
               --seed N             default random; the seed is printed, to make the same song again
               --out FILE           where to write it (default song.wav here, numbered rather than overwrite one;
                                    a folder, or a name ending in /, puts song.wav in it)
@@ -87,12 +88,18 @@ final class Song {
      * lyrics null: the set writes its own if it has a lyric LM (an ACE-Step set with an {@code lm}, or YuE2), else an
      * instrumental. It is the one its engine's check ({@link AceStepModel#checked} or {@link Yue2Model#checked})
      * returns, so that this refuses what that refuses. An ACE-Step description over {@link AceStepModel#MAX_CAPTION} is
-     * refused here first only to name it as the user gave it (checked would say caption).
+     * refused here first only to name it as the user gave it (checked would say caption). A YuE2 song over
+     * {@link Requests#MAX_SONG_SECONDS} is refused here too, as ACE-Step's check refuses one: yue2.cpp takes longer, but
+     * Fornax4j makes at most that (#587).
      *
      * @throws IllegalArgumentException for a request {@link AceStepModel#checked} or {@link Yue2Model#checked} refuses
      */
     static String request(ModelSet m, String description, String lyrics, int seconds, long seed) {
-        if (!m.engine().equals("acestep.cpp")) return Yue2Model.checked(Yue2Provider.request(description, lyrics, seconds, seed, null));
+        if (!m.engine().equals("acestep.cpp")) {
+            if (seconds > Requests.MAX_SONG_SECONDS)
+                throw new IllegalArgumentException("duration must be at most " + Requests.MAX_SONG_SECONDS + " seconds");
+            return Yue2Model.checked(Yue2Provider.request(description, lyrics, seconds, seed, null));
+        }
         if (description.length() > AceStepModel.MAX_CAPTION)
             throw new IllegalArgumentException("the description can be at most " + AceStepModel.MAX_CAPTION + " characters, not "
                     + description.length());
