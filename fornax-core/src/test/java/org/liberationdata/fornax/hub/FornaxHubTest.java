@@ -379,6 +379,36 @@ class FornaxHubTest {
         assertFalse(second.contains(Phase.DOWNLOADING), second.toString());
     }
 
+    /**
+     * A pull interrupted while another of the same file waits on its lock (a video job's set, its job deleted, while a
+     * download of the set was asked for too: #605) stops alone: the waiting one takes the lock over, resumes from the
+     * partial file, and ends with the whole file.
+     */
+    @Test void interruptingAPullThatAnotherWaitsOnLetsTheOtherTakeItOver() throws Exception {
+        var f = fake.add(REPO, "big.gguf", 1_000_000, true);
+        fake.pauseMillis = 20;
+        var set = set("one", Part.of("model", REPO, "big.gguf"));
+        List<Throwable> thrown = new ArrayList<>();
+        CountDownLatch someBytes = new CountDownLatch(1), waiting = new CountDownLatch(1);
+        Thread t = Thread.ofPlatform().start(() -> {
+            try { hub().pull(set, p -> { if (p.bytesDone() > 0) someBytes.countDown(); }); }
+            catch (Throwable e) { thrown.add(e); }
+        });
+        assertTrue(someBytes.await(30, TimeUnit.SECONDS));
+        PullTask other = hub().pullAsync(set, p -> { if (p.phase() == Phase.WAITING) waiting.countDown(); });
+        assertTrue(waiting.await(30, TimeUnit.SECONDS), "the other pull waits on the first's lock");
+        t.interrupt();
+        t.join(30_000);
+        assertFalse(t.isAlive());
+        assertInstanceOf(CancellationException.class, thrown.get(0));
+
+        fake.pauseMillis = 0;
+        assertArrayEquals(f.content(), Files.readAllBytes(other.result().get(60, TimeUnit.SECONDS).get("model")));
+        assertEquals(2, fake.gets(f), "the other pull resumed what the first left");
+        assertTrue(fake.ranges.stream().anyMatch(r -> r.startsWith(f.etag() + " bytes=") && !r.endsWith("bytes=0-")), fake.ranges.toString());
+        assertEquals(State.PRESENT, hub().status(set).state());
+    }
+
     @Test void whereLinksFailAPullThatWaitedUsesTheOthersCopyAndDoesNotCopyAgain() throws Exception {
         var f = fake.add(REPO, "big.gguf", 400_000, true);
         fake.pauseMillis = 10;

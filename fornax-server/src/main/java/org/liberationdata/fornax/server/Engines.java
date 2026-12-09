@@ -210,8 +210,9 @@ interface Engines extends AutoCloseable {
 
     /**
      * The clip of a job {@link #checkVideo} gave, on the calling thread, {@code progress} told how far it has got.
-     * {@code stop} ends it between the engine's steps; it then waits for the model to be given back, so that the next
-     * clip finds it free, and throws a {@link java.util.concurrent.CancellationException}.
+     * {@code stop} ends it while its set is downloaded for it, or between the engine's steps, after which it waits for the
+     * model to be given back, so that the next clip finds it free; either way it throws a
+     * {@link java.util.concurrent.CancellationException}.
      */
     default Video video(VideoJob job, Consumer<VideoProgress> progress, Stopper stop) {
         throw new IllegalStateException("this server makes no video");

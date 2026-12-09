@@ -648,7 +648,8 @@ final class ProviderEngines implements Engines {
      * fornax-sd's {@link VideoMaker}, its async clip waited for here: the set found and leased as every route's model
      * is ({@link #find}), so that one unloaded meanwhile where models load only when told to fails with a 409's
      * {@code model_not_loaded}, and one that doesn't fit with {@code insufficient_memory}. {@code progress} is told first
-     * whether the set loads, then what the provider tells. A stop cancels the provider's future, which stops the engine
+     * whether the set loads, then what the provider tells. A stop while the set is found stops its download
+     * ({@link #found}); after, it cancels the provider's future, which stops the engine
      * between its steps; this then waits for the set to be given back ({@link #givenBack}), so that the next clip doesn't
      * load beside one still finishing its step.
      */
