@@ -146,6 +146,16 @@ int main() {
         check(fornax_sd_ctx_create(nullptr, &h) == SD_STATUS_LOAD_FAILED && !h, "a load sd.cpp refuses gives its status and no handle");
         check(fornax_sd_ctx_create(nullptr, nullptr) == SD_STATUS_INVALID_ARGUMENT, "and a null out is refused");
         check(fornax_sd_generate_image(nullptr, nullptr, &r) == SD_STATUS_INVALID_ARGUMENT, "as is a null handle");
+        check(fornax_sd_generate_video(nullptr, nullptr, &r) == SD_STATUS_INVALID_ARGUMENT, "for a video too");
+        check(fornax_sd_upscale(nullptr, nullptr, &r) == SD_STATUS_INVALID_ARGUMENT, "and an upscaler");
+        check(fornax_sd_upscaler_free(nullptr) == 0, "closing none of those does nothing");
+        fornax_sd_ctx * live = nullptr;
+        g_next = next::ok;
+        fornax_sd_ctx_create(nullptr, &live);
+        const int runs = g_runs;
+        check(fornax_sd_generate_image(live, nullptr, nullptr) == SD_STATUS_INVALID_ARGUMENT && g_runs == runs, "a null out is refused before the run");
+        fornax_sd_ctx_free(live);
+        g_next = next::status;
         check(fornax_sd_ctx_free(nullptr) == 0, "and closing none does nothing");
         g_next = next::throws;
         check(fornax_sd_ctx_create(nullptr, &h) == SD_STATUS_LOAD_FAILED && !h, "a load that throws gives no handle");

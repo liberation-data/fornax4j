@@ -8,7 +8,8 @@ of the device's, waits for nothing and starts nothing, since the device may stil
 fornax_sd shim reads the flag around each call, as every Fornax shim does (native/fornax_failed.h).
 
 stable-diffusion.cpp's ggml has plans of its own (ggml_ext): ggml_backend_graph_compute_async computes through one
-when it can, and ggml_backend_free frees the backend's ggml_ext state first. Both are covered as the plain paths are. Its
+when it can, and ggml_backend_free frees the backend's ggml_ext state first. Both are covered as the plain paths are: a plan
+whose compute failed is kept, not freed, as one whose compute threw is. Its
 scheduler also computes each split directly (not through ggml_backend_graph_compute_async), so that status is read too.
 A test build alone (FORNAX_TEST_THROW) has the counters native/test uses to make a compute fail on purpose.
 --- a/ggml/src/ggml-backend.cpp
@@ -283,8 +284,9 @@ A test build alone (FORNAX_TEST_THROW) has the counters native/test uses to make
      ggml_ext_plan * plan = ggml_ext_plan_create(backend, cgraph, nullptr, false);
      if (plan) {
 -        enum ggml_status status = ggml_ext_plan_compute(plan, cgraph);
+-        ggml_ext_plan_free(plan);
 +        enum ggml_status status = fornax_status(FORNAX_TEST_STATUS(ggml_ext_plan_compute(plan, cgraph)));
-         ggml_ext_plan_free(plan);
++        if (!fornax_threw) ggml_ext_plan_free(plan);   // after a failure the device may still be using it: kept, as a throw keeps it
          return status;
      }
 -    return backend->iface.graph_compute(backend, cgraph);
