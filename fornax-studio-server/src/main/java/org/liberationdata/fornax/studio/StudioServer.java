@@ -1268,10 +1268,10 @@ public final class StudioServer {
      * Whisper, or for a model with a "languages" default, LFM3-Audio, one of those by code or name; default, or "auto",
      * detected), "words" (true: each word's start and end, for Whisper)}. A model whose "words" default is false
      * (Qwen3-ASR, LFM3-Audio) gives text alone, and a request for words is refused before it loads, as is a language for
-     * one that detects it itself (Qwen3-ASR), one LFM3-Audio doesn't know, and any for LFM3-Audio on a server, which
-     * refuses it (fornax4j#608). It hears long audio
+     * one that detects it itself (Qwen3-ASR) and one LFM3-Audio doesn't know, here or with a server (whose route takes
+     * LFM3-Audio's since fornax4j#608). It hears long audio
      * in pieces cut at pauses ({@link SpeechRecognition}), and audio too short to hear anything in is the empty text,
-     * without loading it. Streams status, progress ({"percent"}), then done: "text", "language" (null from Qwen3-ASR, and LFM3-Audio's name of the one asked for, or null),
+     * without loading it. Streams status, progress ({"percent"}), then done: "text", "language" (null from Qwen3-ASR; from LFM3-Audio the name of the one asked for, null when it detects it or runs on a server),
      * "words" (null unless asked for: [{"start", "end", "text", "probability"}], in seconds), "seconds" (transcribing,
      * not loading), "audioSeconds", "realtime" (audio seconds per second taken; null when nothing was transcribed),
      * "cutShort" (true when a piece Qwen3-ASR heard may be cut short; always false from Whisper) and "stub". A page
@@ -1301,8 +1301,6 @@ public final class StudioServer {
             var recogniser = SpeechRecognition.Recogniser.of(ModelCatalog.byName(m.id()).orElse(null));
             if (!recogniser.takesLanguage())
                 throw new IllegalArgumentException(m.name() + " detects the language itself: a language is for Whisper or LFM3-Audio");
-            if (remote)   // the server refuses one for a model that gives text alone (fornax4j#608)
-                throw new IllegalArgumentException(m.name() + " takes a language on this computer, not yet on a Fornax4j server: leave it to detect");
             try {
                 language = recogniser.spoken(language);
             } catch (IllegalArgumentException e) {

@@ -373,15 +373,22 @@ class ServerRunsTest {
         assertTrue(remote.work.isEmpty(), "nothing asked of the server");
     }
 
-    /** The server refuses a language for a text-only model (fornax4j#608), so LFM3-Audio's is refused here first (#660). */
-    @Test void lfm3AudiosLanguageIsForThisComputerForNow() throws Exception {
-        var language = post("/api/transcribe", Json.obj("model", "transcription:lfm3-audio-asr", "audio", wav(1), "language", "de"));
-        assertEquals(400, language.statusCode(), language.body());
-        assertTrue(language.body().contains("takes a language on this computer, not yet on a Fornax4j server: leave it to detect"),
-                language.body());
+    /**
+     * The server takes a language for LFM3-Audio (fornax4j#608), so Studio sends it, by the name its prompt is given; one
+     * it doesn't know is refused here, the server unasked (#660).
+     */
+    @Test void lfm3AudiosLanguageIsSentToTheServer() throws Exception {
+        var unknown = post("/api/transcribe", Json.obj("model", "transcription:lfm3-audio-asr", "audio", wav(1), "language", "xx"));
+        assertEquals(400, unknown.statusCode(), unknown.body());
+        assertTrue(unknown.body().contains("doesn't know the language xx"), unknown.body());
         assertTrue(remote.work.isEmpty(), "nothing asked of the server");
+        var german = event(post("/api/transcribe", Json.obj("model", "transcription:lfm3-audio-asr", "audio", wav(1),
+                "language", "de")).body(), "done");
+        assertEquals(remote.url(), german.get("ranOn"));
+        assertEquals("German", remote.work.getFirst().get("language"));
         var detected = event(post("/api/transcribe", Json.obj("model", "transcription:lfm3-audio-asr", "audio", wav(1),
                 "language", "auto")).body(), "done");
         assertEquals(remote.url(), detected.get("ranOn"));
+        assertNull(remote.work.getLast().get("language"));
     }
 }

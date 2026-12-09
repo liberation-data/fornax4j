@@ -1118,6 +1118,11 @@ class StudioServerTest {
         assertEquals(Map.of("code", "ar", "name", "Arabic"), languages.getFirst());   // in order of name
         assertTrue(languages.contains(Map.of("code", "de", "name", "German")), languages.toString());
         String audio = "\"audio\": \"" + wavDataUrl(1) + "\"";
+        var unknown = call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio + ", \"language\": \"xx\"}");
+        assertEquals(400, unknown.statusCode(), unknown.body());
+        assertTrue(unknown.body().contains("LFM3-Audio 2B (speech to text) doesn't know the language xx: it knows Arabic, Chinese,"),
+                unknown.body());
+        assertEquals(false, model("transcription:lfm3-audio").get("loaded"));   // refused before it loads
         var german = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio
                 + ", \"language\": \"de\"}").body(), "done");
         assertEquals("(stub) 1.0 seconds of audio.", german.get("text"));
@@ -1126,10 +1131,6 @@ class StudioServerTest {
                 + ", \"language\": \"japanese\"}").body(), "done").get("language"));
         assertNull(event(call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio
                 + ", \"language\": \"auto\"}").body(), "done").get("language"));   // left to the model
-        var unknown = call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio + ", \"language\": \"xx\"}");
-        assertEquals(400, unknown.statusCode(), unknown.body());
-        assertTrue(unknown.body().contains("LFM3-Audio 2B (speech to text) doesn't know the language xx: it knows Arabic, Chinese,"),
-                unknown.body());
         var words = call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio + ", \"words\": true}");
         assertEquals(400, words.statusCode(), words.body());   // text alone, as before
     }
