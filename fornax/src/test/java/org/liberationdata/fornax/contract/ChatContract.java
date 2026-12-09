@@ -255,7 +255,8 @@ abstract class ChatContract {
 
     /**
      * Tools with a response schema, as an agent asking for structured output uses them (#603): a required call comes
-     * first, auto's reply is a call or the schema's answer, and the answer after the call's result follows the schema.
+     * first, auto's reply is a call or the schema's answer, and the answer after the call's result follows the schema;
+     * with tool_choice none, the schema alone (#618: not an unclosed thinking block in a model that never thinks).
      */
     @Test
     void toolsWithAResponseSchemaCallThenAnswerToTheSchema() {
@@ -283,6 +284,10 @@ abstract class ChatContract {
         assertTrue(answer.toolCalls().isEmpty(), answer.toString());
         Object parsed = json(answer);
         assertEquals(21L, org.liberationdata.fornax.Json.get(parsed, "celsius"), answer.text());
+
+        Reply none = chat().chat(request.withToolChoice(ToolChoice.NONE), d -> {});
+        assertTrue(none.toolCalls().isEmpty(), none.toString());
+        assertTrue(org.liberationdata.fornax.Json.get(json(none), "city") instanceof String, none.toString());
     }
 
     /** A reply's text as JSON, failing with the whole reply (its finish reason, reasoning, calls) when it isn't. */

@@ -36,8 +36,9 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // request_json: {"messages": [...], "tools": [...], "tool_choice": "auto|required|none", "parallel_tool_calls": bool,
 //                "max_tokens": n, "temperature": t, "top_p": p, "min_p": p, "top_k": k, "seed": s, "enable_thinking": bool,
 //                "json_schema": {...}, "chat_template_kwargs": {...}, "reasoning_effort": "low|medium|high",
-//                "stream_reasoning": bool, "stream_tool_calls": bool}
-// messages and tools use OpenAI's chat completions format.
+//                "stream_reasoning": bool, "stream_tool_calls": bool, "thinks": bool}
+// messages and tools use OpenAI's chat completions format. "thinks": false is for a model that never thinks: no
+// reasoning is read from its reply, and a grammar has no thinking block before the answer.
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
 //                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens"}}
 // cb (optional) receives each new piece of the message's content as it's parsed, and an empty piece for each token that

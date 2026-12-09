@@ -30,6 +30,7 @@ import org.liberationdata.fornax.internal.Stopper;
 
 import java.nio.file.Path;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -218,8 +219,22 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * them as they are; else as it is. Asked once the model is loaded, so a GGUF this call downloaded is read.
      */
     String withHistory(String model, String requestJson) {
+        requestJson = thinking(model, requestJson);
         String generic = genericRequest(model, requestJson);
         return generic != null ? generic : requestJson;
+    }
+
+    /**
+     * The request with {@code "thinks": false} for a catalogue model that never thinks (no {@code THINKING} declared),
+     * so the engine reads no reasoning from its reply and a request's grammar (a schema, tools) has no thinking block
+     * before the answer, which such a model, kept from the token it wants, would open and never close (#618); else as
+     * it is. A model outside the catalogue may think without a switch in its template, so it is left to the engine.
+     */
+    static String thinking(String model, String requestJson) {
+        if (ModelCatalog.byName(model).isEmpty() || declares(model, Capability.THINKING)) return requestJson;
+        Map<String, Object> req = new LinkedHashMap<>(Json.map(Json.parse(requestJson)));
+        req.put("thinks", false);
+        return Json.write(req);
     }
 
     /**
@@ -238,6 +253,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * that calls no tools but has earlier calls and results is streamed as any other, with them written as text.
      */
     private String chatOn(LlamaModel m, String model, String requestJson, Consumer<String> onContent, Stopper stop) {
+        requestJson = thinking(model, requestJson);
         String generic = genericRequest(model, requestJson);
         if (generic == null) return chatJsonOn(m, requestJson, onContent, stop);
         if (!GenericTools.callsTools(requestJson)) return chatJsonOn(m, generic, onContent, stop);   // history alone

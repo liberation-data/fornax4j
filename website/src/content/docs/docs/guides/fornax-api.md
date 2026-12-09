@@ -150,7 +150,9 @@ which skips that check, so your JVM doesn't load the library to list models ([is
 
 `THINKING` among them says its chat template accepts thinking on or off (`withThinking`). A catalogue model has it as
 the catalogue declares, which knows better than the template: `qwen3-4b` (Qwen3 4B Instruct 2507) has a template that
-takes it, but the model never thinks, so it isn't listed. The DeepSeek-R1 distills (`deepseek-r1-8b` and the rest) list
+takes it, but the model never thinks, so it isn't listed. A catalogue model without it is also kept from opening a
+thinking block when a schema or tools constrain its reply, so the reply can't escape them into a block that never
+closes. The DeepSeek-R1 distills (`deepseek-r1-8b` and the rest) list
 it, but reason whatever `withThinking` says. Any other GGUF has what llama.cpp reads from its template.
 
 ## A reply that follows a JSON schema
