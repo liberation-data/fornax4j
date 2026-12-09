@@ -75,8 +75,10 @@ final class ServerModels implements ModelListing {
         // by id: one entry each, should the server list one model by two names, the ready one where there is one, as
         // Placement.place runs the ready copy
         Map<String, Map<String, Object>> models = new LinkedHashMap<>();
+        // a server from before sizes (0.3.8 and older) refuses a load, pin or estimate with one (fornax-studio#177)
+        boolean sizes = served != null && !served.isEmpty() && Boolean.TRUE.equals(placement.health().contextSizes());
         for (ModelInfo m : served == null ? List.<ModelInfo>of() : served)
-            for (Catalog.Kind kind : kinds(m)) add(models, entry(m, kind));
+            for (Catalog.Kind kind : kinds(m)) add(models, entry(m, kind, sizes));
         status.put("models", List.copyOf(models.values()));
         return status;
     }
@@ -158,8 +160,11 @@ final class ServerModels implements ModelListing {
         return Catalog.Kind.chat;
     }
 
-    /** One of the server's models as a model of {@code kind}, in the status's shape, with its download's state. */
-    private Map<String, Object> entry(ModelInfo m, Catalog.Kind kind) {
+    /**
+     * One of the server's models as a model of {@code kind}, in the status's shape, with its download's state;
+     * {@code sizes}, whether the server takes a context size with a load or pin, as its health says.
+     */
+    private Map<String, Object> entry(ModelInfo m, Catalog.Kind kind, boolean sizes) {
         Catalog.Model model = model(m.id(), kind);
         ModelInfo.DownloadError d = m.downloadError();
         boolean failed = Placement.failed(m);
@@ -178,8 +183,9 @@ final class ServerModels implements ModelListing {
                 // the server's own traits for it, as its /v1/models lists them: tools for a chat model that calls them,
                 // image and image_edit for an image model that draws and edits
                 "capabilities", Catalog.wire(m.capabilities()),
-                // a chat model's context is the caller's to choose, a vision one's too; no other kind's is
-                "takesContext", languageModel && (m.maxContextLength() > 0 || m.contextLength() > 0),
+                // a chat model's context is the caller's to choose, a vision one's too, where the server takes one;
+                // no other kind's is
+                "takesContext", sizes && languageModel && (m.maxContextLength() > 0 || m.contextLength() > 0),
                 "contextLength", m.contextLength() > 0 ? m.contextLength() : null,
                 "maxContextLength", m.maxContextLength() > 0 ? m.maxContextLength() : null);
     }
