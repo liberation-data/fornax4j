@@ -37,6 +37,8 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class PullTest {
     static final String REPO = "acme/Tiny-GGUF", GATED = "acme/Gated-GGUF", COMMIT = "0123456789abcdef0123456789abcdef01234567";
+    /** A repo whose files are named in lower case, as some are (#547): listed only. */
+    static final String LOWER = "acme/lower-GGUF";
 
     @TempDir Path root;
     HttpServer server;
@@ -56,6 +58,14 @@ class PullTest {
             String path = ex.getRequestURI().getPath();
             String repo = path.equals("/api/models/" + REPO + "/revision/main") || path.equals("/api/models/" + REPO + "/revision/" + COMMIT) ? REPO
                     : path.equals("/api/models/" + GATED + "/revision/main") ? GATED : null;
+            if (path.equals("/api/models/" + LOWER + "/revision/main")) {
+                send(ex, 200, """
+                        {"id": "%s", "sha": "%s", "siblings": [
+                          {"rfilename": "lower-f16.gguf", "blobId": "a", "size": 30},
+                          {"rfilename": "lower-q4_k_m.gguf", "blobId": "b", "size": 10},
+                          {"rfilename": "lower-q8_0.gguf", "blobId": "c", "size": 20}]}""".formatted(LOWER, COMMIT).getBytes(StandardCharsets.UTF_8));
+                return;
+            }
             if (repo == null) { send(ex, 404, new byte[0]); return; }
             String json = """
                     {"id": "%s", "sha": "%s", "siblings": [
@@ -226,6 +236,14 @@ class PullTest {
         assertEquals(0, pull("2\n", REPO));   // sorted: tiny-Q4_0, tiny-Q8_0
         assertTrue(Files.isRegularFile(snapshot("tiny-Q8_0.gguf")));
         assertEquals(0, pull("\n", REPO));    // Enter cancels
+    }
+
+    /** Q4_K_M is suggested whatever the case of a repo's file names (#547): not its first file, f16 here. */
+    @Test
+    void theSuggestionIsQ4KMInAnyCase() throws Exception {
+        assertEquals(0, pull(null, LOWER));
+        String pick = out.toString().lines().filter(l -> l.startsWith("Pick one")).findFirst().orElseThrow(() -> new AssertionError(out));
+        assertTrue(pick.contains(LOWER + ":lower-q4_k_m"), pick);
     }
 
     @Test
