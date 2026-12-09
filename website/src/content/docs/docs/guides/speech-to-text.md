@@ -353,7 +353,8 @@ null)` asks each piece as its recogniser does, and `recogniser.ask(piece, langua
 its lead-in included. A language is a code (`de`, or `de-AT`: the region is ignored) or a name (`German`), in any
 case, and blank or `auto` is none; LFM3-Audio knows Arabic, Chinese, Danish, Dutch, English, Finnish, French, German,
 Greek, Hebrew, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Swedish and Turkish, and refuses any other before
-the model loads. `takesLanguage()` says whether a recogniser takes one, and Qwen3-ASR's refuses it. `leadInSeconds()` is how much later a time read from a padded piece is than in the audio given;
+the model loads. `takesLanguage()` says whether a recogniser takes one, and Qwen3-ASR's refuses it; `languages()` lists
+the ones it knows, code to name in order of name (none for Qwen3-ASR's), for a choice a person makes. `leadInSeconds()` is how much later a time read from a padded piece is than in the audio given;
 nothing here reads times from it yet, as it gives text alone.
 
 ## Gemma 4 E4B: chat about a recording
