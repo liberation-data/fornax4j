@@ -578,9 +578,9 @@ that didn't stop cleanly leaves its folder, which the next server to start delet
 directory keeps its clips in a temporary directory, which on some systems is in memory (tmpfs): set a data directory
 for real use.
 
-A set is about 40 GB of weights, and a clip at the default size takes about 45 GB in all, more than the server's
-default `--budget-gb` of 24: start a server that makes video with `--budget-gb` raised to fit it beside what else it
-serves. A request for a set that isn't loaded loads it, as for any model; `/v1/models/{id}/load`, `/pin` and `/unload`
+A set is about 40 GB of weights, and a clip at the default size takes about 45 GB in all, which the budget must hold
+beside what else the server serves: where the budget worked out from the machine (`budget` in `GET /health`) is less,
+start the server with `--budget-gb` raised to fit it. A request for a set that isn't loaded loads it, as for any model; `/v1/models/{id}/load`, `/pin` and `/unload`
 take a video set too (a pin also needs `--pin-cap-gb`, half the budget by default, raised to fit it). fornax-api's `VideoMaker` for a model on a server makes its clip through these routes
 ([video guide](/docs/guides/video/)).
 

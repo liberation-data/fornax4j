@@ -97,9 +97,9 @@ nothing is held open while the clip renders.
   seconds for the server), so a clip no one will fetch isn't left being made.
 - **A full server** is a `ServerBusyException`: 4 clips waiting already, or 2 GB of finished clips or 100 jobs kept
   (each for an hour after it is done). Its `retryAfter()` says when to try again.
-- **Memory**: the server needs `--budget-gb` raised for a set (a clip at the default size takes about 45 GB in all,
-  more than its default 24). Under `--load explicit`, load the set first (`fornax.load(id)`); a clip of one not loaded is
-  a `NotLoadedException`.
+- **Memory**: the server needs a budget of about 45 GB for a clip at the default size; where its default (`budget` in
+  `GET /health`) is less, raise `--budget-gb`. Under `--load explicit`, load the set first (`fornax.load(id)`); a clip
+  of one not loaded is a `NotLoadedException`.
 
 ```bash
 fornax server -m ltx-2.5-distilled --budget-gb 64
