@@ -27,6 +27,8 @@ class StubEngines implements Engines {
     /** The chat reply's content, streamed piece by piece, and the rest of its message. */
     volatile List<String> pieces = List.of("Hel", "lo", "!");
     volatile String toolCalls;      // the message's tool_calls JSON, or null
+    /** The tool calls' pieces, after the content, as llama.cpp streams them (JsonChat.TOOL_CALL_MARK), when the request asks. */
+    volatile List<String> toolPieces = List.of();
     /** The reasoning, before the content: streamed marked when the request asks for it and streamsReasoning, as llama.cpp does. */
     volatile List<String> reasoning = List.of();
     volatile boolean streamsReasoning = true;
@@ -96,6 +98,12 @@ class StubEngines implements Engines {
                 sent.append(p);
                 if (onContent != null) onContent.accept(p);
             }
+            if (onContent != null && Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(
+                    org.liberationdata.fornax.Json.parse(requestJson), "stream_tool_calls")))
+                for (String t : toolPieces) {
+                    if (cancelled[0]) break;
+                    onContent.accept(JsonChat.TOOL_CALL_MARK + t);
+                }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {

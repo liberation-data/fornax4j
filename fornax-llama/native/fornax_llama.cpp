@@ -116,6 +116,8 @@ struct fornax_llama_slot {
     std::string raw, sent_content, text;            // text: a raw prompt's output
     std::string sent_reasoning;                     // with stream_reasoning: the reasoning handed on so far
     bool stream_reasoning = false;
+    std::vector<common_chat_tool_call> sent_calls;  // with stream_tool_calls: each call's name and arguments handed on
+    bool stream_tool_calls = false;
     whole_characters whole;                         // a raw prompt's output, in whole characters
 };
 
@@ -559,12 +561,47 @@ std::vector<llama_token> chat_tokens(const llama_vocab * vocab, const common_cha
 // Marks a streamed piece of reasoning (with "stream_reasoning": true) apart from the reply's content: a byte no text has.
 const char REASONING_MARK = '\x01';
 
+// Marks a streamed piece of a tool call (with "stream_tool_calls": true): a byte no text has, then
+// {"index", "name", "arguments"} for a call's first piece and {"index", "arguments"} for the rest (#392).
+const char TOOL_CALL_MARK = '\x02';
+
+// The tool calls parsed so far, beyond those handed on (sent), to emit as TOOL_CALL_MARK pieces; true when emit asks to
+// stop. A call goes once its name is whole (its arguments have begun), then its arguments as they grow; a call's
+// pieces all come before the next call's first, which hands on the rest of the one before, so that no call's pieces
+// come between another's (clients such as LangChain4j refuse that). Arguments that don't extend what was sent, which
+// llama.cpp's parser doesn't make (its own server refuses them), wait for a parse that does.
+template <class Emit>
+bool emit_tool_calls(const std::vector<common_chat_tool_call> & calls, std::vector<common_chat_tool_call> & sent,
+                     Emit emit) {
+    for (size_t i = sent.empty() ? 0 : sent.size() - 1; i < calls.size(); i++) {
+        const common_chat_tool_call & c = calls[i];
+        common_json piece = common_json::object();
+        piece["index"] = (int64_t) i;
+        if (i == sent.size()) {
+            if (c.name.empty() || c.arguments.empty()) break;  // its name may not be whole yet
+            piece["name"] = c.name;
+            piece["arguments"] = c.arguments;
+            sent.push_back(c);
+        } else {
+            std::string & had = sent[i].arguments;
+            if (c.arguments.size() <= had.size() || c.arguments.compare(0, had.size(), had) != 0) continue;
+            piece["arguments"] = c.arguments.substr(had.size());
+            had = c.arguments;
+        }
+        std::string marked = TOOL_CALL_MARK + piece.dump();
+        if (emit(marked.c_str()) != 0) return true;
+    }
+    return false;
+}
+
 // Feeds a generated token to the session and hands new message content (or "", when there is none: reasoning, a
-// tool call) to emit, which returns non-zero to stop; with sent_reasoning, new reasoning too, after REASONING_MARK.
+// tool call) to emit, which returns non-zero to stop; with sent_reasoning, new reasoning too, after REASONING_MARK,
+// and with sent_calls, the tool calls' pieces (emit_tool_calls).
 // True when the generation should stop: emit asked to, or the text ends with one of the template's extra stops.
 template <class Emit>
 bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_token tok, std::string & raw,
-               std::string & sent_content, std::string * sent_reasoning, Emit emit) {
+               std::string & sent_content, std::string * sent_reasoning, std::vector<common_chat_tool_call> * sent_calls,
+               Emit emit) {
     std::string piece = common_token_to_piece(vocab, tok, true);
     raw += piece;
     common_chat_input chunk;
@@ -584,6 +621,7 @@ bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_t
     } else if (emit("") != 0) {
         return true;
     }
+    if (sent_calls && emit_tool_calls(m.tool_calls, *sent_calls, emit)) return true;
     for (const auto & s : session.additional_stops())
         if (!s.empty() && raw.size() >= s.size() && raw.compare(raw.size() - s.size(), s.size(), s) == 0) return true;
     return false;
@@ -644,6 +682,8 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
         llama_memory_clear(llama_get_memory(h->ctx), true);
         std::string finish = "stop", raw, sent_content, sent_reasoning;
         std::string * reasoning = req.value("stream_reasoning", false) ? &sent_reasoning : nullptr;
+        std::vector<common_chat_tool_call> sent_calls;
+        auto * calls = req.value("stream_tool_calls", false) ? &sent_calls : nullptr;
         int pos = 0, generated = 0, cells = 0;  // cells: of the context used (more than pos after an M-RoPE image)
         std::vector<llama_token> cur = prompt;  // empty when the prompt went in with its media
         if (with_media) {
@@ -665,7 +705,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             if (llama_vocab_is_eog(h->vocab, tok)) break;
             generated++;
             // an empty piece (no new content: reasoning, a tool call) still lets the caller stop
-            if (chat_feed(h->vocab, session, tok, raw, sent_content, reasoning, [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
+            if (chat_feed(h->vocab, session, tok, raw, sent_content, reasoning, calls, [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
             cur.assign(1, tok);
         }
 
@@ -1328,6 +1368,7 @@ int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int
         s.prompt = chat_tokens(h->vocab, *s.session);
         s.max_tokens = request_int(req, "max_tokens", -1);
         s.stream_reasoning = req.value("stream_reasoning", false);
+        s.stream_tool_calls = req.value("stream_tool_calls", false);
         common_params_sampling sp = chat_sampling(req, *s.session);
         s.chat_smpl.reset(common_sampler_init(h->model, sp));
         if (!s.chat_smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
@@ -1472,7 +1513,8 @@ int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_do
             auto emit = [&](const char * p) { return on_piece ? on_piece(i, p, user) : 0; };
             bool stop;
             if (s.session) {
-                stop = chat_feed(h->vocab, *s.session, tok, s.raw, s.sent_content, s.stream_reasoning ? &s.sent_reasoning : nullptr, emit);
+                stop = chat_feed(h->vocab, *s.session, tok, s.raw, s.sent_content, s.stream_reasoning ? &s.sent_reasoning : nullptr,
+                                  s.stream_tool_calls ? &s.sent_calls : nullptr, emit);
             } else {
                 std::string piece = s.whole.take(common_token_to_piece(h->vocab, tok, true));
                 s.text += piece;

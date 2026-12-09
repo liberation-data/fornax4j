@@ -36,13 +36,16 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // request_json: {"messages": [...], "tools": [...], "tool_choice": "auto|required|none", "parallel_tool_calls": bool,
 //                "max_tokens": n, "temperature": t, "top_p": p, "min_p": p, "top_k": k, "seed": s, "enable_thinking": bool,
 //                "json_schema": {...}, "chat_template_kwargs": {...}, "reasoning_effort": "low|medium|high",
-//                "stream_reasoning": bool}
+//                "stream_reasoning": bool, "stream_tool_calls": bool}
 // messages and tools use OpenAI's chat completions format.
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
 //                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens"}}
 // cb (optional) receives each new piece of the message's content as it's parsed, and an empty piece for each token that
 // adds no content (reasoning, a tool call), so that returning non-zero can stop those too. With "stream_reasoning": true
-// it also receives each new piece of the reasoning, marked by a leading 0x01 byte. Free the response with
+// it also receives each new piece of the reasoning, marked by a leading 0x01 byte. With "stream_tool_calls": true it
+// also receives the tool calls as they're parsed, each piece a leading 0x02 byte then JSON: {"index", "name",
+// "arguments"} for a call's first (once its name is whole), {"index", "arguments"} for more of its arguments; one
+// call's pieces all come before the next call's. The response still has every call whole. Free the response with
 // fornax_llama_free.
 int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_llama_token_cb cb, void * user,
                          char ** out_response_json);

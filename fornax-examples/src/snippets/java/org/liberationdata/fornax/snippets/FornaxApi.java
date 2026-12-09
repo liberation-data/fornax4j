@@ -70,6 +70,7 @@ class FornaxApi {
                 case LOADED -> System.out.printf("loaded in %.1f s%n", d.load().toMillis() / 1000.0);
                 case REASONING -> {}                     // the model thinking, shown apart or not at all
                 case TEXT -> System.out.print(d.text());
+                case TOOL_CALL -> {}                     // a tool call taking shape: d.call() so far
             }
         });
         // r.load() is the wait for the model (zero once it is loaded); firstToken() and tokensPerSecond() start after it

@@ -8,7 +8,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.function.Consumer;
@@ -39,7 +38,7 @@ public final class ChatAssembly {
     private long generating = start;   // when generating began: the call, or the end of its model's load
     private long first;
     private final StringBuilder text = new StringBuilder(), reasoning = new StringBuilder();
-    private final Map<Integer, String[]> calls = new TreeMap<>();   // index -> id, name, arguments so far
+    private final TreeMap<Integer, String[]> calls = new TreeMap<>();   // index -> id, name, arguments so far
     private String finish;
     private int promptTokens, completionTokens;
     private volatile boolean cancelled;
@@ -134,15 +133,63 @@ public final class ChatAssembly {
 
     /**
      * A piece of tool call {@code index}, in OpenAI's shape ({@code {"id", "function": {"name", "arguments"}}}), as a
-     * stream's delta and an engine's whole reply both have it: its id and name, where this piece has them, and more of
-     * its arguments.
+     * stream's delta has it: its id and name, where this piece has them, and more of its arguments. It goes on to the
+     * callback as a {@link ChatDelta.Kind#TOOL_CALL} with the call so far. The call's id is its first piece's, or one of
+     * its own ({@link Requests#toolCallId}), kept from then on.
      */
     public synchronized void toolCall(int index, Object call) {
         String[] c = calls.computeIfAbsent(index, i -> new String[] {null, null, ""});
-        if (Json.get(call, "id") instanceof String id && !id.isEmpty()) c[0] = id;
-        if (Json.get(call, "function", "name") instanceof String name && !name.isEmpty()) c[1] = name;
+        boolean more = false;
+        if (Json.get(call, "function", "name") instanceof String name && !name.isEmpty() && !name.equals(c[1])) {
+            c[1] = name;
+            more = true;
+        }
         String arguments = arguments(Json.get(call, "function", "arguments"));
-        if (arguments != null) c[2] += arguments;
+        if (arguments != null && !arguments.isEmpty()) {
+            c[2] += arguments;
+            more = true;
+        }
+        if (c[0] == null) c[0] = Requests.toolCallId(Json.get(call, "id") instanceof String id ? id : null);
+        if (more && !cancelled) {
+            if (first == 0) first = System.nanoTime();
+            try { onDelta.accept(ChatDelta.toolCall(new ToolCall(c[0], c[1] == null ? "" : c[1], c[2]))); }
+            catch (RuntimeException | Error e) { failed = e; throw e; }
+        }
+    }
+
+    /**
+     * A piece of a tool call as the native engine streams it, after its mark ({@code JsonChat.TOOL_CALL_MARK}):
+     * {@code {"index", "name", "arguments"}} for a call's first, {@code {"index", "arguments"}} for the rest. One that
+     * is neither (no index, a call before the one under way, or a new call with no name) is dropped, as a Fornax4j
+     * Server drops it, so that one call's deltas stay before the next's.
+     */
+    public synchronized void enginePiece(String json) {
+        EnginePiece p = EnginePiece.of(json, calls.size());
+        if (p != null) toolCall(p.index(), Json.obj("function", Json.obj("name", p.name(), "arguments", p.arguments())));
+    }
+
+    /**
+     * A tool call's piece as the native engine streams it ({@link #enginePiece}), read as both this and a Fornax4j
+     * Server's stream take it, so that a call reads the same in-process and from a server.
+     *
+     * @param index     the call's
+     * @param name      for a piece that opens a call, its name; null for more of the call under way's arguments
+     * @param arguments more of its arguments, perhaps empty
+     */
+    public record EnginePiece(int index, String name, String arguments) {
+        /**
+         * The piece, given the calls {@code opened} so far; null for one dropped: no index, a call before the one under
+         * way, or a new call with no name.
+         */
+        public static EnginePiece of(String json, int opened) {
+            Object p = Json.parse(json);
+            if (!(Json.get(p, "index") instanceof Number n)) return null;
+            int index = n.intValue();
+            String args = Json.get(p, "arguments") instanceof String s ? s : "";
+            if (index == opened && Json.get(p, "name") instanceof String name && !name.isEmpty())
+                return new EnginePiece(index, name, args);
+            return opened > 0 && index == opened - 1 ? new EnginePiece(index, null, args) : null;
+        }
     }
 
     /** Why the reply ended, once known; null says nothing. */
@@ -165,9 +212,29 @@ public final class ChatAssembly {
             content(content.substring(text.length()));
         if (!reasoningStreamed() && Json.get(r, "message", "reasoning_content") instanceof String thought) reasoning(thought);
         List<Object> toolCalls = Json.list(Json.get(r, "message", "tool_calls"));
-        if (toolCalls != null) for (int i = 0; i < toolCalls.size(); i++) toolCall(i, toolCalls.get(i));
+        int last = calls.isEmpty() ? -1 : calls.lastKey();   // the last call streamed, which may not be whole yet
+        if (toolCalls != null) for (int i = 0; i < toolCalls.size(); i++) {
+            // a call that wasn't streamed comes whole; of those that were, only the last can have more, as the engine
+            // ends each before the next begins: as a server streams them, so a call reads the same from one
+            Object call = toolCalls.get(i);
+            if (!calls.containsKey(i)) toolCall(i, call);
+            else if (i == last)
+                toolCall(i, Json.obj("function", Json.obj("arguments",
+                        argumentsBeyond(calls.get(i)[2], Json.get(call, "function", "arguments")))));
+        }
         finish(Json.get(r, "finish_reason") instanceof String f ? f : null);
         usage(Json.whole(Json.get(r, "usage", "prompt_tokens")), Json.whole(Json.get(r, "usage", "completion_tokens")));
+    }
+
+    /**
+     * What a streamed call's whole arguments (a string, or an object from an engine that parsed them) have beyond the
+     * {@code streamed}: the rest, or nothing when they don't go on from them (an engine's partial parse only extends
+     * them), as what was streamed has gone to the caller. {@link #engineReply} and a Fornax4j Server's stream both
+     * finish the last streamed call with it, so that it reads the same in-process and from a server.
+     */
+    public static String argumentsBeyond(String streamed, Object whole) {
+        String w = arguments(whole);
+        return w != null && w.startsWith(streamed) ? w.substring(streamed.length()) : "";
     }
 
     /** A call's arguments as the model wrote them: a string, or (from an engine that parsed them) an object, written. */

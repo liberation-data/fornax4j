@@ -42,9 +42,19 @@ final class ChatRequests {
      * Null when both are, so the engine streams nothing.
      */
     static Consumer<String> demux(Consumer<String> onContent, Consumer<String> onReasoning) {
-        if (onReasoning == null) return onContent;
+        return demux(onContent, onReasoning, null);
+    }
+
+    /**
+     * {@link #demux(Consumer, Consumer)}, with a tool call's pieces ({@link JsonChat#TOOL_CALL_MARK}, with
+     * {@code "stream_tool_calls"}) to onToolCall, without the mark.
+     */
+    static Consumer<String> demux(Consumer<String> onContent, Consumer<String> onReasoning, Consumer<String> onToolCall) {
+        if (onReasoning == null && onToolCall == null) return onContent;
         return piece -> {
-            if (!piece.isEmpty() && piece.charAt(0) == REASONING_MARK) onReasoning.accept(piece.substring(1));
+            char mark = piece.isEmpty() ? 0 : piece.charAt(0);
+            if (mark == REASONING_MARK) { if (onReasoning != null) onReasoning.accept(piece.substring(1)); }
+            else if (mark == JsonChat.TOOL_CALL_MARK) { if (onToolCall != null) onToolCall.accept(piece.substring(1)); }
             else if (onContent != null) onContent.accept(piece);
         };
     }

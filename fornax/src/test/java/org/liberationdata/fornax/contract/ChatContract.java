@@ -202,6 +202,15 @@ abstract class ChatContract {
         assertEquals(r.toolCalls().size(), r.toolCalls().stream().map(ToolCall::id).distinct().count(), r.toString());
         String args = r.toolCalls().stream().map(ToolCall::arguments).reduce("", String::concat);
         assertTrue(args.contains("Oslo") && args.contains("Paris"), args);
+
+        // streamed as they were written (#392): each call in pieces, its deltas before the next call's, the last its whole
+        List<ToolCall> streamed = deltas.stream().filter(d -> d.kind() == ChatDelta.Kind.TOOL_CALL).map(ChatDelta::call).toList();
+        assertTrue(streamed.size() > r.toolCalls().size(), "in pieces: " + streamed);
+        List<String> runs = new ArrayList<>();
+        for (ToolCall c : streamed) if (runs.isEmpty() || !runs.getLast().equals(c.id())) runs.add(c.id());
+        assertEquals(r.toolCalls().stream().map(ToolCall::id).toList(), runs, "one call's pieces together, in the reply's order");
+        for (ToolCall c : r.toolCalls())
+            assertEquals(c, streamed.stream().filter(s -> s.id().equals(c.id())).reduce((x, y) -> y).orElseThrow());
     }
 
     /** parallel_tool_calls false: the same question gets one call a turn (#391). */

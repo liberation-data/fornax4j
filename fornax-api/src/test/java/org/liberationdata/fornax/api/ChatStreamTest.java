@@ -159,6 +159,7 @@ class ChatStreamTest {
         assertEquals(Map.of("type", "object"), engine.get("json_schema"), "response_format as the server gives the engine it");
         assertEquals(false, engine.get("enable_thinking"));
         assertEquals(true, engine.get("stream_reasoning"), "the reasoning streamed apart, as the server streams it");
+        assertEquals(true, engine.get("stream_tool_calls"), "and the tool calls as they are written (#392)");
         assertEquals(List.of("temperature", "top_p", "min_p", "max_tokens", "seed"),
                 engine.keySet().stream().filter(body::containsKey).filter(k -> !k.equals("messages") && !k.equals("tools")).toList());
         assertFalse(engine.containsKey("chat_template_kwargs") || engine.containsKey("model") || engine.containsKey("stream"));
@@ -201,7 +202,7 @@ class ChatStreamTest {
     void leavesWhatIsntAskedForToTheModel() {
         Map<String, Object> body = Requests.chatCompletion("m", ChatRequest.of(ASK));
         assertEquals(List.of("model", "messages", "stream", "stream_options"), List.copyOf(body.keySet()));
-        assertEquals(List.of("messages", "stream_reasoning"), List.copyOf(Requests.engineChat(ChatRequest.of(ASK)).keySet()));
+        assertEquals(List.of("messages", "stream_reasoning", "stream_tool_calls"), List.copyOf(Requests.engineChat(ChatRequest.of(ASK)).keySet()));
         assertEquals(true, Requests.chatCompletion("m", ChatRequest.of(ASK).withThinking(true)).get("chat_template_kwargs")
                 instanceof Map<?, ?> k && Boolean.TRUE.equals(k.get("enable_thinking")));
     }
@@ -299,7 +300,10 @@ class ChatStreamTest {
             List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
             Reply r = server.events(stream(": keep-alive\n\nevent: chunk\nid: 1\n" + STREAM), new ChatAssembly(deltas::add));
             assertEquals(List.of(new ChatDelta("Weather ", true), new ChatDelta("first.", true), new ChatDelta("Let me ", false),
-                    new ChatDelta("look.", false)), deltas, "in order, the empty role chunk left out");
+                    new ChatDelta("look.", false)), deltas.stream().filter(d -> d.kind() != ChatDelta.Kind.TOOL_CALL).toList(),
+                    "in order, the empty role chunk left out");
+            List<ToolCall> calls = deltas.stream().filter(d -> d.kind() == ChatDelta.Kind.TOOL_CALL).map(ChatDelta::call).toList();
+            assertEquals(r.toolCalls().getFirst(), calls.getLast(), "the call as it took shape, ending as the reply's: " + calls);
             assertEquals("Let me look.", r.text());
             assertEquals("Weather first.", r.reasoning());
             assertEquals(List.of(new ToolCall("call_abc", "weather", "{\"city\":\"Oslo\"}")), r.toolCalls());
@@ -321,12 +325,36 @@ class ChatStreamTest {
             Reply r = server.events(stream(calls), new ChatAssembly(d -> {}));
             assertEquals(List.of("a", "b"), r.toolCalls().stream().map(ToolCall::name).toList());
             assertEquals("{\"x\":1}", r.toolCalls().getFirst().arguments());
+            List<ChatDelta> now = new CopyOnWriteArrayList<>();
             assertEquals("{}", server.events(stream(CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"now\"}}]}",
-                    "\"tool_calls\"") + "data: [DONE]\n\n"), new ChatAssembly(d -> {})).toolCalls().getFirst().arguments(),
+                    "\"tool_calls\"") + "data: [DONE]\n\n"), new ChatAssembly(now::add)).toolCalls().getFirst().arguments(),
                     "a call with no arguments written has none");
+            assertEquals("", now.getLast().call().arguments(), "its delta has them empty, as ChatDelta says: " + now);
             for (ToolCall c : r.toolCalls()) assertTrue(c.id().matches("call_[0-9a-f]{24}"), "an engine's numbered id replaced: " + c.id());
             assertEquals("", r.text());
-            assertEquals(r.elapsed(), r.firstToken(), "no piece came: the first token is the end");
+            assertTrue(r.firstToken().compareTo(r.elapsed()) <= 0, "a call's first delta is the first token: " + r);
+        } finally { server.close(); }
+    }
+
+    /**
+     * A buggy server's tool call deltas (#392) are read without an exception: a call keeps its first id, an id alone
+     * tells the callback nothing, and indexes out of range (negative, past an int) are calls ordered by them.
+     */
+    @Test
+    void aBuggyServersToolCallDeltasAreReadAsTheyCome() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            String calls = CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"id\":\"call_first\",\"function\":{\"name\":\"a\",\"arguments\":\"{\"}}]}", "null")
+                    + CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"id\":\"call_second\",\"function\":{\"arguments\":\"}\"}}]}", "null")
+                    + CHUNK.formatted("{\"tool_calls\":[{\"index\":0,\"id\":\"call_third\"}]}", "null")
+                    + CHUNK.formatted("{\"tool_calls\":[{\"index\":-5,\"function\":{\"name\":\"neg\",\"arguments\":\"{}\"}},"
+                    + "{\"index\":1e30,\"function\":{\"name\":\"huge\",\"arguments\":\"{}\"}}]}", "\"tool_calls\"")
+                    + "data: [DONE]\n\n";
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply r = server.events(stream(calls), new ChatAssembly(deltas::add));
+            assertEquals(List.of("neg", "a", "huge"), r.toolCalls().stream().map(ToolCall::name).toList());
+            assertEquals(new ToolCall("call_first", "a", "{}"), r.toolCalls().get(1), "the first id kept");
+            assertEquals(4, deltas.size(), "two for call 0 (none for an id alone), one each for the others: " + deltas);
         } finally { server.close(); }
     }
 
@@ -374,6 +402,83 @@ class ChatStreamTest {
 
     // ---- put together ----
 
+    /**
+     * In-process, an engine's tool-call pieces (#392) go on as TOOL_CALL deltas with the call so far, its id fixed from
+     * the first; the whole reply then adds the rest of the last call's arguments, and a call it didn't stream, whole.
+     */
+    @Test
+    void anEnginesToolCallPiecesGoOnAsTheyCome() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(deltas::add);
+        into.enginePiece("{\"index\":0,\"name\":\"weather\",\"arguments\":\"{\\\"ci\"}");
+        into.enginePiece("{\"index\":0,\"arguments\":\"ty\\\":\\\"Oslo\\\"}\"}");
+        into.enginePiece("{\"index\":1,\"name\":\"time\",\"arguments\":\"{\"}");
+        into.engineReply("{\"message\":{\"content\":\"\",\"tool_calls\":["
+                + "{\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\\\"Oslo\\\"}\"}},"
+                + "{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"time\",\"arguments\":\"{}\"}},"
+                + "{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{}\"}}]},"
+                + "\"finish_reason\":\"tool_calls\"}");
+        Reply r = into.reply();
+        List<ToolCall> calls = r.toolCalls();
+        assertEquals(List.of("{\"city\":\"Oslo\"}", "{}", "{}"), calls.stream().map(ToolCall::arguments).toList());
+        for (ToolCall c : calls) assertTrue(c.id().matches("call_[0-9a-f]{24}"), c.id());
+        assertEquals(List.of(
+                ChatDelta.toolCall(new ToolCall(calls.get(0).id(), "weather", "{\"ci")),
+                ChatDelta.toolCall(calls.get(0)),
+                ChatDelta.toolCall(new ToolCall(calls.get(1).id(), "time", "{")),
+                ChatDelta.toolCall(calls.get(1)),
+                ChatDelta.toolCall(calls.get(2))), deltas, "the last delta of each call is the reply's call");
+        for (ChatDelta d : deltas) assertEquals("", d.text(), "joining the text gives the answer alone");
+    }
+
+    /**
+     * Of the calls an engine streamed, only the last gets more from its whole reply, as a server's stream gives it, so
+     * that one call's deltas stay before the next's; a piece with no call's index, one out of turn and a new call with no
+     * name are dropped, and a later piece's name ignored, as the server does.
+     */
+    @Test
+    void onlyTheLastStreamedCallGetsMoreFromTheWholeReply() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(deltas::add);
+        into.enginePiece("{\"index\":0,\"name\":\"weather\",\"arguments\":\"{}\"}");
+        into.enginePiece("{\"index\":\"0\",\"arguments\":\"late\"}");
+        into.enginePiece("{\"arguments\":\"late\"}");
+        into.enginePiece("{\"index\":1,\"name\":\"time\",\"arguments\":\"{\"}");
+        into.enginePiece("{\"index\":0,\"arguments\":\"late\"}");               // out of turn
+        into.enginePiece("{\"index\":2,\"arguments\":\"{}\"}");                 // a new call with no name
+        into.enginePiece("{\"index\":1,\"name\":\"weather\",\"arguments\":\"\"}");   // a name on a later piece
+        into.engineReply("{\"message\":{\"content\":\"\",\"tool_calls\":["
+                + "{\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{} \"}},"
+                + "{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"time\",\"arguments\":\"{}\"}}]},"
+                + "\"finish_reason\":\"tool_calls\"}");
+        Reply r = into.reply();
+        assertEquals(List.of("{}", "{}"), r.toolCalls().stream().map(ToolCall::arguments).toList());
+        assertEquals(List.of("weather", "time"), r.toolCalls().stream().map(ToolCall::name).toList());
+        assertEquals(List.of(0, 1, 1), deltas.stream().map(d -> d.call().name().equals("weather") ? 0 : 1).toList(),
+                "one call's deltas before the next's: " + deltas);
+    }
+
+    /** A callback that throws on a TOOL_CALL stops the reply: the reply throws it, rather than passing as whole. */
+    @Test
+    void aCallbackThatThrowsOnAToolCallIsTheReplysFailure() {
+        var gone = new IllegalStateException("the page has gone");
+        var into = new ChatAssembly(d -> { if (d.kind() == ChatDelta.Kind.TOOL_CALL) throw gone; });
+        assertSame(gone, assertThrows(IllegalStateException.class,
+                () -> into.enginePiece("{\"index\":0,\"name\":\"weather\",\"arguments\":\"{\"}")));
+        assertSame(gone, assertThrows(IllegalStateException.class, into::reply));
+    }
+
+    /** A TOOL_CALL delta has a call and no text; nothing else has a call. */
+    @Test
+    void onlyAToolCallDeltaHasACall() {
+        var call = new ToolCall("call_a", "weather", "{");
+        assertEquals(ChatDelta.Kind.TOOL_CALL, ChatDelta.toolCall(call).kind());
+        assertThrows(IllegalArgumentException.class, () -> new ChatDelta(ChatDelta.Kind.TOOL_CALL, "", java.time.Duration.ZERO, null));
+        assertThrows(IllegalArgumentException.class, () -> new ChatDelta(ChatDelta.Kind.TOOL_CALL, "x", java.time.Duration.ZERO, call));
+        assertThrows(IllegalArgumentException.class, () -> new ChatDelta(ChatDelta.Kind.TEXT, "x", java.time.Duration.ZERO, call));
+        assertNull(new ChatDelta("x", false).call());
+    }
+
     /** In-process, the engine's whole reply after its pieces: what it has beyond them, and its reasoning if none came. */
     @Test
     void anEnginesWholeReplyAddsWhatItsPiecesDidnt() {
@@ -384,7 +489,8 @@ class ChatStreamTest {
                 + "\"tool_calls\":[{\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{}\"}}]},"
                 + "\"finish_reason\":\"tool_calls\",\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":4}}");
         Reply r = into.reply();
-        assertEquals(List.of(new ChatDelta("Sun", false), new ChatDelta("ny.", false), new ChatDelta("Look outside.", true)), deltas);
+        assertEquals(List.of(new ChatDelta("Sun", false), new ChatDelta("ny.", false), new ChatDelta("Look outside.", true),
+                ChatDelta.toolCall(r.toolCalls().getFirst())), deltas, "a call the engine didn't stream, whole");
         assertEquals("Sunny.", r.text());
         assertEquals("Look outside.", r.reasoning());
         assertEquals("weather", r.toolCalls().getFirst().name());
@@ -534,7 +640,7 @@ class ChatStreamTest {
             Reply r = server.events(stream(":fornax loading\n\n: keep-alive\n\n: fornax loaded 1.500\n\n: fornax loaded soon\n\n" + STREAM),
                     new ChatAssembly(deltas::add));
             assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(Duration.ofMillis(1500))), deltas.subList(0, 2));
-            assertEquals(6, deltas.size(), "then the pieces alone");
+            assertEquals(8, deltas.size(), "then the pieces alone: 4 of text and reasoning, 2 of the tool call");
             assertEquals("Let me look.", r.text());
 
             var gone = new IllegalStateException("the page has gone");
