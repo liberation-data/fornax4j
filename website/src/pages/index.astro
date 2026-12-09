@@ -573,7 +573,8 @@ const theme = 'vitesse-dark';
             .qs-controls button:disabled { opacity: 0.4; cursor: default; }
             @media (max-width: 860px) {
                 .qs { grid-template-columns: minmax(0, 1fr); }
-                .qs.on .qs-steps { flex-direction: row; overflow-x: auto; gap: 4px; }
+                /* relative: the hidden words below are absolute, and would otherwise sit past this row's edge, widening the page (#536) */
+                .qs.on .qs-steps { position: relative; flex-direction: row; overflow-x: auto; gap: 4px; }
                 .qs-steps button { flex: none; padding: 10px 12px; }
                 .qs-steps .words span { display: none; }
                 /* Four steps across a phone: numbers, with the title only for the step shown. */
