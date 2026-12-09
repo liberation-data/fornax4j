@@ -53,8 +53,10 @@ fetch() {  # fetch <dir-name>
 LLAMA_DEFS=""
 case $BACKEND in
     vulkan) GGML="-DGGML_VULKAN=ON"; SD="-DSD_VULKAN=ON"; LIBS="-lvulkan"; [ "$OS" = windows ] && LIBS="-lvulkan-1"
-            # fornax_llama_devices asks the Vulkan loader, which LIBS links already, for each device's driver
-            LLAMA_DEFS="-DFORNAX_VULKAN" ;;
+            # fornax_llama_devices asks the Vulkan loader, which LIBS links already, for each device's driver. Its
+            # headers are the system's, or a Vulkan SDK's (VULKAN_SDK, as its setup-env.sh sets it), which ggml finds
+            # through CMake but this compile, outside CMake, doesn't.
+            LLAMA_DEFS="-DFORNAX_VULKAN${VULKAN_SDK:+ -I$VULKAN_SDK/include}" ;;
     hip)    GGML="-DGGML_HIP=ON -DGPU_TARGETS=${HIP_ARCH:-gfx1151}"; SD="-DSD_HIPBLAS=ON -DGPU_TARGETS=${HIP_ARCH:-gfx1151}"
             # /opt/rocm from AMD's packages; Fedora's own ROCm lives in /usr (libraries in /usr/lib64).
             ROCM_LIB=${ROCM_PATH:-/opt/rocm}/lib; [ -d "$ROCM_LIB" ] || ROCM_LIB=/usr/lib64
