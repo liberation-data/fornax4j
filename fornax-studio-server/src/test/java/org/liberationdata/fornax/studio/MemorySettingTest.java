@@ -78,7 +78,7 @@ class MemorySettingTest {
 
     @Test void aBudgetThatIsntAboveZeroIsntSaved() {
         var m = new MemorySetting(file(), MACHINE, MemorySetting.Source.MACHINE, MACHINE);
-        for (double bad : new double[] {0, -1, Double.NaN, Double.POSITIVE_INFINITY})
+        for (double bad : new double[] {0, -1, Double.NaN, Double.POSITIVE_INFINITY, 1e-12})
             assertThrows(IllegalArgumentException.class, () -> m.save(bad), String.valueOf(bad));
         assertTrue(Files.notExists(file()));
         assertThrows(IllegalStateException.class, () -> new MemorySetting(null, MACHINE, MemorySetting.Source.MACHINE, MACHINE).save(8.0),
@@ -96,7 +96,8 @@ class MemorySettingTest {
 
     @Test void aSavedFileThatCantBeReadIsPassedOverWithAWarningNeverRefused() throws Exception {
         assumeTrue(blank(System.getenv("FORNAX_STUDIO_BUDGET_GB")), "the environment sets the budget here");
-        for (String bad : new String[] {"not json", "{\"budgetGb\": \"lots\"}", "{\"budgetGb\": -2}", "{\"budgetGb\": 0}"}) {
+        for (String bad : new String[] {"not json", "{\"budgetGb\": \"lots\"}", "{\"budgetGb\": -2}", "{\"budgetGb\": 0}",
+                "{\"budgetGb\": 1e-12}"}) {
             Files.writeString(file(), bad);
             warned.reset();
             var m = StudioServer.memory(file(), err, () -> MACHINE);

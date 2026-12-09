@@ -64,8 +64,11 @@ final class MemorySetting {
 
     /** The budget a number of GB is, refusing one that isn't above 0 and finite, as the start setting does. */
     static long bytes(double gb) {
-        if (!(gb > 0) || Double.isInfinite(gb)) throw new IllegalArgumentException("budgetGb is a number of GB above 0");
-        return (long) (gb * (1L << 30));
+        long bytes = (long) (gb * (1L << 30));
+        // a budget too small to be a byte truncates to 0, which no pool takes: refused here, never at the next start
+        if (!(gb > 0) || Double.isInfinite(gb) || bytes <= 0)
+            throw new IllegalArgumentException("budgetGb is a number of GB above 0");
+        return bytes;
     }
 
     /**
