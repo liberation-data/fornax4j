@@ -103,6 +103,21 @@ class ChatJsonTest {
         }
     }
 
+    /**
+     * jitllm samples with temperature and top-p alone: OpenAI's penalties and logit_bias are refused, naming them, rather
+     * than a reply made without them passing for one made with them (#666); their values that ask for nothing pass.
+     */
+    @Test void refusesPenaltiesAndLogitBiasButNotTheirNothing() {
+        String hi = "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], ";
+        for (String[] bad : new String[][] {{"\"frequency_penalty\": 0.5}", "frequency_penalty"},
+                {"\"presence_penalty\": -1}", "presence_penalty"}, {"\"logit_bias\": {\"15\": 5}}", "logit_bias"}}) {
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> ChatJson.parse(hi + bad[0]), bad[0]);
+            assertEquals("jitllm (rc=7): " + bad[1] + " isn't supported by the jitllm engine", e.getMessage());
+        }
+        for (String fine : List.of("\"frequency_penalty\": 0}", "\"presence_penalty\": 0.0}", "\"logit_bias\": {}}"))
+            assertEquals(1, ChatJson.parse(hi + fine).messages().size(), fine);
+    }
+
     /** A request nested a million deep is a bad request like any JSON that isn't one, not a StackOverflowError. */
     @Test void aDeeplyNestedRequestIsABadRequest() {
         String deep = "{\"messages\": [{\"role\": \"user\", \"content\": " + "[".repeat(1_000_000);

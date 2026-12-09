@@ -72,6 +72,7 @@ jitllm runs text in and text out. These stay with llama.cpp, and the server answ
 
 - tool calls (`tools`, unless `tool_choice` is `"none"`)
 - JSON schemas, grammars and `response_format` other than text
+- `frequency_penalty` and `presence_penalty` other than 0, and a `logit_bias` other than `{}`
 - images and vision models
 - reranking
 - `--parallel` above 1: a jitllm model answers one request at a time

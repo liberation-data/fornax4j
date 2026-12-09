@@ -96,6 +96,12 @@ public final class Requests {
         range(r.temperature(), "temperature", 2);
         range(r.topP(), "top_p", 1);
         range(r.minP(), "min_p", 1);
+        range(r.frequencyPenalty(), "frequency_penalty", -MAX_PENALTY, MAX_PENALTY);
+        range(r.presencePenalty(), "presence_penalty", -MAX_PENALTY, MAX_PENALTY);
+        for (var bias : r.logitBias().entrySet()) {
+            if (bias.getKey() < 0) throw new IllegalArgumentException(LOGIT_BIAS_KEYS + ", not " + bias.getKey());
+            bias(bias.getValue());
+        }
         if (r.maxTokens() != null && r.maxTokens() < 1)
             throw new IllegalArgumentException("max_tokens must be a whole number (1 or more)");
         if (r.responseSchema() != null) schema(r.responseSchema());
@@ -115,6 +121,43 @@ public final class Requests {
                         + " megapixels in all; scale them down");
         }
         return r;
+    }
+
+    /** The most a {@code frequency_penalty} or {@code presence_penalty} may be either way, as OpenAI's. */
+    public static final int MAX_PENALTY = 2;
+    /** The most a {@code logit_bias} may add to or take from a token's logit, as OpenAI's. */
+    public static final int MAX_LOGIT_BIAS = 100;
+    private static final String LOGIT_BIAS_KEYS = "logit_bias's keys must be token ids (whole numbers, 0 or more)";
+    /** Digits without a leading 0, as the engine takes them: "007" and "7" would be two keys for one token, adding up. */
+    private static final Pattern TOKEN_ID = Pattern.compile("0|[1-9]\\d{0,9}");
+
+    /**
+     * A request's {@code logit_bias} as OpenAI's takes it, an object from token ids (as strings: JSON's keys are) to
+     * biases from -100 to 100, checked as a Fornax4j Server checks it; empty or null is none. Whether an id is in the
+     * model's vocabulary only the engine knows, once the model is loaded: it refuses one that isn't.
+     *
+     * @return the biases, or null for none
+     * @throws IllegalArgumentException for another value, a key that isn't a whole number (without a leading 0) from 0 to
+     *                                  {@link Integer#MAX_VALUE}, or a bias that isn't a number in range
+     */
+    public static Map<String, Object> logitBias(Object bias) {
+        if (bias == null) return null;
+        Map<String, Object> map = Json.map(bias);
+        if (map == null) throw new IllegalArgumentException("logit_bias must be an object from token ids to biases");
+        if (map.isEmpty()) return null;
+        for (var e : map.entrySet()) {
+            if (!TOKEN_ID.matcher(e.getKey()).matches() || Long.parseLong(e.getKey()) > Integer.MAX_VALUE)
+                throw new IllegalArgumentException(LOGIT_BIAS_KEYS + ", not " + e.getKey());
+            if (!(e.getValue() instanceof Number n)) throw new IllegalArgumentException(LOGIT_BIAS_VALUES);
+            bias(n.doubleValue());
+        }
+        return map;
+    }
+
+    private static final String LOGIT_BIAS_VALUES = "logit_bias's values must be numbers from -" + MAX_LOGIT_BIAS + " to " + MAX_LOGIT_BIAS;
+
+    private static void bias(double b) {
+        if (!(b >= -MAX_LOGIT_BIAS && b <= MAX_LOGIT_BIAS)) throw new IllegalArgumentException(LOGIT_BIAS_VALUES);
     }
 
     /**
@@ -273,6 +316,13 @@ public final class Requests {
         if (r.minP() != null) to.put("min_p", r.minP());
         if (r.maxTokens() != null) to.put("max_tokens", r.maxTokens());
         if (r.seed() != null) to.put("seed", r.seed());
+        if (r.frequencyPenalty() != null) to.put("frequency_penalty", r.frequencyPenalty());
+        if (r.presencePenalty() != null) to.put("presence_penalty", r.presencePenalty());
+        if (!r.logitBias().isEmpty()) {   // JSON's keys are strings: the ids as text, in order, so a request reads the same each time
+            Map<String, Object> bias = new LinkedHashMap<>();
+            new java.util.TreeMap<>(r.logitBias()).forEach((id, b) -> bias.put(String.valueOf(id), b));
+            to.put("logit_bias", bias);
+        }
     }
 
     /** A response schema, parsed: a JSON object, as a server takes one. */
@@ -288,7 +338,13 @@ public final class Requests {
 
     /** A number from 0 to {@code max}, or null; the message a server's 400 gives, by its field's name. */
     private static void range(Double v, String name, int max) {
-        if (v != null && !(v >= 0 && v <= max)) throw new IllegalArgumentException(name + " must be a number from 0 to " + max);
+        range(v, name, 0, max);
+    }
+
+    /** A number from {@code min} to {@code max}, or null; the message a server's 400 gives, by its field's name. */
+    private static void range(Double v, String name, int min, int max) {
+        if (v != null && !(v >= min && v <= max))
+            throw new IllegalArgumentException(name + " must be a number from " + min + " to " + max);
     }
 
     /**

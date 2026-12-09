@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -537,8 +538,45 @@ int request_int(const common_json & req, const char * key, int dflt) {
     return (int) std::clamp(req.at(key).get<int64_t>(), (int64_t) INT32_MIN, (int64_t) INT32_MAX);
 }
 
-// A request's sampling options, with the session's grammar (tools, a JSON schema) and its triggers.
-common_params_sampling chat_sampling(const common_json & req, const common_chat_session & session) {
+// A request's number as a float, which it must fit: a double past a float's range (1e300) made one is undefined
+// behaviour.
+float request_float(const common_json & v, const std::string & what) {
+    const double d = v.is_number() ? v.get<double>() : NAN;
+    if (!(std::fabs(d) <= FLT_MAX)) throw std::invalid_argument(what + " must be a number");
+    return (float) d;
+}
+
+// A request's "logit_bias", OpenAI's: an object from token ids (as strings) to a number added to that token's logit, or
+// false to ban it, as llama-server takes it. Network input, so an id that isn't a whole number in the model's vocabulary
+// is refused (an exception: rc 7, a 400), where llama-server drops it: a reply made without a bias the caller asked for
+// would pass for one made with it (#393). A key of text, which llama-server tokenizes, is refused too: OpenAI's keys
+// are token ids.
+std::vector<llama_logit_bias> chat_logit_bias(const common_json & req, const llama_vocab * vocab) {
+    std::vector<llama_logit_bias> out;
+    if (!req.contains("logit_bias") || req.at("logit_bias").is_null()) return out;
+    const common_json & bias = req.at("logit_bias");
+    if (!bias.is_object()) throw std::invalid_argument("logit_bias must be an object from token ids to biases");
+    const int64_t n_vocab = llama_vocab_n_tokens(vocab);
+    for (const auto & [key, value] : bias.items()) {
+        // digits alone, without a leading 0: " 7", "+7" and "007" would each be 7, and two keys for one token add up
+        const bool digits = !key.empty() && key.size() <= 10 && (key == "0" || key[0] != '0')
+                            && std::all_of(key.begin(), key.end(), [](unsigned char c) { return std::isdigit(c); });
+        const long long id = digits ? std::stoll(key) : -1;
+        if (id < 0 || id >= n_vocab)
+            throw std::invalid_argument("logit_bias: " + key + " isn't a token id of this model (0 to "
+                                        + std::to_string(n_vocab - 1) + ")");
+        const float b = value.is_boolean() && !value.get<bool>() ? -INFINITY  // llama-server's ban
+                        : request_float(value, "logit_bias: token " + key + "'s bias");
+        out.push_back({(llama_token) id, b});
+    }
+    return out;
+}
+
+// A request's sampling options, with the session's grammar (tools, a JSON schema) and its triggers. OpenAI's
+// frequency_penalty and presence_penalty count the tokens generated so far over llama.cpp's default window, the last 64
+// (penalty_last_n), as llama-server's chat completions do; apply_sampling sets only the grammar and its triggers.
+common_params_sampling chat_sampling(const common_json & req, const common_chat_session & session,
+                                     const llama_vocab * vocab) {
     common_params_sampling sp;
     sp.temp  = (float) req.value("temperature", 0.7);
     sp.top_p = (float) req.value("top_p", 0.95);
@@ -546,6 +584,10 @@ common_params_sampling chat_sampling(const common_json & req, const common_chat_
     sp.top_k = request_int(req, "top_k", 40);
     int64_t seed = req.value("seed", (int64_t) -1);
     sp.seed = seed < 0 ? LLAMA_DEFAULT_SEED : (uint32_t) seed;
+    auto number = [&](const char * key) { return req.contains(key) && !req.at(key).is_null() ? request_float(req.at(key), key) : 0.0f; };
+    sp.penalty_freq    = number("frequency_penalty");
+    sp.penalty_present = number("presence_penalty");
+    sp.logit_bias      = chat_logit_bias(req, vocab);
     session.apply_sampling(sp);
     return sp;
 }
@@ -678,7 +720,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
         if (n_prompt >= n_ctx)
             return fail("prompt (" + std::to_string(n_prompt) + " tokens) exceeds context " + std::to_string(n_ctx), 2);
 
-        common_params_sampling sp = chat_sampling(req, session);
+        common_params_sampling sp = chat_sampling(req, session, h->vocab);
         smpl.reset(common_sampler_init(h->model, sp));
         if (!smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
 
@@ -1373,7 +1415,7 @@ int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int
         s.max_tokens = request_int(req, "max_tokens", -1);
         s.stream_reasoning = req.value("stream_reasoning", false);
         s.stream_tool_calls = req.value("stream_tool_calls", false);
-        common_params_sampling sp = chat_sampling(req, *s.session);
+        common_params_sampling sp = chat_sampling(req, *s.session, h->vocab);
         s.chat_smpl.reset(common_sampler_init(h->model, sp));
         if (!s.chat_smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
     } catch (const std::exception & e) {
