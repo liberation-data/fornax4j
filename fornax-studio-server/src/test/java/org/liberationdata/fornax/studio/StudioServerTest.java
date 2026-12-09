@@ -475,7 +475,12 @@ class StudioServerTest {
         String five = String.join(",", java.util.Collections.nCopies(5, "\"" + pngDataUrl(32, 32) + "\""));
         var many = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": [" + five + "]}");
         assertEquals(400, many.statusCode());
-        assertTrue(many.body().contains("at most 4 reference images"), many.body());
+        assertTrue(many.body().contains("FLUX.2 [klein] base 4B takes at most 4 reference images, not 5"), many.body());
+        // each set's own limit, as fornax server holds it (ModelCatalog.maxRefImages): Qwen-Image-Edit takes 3
+        String four = String.join(",", java.util.Collections.nCopies(4, "\"" + pngDataUrl(32, 32) + "\""));
+        var edits = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": [" + four + "]}");
+        assertEquals(400, edits.statusCode());
+        assertTrue(edits.body().contains("Qwen-Image-Edit 2511 takes at most 3 reference images, not 4"), edits.body());
         var long_ = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \""
                 + "a".repeat(Requests.MAX_IMAGE_PROMPT + 1) + "\"}");
         assertEquals(400, long_.statusCode());

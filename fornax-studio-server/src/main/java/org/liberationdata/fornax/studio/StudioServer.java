@@ -711,9 +711,10 @@ public final class StudioServer {
     /**
      * {"model", "prompt", "width", "height", "steps", "cfg", "seed", "image"}: the preset's defaults for those left out.
      * {@code image} is the reference images, as OpenAI's images-edit request has them beside its prompt: one data: URL, or
-     * a list of up to {@link #MAX_REF_IMAGES}. A model that edits a picture needs one, and one that takes none refuses them
-     * (the preset's "refImages" default says which). An empty string, alone or in the list, is none. Without a width and
-     * height, an edit is the first reference's size ({@link #refSide}). done: "url", "file", "width", "height", "steps",
+     * a list of up to the preset's "maxRefImages" ({@link #MAX_REF_IMAGES} without one). A model that edits a picture
+     * needs one, and one that takes none refuses them (the preset's "refImages" default says which). An empty string,
+     * alone or in the list, is none. Without a width and height, an edit is the first reference's size
+     * ({@link #refSide}). done: "url", "file", "width", "height", "steps",
      * "cfg", "seed", "seconds", "secondsPerStep", "refImages", "stub" and "ranOn" ("this computer" or the server's URL).
      *
      * <p>With a server the image is drawn there ({@link #imageOnServer}): by fornax-api's {@code ImageMaker}, or with
@@ -825,7 +826,10 @@ public final class StudioServer {
         return traits.contains(Capability.IMAGE) ? "optional" : "required";
     }
 
-    /** The most reference images an image request may send. */
+    /**
+     * The most reference images an image request may send to a model whose preset doesn't say ("maxRefImages"): a
+     * server's model with no preset here, which the server then holds to its own limit.
+     */
     static final int MAX_REF_IMAGES = 4;
     /** A reference image's longest side as the engine gets it: a larger one is scaled down, keeping its shape. */
     static final int REF_IMAGE_MAX_SIDE = 2048;
@@ -847,7 +851,11 @@ public final class StudioServer {
         if (given.isEmpty() && "required".equals(takes))
             throw new IllegalArgumentException(m.name() + " edits an image: add a reference image");
         if (!given.isEmpty() && "".equals(takes)) throw new IllegalArgumentException(m.name() + " takes no reference image");
-        if (given.size() > MAX_REF_IMAGES) throw new IllegalArgumentException("at most " + MAX_REF_IMAGES + " reference images");
+        // the set's own limit, as fornax server's /v1/images/edits refuses more (ImageGeneration.checkRefImages)
+        int most = (int) Json.num(m.defaults(), "maxRefImages", MAX_REF_IMAGES);
+        if (given.size() > most)
+            throw new IllegalArgumentException(m.name() + " takes at most " + most + " reference image"
+                    + (most == 1 ? "" : "s") + ", not " + given.size());
         List<BufferedImage> refs = new ArrayList<>();
         for (Object data : given) {
             BufferedImage img = data instanceof String s ? image(s) : null;
