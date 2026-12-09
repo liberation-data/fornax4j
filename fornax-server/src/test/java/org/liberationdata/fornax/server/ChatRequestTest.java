@@ -177,6 +177,25 @@ class ChatRequestTest {
         assertEquals("model", none.param);
     }
 
+    /** What the engine doesn't do yet is refused, naming the parameter, not ignored; what asks for nothing passes (#393). */
+    @Test void parametersNotDoneYetAreRefusedNotIgnored() {
+        for (String[] bad : new String[][] {{"\"logprobs\": true", "logprobs"}, {"\"logprobs\": 1", "logprobs"},
+                {"\"top_logprobs\": 5", "top_logprobs"}, {"\"frequency_penalty\": 0.5", "frequency_penalty"},
+                {"\"presence_penalty\": -1", "presence_penalty"}, {"\"frequency_penalty\": \"high\"", "frequency_penalty"},
+                {"\"logit_bias\": {\"50256\": -100}", "logit_bias"}, {"\"logit_bias\": []", "logit_bias"},
+                {"\"modalities\": [\"text\", \"audio\"]", "modalities"}, {"\"audio\": {\"voice\": \"alloy\"}", "audio"}}) {
+            ApiError e = assertThrows(ApiError.class, () -> of("{" + MSG + ", " + bad[0] + "}"), bad[0]);
+            assertEquals(400, e.status, bad[0]);
+            assertEquals(bad[1], e.param, bad[0]);
+        }
+        for (String fine : List.of("\"logprobs\": false", "\"logprobs\": null", "\"top_logprobs\": 0", "\"frequency_penalty\": 0",
+                "\"presence_penalty\": 0.0", "\"logit_bias\": {}", "\"modalities\": [\"text\"]", "\"audio\": null", "\"user\": \"u1\""))
+            assertDoesNotThrow(() -> of("{" + MSG + ", " + fine + "}"), fine);
+        Object e = engine("{\"messages\": [{\"role\": \"user\", \"content\": \"Time?\"}, {\"role\": \"tool\", \"name\": \"get_time\","
+                + " \"tool_call_id\": \"c1\", \"content\": \"12:00\"}]}");
+        assertEquals("get_time", get(e, "messages", 1, "name"), "a tool message's name reaches the template, as llama-server's does");
+    }
+
     /** Formats ImageIO reads but the engine can't decode are refused by their header, as a non-image is. */
     @Test void onlyTheFormatsTheEngineDecodesPass() {
         for (String format : List.of("png", "jpeg", "gif", "bmp"))

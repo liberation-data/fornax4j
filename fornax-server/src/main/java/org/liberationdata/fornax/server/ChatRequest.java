@@ -48,6 +48,35 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
      */
     static final long MAX_PIXELS = org.liberationdata.fornax.api.internal.Requests.MAX_CHAT_PIXELS;
 
+    /**
+     * OpenAI's chat parameters the engine doesn't do yet, refused when a request asks for them rather than ignored, as
+     * a client would otherwise take a reply made without them for one made with them (#393). Their values that ask for
+     * nothing pass, as SDKs send some by default: {@code false}, {@code 0}, an empty {@code logit_bias}, {@code
+     * modalities: ["text"]}.
+     */
+    static void refuseWhatIsNotDone(Map<String, Object> body) {
+        if (!nothing(body.get("logprobs"), false))
+            throw ApiError.badRequest("logprobs aren't returned yet", "logprobs");
+        if (!nothing(body.get("top_logprobs"), true))
+            throw ApiError.badRequest("logprobs aren't returned yet", "top_logprobs");
+        for (String penalty : List.of("frequency_penalty", "presence_penalty"))
+            if (!nothing(body.get(penalty), true))
+                throw ApiError.badRequest(penalty + " isn't applied yet: leave it out or 0", penalty);
+        Object bias = body.get("logit_bias");
+        if (bias != null && !(bias instanceof Map<?, ?> m && m.isEmpty()))
+            throw ApiError.badRequest("logit_bias isn't applied yet: leave it out or {}", "logit_bias");
+        Object modalities = body.get("modalities");
+        if (modalities != null && !List.of("text").equals(modalities))
+            throw ApiError.badRequest("modalities must be [\"text\"]: a chat reply is text (speech is /v1/audio/speech)", "modalities");
+        if (body.get("audio") != null)
+            throw ApiError.badRequest("a chat reply is text: for speech, /v1/audio/speech", "audio");
+    }
+
+    /** Whether {@code value} asks for nothing: null, false, or (where {@code zero}) a number that is 0. */
+    private static boolean nothing(Object value, boolean zero) {
+        return value == null || Boolean.FALSE.equals(value) || zero && value instanceof Number n && n.doubleValue() == 0;
+    }
+
     /** {@code body} as a request for chatJson; {@code defaultModel} (or null) when it names none. */
     static ChatRequest of(Map<String, Object> body, String defaultModel) {
         String model = model(body, defaultModel);
@@ -62,6 +91,7 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
         boolean images = pixels[0] > 0;
         Object n = body.get("n");
         if (n != null && !(n instanceof Long l && l == 1)) throw ApiError.badRequest("n must be 1: Fornax makes one choice a request", "n");
+        refuseWhatIsNotDone(body);
 
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("messages", messages);

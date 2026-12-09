@@ -207,7 +207,10 @@ them: a call's `index`, `id`, `type` and `name` first, then its `arguments` in p
 next call's (some clients, LangChain4j's among them, refuse calls whose pieces are interleaved). With jitllm as the
 language engine, or tools in the generic format, the thinking and the calls come whole after the content, each call
 in one delta. A tool call's `id` is unique to it, for the `tool` message that answers it.
-`n` must be 1, and there are no logprobs.
+`n` must be 1. A request that asks for what the server doesn't do yet is a 400 naming the parameter, rather than a
+reply made without it: `logprobs: true` or `top_logprobs`, a `frequency_penalty` or `presence_penalty` other than 0, a
+`logit_bias` other than `{}`, and audio out (`modalities` other than `["text"]`, or `audio`; speech is
+[`/v1/audio/speech`](#speech-and-transcription)). Their values that ask for nothing (`false`, 0, `{}`) pass, as OpenAI's SDKs may send them.
 
 A request that loads its model says so first, in comments, before any data: `: fornax loading` as the load begins
 and `: fornax loaded 3.214` (the seconds it took) once it is done. OpenAI's clients skip comments, as server-sent events
