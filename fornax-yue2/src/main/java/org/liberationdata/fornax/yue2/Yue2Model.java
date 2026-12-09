@@ -37,8 +37,8 @@ public final class Yue2Model implements FailableModel {
     /**
      * The LM's context, in tokens, with the engine's own sequence limit (a {@code maxSeq} of 0, as the catalogue set
      * loads): yue2.cpp's KV cache, which no request changes. A song's LM work shares it: the style and lyrics in its
-     * template, the ABC score it writes from them (up to 4096 tokens), then the song's semantic frames, 25 a second, at
-     * most 9000 (360 seconds). A call that doesn't fit throws a {@link ContextFullException}, whether the LM finds it
+     * template, the ABC score it writes from them (up to 4096 tokens), then the song's semantic frames, 25 a second (9000
+     * by yue2.cpp's default, 360 seconds; 15000 for a 600-second song, as Yue2Provider asks for one). A call that doesn't fit throws a {@link ContextFullException}, whether the LM finds it
      * as it runs or yue2.cpp's own check finds it before it runs, the prompt with no room left for a stage's budget
      * (Fornax's patch 0030, #586).
      */
@@ -52,7 +52,8 @@ public final class Yue2Model implements FailableModel {
 
     /**
      * The most semantic frames yue2.cpp's default {@code semantic_sampling} writes, all of which it keeps room for: a
-     * request's {@code duration} lowers it, never raises it (9000 frames: 360 seconds).
+     * request's {@code duration} lowers it, never raises it (9000 frames: 360 seconds), so a longer song raises it
+     * itself ({@code Yue2Provider.request}).
      */
     static final int SONG_FRAMES = 9000;
 

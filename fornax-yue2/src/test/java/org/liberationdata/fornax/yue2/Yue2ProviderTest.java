@@ -153,13 +153,29 @@ class Yue2ProviderTest {
 
     /**
      * A refusal for a request the LM can't hold names its context in tokens and what shares it, the song's semantic
-     * frames counted for the request's length, up to the most yue2.cpp writes (#557).
+     * frames counted for the request's length (#557), up to 600 seconds' 15000 (#587).
      */
     @Test void theContextLimitNamesTheLmsContextAndTheSongsFrames() {
         assertEquals("YuE2's LM has a context of 24576 tokens, shared by the prompt and lyrics, the score it writes (up to "
                 + "4096 tokens) and the song's semantic frames, 25 a second (750 for 30 seconds): shorten the lyrics or the "
                 + "prompt, or ask for a shorter song", Yue2Provider.contextLimit(30));
-        assertTrue(Yue2Provider.contextLimit(360).contains("(9000 for 360 seconds, the most it writes)"), Yue2Provider.contextLimit(360));
-        assertTrue(Yue2Provider.contextLimit(600).contains("(9000 for 600 seconds, the most it writes)"), Yue2Provider.contextLimit(600));
+        assertTrue(Yue2Provider.contextLimit(360).contains("(9000 for 360 seconds)"), Yue2Provider.contextLimit(360));
+        assertTrue(Yue2Provider.contextLimit(600).contains("(15000 for 600 seconds)"), Yue2Provider.contextLimit(600));
+    }
+
+    /**
+     * A song past yue2.cpp's default 9000 frames (360 seconds), which a duration lowers but never raises, raises the
+     * budget to its length, so it is as long as asked; up to 360 seconds the request leaves the engine's own (#587).
+     */
+    @Test void aSongOver360SecondsRaisesTheFrameBudgetToItsLength() {
+        for (int seconds : new int[] {1, 60, 360})
+            assertFalse(((Map<?, ?>) Json.parse(Yue2Provider.request("rock", null, seconds, 9, null))).containsKey("semantic_sampling"),
+                    seconds + " seconds: the engine's own budget");
+        String at600 = Yue2Provider.request("rock", null, Songs.MAX_SECONDS, 9, null);
+        assertEquals(15000L, Json.get(Json.parse(at600), "semantic_sampling", "max_tokens"));
+        assertEquals(9025L, Json.get(Json.parse(Yue2Provider.request("rock", null, 361, 9, 16)), "semantic_sampling", "max_tokens"));
+        assertEquals(Json.parse(at600), Json.parse(Yue2Model.checked(at600)), "within what yue2.cpp takes (the LM's context)");
+        assertTrue(Yue2Provider.frames(Songs.MAX_SECONDS) + Yue2Model.SCORE_TOKENS < Yue2Model.LM_CONTEXT,
+                "the longest song and its score fit the LM's context, with room for the prompt");
     }
 }
