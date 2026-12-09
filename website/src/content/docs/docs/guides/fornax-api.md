@@ -108,9 +108,10 @@ likely than an alternative. Streamed, a `TEXT` delta's `logprobs()` are the toke
 part way through a token, and have none), and the deltas' tokens, joined, are the reply's. Only the answer's tokens are
 listed, not the reasoning's or a tool call's. A token holding part of a character (an emoji is often several tokens)
 has a `token()` without the bytes it doesn't finish, and U+FFFD for those an earlier token began, as llama.cpp's server
-writes it: join their `bytes()` for the exact text, which they always make. Without `withLogprobs` nothing has any. It
-is the same in-process and from a Fornax4j Server; jitllm refuses it, and so does a model whose template has no
-tool-call format, with tools.
+writes it: join their `bytes()` for the exact text, which they always make. Without `withLogprobs` nothing has any, and an
+empty `logprobs()` otherwise means the answer had no text tokens (tool calls alone). It is the same in-process and from a
+Fornax4j Server, which must be one that has logprobs (an older one answers a 400, an `IllegalArgumentException`); jitllm
+refuses it, and so does a model whose template has no tool-call format, with tools.
 
 ## Tools
 
