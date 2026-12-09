@@ -962,13 +962,21 @@ public final class ModelPool implements AutoCloseable {
         return noRoomFor(key, needed, available, why, requester, false);
     }
 
-    /** @param idleFree whether idle unpinned models count as free, as they do for a request's load, which unloads them */
+    /**
+     * Names what requests hold of their own ({@link #hold}) beside the models, when they hold any: else a refusal while
+     * they do would name models holding less than the budget's used part, and send its reader to unload them for
+     * memory that is given back only when the requests end.
+     *
+     * @param idleFree whether idle unpinned models count as free, as they do for a request's load, which unloads them
+     */
     private NoRoomException noRoomFor(String key, long needed, long available, String why, Slot requester,
                                       boolean idleFree) {
         List<NoRoomException.Holder> holders = holders(requester);
         if (idleFree) holders.removeIf(h -> !h.pinned() && !h.inUse());
+        String own = working == 0 ? "" : (holders.isEmpty() ? ": " : ", and ") + "requests running hold "
+                + NoRoomException.gb(working) + " of their own";
         return new NoRoomException(key + " needs " + NoRoomException.gb(needed) + "; " + NoRoomException.gb(available)
-                + " of the " + NoRoomException.gb(budget) + " budget is free" + NoRoomException.held(holders) + why,
+                + " of the " + NoRoomException.gb(budget) + " budget is free" + NoRoomException.held(holders) + own + why,
                 key, needed, available, budget, floor, holders);
     }
 

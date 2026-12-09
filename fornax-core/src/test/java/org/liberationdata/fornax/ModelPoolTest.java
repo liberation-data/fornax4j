@@ -1041,6 +1041,29 @@ class ModelPoolTest {
         }
     }
 
+    /**
+     * A load refused while requests hold memory of their own says so beside the models holding the rest: else the
+     * models it names add up to less than the budget's used part, and unloading them wouldn't free enough.
+     */
+    @Test
+    void aRefusalNamesWhatRequestsHold() {
+        List<String> log = new ArrayList<>();
+        long g = 1L << 30;
+        try (var pool = roomy(10 * g); var held = pool.hold("STEMS:x separating 900 s of audio", 6 * g)) {
+            var a = pool.acquire("a", 2 * g, () -> new Fake("a", log));
+            NoRoomException e = assertThrows(NoRoomException.class,
+                    () -> pool.acquire("b", 4 * g, 1, ModelPool.Admission.STRICT, () -> new Fake("b", log)));
+            assertTrue(e.getMessage().startsWith("b needs 4 GB; 2 GB of the 10 GB budget is free: a (in use, 2 GB) holds"
+                    + " it, and requests running hold 6 GB of their own. Nothing is unloaded"), e.getMessage());
+            a.close();
+            pool.unload("a");
+            e = assertThrows(NoRoomException.class,
+                    () -> pool.acquire("b", 6 * g, 1, ModelPool.Admission.STRICT, () -> new Fake("b", log)));
+            assertTrue(e.getMessage().startsWith("b needs 6 GB; 4 GB of the 10 GB budget is free: requests running hold"
+                    + " 6 GB of their own. Nothing"), e.getMessage());
+        }
+    }
+
     /** A pool with this budget on a machine with plenty free, so that going over the budget is up to the floor alone. */
     static ModelPool roomy(long budget) { return new ModelPool(budget, null, 0, budget / 2, MadeUp.roomy(), new Stranded()); }
 
