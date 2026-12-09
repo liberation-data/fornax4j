@@ -102,6 +102,26 @@ struct whole_characters {
         return out;
     }
 };
+
+// A generated token's log-probability and its likeliest alternatives', for a request with "logprobs" (#667).
+struct token_logprob {
+    std::string piece;                                   // the token's raw bytes
+    float logprob = 0;
+    std::vector<std::pair<std::string, float>> top;      // likeliest first
+};
+
+// A request's logprobs: each generated token's, placed in the reply's content as the chat parser puts text there.
+// OpenAI's logprobs.content has the content's tokens alone, so a token stays pending until the parser's content has its
+// bytes next (it may hold text back: the start of what may be a tool call), and is dropped when it can't be there:
+// reasoning, a tool call, the template's markup.
+struct chat_logprobs {
+    int top = -1;                        // the alternatives asked for, 0 to 20; -1: no logprobs
+    std::vector<token_logprob> pending;  // generated, not placed yet: oldest first
+    size_t placed_bytes = 0;             // of the content, the bytes the placed tokens make
+    std::vector<token_logprob> placed;   // in the content, in order
+    size_t streamed = 0;                 // of placed, those handed on as LOGPROBS_MARK pieces
+    size_t reasoning_seen = 0, calls_seen = 0;  // what the parser had last: when either grows, pending tokens were that
+};
 }  // namespace
 
 // One sequence of a batched handle (fornax_llama_create_batched): a request from its prompt to its last token.
@@ -119,6 +139,7 @@ struct fornax_llama_slot {
     bool stream_reasoning = false;
     std::vector<common_chat_tool_call> sent_calls;  // with stream_tool_calls: each call's name and arguments handed on
     bool stream_tool_calls = false;
+    chat_logprobs logprobs;                         // with "logprobs": each content token's
     whole_characters whole;                         // a raw prompt's output, in whole characters
 };
 
@@ -592,6 +613,101 @@ common_params_sampling chat_sampling(const common_json & req, const common_chat_
     return sp;
 }
 
+// The most alternatives a token's logprobs list: OpenAI's top_logprobs goes to 20.
+const int MAX_TOP_LOGPROBS = 20;
+
+// A request's "logprobs" and "top_logprobs", OpenAI's: the alternatives to list for each token, 0 to 20, or -1 for no
+// logprobs. Network input: anything else is refused (an exception: rc 7), top_logprobs without "logprobs": true among
+// it, as OpenAI refuses it.
+int chat_logprobs_top(const common_json & req) {
+    auto given = [&](const char * key) { return req.contains(key) && !req.at(key).is_null(); };
+    const bool on = given("logprobs") && req.at("logprobs").is_boolean() && req.at("logprobs").get<bool>();
+    if (given("logprobs") && !req.at("logprobs").is_boolean()) throw std::invalid_argument("logprobs must be true or false");
+    if (!given("top_logprobs")) return on ? 0 : -1;
+    if (!on) throw std::invalid_argument("top_logprobs needs logprobs: true");
+    const common_json & top = req.at("top_logprobs");
+    const int64_t n = top.is_number_integer() ? top.get<int64_t>() : -1;  // an unsigned past int64's range reads negative
+    if (n < 0 || n > MAX_TOP_LOGPROBS)
+        throw std::invalid_argument("top_logprobs must be a whole number from 0 to " + std::to_string(MAX_TOP_LOGPROBS));
+    return (int) n;
+}
+
+// A log-probability as JSON takes it: a NaN or an infinity would be written as null, where a client reads a number. As
+// llama-server, the lowest float stands for a probability of 0.
+float finite_logprob(double lp) { return std::isfinite(lp) ? (float) std::min(lp, 0.0) : -FLT_MAX; }
+
+// The token's log-probability and the top likeliest tokens', over the softmax of every token's logit as the model gave
+// them (the output at idx, -1 for the last): the model's own probabilities, before the sampler's penalties, biases,
+// temperature and truncation, as OpenAI's logprobs and llama-server's (its n_probs, without post_sampling_probs) are. One
+// pass for the softmax's sum and one for the top, which stays sorted (likeliest first; a tie goes to the lower id).
+token_logprob token_logprobs(fornax_llama * h, int idx, llama_token tok, int top) {
+    const float * logits = llama_get_logits_ith(h->ctx, idx);
+    const int n_vocab = llama_vocab_n_tokens(h->vocab);
+    token_logprob out;
+    out.piece = common_token_to_piece(h->vocab, tok, true);
+    if (!logits || n_vocab <= 0) { out.logprob = -FLT_MAX; return out; }
+    float max = -INFINITY;
+    for (int i = 0; i < n_vocab; i++) max = std::max(max, logits[i]);
+    double sum = 0;
+    for (int i = 0; i < n_vocab; i++) sum += std::exp((double) logits[i] - max);
+    const double lse = max + std::log(sum);
+    out.logprob = tok >= 0 && tok < n_vocab ? finite_logprob(logits[tok] - lse) : -FLT_MAX;
+    std::vector<llama_token> best;  // at most top, likeliest first
+    best.reserve(top + 1);
+    for (int i = 0; i < n_vocab && top > 0; i++) {
+        if ((int) best.size() == top && !(logits[i] > logits[best.back()])) continue;
+        auto at = std::upper_bound(best.begin(), best.end(), i, [&](int a, llama_token b) { return logits[a] > logits[b]; });
+        best.insert(at, i);
+        if ((int) best.size() > top) best.pop_back();
+    }
+    for (llama_token id : best) out.top.emplace_back(common_token_to_piece(h->vocab, id, true), finite_logprob(logits[id] - lse));
+    return out;
+}
+
+// A token as OpenAI's logprobs list one: {"token", "logprob", "bytes"}. bytes are the token's own; token is its text,
+// which must be UTF-8 where a token may hold part of a character: as llama-server, the bytes of a character the token
+// doesn't finish are left out, and a byte that can't start one (the rest of a character an earlier token began) is
+// U+FFFD. The text of a reply's tokens can then differ from its content; their bytes, put together, never do.
+common_json logprob_json(const std::string & piece, float logprob) {
+    whole_characters text;
+    common_json bytes = common_json::array();
+    for (unsigned char c : piece) bytes.push_back((int) c);
+    return common_json{{"token", text.take(piece)}, {"logprob", logprob}, {"bytes", bytes}};
+}
+
+// Tokens as logprobs.content lists them: each with its top_logprobs.
+common_json logprobs_json(std::vector<token_logprob>::const_iterator from, std::vector<token_logprob>::const_iterator to) {
+    common_json out = common_json::array();
+    for (auto t = from; t != to; ++t) {
+        common_json e = logprob_json(t->piece, t->logprob);
+        common_json top = common_json::array();
+        for (const auto & [piece, lp] : t->top) top.push_back(logprob_json(piece, lp));
+        e["top_logprobs"] = top;
+        out.push_back(e);
+    }
+    return out;
+}
+
+// Places the pending tokens whose bytes come next in the content, oldest first (chat_logprobs). One the content has
+// begun to differ from, or that has no bytes, isn't in it, and is dropped; one the content may still reach (its start is
+// all the content has after the placed ones yet) waits for more.
+void place_logprobs(chat_logprobs & lp, const std::string & content) {
+    size_t i = 0;
+    for (; i < lp.pending.size(); i++) {
+        token_logprob & t = lp.pending[i];
+        const size_t have = content.size() - std::min(lp.placed_bytes, content.size());
+        if (t.piece.empty()) continue;
+        if (have < t.piece.size()) {
+            if (content.compare(lp.placed_bytes, have, t.piece, 0, have) == 0) break;  // may come yet
+            continue;
+        }
+        if (content.compare(lp.placed_bytes, t.piece.size(), t.piece) != 0) continue;
+        lp.placed_bytes += t.piece.size();
+        lp.placed.push_back(std::move(t));
+    }
+    lp.pending.erase(lp.pending.begin(), lp.pending.begin() + (ptrdiff_t) i);
+}
+
 // A text-only prompt's tokens. Template text may carry special tokens; user-supplied text must not be parsed for them.
 std::vector<llama_token> chat_tokens(const llama_vocab * vocab, const common_chat_session & session) {
     std::vector<llama_token> prompt;
@@ -640,19 +756,51 @@ bool emit_tool_calls(const std::vector<common_chat_tool_call> & calls, std::vect
     return false;
 }
 
+// The bytes of the tool calls parsed so far: when they grow, the tokens since were a tool call's.
+size_t call_bytes(const std::vector<common_chat_tool_call> & calls) {
+    size_t n = 0;
+    for (const auto & c : calls) n += c.name.size() + c.arguments.size() + 1;
+    return n;
+}
+
+// Marks a streamed piece of logprobs (with "logprobs": true): a byte no text has, then a JSON array of the tokens, as
+// logprobs.content lists them, that the content piece after it brings (#667).
+const char LOGPROBS_MARK = '\x03';
+
+// Takes the message the parser has after a token, with that token's logprobs (lp, which the request asked for): the
+// pending tokens are dropped when the reasoning or the tool calls grew, as they were those, and the rest placed in the
+// content (place_logprobs).
+void track_logprobs(chat_logprobs & lp, const common_chat_msg & m, token_logprob && t) {
+    lp.pending.push_back(std::move(t));
+    const size_t calls = call_bytes(m.tool_calls);
+    if (m.reasoning_content.size() > lp.reasoning_seen || calls > lp.calls_seen) lp.pending.clear();
+    lp.reasoning_seen = m.reasoning_content.size();
+    lp.calls_seen = calls;
+    place_logprobs(lp, m.content);
+}
+
 // Feeds a generated token to the session and hands new message content (or "", when there is none: reasoning, a
 // tool call) to emit, which returns non-zero to stop; with sent_reasoning, new reasoning too, after REASONING_MARK,
-// and with sent_calls, the tool calls' pieces (emit_tool_calls).
+// and with sent_calls, the tool calls' pieces (emit_tool_calls). With lp (a request with logprobs), t is the token's
+// logprobs, and the tokens the new content brings go just before it, after LOGPROBS_MARK.
 // True when the generation should stop: emit asked to, or the text ends with one of the template's extra stops.
 template <class Emit>
 bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_token tok, std::string & raw,
                std::string & sent_content, std::string * sent_reasoning, std::vector<common_chat_tool_call> * sent_calls,
-               Emit emit) {
+               chat_logprobs * lp, token_logprob && t, Emit emit) {
     std::string piece = common_token_to_piece(vocab, tok, true);
     raw += piece;
     common_chat_input chunk;
     chunk.append(piece, tok);
     const common_chat_msg & m = session.feed(chunk);
+    if (lp) {
+        track_logprobs(*lp, m, std::move(t));
+        if (lp->streamed < lp->placed.size()) {
+            std::string marked = LOGPROBS_MARK + logprobs_json(lp->placed.begin() + (ptrdiff_t) lp->streamed, lp->placed.end()).dump();
+            lp->streamed = lp->placed.size();
+            if (emit(marked.c_str()) != 0) return true;
+        }
+    }
     // with stream_reasoning, the reasoning goes too, each piece marked by a leading REASONING_MARK byte
     if (sent_reasoning && m.reasoning_content.size() > sent_reasoning->size()
             && m.reasoning_content.compare(0, sent_reasoning->size(), *sent_reasoning) == 0) {
@@ -674,8 +822,12 @@ bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_t
 }
 
 // The response JSON: the parsed message (content, reasoning, tool calls), why it ended, and the token counts.
-std::string chat_response(common_chat_session & session, std::string finish, int n_prompt, int generated) {
+// With lp (a request with logprobs), "logprobs": the content's tokens, as logprobs.content lists them; the content the
+// parser gives only at the end places the tokens still pending, and what it hasn't placed then never was content.
+std::string chat_response(common_chat_session & session, std::string finish, int n_prompt, int generated,
+                          chat_logprobs * lp) {
     common_chat_msg msg = session.finish();
+    if (lp) place_logprobs(*lp, msg.content);
     msg.role = "assistant";
     for (size_t i = 0; i < msg.tool_calls.size(); i++)
         if (msg.tool_calls[i].id.empty()) msg.tool_calls[i].id = "call_" + std::to_string(i);
@@ -687,6 +839,7 @@ std::string chat_response(common_chat_session & session, std::string finish, int
     usage["prompt_tokens"] = (int64_t) n_prompt;
     usage["completion_tokens"] = (int64_t) generated;
     res["usage"] = usage;
+    if (lp) res["logprobs"] = logprobs_json(lp->placed.begin(), lp->placed.end());
     return res.dump();
 }
 
@@ -721,6 +874,9 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             return fail("prompt (" + std::to_string(n_prompt) + " tokens) exceeds context " + std::to_string(n_ctx), 2);
 
         common_params_sampling sp = chat_sampling(req, session, h->vocab);
+        chat_logprobs logprobs;
+        logprobs.top = chat_logprobs_top(req);
+        chat_logprobs * lp = logprobs.top >= 0 ? &logprobs : nullptr;
         smpl.reset(common_sampler_init(h->model, sp));
         if (!smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
 
@@ -751,11 +907,13 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             if (llama_vocab_is_eog(h->vocab, tok)) break;
             generated++;
             // an empty piece (no new content: reasoning, a tool call) still lets the caller stop
-            if (chat_feed(h->vocab, session, tok, raw, sent_content, reasoning, calls, [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
+            token_logprob t = lp ? token_logprobs(h, -1, tok, lp->top) : token_logprob();
+            if (chat_feed(h->vocab, session, tok, raw, sent_content, reasoning, calls, lp, std::move(t),
+                          [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
             cur.assign(1, tok);
         }
 
-        *out_response_json = dup(chat_response(session, finish, n_prompt, generated));
+        *out_response_json = dup(chat_response(session, finish, n_prompt, generated, lp));
         return 0;
     });
 }
@@ -1053,7 +1211,8 @@ void finish_slot(fornax_llama * h, int seq, const std::string & finish, fornax_l
     int rc = 0;
     try {
         if (s.session) {
-            res = chat_response(*s.session, finish, (int) s.prompt.size(), s.generated);
+            res = chat_response(*s.session, finish, (int) s.prompt.size(), s.generated,
+                                s.logprobs.top >= 0 ? &s.logprobs : nullptr);
         } else {
             common_json r = common_json::object();
             r["text"] = s.text;
@@ -1416,6 +1575,7 @@ int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int
         s.stream_reasoning = req.value("stream_reasoning", false);
         s.stream_tool_calls = req.value("stream_tool_calls", false);
         common_params_sampling sp = chat_sampling(req, *s.session, h->vocab);
+        s.logprobs.top = chat_logprobs_top(req);
         s.chat_smpl.reset(common_sampler_init(h->model, sp));
         if (!s.chat_smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
     } catch (const std::exception & e) {
@@ -1559,8 +1719,10 @@ int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_do
             auto emit = [&](const char * p) { return on_piece ? on_piece(i, p, user) : 0; };
             bool stop;
             if (s.session) {
+                chat_logprobs * lp = s.logprobs.top >= 0 ? &s.logprobs : nullptr;
+                token_logprob t = lp ? token_logprobs(h, idx, tok, lp->top) : token_logprob();
                 stop = chat_feed(h->vocab, *s.session, tok, s.raw, s.sent_content, s.stream_reasoning ? &s.sent_reasoning : nullptr,
-                                  s.stream_tool_calls ? &s.sent_calls : nullptr, emit);
+                                  s.stream_tool_calls ? &s.sent_calls : nullptr, lp, std::move(t), emit);
             } else {
                 std::string piece = s.whole.take(common_token_to_piece(h->vocab, tok, true));
                 s.text += piece;

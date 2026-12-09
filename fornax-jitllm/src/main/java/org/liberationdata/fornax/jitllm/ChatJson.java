@@ -57,7 +57,8 @@ final class ChatJson {
 
     /**
      * An OpenAI chat completions request's messages and sampling, as fornax-server passes it on; what jitllm can't do
-     * is refused, {@code frequency_penalty} and {@code presence_penalty} other than 0 and a {@code logit_bias} among it.
+     * is refused, {@code frequency_penalty} and {@code presence_penalty} other than 0, a {@code logit_bias} and
+     * {@code logprobs: true} among it.
      * {@code min_p} and {@code top_k} are ignored: jitllm samples with temperature and top-p only. Of
      * {@code chat_template_kwargs} only {@code enable_thinking} is read (the request's own {@code enable_thinking}
      * wins); its other variables are ignored. {@code reasoning_effort} "none" or "minimal" turns thinking off when
@@ -82,6 +83,8 @@ final class ChatJson {
                 throw badRequest(penalty + " isn't supported by the jitllm engine");
         if (req.get("logit_bias") instanceof Map<?, ?> bias && !bias.isEmpty())
             throw badRequest("logit_bias isn't supported by the jitllm engine");
+        // nor does it keep the probabilities it samples from: a reply without logprobs would pass for one with none to give
+        if (Boolean.TRUE.equals(req.get("logprobs"))) throw badRequest("logprobs isn't supported by the jitllm engine");
         if (!(req.get("messages") instanceof List<?> list)) throw badRequest("messages must be an array");
         List<Message> messages = new ArrayList<>(list.size());
         for (Object o : list) {

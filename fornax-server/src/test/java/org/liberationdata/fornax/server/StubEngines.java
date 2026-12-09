@@ -83,6 +83,8 @@ class StubEngines implements Engines {
         stop.attach(() -> { cancelled[0] = true; stopped.countDown(); });
         StringBuilder sent = new StringBuilder();
         int done = 0;
+        boolean logprobs = Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(org.liberationdata.fornax.Json.parse(requestJson), "logprobs"));
+        List<String> tokens = new ArrayList<>();
         boolean markReasoning = streamsReasoning && onContent != null
                 && Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(org.liberationdata.fornax.Json.parse(requestJson), "stream_reasoning"));
         try {
@@ -96,6 +98,8 @@ class StubEngines implements Engines {
                 if (failure != null && done++ == failAfter) throw failure;
                 if (cancelled[0]) break;
                 sent.append(p);
+                if (logprobs) tokens.add(token(p, -0.25 * (tokens.size() + 1)));
+                if (onContent != null && logprobs) onContent.accept(JsonChat.LOGPROBS_MARK + "[" + tokens.getLast() + "]");
                 if (onContent != null) onContent.accept(p);
             }
             if (onContent != null && Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(
@@ -112,7 +116,19 @@ class StubEngines implements Engines {
         return "{\"message\": {\"role\": \"assistant\", \"content\": " + org.liberationdata.fornax.Json.quote(sent.toString())
                 + (reasoning.isEmpty() ? "" : ", \"reasoning_content\": " + org.liberationdata.fornax.Json.quote(String.join("", reasoning)))
                 + (toolCalls == null ? "" : ", \"tool_calls\": " + toolCalls) + "}, \"finish_reason\": \"" + finish
-                + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size() + "}}";
+                + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size() + "}"
+                + (logprobs ? ", \"logprobs\": [" + String.join(", ", tokens) + "]" : "") + "}";
+    }
+
+    /**
+     * A piece as the engine lists a token for logprobs: its text, this logprob and its UTF-8 bytes, with one
+     * alternative, a token "?" a little less likely.
+     */
+    static String token(String piece, double logprob) {
+        StringBuilder bytes = new StringBuilder();
+        for (byte b : piece.getBytes(java.nio.charset.StandardCharsets.UTF_8)) bytes.append(bytes.isEmpty() ? "" : ", ").append(b & 0xff);
+        return "{\"token\": " + org.liberationdata.fornax.Json.quote(piece) + ", \"logprob\": " + logprob + ", \"bytes\": [" + bytes
+                + "], \"top_logprobs\": [{\"token\": \"?\", \"logprob\": " + (logprob - 1) + ", \"bytes\": [63]}]}";
     }
 
     @Override public void checkChat(String model, boolean images, boolean tools) {

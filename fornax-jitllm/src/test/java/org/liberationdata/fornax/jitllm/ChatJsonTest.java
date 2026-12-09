@@ -118,6 +118,15 @@ class ChatJsonTest {
             assertEquals(1, ChatJson.parse(hi + fine).messages().size(), fine);
     }
 
+    /** jitllm keeps no probabilities: logprobs is refused, naming it, rather than a reply passing without them (#667). */
+    @Test void refusesLogprobsButNotFalse() {
+        String hi = "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], ";
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> ChatJson.parse(hi + "\"logprobs\": true, \"top_logprobs\": 3}"));
+        assertEquals("jitllm (rc=7): logprobs isn't supported by the jitllm engine", e.getMessage());
+        assertEquals(1, ChatJson.parse(hi + "\"logprobs\": false}").messages().size());
+    }
+
     /** A request nested a million deep is a bad request like any JSON that isn't one, not a StackOverflowError. */
     @Test void aDeeplyNestedRequestIsABadRequest() {
         String deep = "{\"messages\": [{\"role\": \"user\", \"content\": " + "[".repeat(1_000_000);

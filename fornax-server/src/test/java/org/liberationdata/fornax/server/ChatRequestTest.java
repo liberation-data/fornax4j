@@ -179,16 +179,54 @@ class ChatRequestTest {
 
     /** What the engine doesn't do yet is refused, naming the parameter, not ignored; what asks for nothing passes (#393). */
     @Test void parametersNotDoneYetAreRefusedNotIgnored() {
-        for (String[] bad : new String[][] {{"\"logprobs\": true", "logprobs"}, {"\"logprobs\": 1", "logprobs"},
-                {"\"top_logprobs\": 5", "top_logprobs"},
+        for (String[] bad : new String[][] {
                 {"\"modalities\": [\"text\", \"audio\"]", "modalities"}, {"\"audio\": {\"voice\": \"alloy\"}", "audio"}}) {
             ApiError e = assertThrows(ApiError.class, () -> of("{" + MSG + ", " + bad[0] + "}"), bad[0]);
             assertEquals(400, e.status, bad[0]);
             assertEquals(bad[1], e.param, bad[0]);
         }
-        for (String fine : List.of("\"logprobs\": false", "\"logprobs\": null", "\"top_logprobs\": 0", "\"frequency_penalty\": 0",
+        for (String fine : List.of("\"logprobs\": false", "\"logprobs\": null", "\"top_logprobs\": null", "\"frequency_penalty\": 0",
                 "\"presence_penalty\": 0.0", "\"logit_bias\": {}", "\"modalities\": [\"text\"]", "\"audio\": null", "\"user\": \"u1\""))
             assertDoesNotThrow(() -> of("{" + MSG + ", " + fine + "}"), fine);
+    }
+
+    /** logprobs: true asks the engine for the content's tokens, with top_logprobs alternatives each, 0 unless given (#667). */
+    @Test void logprobsReachTheEngine() {
+        Object on = engine("{" + MSG + ", \"logprobs\": true}");
+        assertEquals(true, get(on, "logprobs"));
+        assertEquals(0L, get(on, "top_logprobs"));
+        assertTrue(of("{" + MSG + ", \"logprobs\": true}").logprobs());
+        Object top = engine("{" + MSG + ", \"logprobs\": true, \"top_logprobs\": 20}");
+        assertEquals(20L, get(top, "top_logprobs"));
+        for (String none : List.of("", ", \"logprobs\": false", ", \"logprobs\": null, \"top_logprobs\": null")) {
+            Object e = engine("{" + MSG + none + "}");
+            assertNull(get(e, "logprobs"), none);
+            assertNull(get(e, "top_logprobs"), none);
+            assertFalse(of("{" + MSG + none + "}").logprobs(), none);
+        }
+    }
+
+    /**
+     * logprobs must be a boolean, and top_logprobs a whole number from 0 to 20 with logprobs: true, as OpenAI's (a 400
+     * otherwise, even for top_logprobs 0 alone): network input, checked before any model is asked (#667).
+     */
+    @Test void logprobsOutOfRangeAreRefused() {
+        for (String[] bad : new String[][] {
+                {"\"logprobs\": 1", "logprobs", "logprobs must be true or false"},
+                {"\"logprobs\": \"true\"", "logprobs", "logprobs must be true or false"},
+                {"\"logprobs\": true, \"top_logprobs\": 21", "top_logprobs", "top_logprobs can be at most 20"},
+                {"\"logprobs\": true, \"top_logprobs\": -1", "top_logprobs", "top_logprobs must be a whole number (0 or more)"},
+                {"\"logprobs\": true, \"top_logprobs\": 2.5", "top_logprobs", "top_logprobs must be a whole number (0 or more)"},
+                {"\"logprobs\": true, \"top_logprobs\": \"5\"", "top_logprobs", "top_logprobs must be a whole number (0 or more)"},
+                {"\"logprobs\": true, \"top_logprobs\": 1e30", "top_logprobs", "top_logprobs must be a whole number (0 or more)"},
+                {"\"top_logprobs\": 5", "top_logprobs", "top_logprobs needs logprobs: true"},
+                {"\"top_logprobs\": 0", "top_logprobs", "top_logprobs needs logprobs: true"},
+                {"\"logprobs\": false, \"top_logprobs\": 3", "top_logprobs", "top_logprobs needs logprobs: true"}}) {
+            ApiError e = assertThrows(ApiError.class, () -> of("{" + MSG + ", " + bad[0] + "}"), bad[0]);
+            assertEquals(400, e.status, bad[0]);
+            assertEquals(bad[1], e.param, bad[0]);
+            assertEquals(bad[2], e.getMessage(), bad[0]);
+        }
     }
 
     /** OpenAI's penalties and logit_bias reach the engine's sampler as given (#666); none, or {}, sends nothing. */
