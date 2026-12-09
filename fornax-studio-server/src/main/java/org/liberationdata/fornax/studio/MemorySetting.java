@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.studio;
 
+import org.liberationdata.fornax.Budget;
+
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
@@ -12,15 +14,13 @@ import java.util.Map;
  * The model budget chosen in Studio's Settings (fornax4j#638), kept in Studio's home as {@code settings.json}'s
  * {@code budgetGb}, and the budget in force. The pool takes its budget once, at start, so a budget saved applies at the
  * next start; one set by the property or environment ({@code fornax.studio.budget} / {@code FORNAX_STUDIO_BUDGET_GB})
- * wins over it, and the status says so, so Settings can say why a saved one isn't in force.
+ * wins over it, and the status says so, so Settings can say why a saved one isn't in force. With none saved, the budget
+ * is the machine's ({@link Budget#of}: Settings' "Automatic"), and the status says that figure and how it was arrived at.
  *
  * <p>A saved file that can't be read, or whose budget isn't a number of GB above 0, is warned about and passed over,
- * never refused: the start goes on with the default, as Settings can save a good one again.
+ * never refused: the start goes on with the machine's budget, as Settings can save a good one again.
  */
 final class MemorySetting {
-
-    /** The budget where nothing chose one, in GB. */
-    static final double DEFAULT_GB = 24;
 
     /** The file in Studio's home that holds what Settings saved. */
     static final String FILE = "settings.json";
@@ -28,28 +28,38 @@ final class MemorySetting {
     /** The key of the budget in {@link #FILE}, in GB. */
     static final String KEY = "budgetGb";
 
-    /** Who chose the budget in force. */
+    /** Who chose the budget in force: a person (property, environment, Settings), or the machine's figure. */
     enum Source {
-        PROPERTY("property"), ENVIRONMENT("environment"), SETTINGS("settings"), DEFAULT("default");
+        PROPERTY("property"), ENVIRONMENT("environment"), SETTINGS("settings"),
+        /** Worked out from the machine ({@link Budget.Source#MACHINE}). */
+        MACHINE("machine"),
+        /** The machine's memory couldn't be read: Fornax's default ({@link Budget.Source#DEFAULT}). */
+        DEFAULT("default");
 
         final String key;
 
         Source(String key) { this.key = key; }
+
+        /** Who chose a budget no person set: the machine, or the default where it can't be read. */
+        static Source of(Budget automatic) { return automatic.source() == Budget.Source.DEFAULT ? DEFAULT : MACHINE; }
     }
 
     private final Path file;
-    private final long budgetBytes;
+    private final Budget budget;
     private final Source source;
+    private final Budget automatic;
 
     /**
-     * @param file        where Settings saves, or null where there is nowhere to (a test's server): saving is refused
-     * @param budgetBytes the pool's budget, as it started with it
-     * @param source      who chose it
+     * @param file      where Settings saves, or null where there is nowhere to (a test's server): saving is refused
+     * @param budget    the pool's budget, as it started with it
+     * @param source    who chose it
+     * @param automatic the machine's budget, which a start with none set takes
      */
-    MemorySetting(Path file, long budgetBytes, Source source) {
+    MemorySetting(Path file, Budget budget, Source source, Budget automatic) {
         this.file = file;
-        this.budgetBytes = budgetBytes;
+        this.budget = budget;
         this.source = source;
+        this.automatic = automatic;
     }
 
     /** The budget a number of GB is, refusing one that isn't above 0 and finite, as the start setting does. */
@@ -71,27 +81,28 @@ final class MemorySetting {
                 bytes(n.doubleValue());
                 return n.doubleValue();
             }
-            err.println("[fornax-studio] WARN: " + file + "'s " + KEY + " isn't a number; using the default budget");
+            err.println("[fornax-studio] WARN: " + file + "'s " + KEY + " isn't a number, so it is passed over");
         } catch (IOException | RuntimeException e) {
             err.println("[fornax-studio] WARN: " + file + " can't be read, so its budget is passed over: " + e.getMessage());
         }
         return null;
     }
 
-    /** The budget in force, in bytes. */
-    long budgetBytes() { return budgetBytes; }
+    /** The budget in force. */
+    Budget budget() { return budget; }
 
     /**
-     * {@code budgetBytes} (in force), {@code source} (who chose it: property, environment, settings or default),
-     * {@code savedGb} (what Settings saved, applied at the next start where the property or environment doesn't set
-     * one; null for none) and {@code defaultGb}.
+     * {@code budgetBytes} (in force), {@code source} (who chose it: property, environment, settings, machine or
+     * default), {@code savedGb} (what Settings saved, applied at the next start where the property or environment
+     * doesn't set one; null for none) and {@code automatic}, the machine's budget a start with none set takes
+     * ({@code bytes}, {@code source} and {@code reason}, as health says a budget).
      */
     Map<String, Object> status(PrintStream err) {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("budgetBytes", budgetBytes);
+        out.put("budgetBytes", budget.bytes());
         out.put("source", source.key);
         out.put("savedGb", saved(file, err));
-        out.put("defaultGb", DEFAULT_GB);
+        out.put("automatic", automatic.json());
         return out;
     }
 

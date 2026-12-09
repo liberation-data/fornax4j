@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import org.liberationdata.fornax.Budget;
+
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -28,51 +30,64 @@ class MemorySettingTest {
 
     private static final long GB = 1L << 30;
 
+    /** The machine's budget, as Budget.of would work it out: a made-up machine's, so the test is the same on any. */
+    private static final Budget MACHINE = new Budget(40 * GB, Budget.Source.MACHINE, "a test machine's");
+
     @Test void aSavedBudgetIsReadAtTheNextStartAndClearingItLeavesTheDefault() throws Exception {
         assumeTrue(blank(System.getenv("FORNAX_STUDIO_BUDGET_GB")), "the environment sets the budget here");
-        var first = StudioServer.memory(file(), err);
-        assertEquals(24 * GB, first.budgetBytes());
-        assertEquals("default", first.status(err).get("source"));
+        var first = StudioServer.memory(file(), err, () -> MACHINE);
+        assertEquals(40 * GB, first.budget().bytes());
+        assertEquals("machine", first.status(err).get("source"));
         assertNull(first.status(err).get("savedGb"));
+        assertEquals(MACHINE.json(), first.status(err).get("automatic"), "the machine's figure, and how it came");
 
         first.save(48.0);
         assertEquals(48.0, first.status(err).get("savedGb"), "said at once, applied at the next start");
-        assertEquals(24 * GB, first.budgetBytes(), "the pool's budget is fixed until then");
-        var next = StudioServer.memory(file(), err);
-        assertEquals(48 * GB, next.budgetBytes());
+        assertEquals(40 * GB, first.budget().bytes(), "the pool's budget is fixed until then");
+        var next = StudioServer.memory(file(), err, () -> MACHINE);
+        assertEquals(48 * GB, next.budget().bytes());
         assertEquals("settings", next.status(err).get("source"));
 
         next.save(null);
-        assertEquals(24 * GB, StudioServer.memory(file(), err).budgetBytes());
+        assertEquals(40 * GB, StudioServer.memory(file(), err, () -> MACHINE).budget().bytes());
         assertEquals("", warned.toString(StandardCharsets.UTF_8));
     }
 
+    /** Where the machine's memory can't be read, Fornax's default, said as the default rather than the machine's. */
+    @Test void aMachineThatCantBeReadGivesTheDefault() {
+        assumeTrue(blank(System.getenv("FORNAX_STUDIO_BUDGET_GB")), "the environment sets the budget here");
+        var unread = new Budget(24 * GB, Budget.Source.DEFAULT, "this machine's memory can't be read");
+        var m = StudioServer.memory(file(), err, () -> unread);
+        assertEquals(24 * GB, m.budget().bytes());
+        assertEquals("default", m.status(err).get("source"));
+    }
+
     @Test void thePropertyWinsOverASavedBudget() throws Exception {
-        new MemorySetting(file(), 24 * GB, MemorySetting.Source.DEFAULT).save(48.0);
+        new MemorySetting(file(), MACHINE, MemorySetting.Source.MACHINE, MACHINE).save(48.0);
         System.setProperty("fornax.studio.budget", "12");
         try {
-            var m = StudioServer.memory(file(), err);
-            assertEquals(12 * GB, m.budgetBytes());
+            var m = StudioServer.memory(file(), err, () -> MACHINE);
+            assertEquals(12 * GB, m.budget().bytes());
             assertEquals("property", m.status(err).get("source"));
             assertEquals(48.0, m.status(err).get("savedGb"), "kept, for when the property is gone");
             System.setProperty("fornax.studio.budget", "none");
-            var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.memory(file(), err));
+            var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.memory(file(), err, () -> MACHINE));
             assertEquals("fornax.studio.budget is \"none\", not a number of GB above 0", e.getMessage());
         } finally { System.clearProperty("fornax.studio.budget"); }
     }
 
     @Test void aBudgetThatIsntAboveZeroIsntSaved() {
-        var m = new MemorySetting(file(), 24 * GB, MemorySetting.Source.DEFAULT);
+        var m = new MemorySetting(file(), MACHINE, MemorySetting.Source.MACHINE, MACHINE);
         for (double bad : new double[] {0, -1, Double.NaN, Double.POSITIVE_INFINITY})
             assertThrows(IllegalArgumentException.class, () -> m.save(bad), String.valueOf(bad));
         assertTrue(Files.notExists(file()));
-        assertThrows(IllegalStateException.class, () -> new MemorySetting(null, GB, MemorySetting.Source.DEFAULT).save(8.0),
+        assertThrows(IllegalStateException.class, () -> new MemorySetting(null, MACHINE, MemorySetting.Source.MACHINE, MACHINE).save(8.0),
                 "nowhere to save");
     }
 
     @Test void savingKeepsWhatElseTheFileHolds() throws Exception {
         Files.writeString(file(), "{\"other\": \"kept\", \"budgetGb\": 8}");
-        new MemorySetting(file(), GB, MemorySetting.Source.DEFAULT).save(16.5);
+        new MemorySetting(file(), MACHINE, MemorySetting.Source.MACHINE, MACHINE).save(16.5);
         var saved = Json.object(Files.readString(file()));
         assertEquals("kept", saved.get("other"));
         assertEquals(16.5, ((Number) saved.get("budgetGb")).doubleValue());
@@ -84,18 +99,18 @@ class MemorySettingTest {
         for (String bad : new String[] {"not json", "{\"budgetGb\": \"lots\"}", "{\"budgetGb\": -2}", "{\"budgetGb\": 0}"}) {
             Files.writeString(file(), bad);
             warned.reset();
-            var m = StudioServer.memory(file(), err);
-            assertEquals(24 * GB, m.budgetBytes(), bad);
-            assertEquals("default", m.status(err).get("source"), bad);
+            var m = StudioServer.memory(file(), err, () -> MACHINE);
+            assertEquals(40 * GB, m.budget().bytes(), bad);
+            assertEquals("machine", m.status(err).get("source"), bad);
             assertTrue(warned.toString(StandardCharsets.UTF_8).contains("WARN"), bad + ": " + warned);
         }
-        new MemorySetting(file(), GB, MemorySetting.Source.DEFAULT).save(32.0);
-        assertEquals(32 * GB, StudioServer.memory(file(), err).budgetBytes(), "a good one saved over it is read");
+        new MemorySetting(file(), MACHINE, MemorySetting.Source.MACHINE, MACHINE).save(32.0);
+        assertEquals(32 * GB, StudioServer.memory(file(), err, () -> MACHINE).budget().bytes(), "a good one saved over it is read");
     }
 
     /** Saves at once (two Settings windows, a double click) each land whole, none failing on another's file. */
     @Test void savesAtOnceNeverTripOverEachOther() throws Exception {
-        var m = new MemorySetting(file(), GB, MemorySetting.Source.DEFAULT);
+        var m = new MemorySetting(file(), MACHINE, MemorySetting.Source.MACHINE, MACHINE);
         try (var pool = Executors.newFixedThreadPool(8)) {
             var saves = new ArrayList<Future<?>>();
             for (int i = 0; i < 400; i++) {

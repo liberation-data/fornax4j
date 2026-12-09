@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.studio;
 
+import org.liberationdata.fornax.Budget;
 import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.VariantMismatchException;
@@ -28,6 +29,8 @@ final class Studio implements AutoCloseable, ModelListing {
     private final Catalog catalog;
     private final ModelPool pool;
     private final long budgetBytes;
+    /** The budget with where it came from, for health: set where a test or caller gave bytes. */
+    private Budget budget;
     private final Set<Catalog.Kind> stubs;
     private final Path outputs;
     /** The ids being loaded now, for the Models panel to say so while a load takes its time. */
@@ -51,6 +54,15 @@ final class Studio implements AutoCloseable, ModelListing {
         this(catalog, budgetBytes, idleTimeout, stubs, outputs, LlamaModel::kvCacheBytes);
     }
 
+    /** {@link #Studio(Catalog, long, Duration, Set, Path)} with this budget, which health says with where it came from. */
+    Studio(Catalog catalog, Budget budget, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs) throws IOException {
+        this(catalog, budget.bytes(), idleTimeout, stubs, outputs);
+        this.budget = budget;
+    }
+
+    /** The pool's budget, and where it came from. */
+    Budget budget() { return budget; }
+
     /** {@link #Studio(Catalog, long, Duration, Set, Path)}, with the KV cache sized by {@code kvCache}: a test's. */
     Studio(Catalog catalog, long budgetBytes, Duration idleTimeout, Set<Catalog.Kind> stubs, Path outputs,
            ToLongBiFunction<String, Integer> kvCache) throws IOException {
@@ -69,6 +81,7 @@ final class Studio implements AutoCloseable, ModelListing {
         this.templates = templates;
         this.catalog = catalog;
         this.budgetBytes = budgetBytes;
+        this.budget = Budget.set(budgetBytes);
         this.pool = new ModelPool(budgetBytes, idleTimeout);
         this.stubs = Set.copyOf(stubs);
         this.outputs = Files.createDirectories(outputs);
@@ -326,9 +339,6 @@ final class Studio implements AutoCloseable, ModelListing {
         status.put("models", models);
         return status;
     }
-
-    /** The pool's budget, as it started with it. */
-    long budgetBytes() { return budgetBytes; }
 
     /** This computer's memory, as the status gives it: the pool's budget and what it holds, the GPU's, and the stubs. */
     Map<String, Object> memory() {

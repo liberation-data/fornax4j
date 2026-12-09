@@ -135,6 +135,24 @@ class FornaxServerTest {
         assertEquals("ok", get(json(r), "status"));
     }
 
+    /** /health says the budget and where it came from: worked out from this machine unless set (#247). */
+    @Test void healthSaysTheBudget() throws Exception {
+        var machine = org.liberationdata.fornax.Budget.ofThisMachine();
+        var r = json(getPath("/health"));
+        assertEquals(machine.bytes(), ((Number) get(r, "budget", "bytes")).longValue());
+        assertEquals(machine.source().name().toLowerCase(java.util.Locale.ROOT), get(r, "budget", "source"));
+        assertEquals(machine.reason(), get(r, "budget", "reason"));
+        assertTrue(logged.contains(machine.describe()) || logged.contains("warning: " + machine.describe()), logged.toString());
+        try (var set = FornaxServer.builder().port(0).engines(new StubEngines()).budgetBytes(10L << 30).log(l -> {}).build().start()) {
+            var h = json(java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
+                    java.net.URI.create("http://127.0.0.1:" + set.port() + "/health")).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString()));
+            assertEquals(Map.of("bytes", 10L << 30, "source", "set", "reason", "set"),
+                    Map.of("bytes", ((Number) get(h, "budget", "bytes")).longValue(), "source", get(h, "budget", "source"),
+                            "reason", get(h, "budget", "reason")));
+        }
+    }
+
     /** A client that sent it again by itself would fail the model's replacement too, and that is the last one. */
     @Test void aFailedModelsAnswerAsksNoClientToSendItAgain() throws Exception {
         engines.failure = new org.liberationdata.fornax.ModelFailedException("a computation failed in /home/someone/models/m.gguf");

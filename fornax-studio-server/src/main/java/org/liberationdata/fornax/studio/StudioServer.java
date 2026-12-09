@@ -2,6 +2,7 @@ package org.liberationdata.fornax.studio;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.liberationdata.fornax.Budget;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
@@ -143,7 +144,8 @@ import java.util.regex.Pattern;
  * Settings, as system properties or the environment (the property first; blank is unset):
  * {@code fornax.studio.port} / {@code FORNAX_STUDIO_PORT} (a port from 0 to 65535, 0 for any free one; 5191),
  * {@code fornax.studio.budget} / {@code FORNAX_STUDIO_BUDGET_GB} (the pool's budget, a number of GB above 0; else the
- * one Settings saved in the home's {@code settings.json}, else 24: {@link #memory}),
+ * one Settings saved in the home's {@code settings.json}; else this machine's, {@link Budget#of}: its memory less the
+ * pool's floor, within what its GPU may hold, 24 where it can't be read: {@link #memory}),
  * {@code fornax.studio.stub} / {@code FORNAX_STUDIO_STUB} (kinds answered by stubs, as {@code image,song,video}: any
  * of chat, image, song, video, vision and transcription),
  * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's),
@@ -232,7 +234,7 @@ public final class StudioServer {
         this.ffmpeg = ffmpeg;
         this.pulls = pulls;
         this.placement = placement;
-        this.memory = new MemorySetting(null, studio.budgetBytes(), MemorySetting.Source.DEFAULT);
+        this.memory = new MemorySetting(null, studio.budget(), MemorySetting.Source.of(studio.budget()), studio.budget());
         this.serverDownloads = new ServerDownloads(placement, pulls.sets());
         this.serverModels = new ServerModels(placement, studio, serverDownloads);
         this.lookups = new Lookups(pulls.endpoint());
@@ -363,7 +365,7 @@ public final class StudioServer {
         // Every setting is read before anything starts, and a malformed one ends the start in one line saying which
         OptionalLong parent;
         int port;
-        long budget;
+        Budget budget;
         MemorySetting memory;
         Set<Catalog.Kind> stubs;
         Path home;
@@ -378,7 +380,7 @@ public final class StudioServer {
             home = chosen.isEmpty() ? defaultHome(Path.of(System.getProperty("user.home")), System.err)
                     : setting("fornax.studio.home", "FORNAX_STUDIO_HOME", chosen, "a folder", Path::of);
             memory = memory(home.resolve(MemorySetting.FILE), System.err);
-            budget = memory.budgetBytes();
+            budget = memory.budget();
             idle = setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15", "a whole number of minutes, 0 or more",
                     v -> Duration.ofMinutes(within(v, 0, MAX_IDLE_MINUTES)));
             shutdown = setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10", "a whole number of seconds, 0 or more",
@@ -402,7 +404,7 @@ public final class StudioServer {
         server.start(StudioServer::gpuBackend, () -> server.devicesHere(Devices::list));
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
-                + ", budget " + budget / (1L << 30) + " GB" + (stubs.isEmpty() ? "" : ", stubs " + stubs)
+                + ", " + budget.describe() + (stubs.isEmpty() ? "" : ", stubs " + stubs)
                 + (server.placement.server() == null ? "" : ", server " + server.placement.server())
                 + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
                 + ")");
@@ -488,17 +490,22 @@ public final class StudioServer {
      * setting is), then what Settings saved in {@code file} (one that can't be read passed over, with a warning), then
      * {@link MemorySetting#DEFAULT_GB}.
      */
-    static MemorySetting memory(Path file, PrintStream err) {
+    static MemorySetting memory(Path file, PrintStream err) { return memory(file, err, Budget::ofThisMachine); }
+
+    /** {@link #memory(Path, PrintStream)}, with the machine's budget as {@code machine} works it out (a test's). */
+    static MemorySetting memory(Path file, PrintStream err, Supplier<Budget> machine) {
+        Budget automatic = machine.get();
         String property = System.getProperty("fornax.studio.budget"), env = System.getenv("FORNAX_STUDIO_BUDGET_GB");
         if (property != null && !property.isBlank() || env != null && !env.isBlank()) {
             long bytes = setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "", "a number of GB above 0",
                     v -> MemorySetting.bytes(Double.parseDouble(v)));
-            return new MemorySetting(file, bytes, property != null && !property.isBlank()
-                    ? MemorySetting.Source.PROPERTY : MemorySetting.Source.ENVIRONMENT);
+            return new MemorySetting(file, Budget.set(bytes), property != null && !property.isBlank()
+                    ? MemorySetting.Source.PROPERTY : MemorySetting.Source.ENVIRONMENT, automatic);
         }
         Double saved = MemorySetting.saved(file, err);
-        return saved != null ? new MemorySetting(file, MemorySetting.bytes(saved), MemorySetting.Source.SETTINGS)
-                : new MemorySetting(file, MemorySetting.bytes(MemorySetting.DEFAULT_GB), MemorySetting.Source.DEFAULT);
+        return saved != null
+                ? new MemorySetting(file, Budget.set(MemorySetting.bytes(saved)), MemorySetting.Source.SETTINGS, automatic)
+                : new MemorySetting(file, automatic, MemorySetting.Source.of(automatic), automatic);
     }
 
     /**
@@ -552,7 +559,7 @@ public final class StudioServer {
                 "ffmpeg", ffmpeg, "fornaxVersion", StudioServer.class.getPackage().getImplementationVersion(),
                 "gpuBackend", gpuBackend.exceptionally(e -> null).getNow(null), "fornaxCommit", BUILD.commit(),
                 "engines", BUILD.shipped(BuildFacts::located).stream().map(e -> Json.obj("name", e.name(), "version", e.version())).toList(),
-                "devices", devices.exceptionally(e -> List.of()).getNow(List.of())));
+                "devices", devices.exceptionally(e -> List.of()).getNow(List.of()), "budget", studio.budget().json()));
     }
 
     /** What this jar is built from, for health. */

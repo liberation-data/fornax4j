@@ -69,9 +69,8 @@ class LocalRuntimeTest {
         FornaxHub hub = hub();
         var d = LocalRuntime.Settings.defaults(hub);
         assertSame(hub, d.hub());
-        assertEquals(24L << 30, d.budgetBytes());
-        assertEquals(ModelPool.DEFAULT_BUDGET_BYTES, d.budgetBytes());
-        assertEquals(12L << 30, d.pinCapBytes(), "half the budget");
+        assertEquals(Budget.ofThisMachine().bytes(), d.budgetBytes(), "this machine's, as the server's default is");
+        assertEquals(d.budgetBytes() / 2, d.pinCapBytes(), "half the budget");
         assertEquals(Duration.ofMinutes(15), d.idleTimeout());
         assertEquals(8192, d.contextSize());
         assertEquals(1, d.parallel());
