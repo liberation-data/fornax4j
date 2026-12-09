@@ -15,7 +15,6 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Reply;
-import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.GgufHeader;
@@ -188,7 +187,7 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
     /**
      * A chat or embedding model, as fornax-api's {@link Chat} and {@link Embedder}: every interface jitllm has, its
      * traits saying which it may be used as. A chat goes to the engine as a server's request does, through llama.cpp's
-     * handles' own request and reply ({@link LlamaProvider#request(ChatRequest)}, {@link LlamaProvider#streamed}). A
+     * handles' own request and reply ({@link LlamaProvider#request(ChatRequest)}, {@link LlamaProvider#streamedAsync}). A
      * request jitllm can't take (tools, a response schema) is refused with jitllm's message, as a server's 400 gives it,
      * but before anything is loaded or downloaded, as fornax-api's chat refuses a request (#567).
      */
@@ -210,17 +209,9 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
             String engineRequest = LlamaProvider.request(request);
             try { ChatJson.parse(engineRequest); }   // what jitllm can't take, before its model is loaded for nothing
             catch (IllegalStateException e) { throw EngineFailure.typed(e); }
-            var into = new ChatAssembly(onDelta);
-            LoadListener loads = LoadListener.of(into::loading, into::loaded);
-            CompletableFuture<Reply> reply = callAsync(id(), Capability.CHAT, loads,
-                    (JitLlmModel m, CompletableFuture<Reply> out) -> {
-                        Stopper stop = new Stopper();
-                        out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
-                        return LlamaProvider.streamed(into,
-                                onContent -> stop.during(m::cancel, () -> m.chatJson(engineRequest, onContent)));
-                    });
-            reply.whenComplete((r, e) -> { if (reply.isCancelled()) into.cancel(); });
-            return reply;
+            return LlamaProvider.streamedAsync(onDelta, (loads, work) -> callAsync(id(), Capability.CHAT, loads, work),
+                    (JitLlmModel m, Consumer<String> onContent, Stopper stop)
+                            -> stop.during(m::cancel, () -> m.chatJson(engineRequest, onContent)));
         }
 
         /** A text longer than the context is the request's fault, as on a server ({@link #embedError}). */

@@ -38,6 +38,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Flow;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.ToLongBiFunction;
@@ -371,11 +372,12 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * the generation under way, so the stop would be lost and the whole reply generated for nobody. Nor is one whose
      * callback threw for its model's load, which {@link ChatAssembly} kept until now.
      *
-     * <p>Public for fornax-jitllm's handles, whose engine gives the same pieces and reply (#567). <b>Not API.</b>
+     * <p>Handles run it through {@link #streamedAsync}, fornax-jitllm's too, whose engine gives the same pieces and
+     * reply (#567).
      *
      * @param engine runs the request, giving each piece to the consumer, and returns {@code chatJson}'s reply
      */
-    public static Reply streamed(ChatAssembly into, Function<Consumer<String>, String> engine) {
+    static Reply streamed(ChatAssembly into, Function<Consumer<String>, String> engine) {
         into.rethrow();
         if (into.cancelled()) throw new CancellationException("cancelled before it started");
         String json;
@@ -387,6 +389,41 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         into.rethrow();
         into.engineReply(json);
         return into.reply();
+    }
+
+    /** A provider's {@code callAsync} for one model's chat: the call's work on the model, told the call's loads. */
+    @FunctionalInterface
+    public interface ChatCall<M> {
+        CompletableFuture<Reply> callAsync(LoadListener loads, BiFunction<M, CompletableFuture<Reply>, Reply> work);
+    }
+
+    /** A chat on a leased model: runs the engine's request, giving each piece to {@code onContent}, until {@code stop}. */
+    @FunctionalInterface
+    public interface ChatRun<M> {
+        String run(M model, Consumer<String> onContent, Stopper stop);
+    }
+
+    /**
+     * A handle's streamed chat, {@link #streamed} in a provider's {@code callAsync}: the model's load told to
+     * {@code onDelta}, a cancelled future stopping the run through its {@link Stopper} and the assembly's
+     * deliveries. llama.cpp's handles and fornax-jitllm's share it (#641). <b>Not API.</b>
+     *
+     * <p>{@code run} runs inside {@link #streamed}, so it is not started for a reply cancelled while its model loaded or
+     * whose callback threw for the load, and fails the future as {@code streamed} throws: a refusal of its own (an
+     * {@link IllegalArgumentException}, as llama.cpp's tool check once the model is downloaded) as it is.
+     *
+     * @param call the provider's {@code callAsync} for the model, which is protected
+     * @param run  the request on the leased model
+     */
+    public static <M> CompletableFuture<Reply> streamedAsync(Consumer<ChatDelta> onDelta, ChatCall<M> call, ChatRun<M> run) {
+        var into = new ChatAssembly(onDelta);
+        CompletableFuture<Reply> reply = call.callAsync(LoadListener.of(into::loading, into::loaded), (m, out) -> {
+            Stopper stop = new Stopper();
+            out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
+            return streamed(into, onContent -> run.run(m, onContent, stop));
+        });
+        reply.whenComplete((r, e) -> { if (reply.isCancelled()) into.cancel(); });
+        return reply;
     }
 
     /**
@@ -448,17 +485,11 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             String engineRequest = request(request);   // the tools' schemas first, as a server checks them first
             boolean tools = !request.tools().isEmpty();
             if (tools) checkTools(id(), engineRequest);
-            var into = new ChatAssembly(onDelta);
-            LoadListener loads = LoadListener.of(into::loading, into::loaded);
-            CompletableFuture<Reply> reply = callAsync(id(), Capability.CHAT, loads,
-                    (LlamaModel m, CompletableFuture<Reply> out) -> {
+            return streamedAsync(onDelta, (loads, work) -> callAsync(id(), Capability.CHAT, loads, work),
+                    (LlamaModel m, Consumer<String> onContent, Stopper stop) -> {
                         if (tools) checkTools(id(), engineRequest);   // downloaded by this call: its template is here now
-                        Stopper stop = new Stopper();
-                        out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
-                        return streamed(into, onContent -> chatOn(m, id(), engineRequest, onContent, stop));
+                        return chatOn(m, id(), engineRequest, onContent, stop);
                     });
-            reply.whenComplete((r, e) -> { if (reply.isCancelled()) into.cancel(); });
-            return reply;
         }
 
         /** A text longer than the context is the request's fault, as on a server: every engine failure here is. */

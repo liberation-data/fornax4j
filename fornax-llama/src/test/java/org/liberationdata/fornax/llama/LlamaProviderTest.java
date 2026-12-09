@@ -31,10 +31,18 @@ import org.liberationdata.fornax.internal.Stopper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -267,6 +275,69 @@ class LlamaProviderTest {
         into.loading();
         assertSame(gone, assertThrows(IllegalStateException.class,
                 () -> LlamaProvider.streamed(into, onContent -> fail("the engine was asked"))));
+    }
+
+    /**
+     * A handle's streamed chat on the pool's thread: the model's load told to the callback, then the pieces; cancelling
+     * the future stops the run through its stopper, and nothing it gives after reaches the callback.
+     */
+    @Test
+    void aStreamedHandleChatTellsTheLoadAndStopsWhenCancelled() throws Exception {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var started = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        var ended = new CountDownLatch(1);
+        var stopped = new AtomicBoolean();
+        CompletableFuture<Reply> reply = LlamaProvider.streamedAsync(deltas::add, loadsThenRuns("model"),
+                (String m, Consumer<String> onContent, Stopper stop) -> {
+                    try {
+                        return stop.during(() -> stopped.set(true), () -> {
+                            onContent.accept("4");
+                            started.countDown();
+                            try { go.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                            onContent.accept(" and more");
+                            return "{\"message\": {\"content\": \"4 and more\"}, \"finish_reason\": \"stop\"}";
+                        });
+                    } finally { ended.countDown(); }
+                });
+        assertTrue(started.await(10, TimeUnit.SECONDS));
+        assertTrue(reply.cancel(true));
+        assertTrue(stopped.get(), "the run's stopper stopped it");
+        go.countDown();
+        assertTrue(ended.await(10, TimeUnit.SECONDS));
+        assertEquals(List.of(ChatDelta.loading(), ChatDelta.loaded(LOAD), new ChatDelta("4", false)), deltas,
+                "nothing after the cancel");
+    }
+
+    /** The run's refusal (llama.cpp's tool check, inside it) fails the future as it is; an engine failure typed. */
+    @Test
+    void aStreamedHandleChatFailsAsItsRunFailed() {
+        var refused = new IllegalArgumentException("tinyllama can't call tools");
+        var failed = assertThrows(ExecutionException.class, () -> LlamaProvider.streamedAsync(d -> {}, loadsThenRuns("model"),
+                (String m, Consumer<String> onContent, Stopper stop) -> { throw refused; }).get(10, TimeUnit.SECONDS));
+        assertSame(refused, failed.getCause());
+        var tooLong = assertThrows(ExecutionException.class, () -> LlamaProvider.streamedAsync(d -> {}, loadsThenRuns("model"),
+                (String m, Consumer<String> onContent, Stopper stop) -> {
+                    throw new IllegalStateException("llama chat failed (rc=2): prompt (9000 tokens) exceeds context 8192");
+                }).get(10, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalArgumentException.class, tooLong.getCause());
+        assertEquals("prompt (9000 tokens) exceeds context 8192", tooLong.getCause().getMessage());
+    }
+
+    private static final Duration LOAD = Duration.ofMillis(5);
+
+    /** A provider's callAsync as the pool runs it, on a thread of its own: the model's load told, then the work on it. */
+    private static <M> LlamaProvider.ChatCall<M> loadsThenRuns(M model) {
+        return (loads, work) -> {
+            CompletableFuture<Reply> out = new CompletableFuture<>();
+            Thread.ofVirtual().start(() -> {
+                loads.loading();
+                loads.loaded(LOAD);
+                try { out.complete(work.apply(model, out)); }
+                catch (Throwable t) { out.completeExceptionally(t); }
+            });
+            return out;
+        };
     }
 
     @Test
