@@ -163,8 +163,10 @@ build_sd() {
     fetch stable-diffusion.cpp
     local s=$SRC/stable-diffusion.cpp b=$SRC/stable-diffusion.cpp/build-$BACKEND
     mkdir -p "$b"
-    # sd.cpp's own shared library already links ggml statically.
-    cmake_build "$s" "$b" stable-diffusion $SD -DSD_BUILD_SHARED_LIBS=ON -DSD_BUILD_EXAMPLES=OFF ${SD_LINK:+"$SD_LINK"}
+    # sd.cpp's own shared library already links ggml statically. Fornax's shim (fornax_sd) is built into it, beside that
+    # ggml, whose flags it reads (patch 0031).
+    cmake_build "$s" "$b" stable-diffusion $SD -DSD_BUILD_SHARED_LIBS=ON -DSD_BUILD_EXAMPLES=OFF ${SD_LINK:+"$SD_LINK"} \
+        -DFORNAX_SD_SHIM="$ROOT/fornax-sd/native/fornax_sd.cpp" -DFORNAX_NATIVE_DIR="$ROOT/native"
     cp "$(find "$b" \( -name "libstable-diffusion.$EXT" -o -name "stable-diffusion.$EXT" \) | head -1)" "$OUT/${PRE}stable-diffusion.$EXT"
 }
 

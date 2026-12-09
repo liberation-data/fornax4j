@@ -226,6 +226,43 @@ class VideoProviderTest {
     }
 
     /**
+     * A set whose computation failed part-way (the shim's FORNAX_SD_DEAD, a ModelFailedException) isn't lent again: the
+     * pool closes it, and the next clip loads the set again (#592).
+     */
+    @Test
+    void aSetThatFailedPartWayIsClosedAndTheNextClipLoadsItAgain() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        downloaded(DISTILLED);
+        List<Boolean> closed = new CopyOnWriteArrayList<>();
+        java.util.function.Function<Found, VideoProvider.Engine> failsFirst = f -> {
+            VideoProvider.Engine real = engine(f);
+            if (loaded.size() > 1) return real;
+            var failed = new java.util.concurrent.atomic.AtomicBoolean();
+            return new VideoProvider.Engine() {
+                @Override public CompletableFuture<DiffusionModel.Video> film(DiffusionModel.VideoRequest r, Sd.ProgressSink onStep) {
+                    failed.set(true);
+                    return CompletableFuture.failedFuture(new org.liberationdata.fornax.ModelFailedException(
+                            "sd_generate_video failed: " + org.liberationdata.fornax.ModelFailedException.class.getSimpleName()));
+                }
+
+                @Override public void cancel() {}
+
+                @Override public boolean failed() { return failed.get(); }
+
+                @Override public void close() { closed.add(true); }
+            };
+        };
+        try (var p = provider(failsFirst, () -> Mp4.find(null))) {
+            VideoMaker m = p.open(DISTILLED).as(VideoMaker.class);
+            var request = VideoRequest.of("a potter at a wheel").withSize(128, 128).withFrames(9).withFps(8).withSeed(7);
+            assertThrows(org.liberationdata.fornax.api.ModelFailedException.class, () -> m.video(request));
+            assertNotNull(m.video(request));
+            assertEquals(List.of(true), closed, "the failed set was closed, not lent again");
+            assertEquals(List.of(DISTILLED, DISTILLED), loaded, "and the next clip loaded it again");
+        }
+    }
+
+    /**
      * The distilled set's two-stage recipe, as Studio renders it: the draft's sigmas, the set's upscaler, a tiled decode;
      * its progress through both stages; and an mp4 twice the draft's size, with sound.
      */

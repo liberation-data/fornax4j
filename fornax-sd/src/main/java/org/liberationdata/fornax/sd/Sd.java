@@ -19,9 +19,6 @@ public final class Sd {
 
     private static MethodHandle fn(String name, FunctionDescriptor fd) { return LIB.function(name, fd); }
 
-    /** Whether the library's GPU device was lost: checked before each load and after each generation. */
-    static final LostDevice LOST = LostDevice.bind(LIB);
-
     // status/diagnostics
     static final MethodHandle get_last_error = fn("sd_get_last_error", FunctionDescriptor.of(ADDRESS));
     // options
@@ -41,22 +38,28 @@ public final class Sd {
     // image upscaling (ESRGAN and compatible)
     static final MethodHandle upscaler_opt_create = fn("sd_upscaler_opt_create", FunctionDescriptor.of(ADDRESS));
     static final MethodHandle upscale_opt_create = fn("sd_upscale_opt_create", FunctionDescriptor.of(ADDRESS));
-    static final MethodHandle upscaler_create = fn("sd_upscaler_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
-    static final MethodHandle upscaler_free = fn("sd_upscaler_free", FunctionDescriptor.ofVoid(ADDRESS));
-    static final MethodHandle upscale = fn("sd_upscale", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
     static final MethodHandle upscaler_get_scale = fn("sd_upscaler_get_scale", FunctionDescriptor.of(JAVA_INT, ADDRESS));
     static final MethodHandle upscaler_set_progress_callback =   // patch 0027
             fn("sd_upscaler_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
     static final MethodHandle upscaler_cancel = fn("sd_upscaler_cancel", FunctionDescriptor.ofVoid(ADDRESS));   // patch 0028
     // context + generation
-    static final MethodHandle ctx_create = fn("sd_ctx_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     static final MethodHandle ctx_set_file_access_callback = fn("sd_ctx_set_file_access_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-    static final MethodHandle ctx_free = fn("sd_ctx_free", FunctionDescriptor.ofVoid(ADDRESS));
-    static final MethodHandle generate_image = fn("sd_generate_image", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-    static final MethodHandle generate_video = fn("sd_generate_video", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
     static final MethodHandle get_model_version_name = fn("sd_get_model_version_name", FunctionDescriptor.of(ADDRESS, ADDRESS));
     /** Thread-safe; only reaches a run that has started executing (an idle context ignores it). */
     static final MethodHandle cancel_generation = fn("sd_cancel_generation", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
+    // Fornax's shim, built into the library (fornax-sd/native/fornax_sd.h): the loads, runs and frees, each behind the
+    // guard every engine has for a computation that fails part-way (native/fornax_failed.h). Each gives sd.cpp's status,
+    // or FORNAX_SD_DEAD; why is shim_last_error's. A handle's sd_ctx_t or sd_upscaler_t is for the calls above.
+    static final MethodHandle shim_last_error = fn("fornax_sd_last_error", FunctionDescriptor.of(ADDRESS));
+    static final MethodHandle ctx_create = fn("fornax_sd_ctx_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+    static final MethodHandle ctx_of = fn("fornax_sd_ctx_get", FunctionDescriptor.of(ADDRESS, ADDRESS));
+    static final MethodHandle generate_image = fn("fornax_sd_generate_image", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+    static final MethodHandle generate_video = fn("fornax_sd_generate_video", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+    static final MethodHandle ctx_free = fn("fornax_sd_ctx_free", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+    static final MethodHandle upscaler_create = fn("fornax_sd_upscaler_create", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+    static final MethodHandle upscaler_of = fn("fornax_sd_upscaler_get", FunctionDescriptor.of(ADDRESS, ADDRESS));
+    static final MethodHandle upscale = fn("fornax_sd_upscale", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+    static final MethodHandle upscaler_free = fn("fornax_sd_upscaler_free", FunctionDescriptor.of(JAVA_INT, ADDRESS));
     // results
     static final MethodHandle result_get_image_count = fn("sd_result_get_image_count", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
     static final MethodHandle result_get_image = fn("sd_result_get_image", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_LONG));
@@ -98,6 +101,11 @@ public final class Sd {
      * context's lock kept from starting ({@link DiffusionModel#checkRun}).
      */
     static final int SD_STATUS_BUSY = 9;
+    /**
+     * The shim's status for a model a computation of which failed part-way, in this call or an earlier one (fornax_engine.h's
+     * FORNAX_ENGINE_DEAD): {@link Breaker}.
+     */
+    static final int FORNAX_SD_DEAD = 1002;
     /** sd_status_t of a run stopped by sd_cancel_generation. */
     static final int SD_STATUS_CANCELLED = 10;
     /** sd_cancel_mode_t: stop the current generation as soon as possible. */
@@ -107,15 +115,25 @@ public final class Sd {
 
     private Sd() {}
 
-    static String lastError() {
+    static String lastError() { return text(get_last_error); }
+
+    /** Why the thread's last shim call failed: the shim's own message, or sd.cpp's (fornax_sd_last_error). */
+    static String shimError() { return text(shim_last_error); }
+
+    private static String text(MethodHandle error) {
         try {
-            MemorySegment s = (MemorySegment) get_last_error.invokeExact();
+            MemorySegment s = (MemorySegment) error.invokeExact();
             return s.equals(MemorySegment.NULL) ? "(no error text)" : s.reinterpret(Long.MAX_VALUE).getString(0);
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     static void check(int status, String what) {
         if (status != 0) throw new SdException(what + " failed: status " + status + ": " + lastError());
+    }
+
+    /** {@link #check}, for a shim call's status, with the shim's message. */
+    static void checkShim(int status, String what) {
+        if (status != 0) throw new SdException(what + " failed: status " + status + ": " + shimError());
     }
 
     public static final class SdException extends RuntimeException {
