@@ -11,10 +11,11 @@ model.
 
 - The default model budget now counts a container's memory limit, or any other on the process, such as a systemd scope's
   `MemoryMax` (cgroup v2's `memory.max`). A Fornax4j Server or Fornax4j Studio in a 16 GB container on a 64 GB host
-  works its budget out from 16 GB, less a 4 GB floor, where it used to take the host's 64 GB less 16 GB. The pool's free-memory
-  floor scales with the limit too. What a graphics card or an APU maps isn't charged to a container, so their share is
-  still read from the host. `MemoryReader.allowed()` gives the memory the budget is worked out from, and the budget's
-  reason says "this process's 16 GB memory limit" ([#644](https://github.com/liberation-data/fornax4j/issues/644)).
+  works its budget out from 16 GB, less a 4 GB floor, where it used to take the host's 64 GB less 16 GB. The pool's
+  free-memory floor scales with the limit too. What a graphics card or an APU maps isn't charged to a container, so
+  their share is still read from the host. `MemoryReader.allowed()` gives the memory the budget is worked out from, and
+  the budget's reason says "this process's 16 GB memory limit"
+  ([#644](https://github.com/liberation-data/fornax4j/issues/644)).
 - A request's own memory now counts in the model budget while it runs, beside its model's: stem separation's (the song's
   copy for the engine and each stem twice, about 2.7 GB for 15 minutes into four stereo stems) and Whisper
   transcription's (about 1.2 GB for an hour of 48 kHz audio), through the server's routes and fornax-api's
@@ -67,8 +68,8 @@ model.
 ### Fornax4j Studio's backend
 
 - Fornax4j Studio transcribes with LFM3-Audio in a chosen language: its preset lists the 18 languages its prompt can
-  name (a `languages` default), and `/api/transcribe` takes one by code or name, here or with a Fornax4j Server (which takes it
-  since #608), refusing one it doesn't know before the model loads or the server is asked.
+  name (a `languages` default), and `/api/transcribe` takes one by code or name, here or with a Fornax4j Server (which
+  takes it since #608), refusing one it doesn't know before the model loads or the server is asked.
   `SpeechRecognition.Recogniser.languages()` gives them
   ([#660](https://github.com/liberation-data/fornax4j/issues/660)).
 - Fornax4j Studio's own Whisper transcription holds its audio's copies against Studio's model budget while it runs, as a
