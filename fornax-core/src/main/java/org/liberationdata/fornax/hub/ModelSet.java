@@ -42,6 +42,11 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         CHAT,
         /** A vision-language model: a language model that also reads images, and answers about them in text. */
         VISION,
+        /**
+         * A text embedding model: it turns text into a vector, for search and retrieval (RAG), served at
+         * {@code /v1/embeddings}. Not a chat model: llama.cpp loads it to pool its output, not to answer.
+         */
+        EMBEDDING,
         /** A speech model: it speaks text aloud. */
         SPEECH,
         /** A speech-to-text model: it writes down what is said in a recording. */
@@ -67,6 +72,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
             return switch (this) {
                 case CHAT -> "chat model";
                 case VISION -> "vision-language model";
+                case EMBEDDING -> "embedding model";
                 case SPEECH -> "speech model";
                 case TRANSCRIPTION -> "speech-to-text model";
                 case IMAGE -> "image model";

@@ -259,6 +259,7 @@ models with the same files:
 |---|---|
 | `CHAT` | `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b` (about 12 GB), `qwen3-coder-30b` (about 18 GB), `hy-mt3-1.8b`, `hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b` (about 20 GB), `gpt-oss-120b` (about 63 GB) |
 | `VISION` | `qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b` (about 18 GB), `qwen3.8-27b` (about 20 GB), `inkling-2-mini` (about 28 GB) |
+| `EMBEDDING` | `qwen3-embedding-0.6b`, `bge-m3` |
 | `SPEECH` | `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio` |
 | `TRANSCRIPTION` | whisper.cpp: `whisper-large-v3-turbo`, `whisper-base.en`; llama.cpp: `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr` |
 | `IMAGE` | `flux2-klein` (about 12 GB), `qwen-image` (about 30 GB), `qwen-image-edit` (about 50 GB), `z-image-turbo` (about 21 GB), `ernie-image-turbo` (about 13 GB) |
@@ -273,7 +274,9 @@ models with the same files:
 The table is written from the catalogue (`./gradlew syncCatalog`), and the [Models page](/docs/models/) lists each
 model with its sizes, memory and license. `hy-mt3-1.8b` and `hy-mt3-7b` are chat models made for translation, and
 `gemma4-e4b` hears audio too. `ace-step` and `ace-step-xl` have the 4B lyric LM, which writes a song's words.
-`qwen3-asr-0.6b` and `qwen3-asr-1.7b` give text only, with no word times. `grounding-dino-tiny` and the SAM 2.1
+`qwen3-asr-0.6b` and `qwen3-asr-1.7b` give text only, with no word times. `qwen3-embedding-0.6b` and `bge-m3` are
+text embedding models, which Fornax4j Server serves at `/v1/embeddings` and Java loads by name
+([embeddings guide](/docs/guides/embeddings/)); Fornax4j Studio gets them only for a server. `grounding-dino-tiny` and the SAM 2.1
 models run on ONNX Runtime. `silero-vad` (whisper.cpp) finds the speech in a recording for a Whisper transcription;
 it isn't a model asked for on its own.
 

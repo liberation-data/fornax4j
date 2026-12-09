@@ -11,17 +11,18 @@ class ModelKindTest {
 
     @Test
     void eachKindHasItsNounAndArticle() {
-        var expected = Map.of(
-                Kind.CHAT, "a chat model",
-                Kind.VISION, "a vision-language model",
-                Kind.SPEECH, "a speech model",
-                Kind.TRANSCRIPTION, "a speech-to-text model",
-                Kind.IMAGE, "an image model",
-                Kind.SONG, "a song model",
-                Kind.VIDEO, "a video model",
-                Kind.DETECTION, "an object detector",
-                Kind.SEGMENTATION, "a segmentation model",
-                Kind.VAD, "a voice activity detector");
+        var expected = Map.ofEntries(
+                Map.entry(Kind.CHAT, "a chat model"),
+                Map.entry(Kind.VISION, "a vision-language model"),
+                Map.entry(Kind.EMBEDDING, "an embedding model"),
+                Map.entry(Kind.SPEECH, "a speech model"),
+                Map.entry(Kind.TRANSCRIPTION, "a speech-to-text model"),
+                Map.entry(Kind.IMAGE, "an image model"),
+                Map.entry(Kind.SONG, "a song model"),
+                Map.entry(Kind.VIDEO, "a video model"),
+                Map.entry(Kind.DETECTION, "an object detector"),
+                Map.entry(Kind.SEGMENTATION, "a segmentation model"),
+                Map.entry(Kind.VAD, "a voice activity detector"));
         assertEquals(Kind.values().length, expected.size(), "a kind without words here");
         expected.forEach((kind, words) -> {
             assertEquals(words, kind.aNoun(), kind.name());

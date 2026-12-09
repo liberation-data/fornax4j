@@ -64,10 +64,13 @@ public final class LocalModels {
             Capability.STEMS, "stem separation",
             Capability.SONG, "song generation",
             Capability.VIDEO, "video generation"));
-    /** The catalogue kind whose models each use takes (chat's with vision's); embeddings name theirs by file. */
+    /**
+     * The catalogue kind whose models each use takes (chat's with vision's). Embeddings' sets are found by name, not as
+     * sets ({@link #BY_FILE}).
+     */
     private static final Map<Capability, Kind> KIND = new EnumMap<>(Map.of(
             Capability.CHAT, Kind.CHAT,
-            Capability.EMBEDDING, Kind.CHAT,
+            Capability.EMBEDDING, Kind.EMBEDDING,
             Capability.IMAGE, Kind.IMAGE,
             Capability.SPEECH, Kind.SPEECH,
             Capability.TRANSCRIPTION, Kind.TRANSCRIPTION,
@@ -76,9 +79,10 @@ public final class LocalModels {
     /** The uses a model is found for: {@link #find} refuses the other capabilities, which are traits, not uses. */
     public static final Set<Capability> USES = Collections.unmodifiableSet(WHAT.keySet());
     /**
-     * The uses whose models are one GGUF named by reference or path (or, for embeddings, known by name), never a
-     * catalogue set: the catalogue has chat models, which neither pooled use (llama.cpp's embeddings output) can load,
-     * and no stem-separation models.
+     * The uses whose models are one GGUF named by reference or path (or, for embeddings, known by name), never found
+     * as a catalogue set: the catalogue's chat models are no pooled use's (llama.cpp's embeddings output), it has no
+     * rerankers or stem-separation models, and its embedding sets are the embedding models known by name
+     * ({@link LocalRuntime#EMBEDDINGS}), found by their pinned reference as any caller's are.
      */
     private static final Set<Capability> BY_FILE = Collections.unmodifiableSet(
             EnumSet.of(Capability.EMBEDDING, Capability.RERANK, Capability.STEMS));
@@ -96,7 +100,7 @@ public final class LocalModels {
      * @param serves     what serves the models, as a message's subject: "this server", "this application"
      * @param howToServe what to do to serve the model named, a sentence: "Start it with -m qwen3-4b, ...", given its
      *                   name and the name it is downloaded by, which {@code fornax pull} takes (for an embedding model
-     *                   known by name, its reference; else the name)
+     *                   known by name that isn't the catalogue's set of that name, its reference; else the name)
      * @param whereListed where the models here are listed, a sentence: "GET /v1/models lists what is here"
      */
     public record Wording(String serves, BiFunction<String, String, String> howToServe, String whereListed) {
@@ -109,7 +113,8 @@ public final class LocalModels {
 
         /**
          * For a model loaded in this process, which loads what is downloaded: fornax pull downloads one by its alias or
-         * reference, and an embedding model known by name by its reference, as pull doesn't take those names.
+         * reference, and an embedding model known by name by its reference unless it is the catalogue's set of that
+         * name, which pull takes by name.
          */
         public static final Wording IN_PROCESS = new Wording("this application",
                 (name, download) -> "Download it first: fornax pull " + download,
@@ -272,6 +277,7 @@ public final class LocalModels {
     public static Capability use(String name, Map<String, Object> header) {
         var set = ModelCatalog.byName(name);
         if (set.isPresent()) return switch (set.get().kind()) {
+            case EMBEDDING -> Capability.EMBEDDING;
             case IMAGE -> Capability.IMAGE;
             case SPEECH -> Capability.SPEECH;
             case TRANSCRIPTION -> Capability.TRANSCRIPTION;
@@ -446,7 +452,11 @@ public final class LocalModels {
             if (!servable(name) && !hub.status(m).available()) throw notServed(m.id(), "isn't downloaded");
             return new Found(key(use, m.id()), m.id(), use, fetch ? pull(m) : Map.of(), m);
         }
-        if (alias.isPresent())
+        // an embedding set this wasn't given by name (a caller's own embeddings): unknown here, not of the wrong kind
+        if (alias.isPresent() && !embeddingByName && alias.get().kind() == Kind.EMBEDDING && use == Capability.EMBEDDING)
+            throw new UnknownModelException("no model " + alias.get().id() + " here: it isn't among the embedding models "
+                    + wording.serves() + " knows by name; " + takes(use) + " (" + wording.whereListed() + ")");
+        if (alias.isPresent() && !embeddingByName)
             throw new IllegalArgumentException(alias.get().id() + " is " + alias.get().kind().aNoun() + "; " + takes(use));
         if (ModelRef.tryParse(ref).isEmpty())
             throw new UnknownModelException("no model " + name + ": name a catalogue alias, an org/name:TAG reference or a path "
@@ -465,7 +475,7 @@ public final class LocalModels {
         ModelSet.Source pinned = embeddingByName ? embeddingSource(name).filter(ModelSet.Source::pinned).orElse(null) : null;
         try {   // fetch's IllegalArgumentException (a URL, a tag of several files) is the name's
             files = pinned == null ? hub.fetch(ref, pulls)
-                    : hub.pull(ModelSet.of(name, Kind.CHAT, ref, "llama.cpp", new ModelSet.Part("gguf", List.of(pinned))), pulls);
+                    : hub.pull(ModelSet.of(name, Kind.EMBEDDING, ref, "llama.cpp", new ModelSet.Part("gguf", List.of(pinned))), pulls);
         }
         catch (HubException e) {
             if (e.reason() == HubException.Reason.NOT_FOUND) throw new UnknownModelException(name + ": " + e.getMessage(), e);
@@ -499,7 +509,7 @@ public final class LocalModels {
         Found f = find(model, use, false);   // its refusals first: a name of the wrong kind says so, not "not downloaded"
         if (!f.files().isEmpty()) return f;   // found with its files before
         if (!downloaded(model, use)) {
-            String ref = embeddings.getOrDefault(f.id(), f.id());
+            String ref = downloadName(f.id());
             // a branch's file is the one the Hub names now, which the cache can't say: that name never loads from disk
             var branch = ModelRef.tryParse(ref).filter(ModelRef::onBranch);
             if (branch.isPresent()) ref = new ModelRef(branch.get().repo(), null, branch.get().tag()).toString();
@@ -615,7 +625,7 @@ public final class LocalModels {
         if (alias.isPresent()) return alias.get();
         var pinned = embeddingSource(n);
         if (pinned.isPresent())
-            return ModelSet.of(canonical(n, Capability.EMBEDDING), Kind.CHAT, n, "llama.cpp", new ModelSet.Part("gguf", List.of(pinned.get())));
+            return ModelSet.of(canonical(n, Capability.EMBEDDING), Kind.EMBEDDING, n, "llama.cpp", new ModelSet.Part("gguf", List.of(pinned.get())));
         if (ModelReferences.isPath(n))
             throw new IllegalArgumentException(n + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded");
         var ref = ModelRef.tryParse(n);   // a URL is refused here, with the reference to use instead
@@ -640,8 +650,19 @@ public final class LocalModels {
     private UnknownModelException notServed(String name, String why) {
         return new UnknownModelException("no model " + name + " here: it " + why + ", and " + wording.serves() + " only serves the "
                 + "models it was started with and catalogue models already downloaded. "
-                + wording.howToServe().apply(name, embeddings.getOrDefault(name, name)) + ". "
+                + wording.howToServe().apply(name, downloadName(name)) + ". "
                 + wording.whereListed());
+    }
+
+    /**
+     * The name {@code fornax pull} downloads a model by: an embedding model known by name by that name where it is the
+     * catalogue's set of the same file ({@link LocalRuntime#EMBEDDINGS}), which pull takes as it takes any alias; by
+     * its reference where it isn't (a caller's own, which pull doesn't know); any other model by its name.
+     */
+    private String downloadName(String name) {
+        String ref = embeddings.get(name);
+        if (ref == null) return name;
+        return ref.equals(LocalRuntime.EMBEDDINGS.get(name)) ? name : ref;
     }
 
     private Map<String, Path> pull(ModelSet m) {
@@ -660,7 +681,8 @@ public final class LocalModels {
 
     /**
      * The models here for these uses, each once: those loaded now or loading, then the catalogue's downloaded models of the
-     * kinds these uses take (none of a kind no use takes, such as detection's), then the embedding models known by name
+     * kinds these uses take (none of a kind no use takes, such as detection's; its embedding sets are listed as the
+     * embedding models known by name, which they are), then the embedding models known by name
      * that are downloaded, then those downloaded because a caller asked ({@link #requested(String)}). The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
      * these, so the two list the same models; each adds its own (the server, the models it was started with).
      */

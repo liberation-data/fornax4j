@@ -162,6 +162,7 @@ class ModelCatalogTest {
             switch (m.kind()) {
                 case CHAT -> assertTrue(c.contains(Capability.CHAT) && !c.contains(Capability.VISION), m.id() + " " + c);
                 case VISION -> assertTrue(c.containsAll(Set.of(Capability.CHAT, Capability.VISION)), m.id() + " " + c);
+                case EMBEDDING -> assertEquals(Set.of(Capability.EMBEDDING), c, m.id());
                 case SPEECH -> assertEquals(Set.of(Capability.SPEECH), c, m.id());
                 case TRANSCRIPTION -> assertEquals(m.engine().equals("whisper.cpp")
                         ? Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES) : Set.of(Capability.TRANSCRIPTION), c, m.id());
@@ -299,5 +300,31 @@ class ModelCatalogTest {
     @Test void detectionSegmentationAndVadHaveNoServerEndpoint() {
         assertEquals(Set.of(Kind.DETECTION, Kind.SEGMENTATION, Kind.VAD),
                 Set.copyOf(java.util.Arrays.stream(Kind.values()).filter(k -> !ModelCatalog.hasServerEndpoint(k)).toList()));
+    }
+
+    /**
+     * The embedding sets (#671): each one GGUF, pinned to the commit and sha256 the embedding models known by name had
+     * (bge-m3's) or the commit Qwen's repo was checked at, so Studio's Get models and fornax pull fetch the file a load by
+     * name finds; served at /v1/embeddings.
+     */
+    @Test void theEmbeddingSetsArePinnedLlamaCppFiles() {
+        assertEquals(List.of("qwen3-embedding-0.6b", "bge-m3"), ModelCatalog.of(Kind.EMBEDDING).stream().map(ModelSet::id).toList());
+        assertEquals(new Source("Qwen/Qwen3-Embedding-0.6B-GGUF", "Qwen3-Embedding-0.6B-Q8_0.gguf",
+                        "370f27d7550e0def9b39c1f16d3fbaa13aa67728", "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"),
+                ModelCatalog.require("qwen3-embedding-0.6b").part("gguf").orElseThrow().primary());
+        assertEquals(new Source("ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf",
+                        "9eba04c5d75ba5a1595e45de734d36bef4e5cb98", "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"),
+                ModelCatalog.require("bge-m3").part("gguf").orElseThrow().primary());
+        for (ModelSet m : ModelCatalog.of(Kind.EMBEDDING)) {
+            assertEquals("llama.cpp", m.engine(), m.id());
+            assertEquals("fornax-llama", m.module(), m.id());
+            assertEquals(1, m.parts().size(), m.id());
+            assertTrue(m.parts().getFirst().primary().pinned(), m.id());
+            assertNull(m.license(), m.id() + ": Apache-2.0 and MIT limit nothing");
+            assertEquals(Set.of(Capability.EMBEDDING), ModelCatalog.declared(m), m.id());
+        }
+        assertEquals("Qwen3 Embedding 0.6B", ModelCatalog.require("qwen3-embedding-0.6b").title());
+        assertEquals("BGE-M3", ModelCatalog.require("BGE-M3").title(), "by its id in any case");
+        assertTrue(ModelCatalog.hasServerEndpoint(Kind.EMBEDDING), "/v1/embeddings");
     }
 }

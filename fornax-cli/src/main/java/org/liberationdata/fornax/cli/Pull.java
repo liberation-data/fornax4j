@@ -119,6 +119,7 @@ final class Pull {
         return switch (m.kind()) {
             case CHAT -> "Try it: fornax chat " + m.id();
             case VISION -> "Try it: fornax see " + m.id() + (See.isOcria(m.id()) ? " page.png" : " picture.png");
+            case EMBEDDING -> "Try it: fornax server -m " + m.id() + ", then POST /v1/embeddings";
             case SPEECH -> "Try it: fornax speak --model " + m.id() + " \"Hello from Fornax\"";
             case TRANSCRIPTION -> "Try it: fornax transcribe --model " + m.id() + " speech.wav";
             case IMAGE -> "Try it: fornax image " + m.id() + (Image.needsRef(m) ? " --ref picture.png \"make it night\"" : " \"a brick kiln at dusk\"");

@@ -85,6 +85,8 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 | `gemma4-26b` | `VISION` | `vision:gemma4-26b` |
 | `qwen3.8-27b` | `VISION` | `vision:qwen3.8-27b` |
 | `inkling-2-mini` | `VISION` | `vision:inkling-2-mini` |
+| `qwen3-embedding-0.6b` | `EMBEDDING` |  |
+| `bge-m3` | `EMBEDDING` |  |
 | `kokoro` | `SPEECH` |  |
 | `zonos3-mini` | `SPEECH` |  |
 | `voxcpm2` | `SPEECH` |  |

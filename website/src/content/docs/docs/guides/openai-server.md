@@ -583,9 +583,8 @@ take a video set too (a pin also needs `--pin-cap-gb`, half the budget by defaul
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
-already downloaded (`fornax pull`). So are `qwen3-embedding-0.6b` and `bge-m3` once downloaded, which `fornax pull`
-does by their references, not those names: `fornax pull Qwen/Qwen3-Embedding-0.6B-GGUF:Qwen3-Embedding-0.6B-Q8_0.gguf`
-and `fornax pull ggml-org/bge-m3-Q8_0-GGUF@9eba04c5d75ba5a1595e45de734d36bef4e5cb98:bge-m3-q8_0.gguf`. Any other is refused with a 404 (`model_not_found`, whose message says how to
+already downloaded (`fornax pull`), the embedding models `qwen3-embedding-0.6b` and `bge-m3` among them
+(`fornax pull bge-m3`). Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that a request naming a model can't quietly make the server download many gigabytes (a client can
 still [download a model](#downloading-a-model) on purpose, unless `--no-download-route`). `--allow-downloads`
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
@@ -845,10 +844,10 @@ can hide its "get this model" before anyone asks. fornax-api's `Fornax.download`
 names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-model)). A catalogue set of several files
 (an image model's diffusion model, VAE and text encoder; ACE-Step with its LM) is one download by its id: every part
 not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
-sets of every kind the server serves from its Get models (chat, vision, image, song, speech and transcription,
-Qwen3-ASR's among them; not video yet, which Studio makes on its own computer), and gets them through this route, with its progress, cancel and refusals as
-for a chat model; it gets an embedding model the server knows by name (`bge-m3`, `qwen3-embedding-0.6b`) by that
-name too.
+sets of every kind the server serves from its Get models (chat, vision, embedding, image, song, speech and
+transcription, Qwen3-ASR's and the embedding sets `qwen3-embedding-0.6b` and `bge-m3` among them; not video yet, which
+Studio makes on its own computer), and gets them through this route, with its progress, cancel and refusals as for a
+chat model; it gets an embedding model the server knows by another name by that name too.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/download

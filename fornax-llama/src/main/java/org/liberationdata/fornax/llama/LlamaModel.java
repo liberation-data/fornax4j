@@ -426,9 +426,11 @@ public final class LlamaModel implements FailableModel {
         GPT_OSS_120B("ggml-org/gpt-oss-120b-GGUF", "gpt-oss-120b-MXFP4.gguf", null),
         /**
          * Qwen3-Embedding 0.6B (Q8_0): 1024-dimension text embeddings, 100+ languages; load it in {@link Mode#EMBED}.
-         * Queries take an instruction ({@link EmbedOptions#query}); documents don't. Apache-2.0.
+         * Queries take an instruction ({@link EmbedOptions#query}); documents don't. Pinned to the commit and sha256 its
+         * catalogue set ({@code qwen3-embedding-0.6b}) pins, as {@link #BGE_M3} is. Apache-2.0.
          */
-        QWEN3_EMBEDDING_0_6B("Qwen/Qwen3-Embedding-0.6B-GGUF", "Qwen3-Embedding-0.6B-Q8_0.gguf", null),
+        QWEN3_EMBEDDING_0_6B("Qwen/Qwen3-Embedding-0.6B-GGUF", "Qwen3-Embedding-0.6B-Q8_0.gguf", null, false, false,
+                "370f27d7550e0def9b39c1f16d3fbaa13aa67728", "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"),
         /**
          * Google EmbeddingGemma 2 (Q8_0, text only): 768-dimension text embeddings, 100+ languages and code, mean
          * pooled; load it in {@link Mode#EMBED}. It was trained with a prefix on queries and on documents:
@@ -440,8 +442,8 @@ public final class LlamaModel implements FailableModel {
         /**
          * BAAI bge-m3 (Q8_0, 0.6 GB): 1024-dimension text embeddings in 100+ languages, so a text and its translation
          * land close together; load it in {@link Mode#EMBED}. Queries and documents take no prefix. It pools the first
-         * token (CLS), as its GGUF says, and gives the dense vectors only. Pinned to the commit it was checked at; the
-         * catalogue doesn't hold it, so nothing else pins it. MIT.
+         * token (CLS), as its GGUF says, and gives the dense vectors only. Pinned to the commit it was checked at, which
+         * its catalogue set ({@code bge-m3}) pins too. MIT.
          */
         BGE_M3("ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf", null, false, false, "9eba04c5d75ba5a1595e45de734d36bef4e5cb98",
                 "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"),
@@ -478,8 +480,8 @@ public final class LlamaModel implements FailableModel {
 
         public final String repo, modelFile, mmprojFile;
         /**
-         * The commit these weights are pinned to and the model file's sha256 there ({@link #BGE_M3}), or null for weights
-         * not pinned to a commit (most; catalogue models are pinned by the catalogue, {@link HfCache#find}).
+         * The commit these weights are pinned to and the model file's sha256 there (the embedding models'), or null for
+         * weights not pinned to a commit (most; catalogue models are pinned by the catalogue, {@link HfCache#find}).
          */
         public final String revision, sha256;
         private final boolean vision, audio;
