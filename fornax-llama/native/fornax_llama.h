@@ -42,7 +42,8 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // reasoning is read from its reply, and a grammar has no thinking block before the answer.
 // The penalties are OpenAI's, over the last 64 tokens generated (as llama-server's); a logit_bias key that isn't a
 // token id of the model in plain digits, or a penalty or bias that isn't a number a float holds (a bias may be false,
-// which bans the token), fails the call with 7.
+// which bans the token), fails the call with 7, as does false on an end-of-generation token under a grammar (llama.cpp's
+// refusal: the grammar could be left with nothing to sample). Under a grammar the grammar wins over a bias.
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
 //                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens"}}
 // cb (optional) receives each new piece of the message's content as it's parsed, and an empty piece for each token that

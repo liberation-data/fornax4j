@@ -61,10 +61,32 @@ class SamplingPenaltiesIT {
         }
     }
 
+    /** Qwen3's end-of-generation tokens, as llama.cpp marks them: <|endoftext|>, <|im_end|> and three FIM ones. */
+    private static final int[] EOG = {151643, 151645, 151662, 151663, 151664};
+
+    /**
+     * Under a grammar (a JSON schema) the grammar wins: -100 on every end-of-generation token still lets the reply end
+     * once the JSON is whole, rather than run to max_tokens; and llama.cpp refuses false (a ban) on one, which would
+     * leave a finished grammar nothing to sample, as a failed call (7) rather than a hang or a crash.
+     */
+    private static void aGrammarStillEnds(LlamaModel m) {
+        StringBuilder bias = new StringBuilder();
+        for (int id : EOG) bias.append(bias.isEmpty() ? "" : ",").append('"').append(id).append("\":-100");
+        String schema = "\"json_schema\":{\"type\":\"string\",\"enum\":[\"Paris\",\"Lyon\"]}";
+        var r = Json.parse(m.chatJson(ask(CAPITAL, 64, schema + ",\"logit_bias\":{" + bias + "}"), null));
+        assertEquals("stop", Json.get(r, "finish_reason"), String.valueOf(r));
+        assertEquals("\"Paris\"", ((String) Json.get(r, "message", "content")).strip(), String.valueOf(r));
+        var e = assertThrows(IllegalStateException.class,
+                () -> m.chatJson(ask(CAPITAL, 64, schema + ",\"logit_bias\":{\"151645\":false}"), null));
+        assertTrue(e.getMessage().contains("(rc=7)") && e.getMessage().contains("EOG tokens cannot be banned when a grammar is set"),
+                e.getMessage());
+    }
+
     @Test void logitBiasSteersAndRefusesOnASerialModel() {
         try (LlamaModel m = model(0)) {
             biasesSteerTheReply(m);
             anIdPastTheVocabularyIsRefused(m);
+            aGrammarStillEnds(m);
         }
     }
 
@@ -72,6 +94,7 @@ class SamplingPenaltiesIT {
         try (LlamaModel m = model(2)) {
             biasesSteerTheReply(m);
             anIdPastTheVocabularyIsRefused(m);
+            aGrammarStillEnds(m);
         }
     }
 
