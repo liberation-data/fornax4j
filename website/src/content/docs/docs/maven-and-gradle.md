@@ -10,8 +10,8 @@ needs no native build of its own.
 For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax):
 a standalone Gradle and Maven project that streams a chat reply from Qwen3 4B. Fetch the model, then run
 `./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax4j you built, `./gradlew publishToMavenLocal`
-in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.10-SNAPSHOT` (Gradle) or
-`-Dfornax.version=0.3.10-SNAPSHOT` (Maven).
+in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.11-SNAPSHOT` (Gradle) or
+`-Dfornax.version=0.3.11-SNAPSHOT` (Maven).
 
 ## The artifacts
 
