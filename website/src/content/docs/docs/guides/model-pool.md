@@ -127,9 +127,10 @@ more than its GPUs may hold, as models are meant to run there:
 
 **In a container**, or under any other memory limit on the process (a systemd scope's `MemoryMax`), the machine's
 memory is that limit (cgroup v2's `memory.max`, the lowest above the process), where that is less, and the budget's
-reason says "this process's 16 GB memory limit (of the machine's 64 GB)". A server in a 16 GB container on a 64 GB host works its budget out from 16 GB, and its
-floor too, 4 GB rather than the host's 16 GB, which would leave nothing. The limit holds only that side of the rule:
-what a card or an APU maps needn't be charged to the container, so a GPU's share is still read from the host.
+reason says "this process's 16 GB memory limit (of the machine's 64 GB)". A server in a 16 GB container on a 64 GB
+host works its budget out from 16 GB, and its floor too, 4 GB rather than the host's 16 GB, which would leave nothing.
+The limit holds only that side of the rule: what a card or an APU maps needn't be charged to the container, so a GPU's
+share is still read from the host.
 
 There is no other cap. A model larger than the budget may still load, as before, with the memory check's notice. The
 server and Studio say the budget, and where it came from, in their first lines and in `/health` (`budget`).
