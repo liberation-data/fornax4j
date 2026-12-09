@@ -2,6 +2,7 @@ package org.liberationdata.fornax.studio;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.liberationdata.fornax.Budget;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
@@ -140,7 +141,8 @@ import java.util.regex.Pattern;
  *
  * Settings, as system properties or the environment (the property first; blank is unset):
  * {@code fornax.studio.port} / {@code FORNAX_STUDIO_PORT} (a port from 0 to 65535, 0 for any free one; 5191),
- * {@code fornax.studio.budget} / {@code FORNAX_STUDIO_BUDGET_GB} (the pool's budget, a number of GB above 0; 24),
+ * {@code fornax.studio.budget} / {@code FORNAX_STUDIO_BUDGET_GB} (the pool's budget, a number of GB above 0; by default this
+ * machine's, {@link Budget#of}: its memory less the pool's floor, within what its GPU may hold, 24 where it can't be read),
  * {@code fornax.studio.stub} / {@code FORNAX_STUDIO_STUB} (kinds answered by stubs, as {@code image,song,video}: any
  * of chat, image, song, video, vision and transcription),
  * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's),
@@ -346,7 +348,7 @@ public final class StudioServer {
         // Every setting is read before anything starts, and a malformed one ends the start in one line saying which
         OptionalLong parent;
         int port;
-        long budget;
+        Budget budget;
         Set<Catalog.Kind> stubs;
         Path home;
         Duration idle, shutdown;
@@ -354,10 +356,12 @@ public final class StudioServer {
             parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID"));
             port = setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191", "a port, from 0 to 65535",
                     v -> (int) within(v, 0, 65535));
-            budget = setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "24", "a number of GB above 0", v -> {
+            // unset: worked out from this machine (Budget.of), as Fornax4j Server's default is
+            budget = setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "", "a number of GB above 0", v -> {
+                if (v.isEmpty()) return Budget.ofThisMachine();
                 double gb = Double.parseDouble(v);
                 if (!(gb > 0) || Double.isInfinite(gb)) throw new IllegalArgumentException();
-                return (long) (gb * (1L << 30));
+                return Budget.set((long) (gb * (1L << 30)));
             });
             stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
             // The default only when no home is set: it may move the one from before the rename.
@@ -386,7 +390,7 @@ public final class StudioServer {
         server.start(StudioServer::gpuBackend, () -> server.devicesHere(Devices::list));
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
-                + ", budget " + budget / (1L << 30) + " GB" + (stubs.isEmpty() ? "" : ", stubs " + stubs)
+                + ", " + budget.describe() + (stubs.isEmpty() ? "" : ", stubs " + stubs)
                 + (server.placement.server() == null ? "" : ", server " + server.placement.server())
                 + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
                 + ")");
@@ -518,7 +522,7 @@ public final class StudioServer {
                 "ffmpeg", ffmpeg, "fornaxVersion", StudioServer.class.getPackage().getImplementationVersion(),
                 "gpuBackend", gpuBackend.exceptionally(e -> null).getNow(null), "fornaxCommit", BUILD.commit(),
                 "engines", BUILD.shipped(BuildFacts::located).stream().map(e -> Json.obj("name", e.name(), "version", e.version())).toList(),
-                "devices", devices.exceptionally(e -> List.of()).getNow(List.of())));
+                "devices", devices.exceptionally(e -> List.of()).getNow(List.of()), "budget", studio.budget().json()));
     }
 
     /** What this jar is built from, for health. */

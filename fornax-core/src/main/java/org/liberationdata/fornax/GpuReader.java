@@ -19,6 +19,12 @@ interface GpuReader {
     Memory.Trust trust();
 
     /**
+     * What the GPUs may hold in all, for a pool's default budget ({@link Budget}), with the system's memory
+     * {@code installed} as {@code system} reads it; empty where it can't be told.
+     */
+    default Optional<MemoryReader.GpuShare> share(long installed, SystemReader system) { return Optional.empty(); }
+
+    /**
      * A GPU whose memory is the system's, with no limit of its own to read: a Mac's. What it can have is what this
      * process can. An AMD APU isn't one of these: its driver's limit (GTT) holds it, which {@link AmdGpus} reads.
      */
@@ -26,6 +32,19 @@ interface GpuReader {
         @Override public Optional<Memory.Room> room(SystemReader.Reading system) { return Optional.of(system.limited()); }
         @Override public List<MemoryReader.GpuCounters> counters() { return List.of(); }
         @Override public Memory.Trust trust() { return Memory.Trust.FIRM; }
+
+        /**
+         * The limit the OS sets on what the GPU may wire down (macOS's {@code iogpu.wired_limit_mb}, where it was
+         * raised), else Metal's own default, as its recommended working set is: about three quarters of the memory
+         * over 36 GiB, two thirds at or under.
+         */
+        @Override public Optional<MemoryReader.GpuShare> share(long installed, SystemReader system) {
+            var set = system.gpuLimit();
+            if (set.isPresent()) return Optional.of(new MemoryReader.GpuShare(Math.min(installed, set.getAsLong()), true, "the GPU's wired-memory limit"));
+            long share = installed > 36L << 30 ? installed / 4 * 3 : installed / 3 * 2;
+            return Optional.of(new MemoryReader.GpuShare(share, true, "the GPU's share of it"));
+        }
+
         @Override public String toString() { return "unified"; }
     };
 

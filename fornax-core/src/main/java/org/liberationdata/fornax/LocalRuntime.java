@@ -157,13 +157,14 @@ public final class LocalRuntime implements AutoCloseable {
         public static Settings defaults() { return defaults(FornaxHub.standard()); }
 
         /**
-         * What {@code Fornax.open()}'s providers have always had, over this hub: the server's default budget and idle
+         * What {@code Fornax.open()}'s providers have always had, over this hub: the server's default budget (this
+         * machine's, {@link Budget#of}) and idle
          * timeout, an 8192-token context and one slot, no models of its own, downloads on first use (logged), the
          * known embedding models, and refusals worded for an application ({@link LocalModels.Wording#IN_PROCESS}).
          */
         public static Settings defaults(FornaxHub hub) {
             System.Logger logger = System.getLogger(LocalRuntime.class.getName());
-            return new Settings(hub, ModelPool.DEFAULT_BUDGET_BYTES, ModelPool.DEFAULT_IDLE_TIMEOUT, DEFAULT_CONTEXT, 1,
+            return new Settings(hub, Budget.ofThisMachine().bytes(), ModelPool.DEFAULT_IDLE_TIMEOUT, DEFAULT_CONTEXT, 1,
                     List.of(), true, EMBEDDINGS, EMBEDDING_SHA256, LocalModels.Wording.IN_PROCESS,
                     PullListener.logging(), s -> logger.log(System.Logger.Level.INFO, s));
         }

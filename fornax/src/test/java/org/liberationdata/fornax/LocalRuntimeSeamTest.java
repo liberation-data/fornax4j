@@ -67,8 +67,7 @@ public class LocalRuntimeSeamTest {
                 assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION, Capability.IMAGE,
                         Capability.VIDEO, Capability.SPEECH, Capability.STEMS, Capability.SONG), r.leasable(), "every engine's provider on this one runtime, so one pool");
                 var s = r.settings();
-                assertEquals(ModelPool.DEFAULT_BUDGET_BYTES, s.budgetBytes());
-                assertEquals(24L << 30, s.budgetBytes());
+                assertEquals(Budget.ofThisMachine().bytes(), s.budgetBytes());
                 assertEquals(Duration.ofMinutes(15), s.idleTimeout());
                 assertEquals(LlamaModel.defaultContext(LlamaModel.Mode.CHAT), s.contextSize());
                 assertEquals(8192, s.contextSize());
