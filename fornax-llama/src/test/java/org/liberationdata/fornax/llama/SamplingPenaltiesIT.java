@@ -77,10 +77,11 @@ class SamplingPenaltiesIT {
 
     /**
      * The penalties move a greedy reply: frequency_penalty at 2 has a run of "la" give way to other tokens, and at -2
-     * makes a model that stopped at six hellos write more; presence_penalty at 2 turns a description to new words.
+     * makes a model that stopped at six hellos write more; presence_penalty at 2 turns a description to new words. On a
+     * serial model and in a slot, which each feed the sampler the tokens generated for the penalties to count.
      */
     @Test void penaltiesMoveTheReply() {
-        try (LlamaModel m = model(0)) {
+        for (int slots : new int[] {0, 2}) try (LlamaModel m = model(slots)) {
             String la = "Repeat after me: la la la la la la la la la la";
             String plainLa = reply(m, ask(la, 40, "")), lessLa = reply(m, ask(la, 40, "\"frequency_penalty\":2"));
             assertTrue(words(lessLa, "la") < words(plainLa, "la"), "with frequency_penalty 2: " + lessLa + "; without: " + plainLa);
