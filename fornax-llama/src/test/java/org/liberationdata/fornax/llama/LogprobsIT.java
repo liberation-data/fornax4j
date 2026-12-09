@@ -200,6 +200,11 @@ class LogprobsIT {
             if (!java.util.Arrays.equals(text.getBytes(StandardCharsets.UTF_8), own)) split = true;
         }
         assertTrue(split, "some token holds part of a character: " + r);
+        // streamed, each piece of content is whole characters, and the tokens before it its bytes exactly
+        Streamed s = streamed(m, ask("Reply with only these three emoji and nothing else: 🦊🎉🧩", 16, false,
+                "\"logprobs\":true,\"top_logprobs\":1"));
+        assertEquals(content(r), s.content());
+        assertArrayEquals(s.content().getBytes(StandardCharsets.UTF_8), bytes(s.tokens()), s.reply());
     }
 
     /**
