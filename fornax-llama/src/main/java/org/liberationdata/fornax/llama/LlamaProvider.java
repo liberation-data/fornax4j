@@ -231,8 +231,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * it is. A model outside the catalogue may think without a switch in its template, so it is left to the engine.
      */
     static String thinking(String model, String requestJson) {
-        boolean never = ModelCatalog.byName(model).map(m -> !ModelCatalog.declared(m).contains(Capability.THINKING)).orElse(false);
-        if (!never) return requestJson;
+        if (ModelCatalog.byName(model).isEmpty() || declares(model, Capability.THINKING)) return requestJson;
         Map<String, Object> req = new LinkedHashMap<>(Json.map(Json.parse(requestJson)));
         req.put("thinks", false);
         return Json.write(req);
