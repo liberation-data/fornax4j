@@ -70,7 +70,7 @@ longest context it was trained for, and, for an embedding model, `dimensions`, t
 `context_length` is the context the model has here (below):
 
 ```json
-{"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "title": "Qwen3 Embedding 0.6B", "kind": "embedding",
+{"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "title": "Qwen3 Embedding 0.6b", "kind": "embedding",
  "loaded": false, "state": {"status": "not_loaded"}, "resident_bytes": 0, "size_bytes": 639153184,
  "disk_bytes": 639153184, "pinned": false, "dimensions": 1024, "context_length": 8192, "max_context_length": 32768,
  "capabilities": ["embedding"]}

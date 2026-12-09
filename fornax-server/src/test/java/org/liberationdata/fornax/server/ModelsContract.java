@@ -337,6 +337,24 @@ abstract class ModelsContract {
         assertEquals(List.of("RERANK:" + id, "RERANK:" + id), fake.loaded);
     }
 
+    /**
+     * A model is titled by its GGUF's own name ({@code general.name}) in the listing and in each model route's answer
+     * alike, on both sides; one whose file names it not, or that isn't a GGUF set's language model, by its id.
+     */
+    @Test void aModelIsTitledByItsFilesOwnNameWhereverItIsAnswered() throws Exception {
+        String id = reranker().toString();
+        Files.write(reranker(), org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3",
+                "qwen3.pooling_type", 4L, "general.name", " My Scorer "));
+        assertEquals("My Scorer", fornax.pin(id).title(), "pin");
+        assertEquals("My Scorer", listed().get(id).title(), "listed");
+        assertEquals("My Scorer", fornax.unpin(id).title(), "unpin");
+        assertEquals("My Scorer", fornax.unload(id).title(), "unload");
+        assertEquals("My Scorer", fornax.load(id).title(), "load");
+        assertEquals(CHAT, fornax.load(CHAT).title(), "no name in its file");
+        assertEquals(CHAT, listed().get(CHAT).title());
+        assertEquals(IMAGE, listed().get(IMAGE).title(), "an image set: its id");
+    }
+
     /** A stems model (a GGUF whose header has {@code stems.model}) loads and pins as its own use, listed with {@code STEMS} alone. */
     @Test void aStemsModelLoadsAndPinsAsItsOwnUse() {
         String id = separator().toString();

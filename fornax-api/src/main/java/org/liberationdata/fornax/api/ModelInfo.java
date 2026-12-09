@@ -54,8 +54,8 @@ import java.util.Set;
  *                      before kinds were listed)
  * @param title         a name to show people for it: the model's own, as its file names it ("BGE M3", from a GGUF's
  *                      {@code general.name}), else its {@code id}. Never null: given none, a blank one, or one not fit
- *                      to show (a control character, or over 256 characters, as a server's reply may hold), it is the
- *                      id. Only for showing: a model is always asked for by its id
+ *                      to show (a control or format character, or over 256 characters, as a server's reply may
+ *                      hold), it is the id. Only for showing: a model is always asked for by its id
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                         long diskBytes, boolean pinned, DownloadError downloadError, int contextLength,
