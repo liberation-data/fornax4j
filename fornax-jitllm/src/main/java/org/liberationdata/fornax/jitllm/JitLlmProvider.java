@@ -15,7 +15,6 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Reply;
-import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.GgufHeader;
@@ -210,17 +209,9 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
             String engineRequest = LlamaProvider.request(request);
             try { ChatJson.parse(engineRequest); }   // what jitllm can't take, before its model is loaded for nothing
             catch (IllegalStateException e) { throw EngineFailure.typed(e); }
-            var into = new ChatAssembly(onDelta);
-            LoadListener loads = LoadListener.of(into::loading, into::loaded);
-            CompletableFuture<Reply> reply = callAsync(id(), Capability.CHAT, loads,
-                    (JitLlmModel m, CompletableFuture<Reply> out) -> {
-                        Stopper stop = new Stopper();
-                        out.whenComplete((r, e) -> { if (out.isCancelled()) stop.stop(); });
-                        return LlamaProvider.streamed(into,
-                                onContent -> stop.during(m::cancel, () -> m.chatJson(engineRequest, onContent)));
-                    });
-            reply.whenComplete((r, e) -> { if (reply.isCancelled()) into.cancel(); });
-            return reply;
+            return LlamaProvider.streamedAsync(onDelta, (loads, work) -> callAsync(id(), Capability.CHAT, loads, work),
+                    (JitLlmModel m, Consumer<String> onContent, Stopper stop)
+                            -> stop.during(m::cancel, () -> m.chatJson(engineRequest, onContent)));
         }
 
         /** A text longer than the context is the request's fault, as on a server ({@link #embedError}). */
