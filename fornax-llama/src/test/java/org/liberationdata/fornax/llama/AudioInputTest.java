@@ -122,7 +122,7 @@ class AudioInputTest {
         assertTrue(Weights.GEMMA4_E4B.audio());
         assertTrue(Weights.GEMMA4_E4B.vision());
         for (Weights w : Weights.values()) {   // only the ASR weights and Gemma 4 E4B take audio; every other mmproj is a vision one
-            boolean asr = w.name().startsWith("QWEN3_ASR_");
+            boolean asr = w.name().startsWith("QWEN3_ASR_") || w == Weights.LFM3_AUDIO;
             assertEquals(asr || w == Weights.GEMMA4_E4B, w.audio(), w.name());
             assertEquals(!asr && w.mmprojFile != null, w.vision(), w.name());
         }

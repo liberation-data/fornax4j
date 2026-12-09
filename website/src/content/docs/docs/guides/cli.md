@@ -224,7 +224,8 @@ chat model and names the image models.
   Or, for text alone, `qwen3-asr-0.6b`
   (30 languages, detected; about twice large-v3-turbo's speed at a slightly higher word error rate) or
   `qwen3-asr-1.7b`, through llama.cpp: they time no words, so `--words`, `--language` and `--vad` are refused with them, and
-  audio over 4 minutes is cut at pauses and heard a piece at a time
+  audio over 4 minutes is cut at pauses and heard a piece at a time. `lfm3-audio-asr` (LFM3-Audio 2B; LFM Open
+  License, not open source) is heard the same way, with its own prompt, and takes `--language`
   ([Which to use](/docs/guides/speech-to-text/#which-to-use)).
 - **see** takes a vision alias (`qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`,
   `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`, `qwen3.8-27b`, `inkling-2-mini`), or a GGUF by reference or path with

@@ -351,7 +351,8 @@ class CommandsTest {
         assertTrue(err.toString().contains("qwen3-asr-0.6b gives text only, with no word times: --words needs a Whisper model "
                 + "(whisper-large-v3-turbo, whisper-base.en)"), err.toString());
         assertEquals(2, run("transcribe", wav.toString(), "--model", "qwen3-asr-1.7b", "--language", "de"));
-        assertTrue(err.toString().contains("detects the language itself: --language is for a Whisper model"), err.toString());
+        assertTrue(err.toString().contains("detects the language itself: --language is for whisper-large-v3-turbo, "
+                + "whisper-base.en, lfm3-audio-asr"), err.toString());
         assertEquals(2, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b", "--vad"));
         assertTrue(err.toString().contains("qwen3-asr-0.6b hears each piece of the audio whole: --vad is for a Whisper model"),
                 err.toString());
@@ -360,7 +361,8 @@ class CommandsTest {
         assertEquals(2, run("transcribe", tmp.resolve("none.wav").toString(), "--model", "qwen3-asr-0.6b", "--words"));
         Path gguf = Files.writeString(tmp.resolve("Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
         assertEquals(2, run("transcribe", wav.toString(), "--model", gguf.toString()));
-        assertTrue(err.toString().contains("isn't a whisper.cpp model; Qwen3-ASR loads by its alias (qwen3-asr-0.6b, qwen3-asr-1.7b)"),
+        assertTrue(err.toString().contains("isn't a whisper.cpp model; Qwen3-ASR and LFM3-Audio load by their aliases "
+                + "(qwen3-asr-0.6b, qwen3-asr-1.7b, lfm3-audio-asr)"),
                 err.toString());
         assertEquals(0, run("transcribe", "--help"));
         assertTrue(out.toString().contains("qwen3-asr-0.6b") && out.toString().contains("Whisper only"), out.toString());
@@ -377,6 +379,13 @@ class CommandsTest {
             assertTrue(err.toString().contains("of audio: too short to hear anything in"), err.toString());
             assertFalse(err.toString().contains("downloading") || err.toString().contains("loading"), err.toString());
         }
+        // LFM3-Audio takes --language: not refused, as Qwen3-ASR's is
+        Path wav = tmp.resolve("0.wav");
+        assertEquals(0, run("transcribe", wav.toString(), "--model", "lfm3-audio-asr", "--language", "de"), err.toString());
+        assertEquals("\n", out.toString());
+        // one it doesn't know is a usage error, before the model is fetched or loaded
+        assertEquals(2, run("transcribe", wav.toString(), "--model", "lfm3-audio-asr", "--language", "Welsh"));
+        assertTrue(err.toString().contains("lfm3-audio-asr: this model doesn't know the language Welsh"), err.toString());
     }
 
     @Test
@@ -386,6 +395,11 @@ class CommandsTest {
         assertFalse(Transcribe.textOnly("whisper-base.en"));
         assertFalse(Transcribe.textOnly("ggerganov/whisper.cpp:ggml-small.bin"));
         assertFalse(Transcribe.textOnly("qwen3-4b"));   // a chat model: refused as one, later
+        assertTrue(Transcribe.textOnly("lfm3-audio-asr"));
+        assertFalse(Transcribe.textOnly("lfm3-audio"), "its speech set");
+        // LFM3-Audio's prompt takes --language; Qwen3-ASR's doesn't
+        assertTrue(Transcribe.recogniser("transcription:lfm3-audio").takesLanguage());
+        assertFalse(Transcribe.recogniser("qwen3-asr-0.6b").takesLanguage());
         assertEquals("Try it: fornax transcribe --model qwen3-asr-0.6b speech.wav", Pull.tryIt(ModelCatalog.require("qwen3-asr-0.6b")));
     }
 

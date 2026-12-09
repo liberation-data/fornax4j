@@ -84,6 +84,7 @@ them, `fornax pull <name>` for a catalogue model or else `hf download`, which `d
 | `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B` | embeddings and reranking, loaded with `Mode.EMBED` or `Mode.RERANK`; see [Embeddings and reranking](/docs/guides/embeddings/) | Apache-2.0 |
 | `BGE_M3` | multilingual embeddings, loaded with `Mode.EMBED`; see [bge-m3](/docs/guides/embeddings/#bge-m3) | MIT |
 | `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B` | speech recognition: their mmproj is an audio encoder, so they take `Audio`, not images; see [Speech to text](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp) | Apache-2.0 |
+| `LFM3_AUDIO` | LFM3-Audio 2B speech recognition, asked with its own prompt (`recogniser()`); see [Speech to text](/docs/guides/speech-to-text/#lfm3-audio-through-llamacpp) | LFM Open License v1.0, not open source |
 
 Any other vision GGUF llama.cpp runs works too:
 

@@ -3,6 +3,7 @@ package org.liberationdata.fornax.studio;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.EngineFailure;
 import org.liberationdata.fornax.acestep.AceStepModel;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
@@ -148,14 +149,18 @@ final class Engines {
         };
     }
 
-    /** Qwen3-ASR with its audio mmproj, as {@link SpeechRecognition} runs it (and fornax transcribe): text alone, a piece at a time. */
+    /**
+     * Qwen3-ASR or LFM3-Audio with its audio mmproj, as {@link SpeechRecognition} runs it (and fornax transcribe): text
+     * alone, a piece at a time, each asked as the set's {@link SpeechRecognition.Recogniser} asks.
+     */
     static Scribe qwen3Asr(Catalog.Model m) {
         var llm = new LlamaModel(m.path("gguf").toString(), m.path("mmproj").toString(), -1, SpeechRecognition.CONTEXT);
+        var recogniser = SpeechRecognition.Recogniser.of(ModelCatalog.byName(m.id()).orElse(null));
         return new Scribe() {
             @Override public Heard transcribe(Audio audio, String language, IntConsumer onProgress) {
                 var pieces = SpeechRecognition.pieces(audio, llm.audioSampleRate());
                 return hearPieces(pieces, (piece, token) -> llm.chat(
-                        List.of(LlamaModel.Message.user(SpeechRecognition.ASK, piece)), SpeechRecognition.OPTIONS, t -> token.run()), onProgress);
+                        recogniser.ask(piece, null), SpeechRecognition.OPTIONS, t -> token.run()), onProgress);
             }
 
             @Override public void close() { llm.close(); }

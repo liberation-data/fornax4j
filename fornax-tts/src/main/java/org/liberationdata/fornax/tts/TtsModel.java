@@ -103,7 +103,10 @@ public final class TtsModel implements FailableModel {
         KOKORO("ggml-org/Kokoro-82M-GGUF", "Kokoro-82M-F32.gguf", "mmproj-Kokoro-82M-F16.gguf"),
         /** Zyphra ZONOS3-Mini: 27 voices (American, British and Irish English, plus 9 other languages). Apache-2.0. */
         ZONOS3("ggml-org/ZONOS3-Mini-GGUF", "ZONOS3-Mini-Q8_0.gguf", "mmproj-ZONOS3-Mini-F32.gguf"),
-        /** LiquidAI LFM3-Audio-2B: voices "female" (default) and "male". LFM Open License. */
+        /**
+         * LiquidAI LFM3-Audio-2B: voices "female" (default) and "male". The LFM Open License v1.0, not open source: no
+         * commercial use by an organisation with US$10M or more in annual revenue.
+         */
         LFM3_AUDIO("LiquidAI/LFM3-Audio-2B-GGUF", "LFM3-Audio-2B-Q8_0.gguf", "mmproj-LFM3-Audio-2B-F16.gguf"),
         /** tiny-voca (4.5M parameters): voices M2 (default) and F2. Apache-2.0. */
         TINY_VOCA("ggml-org/tiny-voca-GGUF", "tiny-voca-F32.gguf", "mmproj-tiny-voca-F32.gguf"),

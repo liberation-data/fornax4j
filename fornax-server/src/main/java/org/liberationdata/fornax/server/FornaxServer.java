@@ -16,6 +16,7 @@ import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.JsonChat;
@@ -24,6 +25,7 @@ import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.llama.Devices;
+import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.EditJob;
 import org.liberationdata.fornax.server.Engines.ImageJob;
@@ -1223,8 +1225,11 @@ public final class FornaxServer implements AutoCloseable {
             if (form.given(name) != null)
                 throw ApiError.badRequest(model + " gives text alone, with no times: timestamp_granularities needs " + whisper,
                         "timestamp_granularities");
-        if (form.given("language") != null)
-            throw ApiError.badRequest(model + " detects the language itself and takes none: language is for " + whisper, "language");
+        if (form.given("language") != null) {   // LFM3-Audio's prompt takes one, in-process and in fornax transcribe, not here
+            boolean takes = SpeechRecognition.Recogniser.of(ModelCatalog.byName(model).orElse(null)).takesLanguage();
+            throw ApiError.badRequest(model + (takes ? " takes no language on this server" : " detects the language itself and takes none")
+                    + ": language is for " + whisper, "language");
+        }
         if (form.given("prompt") != null)
             throw ApiError.badRequest(model + " takes no prompt: prompt is for " + whisper, "prompt");
     }

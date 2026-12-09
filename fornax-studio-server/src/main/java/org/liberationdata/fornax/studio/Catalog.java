@@ -417,8 +417,8 @@ final class Catalog {
     /**
      * The speech-to-text models: the catalogue's sets, in its order, Whisper large-v3-turbo first (the default), each by
      * its {@code transcription:} alias, so the studio's downloads find it. Their {@code words} default says whether the
-     * model times each word, as its {@code word_times} trait does (Whisper does; Qwen3-ASR gives text alone, and refuses
-     * a request for word times or a language), and {@code fast} marks Qwen3-ASR 0.6B, about twice large-v3-turbo's
+     * model times each word, as its {@code word_times} trait does (Whisper does; Qwen3-ASR and LFM3-Audio give text alone, and
+     * refuse a request for word times or a language), and {@code fast} marks Qwen3-ASR 0.6B, about twice large-v3-turbo's
      * speed (0.59 s a clip against 1.2 s, at a word error rate of 9.2% against 8.0%, in the speech-to-text guide's
      * comparison).
      */

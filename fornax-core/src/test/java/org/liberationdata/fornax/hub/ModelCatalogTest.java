@@ -192,20 +192,48 @@ class ModelCatalogTest {
         assertTrue(ModelCatalog.require("ocria-1").license().contains("not open source"));
         assertTrue(ModelCatalog.require("ocria-1").license().contains("LlamaParse"));
         assertNull(ModelCatalog.require("qwen3-4b").license());
+        // LFM3-Audio's, on both its sets, so the licence shows before its files download whichever is chosen
+        for (String id : List.of("lfm3-audio", "lfm3-audio-asr")) {
+            assertEquals(ModelCatalog.LFM3_LICENSE, ModelCatalog.require(id).license(), id);
+            assertTrue(ModelCatalog.require(id).license().startsWith("LFM Open License v1.0 (not open source)"), id);
+            assertTrue(ModelCatalog.require(id).license().contains("US$10M"), id);
+        }
         assertTrue(ModelCatalog.all().stream().filter(ModelSet::gated).allMatch(m -> m.kind() == Kind.VIDEO));
     }
 
-    @Test void transcriptionIsWhisperFirstThenQwen3AsrWithItsMmproj() {
-        assertEquals(List.of("whisper-large-v3-turbo", "whisper-base.en", "qwen3-asr-0.6b", "qwen3-asr-1.7b"),
+    @Test void transcriptionIsWhisperFirstThenTheLlamaCppSetsWithTheirMmproj() {
+        assertEquals(List.of("whisper-large-v3-turbo", "whisper-base.en", "qwen3-asr-0.6b", "qwen3-asr-1.7b", "lfm3-audio-asr"),
                 ModelCatalog.of(Kind.TRANSCRIPTION).stream().map(ModelSet::id).toList());
-        for (String id : List.of("qwen3-asr-0.6b", "qwen3-asr-1.7b")) {
+        for (String id : List.of("qwen3-asr-0.6b", "qwen3-asr-1.7b", "lfm3-audio-asr")) {
             assertEquals("llama.cpp", ModelCatalog.require(id).engine());
             assertEquals(List.of("gguf", "mmproj"), roles(id));
         }
         assertEquals(List.of("model"), roles("whisper-base.en"));
-        // Fornax Studio's ids find them too, as its other kinds' do
+        // Fornax Studio's ids find them too, as its other kinds' do: transcription: and the id, but LFM3-Audio's
+        // transcription:lfm3-audio, as lfm3-audio is its speech set's id
         for (var s : ModelCatalog.of(Kind.TRANSCRIPTION))
-            assertEquals(s, ModelCatalog.require("transcription:" + s.id()), s.id());
+            assertEquals(s, ModelCatalog.require("transcription:" + (s.id().equals("lfm3-audio-asr") ? "lfm3-audio" : s.id())), s.id());
+    }
+
+    /**
+     * LFM3-Audio is offered twice from the same two files: as a speech set, by TtsModel's name for it, and as a
+     * transcription set (text only, no word times). A pull of either fetches both files; fetching its files names the
+     * speech set, listed first.
+     */
+    @Test void lfm3AudioSpeaksAndHearsFromTheSameFiles() {
+        ModelSet speech = ModelCatalog.require("lfm3-audio"), asr = ModelCatalog.require("transcription:lfm3-audio");
+        assertEquals(Kind.SPEECH, speech.kind());
+        assertEquals(Kind.TRANSCRIPTION, asr.kind());
+        assertEquals("lfm3-audio-asr", asr.id());
+        assertEquals(speech.parts(), asr.parts());
+        assertEquals(List.of("gguf", "mmproj"), roles("lfm3-audio"));
+        var gguf = speech.part("gguf").orElseThrow().primary();
+        assertEquals(List.of("LiquidAI/LFM3-Audio-2B-GGUF", "LFM3-Audio-2B-Q8_0.gguf", "mmproj-LFM3-Audio-2B-F16.gguf"),
+                List.of(gguf.repo(), gguf.file(), speech.part("mmproj").orElseThrow().primary().file()));
+        assertEquals(Set.of(Capability.SPEECH), speech.capabilities());
+        assertEquals(Set.of(Capability.TRANSCRIPTION), asr.capabilities(), "no word times: nothing to shift by its lead-in");
+        assertFalse(speech.gated() || asr.gated());
+        assertEquals(speech, ModelCatalog.pulling(speech.parts().stream().map(ModelSet.Part::primary).toList()).orElseThrow());
     }
 
     @Test void everyKindHasASet() {
