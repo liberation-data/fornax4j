@@ -106,6 +106,10 @@ jobs:
               echo "::error::$(basename "$dll") exports ggml's symbols, which would clash with another engine's ggml"; exit 1
             fi
           done
+          # fornax-sd binds the fornax_sd shim when it loads (patch 0031 builds it into sd.cpp's DLL)
+          if ! objdump -p "$dir/stable-diffusion.dll" | sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p' | grep -E '\bfornax_sd_generate_image$' > /dev/null; then
+            echo "::error::stable-diffusion.dll has no fornax_sd shim"; exit 1
+          fi
 
       # The Vulkan build needs a Vulkan device: MSYS2's Mesa has lavapipe, which runs Vulkan on the CPU. vulkan-1.dll and
       # lavapipe's own DLLs are in ucrt64/bin.

@@ -175,6 +175,8 @@ jobs:
           # fornax-llama binds its vision functions when it loads, so a libfornax_llama built without mtmd fails every model.
           if [ "$RUNNER_OS" = Linux ]; then syms="nm -D --defined-only"; else syms="nm -gU"; fi
           $syms "$DIR"/libfornax_llama.* | grep 'fornax_llama_create_mm$' > /dev/null || { echo "::error::libfornax_llama has no vision (mtmd)"; exit 1; }
+          # fornax-sd binds the fornax_sd shim when it loads, so a libstable-diffusion built without it (patch 0031) fails every model.
+          $syms "$DIR"/libstable-diffusion.* | grep 'fornax_sd_generate_image$' > /dev/null || { echo "::error::libstable-diffusion has no fornax_sd shim"; exit 1; }
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get install -y -qq libvulkan1 > /dev/null
             for lib in "$DIR"/*.so; do
