@@ -66,13 +66,24 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
 
     /**
      * The model's transcript of {@code audio}, for the route and fornax-api's {@link Transcriber} alike: holding what it
-     * takes beside the model against the budget meanwhile ({@link WhisperModel#workingBytes}), an hour's about 1.2 GB.
+     * takes beside the model against the budget meanwhile ({@link #workingBytes}), an hour's about 1.2 GB.
      */
     private Transcript transcribed(String model, Audio audio, WhisperModel.Options options) {
         // its own memory held against the budget too (#460)
         return call(model, Capability.TRANSCRIPTION, (WhisperModel m) -> holding(model, Capability.TRANSCRIPTION,
                 String.format(java.util.Locale.ROOT, "transcribing %.0f s of audio", audio.seconds()),
-                WhisperModel.workingBytes(audio), () -> m.transcribe(audio, options)));
+                workingBytes(audio.left().length, audio.sampleRate()), () -> m.transcribe(audio, options)));
+    }
+
+    /**
+     * About what transcribing audio of {@code frames} at {@code sampleRate} takes beside the model (#460): its mono mix,
+     * the 16 kHz copy, that copy's again for the engine, and whisper.cpp's spectrogram of it (up to 128 bands every
+     * 10 ms). An hour of 48 kHz audio is about 1.2 GB. Here rather than on {@link WhisperModel}, whose class loads the
+     * native library: this is arithmetic, worked out (and tested) without it.
+     */
+    static long workingBytes(long frames, int sampleRate) {
+        long at16k = (long) Math.ceil(frames * (double) WhisperModel.SAMPLE_RATE / sampleRate);
+        return Float.BYTES * (frames + 2 * at16k + 128 * (at16k / 160 + 1));
     }
 
     /** whisper's defaults with the route's language and prompt (null for none): apart, to be checked without a model. */

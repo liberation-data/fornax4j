@@ -30,9 +30,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class WhisperProviderTest {
     /** What transcribing takes beside the model, held against the budget (#460): the mono mix, two 16 kHz copies, the spectrogram. */
     @Test void transcribingHoldsItsCopiesAndSpectrogram() {
-        assertEquals(4L * (16_000 + 2 * 16_000 + 128 * 101), WhisperModel.workingBytes(16_000, 16_000));
-        assertEquals(4L * (48_000 + 2 * 16_000 + 128 * 101), WhisperModel.workingBytes(48_000, 48_000), "a second at 48 kHz");
-        long hour = WhisperModel.workingBytes(48_000L * 3600, 48_000);
+        assertEquals(4L * (16_000 + 2 * 16_000 + 128 * 101), WhisperProvider.workingBytes(16_000, 16_000));
+        assertEquals(4L * (48_000 + 2 * 16_000 + 128 * 101), WhisperProvider.workingBytes(48_000, 48_000), "a second at 48 kHz");
+        long hour = WhisperProvider.workingBytes(48_000L * 3600, 48_000);
         assertTrue(hour > 1L << 30 && hour < 3L << 29, "an hour is about 1.2 GB: " + hour);
     }
 
