@@ -14,6 +14,12 @@ interface SystemReader {
     /** All the memory the machine has, limits aside, as its OS gives it; empty when unread. */
     OptionalLong installed();
 
+    /**
+     * The most of the system's memory a GPU that shares it may have, where the OS sets a limit of its own (macOS's
+     * {@code iogpu.wired_limit_mb}, once raised from its default of 0); empty where it doesn't, or it can't be read.
+     */
+    default OptionalLong gpuLimit() { return OptionalLong.empty(); }
+
     /** How far {@link Reading}'s free figures can be trusted. */
     Memory.Trust trust();
 

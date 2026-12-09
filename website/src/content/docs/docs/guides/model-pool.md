@@ -83,7 +83,7 @@ Closing the pool unloads everything.
   loads within the budget can leave less than the floor free. The pool allows it, and logs a warning when it is
   created (`System.Logger` `org.liberationdata.fornax.ModelPool`), once per process for a budget and floor, so that
   each `Fornax.open()` doesn't repeat it; where the machine's memory can't be read, it says nothing. The default
-  24 GiB budget gets none on a 32 GiB machine, whose floor is 8 GiB, but does on a 16 GiB one.
+  budget (below) is never over it.
 - **A pin, or an explicit load, unloads nothing.** `pin`, and `acquire` with `ModelPool.Admission.STRICT`, must fit in
   the budget as things are and keep the floor, or throw `NoRoomException`: make room yourself, by unloading or
   unpinning. Where free memory can't be read, the budget alone decides. `Admission.EXISTING` lends a model only if it
@@ -108,6 +108,39 @@ Closing the pool unloads everything.
   runs that many requests together. It loads once, for the first, and is unloaded (or evicted) only when no lease holds
   it. A key keeps the concurrency it was first acquired with. Count its slots' context in `sizeBytes`
   (`LlamaModel.kvCacheBytes(gguf, slots * contextSize)`).
+
+
+## The default budget
+
+`new ModelPool(budget, ...)` takes the budget you give it. Fornax4j Server, Studio and `Fornax.open()` give one that
+fits the machine unless one is set (`--budget-gb`, `FornaxServer.Builder.budgetBytes`, Studio's setting): `Budget.of`,
+in `fornax-core`, works it out from what is read at start. It is the machine's memory less the floor above, and no
+more than its GPUs may hold, as models are meant to run there:
+
+- **A GPU that shares the system's memory** (a Mac, an AMD APU such as Strix Halo): the GPU's share of it. On an APU,
+  its own small part and what amdgpu lets it map (GTT). On a Mac, Metal's: about three quarters of the memory over
+  36 GB and two thirds at or under, or `iogpu.wired_limit_mb` where it was set.
+- **Graphics cards**: their own memory, all of them together. A model's layers that don't fit there may still run from
+  the system's, slowly, but the budget doesn't count on it.
+- **A GPU whose memory can't be read** (NVIDIA's isn't read yet): the machine's memory less the floor, said so.
+- **A machine whose memory can't be read**: 24 GB (`ModelPool.DEFAULT_BUDGET_BYTES`), with a warning.
+
+There is no other cap. A model larger than the budget may still load, as before, with the memory check's notice. The
+server and Studio say the budget, and where it came from, in their first lines and in `/health` (`budget`).
+
+| Machine | Default budget |
+|---|---|
+| 8 GB card, 16 GB of memory | 8 GB (the card) |
+| 8 GB card, 64 GB of memory | 8 GB (the card) |
+| Mac, 16 GB | 10.7 GB (Metal's share) |
+| 32 GB, GPU not read | 24 GB (32 less the 8 GB floor) |
+| Strix Halo, 128 GB, 4 GB of VRAM and 60.7 GB of GTT | 64.7 GB (the GPU's share) |
+| Mac, 128 GB | 96 GB (Metal's share) |
+| Mac, 512 GB | 384 GB (Metal's share) |
+| memory not read | 24 GB |
+
+Of these, the Strix Halo and the 16 GB Mac are real machines' figures; the rest are worked out from what their drivers
+would say.
 
 ## Sizes
 

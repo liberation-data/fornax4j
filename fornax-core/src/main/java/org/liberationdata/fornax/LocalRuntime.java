@@ -111,6 +111,9 @@ public final class LocalRuntime implements AutoCloseable {
         /** The context a language model gets by default: llama.cpp's chat default, as Fornax4j Server's. */
         public static final int DEFAULT_CONTEXT = 8192;
 
+        /** Whether {@link #defaults(FornaxHub, Budget)} has warned of the stated default budget in this process. Tests reset it. */
+        static final java.util.concurrent.atomic.AtomicBoolean warnedDefault = new java.util.concurrent.atomic.AtomicBoolean();
+
         /**
          * Checked here rather than on a model's first load, where a bad setting would fail a request instead of the
          * start: as the server's flags are.
@@ -157,13 +160,23 @@ public final class LocalRuntime implements AutoCloseable {
         public static Settings defaults() { return defaults(FornaxHub.standard()); }
 
         /**
-         * What {@code Fornax.open()}'s providers have always had, over this hub: the server's default budget and idle
+         * What {@code Fornax.open()}'s providers have always had, over this hub: the server's default budget (this
+         * machine's, {@link Budget#of}) and idle
          * timeout, an 8192-token context and one slot, no models of its own, downloads on first use (logged), the
          * known embedding models, and refusals worded for an application ({@link LocalModels.Wording#IN_PROCESS}).
          */
-        public static Settings defaults(FornaxHub hub) {
+        public static Settings defaults(FornaxHub hub) { return defaults(hub, Budget.ofThisMachine()); }
+
+        /**
+         * Where the budget is the stated default (the machine's memory couldn't be read, as on Windows), said as the
+         * server says it, but once per process ({@link #warnedDefault}): each {@code Fornax.open()} makes its settings
+         * anew, and would otherwise warn on every open, as {@link ModelPool}'s own warning is kept from doing.
+         */
+        static Settings defaults(FornaxHub hub, Budget budget) {
             System.Logger logger = System.getLogger(LocalRuntime.class.getName());
-            return new Settings(hub, ModelPool.DEFAULT_BUDGET_BYTES, ModelPool.DEFAULT_IDLE_TIMEOUT, DEFAULT_CONTEXT, 1,
+            if (budget.source() == Budget.Source.DEFAULT && warnedDefault.compareAndSet(false, true))
+                logger.log(System.Logger.Level.WARNING, budget.describe());
+            return new Settings(hub, budget.bytes(), ModelPool.DEFAULT_IDLE_TIMEOUT, DEFAULT_CONTEXT, 1,
                     List.of(), true, EMBEDDINGS, EMBEDDING_SHA256, LocalModels.Wording.IN_PROCESS,
                     PullListener.logging(), s -> logger.log(System.Logger.Level.INFO, s));
         }

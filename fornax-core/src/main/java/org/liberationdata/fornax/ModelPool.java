@@ -70,8 +70,9 @@ import java.util.function.Supplier;
 public final class ModelPool implements AutoCloseable {
 
     /**
-     * The budget a pool gets when its owner doesn't choose one: Fornax4j Server's default, and the in-process
-     * providers' ({@link InProcessProvider}), so a model fits the same way in either.
+     * The budget where the machine's memory can't be read ({@link Budget#of}). Elsewhere a pool whose owner doesn't
+     * choose one gets the machine's: Fornax4j Server's default, Studio's and the in-process providers'
+     * ({@link InProcessProvider}), so a model fits the same way in each.
      */
     public static final long DEFAULT_BUDGET_BYTES = 24L << 30;
 

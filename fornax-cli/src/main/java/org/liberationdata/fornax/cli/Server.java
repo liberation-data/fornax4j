@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.Budget;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
@@ -65,7 +66,8 @@ final class Server {
                                    FORNAX_KEYS_FILE, if set); with --api-key, either works
               --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
               --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
-                                   models, Qwen3-ASR and LFM3-Audio (default 24)
+                                   models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
+                                   free-memory floor, within what its GPU may hold; 24 where it can't be read)
               --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                                    at most all of it)
               --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
@@ -176,12 +178,20 @@ final class Server {
         String key = a.option("api-key", System.getenv("FORNAX_API_KEY"));
         String keys = a.option("keys", blankAsNone(System.getenv(Keys.ENV)));
         if (keys != null && keys.isBlank()) throw new UsageException("--keys needs a file");
-        float budget = a.floatOption("budget-gb", 24);
-        if (!(budget > 0)) throw new UsageException("--budget-gb must be more than 0");
-        float pinCap = a.floatOption("pin-cap-gb", budget / 2);
-        if (!(pinCap >= 0)) throw new UsageException("--pin-cap-gb must be 0 or more");
-        if (pinCap > budget)
-            throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + a.option("budget-gb", "24") + "): pinned models are kept within the budget");
+        // not given: worked out from this machine, as the server's own default is, and said at start
+        Budget chosen = a.option("budget-gb", null) == null ? Budget.ofThisMachine() : null;
+        if (chosen == null) {
+            float gb = a.floatOption("budget-gb", 24);
+            if (!(gb > 0) || (long) (gb * (1L << 30)) <= 0) throw new UsageException("--budget-gb must be more than 0");
+            chosen = Budget.set((long) (gb * (1L << 30)));
+        }
+        // in bytes, as the server holds them: a pin cap at the budget is never refused for a float's rounding
+        float pinCapGb = a.floatOption("pin-cap-gb", 0);
+        if (!(pinCapGb >= 0)) throw new UsageException("--pin-cap-gb must be 0 or more");
+        long pinCap = a.option("pin-cap-gb", null) == null ? chosen.bytes() / 2 : (long) (pinCapGb * (1L << 30));
+        if (pinCap > chosen.bytes())
+            throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + (chosen.source() == Budget.Source.SET
+                    ? a.option("budget-gb", null) : chosen.describe()) + "): pinned models are kept within the budget");
         var loading = loading(a);
         Path dataDir = dataDir(a, System::getenv);
         int idle = a.intOption("idle-minutes", 15);
@@ -198,8 +208,8 @@ final class Server {
             throw new UsageException("--parallel is for llama.cpp; jitllm answers one request at a time per model");
         boolean terminal = Main.terminal();
 
-        var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub).budgetBytes((long) (budget * (1L << 30)))
-                .pinCapBytes((long) (pinCap * (1L << 30))).loading(loading).dataDir(dataDir)
+        var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub)
+                .budget(chosen).pinCapBytes(pinCap).loading(loading).dataDir(dataDir)
                 .keysFile(keys == null ? null : Path.of(keys))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)

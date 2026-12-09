@@ -3,6 +3,7 @@ package org.liberationdata.fornax.server;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.Budget;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
@@ -168,6 +169,7 @@ public final class FornaxServer implements AutoCloseable {
     private final boolean downloadRoute;
     /** How long a model stays loaded unused, as {@code /health} says it ({@link #idleMinutes}); null for never. */
     private final Duration idleTimeout;
+    private final Budget budget;
     private final Guard guard;
     private final Consumer<String> log;
     private final long maxBody;
@@ -214,6 +216,9 @@ public final class FornaxServer implements AutoCloseable {
                     + b.maxBodyBytes + "), or a body that large could never be taken");
         this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
         this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
+        // said at start, as /health says it: a budget not set is worked out from this machine
+        this.budget = b.budget();
+        log.accept((budget.source() == Budget.Source.DEFAULT ? "warning: " : "") + budget.describe());
         this.engines = b.engines != null ? b.engines : new ProviderEngines(b.settings(), b.languageEngine);
         // the pool's own, which a test's engines set apart from the builder's
         this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
@@ -407,10 +412,11 @@ public final class FornaxServer implements AutoCloseable {
         // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
         // devices: what models run on (deviceList)
         // video: whether a clip can be made here, which takes ffmpeg as well as the route (POST /v1/videos)
+        // budget: the model pool's, and where it came from (set, worked out from the machine, or the default)
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
                     "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
-                    "devices", deviceList(engines), "video", engines.makesVideo())) : null;
+                    "devices", deviceList(engines), "video", engines.makesVideo(), "budget", budget.json())) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -1638,7 +1644,8 @@ public final class FornaxServer implements AutoCloseable {
         private java.nio.file.Path keysFile;
         private java.nio.file.Path dataDir;
         private final Set<String> cors = new LinkedHashSet<>();
-        private long budgetBytes = ModelPool.DEFAULT_BUDGET_BYTES;
+        /** Null until set, or until {@link #build} works it out from the machine ({@link Budget#ofThisMachine}). */
+        private Budget budget;
         /** Negative for the default: half the budget. */
         private long pinCapBytes = -1;
         private Duration idleTimeout = ModelPool.DEFAULT_IDLE_TIMEOUT;
@@ -1732,11 +1739,30 @@ public final class FornaxServer implements AutoCloseable {
             return this;
         }
 
-        /** The model pool's budget: loaded models' sizes, in bytes (default 24 GB; more than 0). */
+        /**
+         * The model pool's budget: loaded models' sizes, in bytes (more than 0). By default it is worked out from the
+         * machine ({@link Budget#of}: its memory less the pool's floor, within what its GPU may hold; 24 GB where its
+         * memory can't be read), and said at start and in {@code /health}.
+         */
         public Builder budgetBytes(long bytes) {
             if (bytes <= 0) throw new IllegalArgumentException("budgetBytes must be more than 0, not " + bytes);
-            this.budgetBytes = bytes;
+            this.budget = Budget.set(bytes);
             return this;
+        }
+
+        /**
+         * The model pool's budget, with where it came from, as {@code /health} says it: a {@link Budget#ofThisMachine}
+         * worked out already (as {@code fornax server} does, to default its pin cap from it), or one {@link Budget#set}.
+         */
+        public Builder budget(Budget budget) {
+            this.budget = Objects.requireNonNull(budget, "budget");
+            return this;
+        }
+
+        /** The budget set, else this machine's, worked out once. */
+        Budget budget() {
+            if (budget == null) budget = Budget.ofThisMachine();
+            return budget;
         }
 
         /**
@@ -1865,6 +1891,7 @@ public final class FornaxServer implements AutoCloseable {
          * then find and keep models as the server's options say ({@link ProviderEngines}).
          */
         LocalRuntime.Settings settings() {
+            long budgetBytes = budget().bytes();
             return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes,
                     pinCapBytes < 0 ? budgetBytes / 2 : pinCapBytes, idleTimeout, contextSize, parallel, models,
                     allowDownloads, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
@@ -1885,9 +1912,10 @@ public final class FornaxServer implements AutoCloseable {
          */
         public FornaxServer build() throws IOException {
             // here, before the server makes its model pool, whose reaper thread a refused build would leave running
-            if (pinCapBytes > budgetBytes)
+            if (pinCapBytes > budget().bytes())
                 throw new IllegalArgumentException("pinCapBytes (" + pinCapBytes + ") can't be more than budgetBytes ("
-                        + budgetBytes + "): pinned models are kept within the budget");
+                        + budget().bytes() + (budget().source() == Budget.Source.SET ? "" : ", " + budget().reason())
+                        + "): pinned models are kept within the budget");
             if (engines == null && parallel > 1 && contextSize == 0)
                 throw new IllegalArgumentException("parallel needs each slot's context size: set contextSize (not 0)");
             if (engines == null && parallel > 1 && languageEngine == LanguageEngine.JITLLM)

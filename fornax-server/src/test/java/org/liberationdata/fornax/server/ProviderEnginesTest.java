@@ -2272,12 +2272,18 @@ class ProviderEnginesTest {
         assertTrue(((ProviderEngines) failing.engines()).runtime().closed());
     }
 
-    /** With no options, today's: 24 GB, 15 minutes idle, 8192 tokens, one slot, no models, no downloads, the standard hub. */
+    /**
+     * With no options, today's: this machine's budget ({@link org.liberationdata.fornax.Budget#of}), said at start, 15
+     * minutes idle, 8192 tokens, one slot, no models, no downloads, the standard hub.
+     */
     @Test void aServerWithNoOptionsHasTodaysDefaults() throws Exception {
-        try (var server = FornaxServer.builder().port(0).log(s -> {}).build()) {
+        List<String> said = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var server = FornaxServer.builder().port(0).log(said::add).build()) {
             var s = ((ProviderEngines) server.engines()).runtime().settings();
-            assertEquals(24L << 30, s.budgetBytes());
-            assertEquals(12L << 30, s.pinCapBytes(), "half the budget");
+            var budget = org.liberationdata.fornax.Budget.ofThisMachine();
+            assertEquals(budget.bytes(), s.budgetBytes());
+            assertEquals(budget.bytes() / 2, s.pinCapBytes(), "half the budget");
+            assertTrue(said.stream().anyMatch(l -> l.endsWith(budget.describe())), said.toString());
             assertEquals(Duration.ofMinutes(15), s.idleTimeout());
             assertEquals(8192, s.contextSize());
             assertEquals(1, s.parallel());
