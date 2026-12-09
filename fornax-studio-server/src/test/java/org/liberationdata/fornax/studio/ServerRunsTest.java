@@ -52,6 +52,7 @@ class ServerRunsTest {
         served.put("ace-step-turbo", List.of("song"));
         served.put("whisper-base.en", List.of("transcription", "word_times"));
         served.put("qwen3-asr-0.6b", List.of("transcription"));
+        served.put("lfm3-audio-asr", List.of("transcription"));
         remote.served = served;
         // every kind stubbed here, so that a run on this computer would answer rather than fail: none must
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
@@ -370,5 +371,17 @@ class ServerRunsTest {
         assertEquals("", done.get("text"));
         assertEquals(remote.url(), done.get("ranOn"));
         assertTrue(remote.work.isEmpty(), "nothing asked of the server");
+    }
+
+    /** The server refuses a language for a text-only model (fornax4j#608), so LFM3-Audio's is refused here first (#660). */
+    @Test void lfm3AudiosLanguageIsForThisComputerForNow() throws Exception {
+        var language = post("/api/transcribe", Json.obj("model", "transcription:lfm3-audio-asr", "audio", wav(1), "language", "de"));
+        assertEquals(400, language.statusCode(), language.body());
+        assertTrue(language.body().contains("takes a language on this computer, not yet on a Fornax4j server: leave it to detect"),
+                language.body());
+        assertTrue(remote.work.isEmpty(), "nothing asked of the server");
+        var detected = event(post("/api/transcribe", Json.obj("model", "transcription:lfm3-audio-asr", "audio", wav(1),
+                "language", "auto")).body(), "done");
+        assertEquals(remote.url(), detected.get("ranOn"));
     }
 }

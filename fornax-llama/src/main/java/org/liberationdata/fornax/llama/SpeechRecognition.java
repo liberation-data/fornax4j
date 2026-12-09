@@ -7,11 +7,14 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Speech to text with Qwen3-ASR ({@link LlamaModel.Weights#QWEN3_ASR_0_6B}) or LFM3-Audio
@@ -60,6 +63,16 @@ public final class SpeechRecognition {
 
         /** Whether the prompt can name the language spoken: else the model detects it itself, and takes none. */
         public boolean takesLanguage() { return takesLanguage; }
+
+        /**
+         * The languages the prompt can name, code to name ({@code "de"} to {@code "German"}), in order of name: empty
+         * for a recogniser that doesn't {@link #takesLanguage}. For a choice a person makes, as Studio's Transcribe offers.
+         */
+        public Map<String, String> languages() {
+            if (!takesLanguage) return Map.of();
+            return Collections.unmodifiableMap(LFM3_LANGUAGES.entrySet().stream().sorted(Map.Entry.comparingByValue())
+                    .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (a, b) -> a, LinkedHashMap::new)));
+        }
 
         /**
          * The chat that asks for the piece's transcript, the piece with its {@link #leadIn}.

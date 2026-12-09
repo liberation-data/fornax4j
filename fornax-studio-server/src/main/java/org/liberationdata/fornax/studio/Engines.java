@@ -84,8 +84,9 @@ final class Engines {
     }
 
     /**
-     * A loaded speech-to-text model: Whisper, which times each word, or Qwen3-ASR, which gives text alone (words null).
-     * language is the one spoken, or null to detect it (Whisper's; Qwen3-ASR always detects it). onProgress gets the
+     * A loaded speech-to-text model: Whisper, which times each word, or Qwen3-ASR or LFM3-Audio, which give text alone
+     * (words null). language is the one spoken, or null to detect it (Whisper's, and LFM3-Audio's by its name; Qwen3-ASR
+     * always detects it). onProgress gets the
      * percent done, and stops the transcription by throwing.
      */
     interface Scribe extends AutoCloseable {
@@ -160,7 +161,7 @@ final class Engines {
             @Override public Heard transcribe(Audio audio, String language, IntConsumer onProgress) {
                 var pieces = SpeechRecognition.pieces(audio, llm.audioSampleRate());
                 return hearPieces(pieces, (piece, token) -> llm.chat(
-                        recogniser.ask(piece, null), SpeechRecognition.OPTIONS, t -> token.run()), onProgress);
+                        recogniser.ask(piece, language), SpeechRecognition.OPTIONS, t -> token.run()), recogniser.spoken(language), onProgress);
             }
 
             @Override public void close() { llm.close(); }
@@ -168,17 +169,19 @@ final class Engines {
     }
 
     /**
-     * What Qwen3-ASR heard in the pieces, each asked with {@code ask}, which runs its second argument at each token: the
-     * percent is said again then, so a caller that throws (its page has gone) stops a piece part-way.
+     * What Qwen3-ASR or LFM3-Audio heard in the pieces, each asked with {@code ask}, which runs its second argument at
+     * each token: the percent is said again then, so a caller that throws (its page has gone) stops a piece part-way.
+     * {@code language} is the one asked for, said back as the language heard, or null.
      */
-    private static Heard hearPieces(List<Audio> pieces, BiFunction<Audio, Runnable, LlamaModel.Result> ask, IntConsumer onProgress) {
+    private static Heard hearPieces(List<Audio> pieces, BiFunction<Audio, Runnable, LlamaModel.Result> ask, String language,
+                                    IntConsumer onProgress) {
         int[] percent = {0};
         boolean[] cut = {false};
         var t = SpeechRecognition.transcribe(pieces, piece -> ask.apply(piece, () -> onProgress.accept(percent[0])), (piece, n, r) -> {
             cut[0] |= SpeechRecognition.cutShort(r);
             onProgress.accept(percent[0] = piece * 100 / n);
         });
-        return new Heard(t.text(), null, null, cut[0]);
+        return new Heard(t.text(), language, null, cut[0]);
     }
 
     private static final ThreadLocal<StepSink> STEPS = new ThreadLocal<>();
@@ -355,7 +358,7 @@ final class Engines {
                         pause(50);
                         String said = stubHeard(piece);
                         return new LlamaModel.Result(said, 0, piece.left()[0] > 0.99f ? SpeechRecognition.OPTIONS.maxTokens() : said.split(" ").length);
-                    }, onProgress);
+                    }, language, onProgress);
                 }
                 for (int percent = 10; percent <= 100; percent += 10) {   // whisper.cpp says it a stretch of the audio at a time
                     pause((long) (audio.seconds() * 10));

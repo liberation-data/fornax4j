@@ -129,6 +129,11 @@ class SpeechRecognitionTest {
         String known = assertThrows(IllegalArgumentException.class, () -> Recogniser.LFM3.spoken("Welsh")).getMessage();
         List<String> names = List.of(known.substring(known.indexOf("it knows ") + "it knows ".length()).split(", "));
         assertEquals(18, names.size(), known);
+        // the same languages, for a choice, by code and in order of name; none from a model that detects its own
+        assertEquals(names, List.copyOf(Recogniser.LFM3.languages().values()));
+        assertEquals("German", Recogniser.LFM3.languages().get("de"));
+        Recogniser.LFM3.languages().forEach((code, name) -> assertEquals(name, Recogniser.LFM3.spoken(code)));
+        assertTrue(Recogniser.DEFAULT.languages().isEmpty());
         for (String name : names) {
             assertEquals(name, Recogniser.LFM3.spoken(name));
             assertEquals(name, Recogniser.LFM3.spoken(name.toUpperCase(java.util.Locale.ROOT)));

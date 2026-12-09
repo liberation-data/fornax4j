@@ -1265,11 +1265,13 @@ public final class StudioServer {
 
     /**
      * {"model", "audio" (a data: URL or base64 of a WAV, at any rate, mono or stereo), "language" (the one spoken, for
-     * Whisper; default, or "auto", detected), "words" (true: each word's start and end, for Whisper)}. A model whose
-     * "words" default is false (Qwen3-ASR) gives text alone, and a request for words or a language is refused before it
-     * loads, as fornax transcribe refuses them: it detects the language itself, and times nothing. It hears long audio
+     * Whisper, or for a model with a "languages" default, LFM3-Audio, one of those by code or name; default, or "auto",
+     * detected), "words" (true: each word's start and end, for Whisper)}. A model whose "words" default is false
+     * (Qwen3-ASR, LFM3-Audio) gives text alone, and a request for words is refused before it loads, as is a language for
+     * one that detects it itself (Qwen3-ASR), one LFM3-Audio doesn't know, and any for LFM3-Audio on a server, which
+     * refuses it (fornax4j#608). It hears long audio
      * in pieces cut at pauses ({@link SpeechRecognition}), and audio too short to hear anything in is the empty text,
-     * without loading it. Streams status, progress ({"percent"}), then done: "text", "language" (null from Qwen3-ASR),
+     * without loading it. Streams status, progress ({"percent"}), then done: "text", "language" (null from Qwen3-ASR, and LFM3-Audio's name of the one asked for, or null),
      * "words" (null unless asked for: [{"start", "end", "text", "probability"}], in seconds), "seconds" (transcribing,
      * not loading), "audioSeconds", "realtime" (audio seconds per second taken; null when nothing was transcribed),
      * "cutShort" (true when a piece Qwen3-ASR heard may be cut short; always false from Whisper) and "stub". A page
@@ -1294,9 +1296,20 @@ public final class StudioServer {
         if (language.isEmpty() || language.equalsIgnoreCase("auto")) language = null;
         if (words && !timed)
             throw new IllegalArgumentException(m.name() + " gives text only, with no word times: choose a Whisper model for them");
-        if (language != null && !timed)   // LFM3-Audio's prompt takes one, in-process and in fornax transcribe, not here
-            throw new IllegalArgumentException(m.name() + (SpeechRecognition.Recogniser.of(ModelCatalog.byName(id).orElse(null))
-                    .takesLanguage() ? " takes no language here" : " detects the language itself") + ": a language is for a Whisper model");
+        if (language != null && !timed) {   // LFM3-Audio's prompt names one; Qwen3-ASR's detects it
+            // by the preset's id: a server's model of a preset has it, whatever the server calls it
+            var recogniser = SpeechRecognition.Recogniser.of(ModelCatalog.byName(m.id()).orElse(null));
+            if (!recogniser.takesLanguage())
+                throw new IllegalArgumentException(m.name() + " detects the language itself: a language is for Whisper or LFM3-Audio");
+            if (remote)   // the server refuses one for a model that gives text alone (fornax4j#608)
+                throw new IllegalArgumentException(m.name() + " takes a language on this computer, not yet on a Fornax4j server: leave it to detect");
+            try {
+                language = recogniser.spoken(language);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(m.name() + " doesn't know the language " + language + ": it knows "
+                        + String.join(", ", recogniser.languages().values()), e);
+            }
+        }
         Audio audio = audio(Json.str(req, "audio", ""));
         req.remove("audio");   // not held while it is transcribed
         if (audio == null) throw new IllegalArgumentException("no audio");

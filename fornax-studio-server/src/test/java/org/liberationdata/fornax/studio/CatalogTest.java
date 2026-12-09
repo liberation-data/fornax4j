@@ -270,6 +270,8 @@ class CatalogTest {
         assertEquals(List.of("whisper.cpp", "whisper.cpp", "llama.cpp", "llama.cpp", "llama.cpp"), presets.stream().map(Catalog.Model::engine).toList());
         assertEquals(List.of(true, true, false, false, false), presets.stream().map(m -> m.defaults().get("words")).toList());
         assertEquals(List.of(false, false, true, false, false), presets.stream().map(m -> m.defaults().get("fast")).toList());
+        // only LFM3-Audio's prompt names a language from a list; Whisper takes any code, Qwen3-ASR none
+        assertEquals(List.of(false, false, false, false, true), presets.stream().map(m -> m.defaults().containsKey("languages")).toList());
         assertTrue(presets.stream().allMatch(m -> m.kind() == Catalog.Kind.transcription));
         // each is the catalogue's set by its alias, so the studio's downloads find it
         for (var m : presets) {
