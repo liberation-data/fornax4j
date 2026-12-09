@@ -2742,7 +2742,8 @@ class ModelRoutesTest {
                 "response_format ", ASR + " gives text alone, with no times: response_format vtt needs " + whisper,
                 "timestamp_granularities", ASR + " gives text alone, with no times: timestamp_granularities needs " + whisper,
                 "timestamp_granularities ", ASR + " gives text alone, with no times: timestamp_granularities needs " + whisper,
-                "language", ASR + " detects the language itself and takes none: language is for " + whisper,
+                "language", ASR + " detects the language itself and takes none: language is for "
+                        + "whisper-large-v3-turbo, whisper-base.en, lfm3-audio-asr",
                 "prompt", ASR + " takes no prompt: prompt is for " + whisper);
         for (var q : refused.entrySet()) {
             List<FornaxServerTest.FormPart> fields = new java.util.ArrayList<>(List.of(FornaxServerTest.FormPart.field("model", ASR)));
@@ -2787,6 +2788,19 @@ class ModelRoutesTest {
         assertEquals(3, fake.heard.size(), fake.heard.toString());
         assertTrue(fake.heard.get(0).startsWith("lfm3-audio-asr|") && fake.heard.get(0).endsWith("|de"), fake.heard.toString());
         assertTrue(fake.heard.get(1).endsWith("|German"), fake.heard.toString());
+        // a blank one is none, as for Whisper; verbose_json's language is null, as the model doesn't say what it heard
+        var blank = transcribe(List.of(FornaxServerTest.FormPart.field("model", "lfm3-audio-asr"),
+                FornaxServerTest.FormPart.field("language", " "), FornaxServerTest.FormPart.field("response_format", "verbose_json")));
+        assertEquals(200, blank.statusCode(), blank.body());
+        assertTrue(((Map<?, ?>) json(blank)).containsKey("language"), blank.body());
+        assertNull(get(json(blank), "language"), blank.body());
+        assertTrue(fake.heard.get(3).endsWith("|null"), fake.heard.toString());
+        // a NUL never reaches the prompt: a 400 on language, nothing heard
+        var nul = transcribe(List.of(FornaxServerTest.FormPart.field("model", "lfm3-audio-asr"),
+                FornaxServerTest.FormPart.field("language", "de\u0000")));
+        assertEquals(400, nul.statusCode(), nul.body());
+        assertEquals("language", get(json(nul), "error", "param"), nul.body());
+        assertEquals(4, fake.heard.size(), fake.heard.toString());
     }
 
     /**

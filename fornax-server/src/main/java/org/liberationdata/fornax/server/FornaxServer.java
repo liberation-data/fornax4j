@@ -99,8 +99,8 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein]), answered as {@code /v1/images/generations} is</li>
  *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a
- *       Whisper model, with times (verbose_json's segments and words, srt, vtt), or a Qwen3-ASR set, as text alone
- *       ({@code refuseTimes})</li>
+ *       Whisper model, with times (verbose_json's segments and words, srt, vtt), or a Qwen3-ASR or LFM3-Audio set, as
+ *       text alone, LFM3-Audio's with a language if asked ({@code refuseTimes})</li>
  *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
  *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
  *   <li>{@code POST /v1/audio/songs}: a song from a prompt (its style) and lyrics, by a catalogue song set
@@ -1237,8 +1237,8 @@ public final class FornaxServer implements AutoCloseable {
         if (form.given("language") != null) {   // LFM3-Audio's prompt takes one, as in-process and fornax transcribe
             var recogniser = SpeechRecognition.Recogniser.of(ModelCatalog.byName(model).orElse(null));
             if (!recogniser.takesLanguage())
-                throw ApiError.badRequest(model + " detects the language itself and takes none: language is for " + whisper,
-                        "language");
+                throw ApiError.badRequest(model + " detects the language itself and takes none: language is for "
+                        + SpeechRecognition.languageIds(), "language");   // Whisper's sets and LFM3-Audio's, as in-process
             try {
                 recogniser.spoken(form.given("language"));
             } catch (IllegalArgumentException e) {   // "this model doesn't know the language xx: it knows ...", as model's
