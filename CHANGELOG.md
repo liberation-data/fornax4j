@@ -23,16 +23,16 @@ machine loads what fits. Fornax4j Server makes video as jobs, as OpenAI's videos
 - Video on Fornax4j Server ([#554](https://github.com/liberation-data/fornax4j/issues/554), part 2): `POST /v1/videos`
   makes an LTX-2.5 clip as a job, as OpenAI's videos API does, which `GET /v1/videos/{id}` reports as it goes (its
   status, phase, step and stage, place in the line, the clip's size and the draft's), `GET /v1/videos` lists,
-  `GET /v1/videos/{id}/content` fetches as an mp4 once completed, and `DELETE /v1/videos/{id}` deletes, stopping the
-  clip between steps. Everything is checked before the job is queued: the request (its frames now at most 313, and
-  width × height × frames at most 1536 × 1536 × 49, in-process too, since every frame is held whole before the mp4; Studio's video takes 313
-  frames at most as well), the model (a 409 `model_not_loaded`
-  under `--load explicit`) and ffmpeg (a 400 `ffmpeg_not_found` without it; `GET /health` says `"video"`). One clip is
-  made at a time and 4 more may wait; past that, or while the finished clips kept take 2 GB or 100 jobs are kept, a new one is a 429 with
-  `Retry-After`. Finished jobs are kept an hour, their mp4s in a folder of the server's own in `--data-dir`'s `videos`
-  folder (or a temporary one), deleted when it stops, so servers sharing a data directory keep their own clips. A
-  video set is listed with `video` and loads, pins and downloads as any model. A clip at the default size takes about
-  45 GB: past a machine's default budget, raise `--budget-gb` for it.
+  `GET /v1/videos/{id}/content` fetches as an mp4 once completed, and `DELETE /v1/videos/{id}` deletes, stopping the clip
+  between steps. Everything is checked before the job is queued: the request (its frames now at most 313, and width ×
+  height × frames at most 1536 × 1536 × 49, in-process too, since every frame is held whole before the mp4; Studio's
+  video takes 313 frames at most as well), the model (a 409 `model_not_loaded` under `--load explicit`) and ffmpeg (a
+  400 `ffmpeg_not_found` without it; `GET /health` says `"video"`). One clip is made at a time and 4 more may wait;
+  past that, or while the finished clips kept take 2 GB or 100 jobs are kept, a new one is a 429 with `Retry-After`.
+  Finished jobs are kept an hour, their mp4s in a folder of the server's own in `--data-dir`'s `videos` folder (or a
+  temporary one), deleted when it stops, so servers sharing a data directory keep their own clips. A video set is
+  listed with `video` and loads, pins and downloads as any model. A clip at the default size takes about 45 GB: past a
+  machine's default budget, raise `--budget-gb` for it.
 - Fornax4j Server's `/v1/audio/transcriptions` takes `language` for `lfm3-audio-asr`, whose prompt names the language
   spoken, as in-process and `fornax transcribe --language` already did: a code (`de`) or a name (`German`) it knows,
   or `auto`. One it doesn't know is a 400 naming `language`, before anything loads. Qwen3-ASR still refuses one: it
@@ -40,13 +40,14 @@ machine loads what fits. Fornax4j Server makes video as jobs, as OpenAI's videos
 - Each model in `GET /v1/models` has a `title`, a name to show people: the model's own, as its GGUF names it
   (`general.name`, "BGE M3"), else its id. It is read with the rest of the header, once per file. fornax-api's
   `ModelInfo` has it as `title()`, in-process and from a server alike (its id from a server from before titles, and
-  for a title with a control or format character or over 256 characters), so Studio and Worlds needn't parse references for a
-  name. `ModelFacts` has the name as `name()` ([#621](https://github.com/liberation-data/fornax4j/issues/621)).
+  for a title with a control or format character or over 256 characters), so Studio and Worlds needn't parse
+  references for a name. `ModelFacts` has the name as `name()`
+  ([#621](https://github.com/liberation-data/fornax4j/issues/621)).
 
 ### fornax-api (preview)
 
-- fornax-api's `VideoMaker` runs on a server too: `Fornax.videoMaker(id)` for a model the config puts there posts the job,
-  polls it about once a second, tells its progress, and fetches the clip, then deletes the job, freeing the server's
+- fornax-api's `VideoMaker` runs on a server too: `Fornax.videoMaker(id)` for a model the config puts there posts the
+  job, polls it about once a second, tells its progress, and fetches the clip, then deletes the job, freeing the server's
   slot and storage; cancelling the future, or closing the `Fornax` while the clip is made, deletes the job. A
   server's 429 is the new `ServerBusyException` (a `ServerFailedException`), with `retryAfter()`
   ([#554](https://github.com/liberation-data/fornax4j/issues/554)).
@@ -83,7 +84,9 @@ machine loads what fits. Fornax4j Server makes video as jobs, as OpenAI's videos
   does) is now fornax-api's `Chat` or `Embedder`, as its traits say: `as(Chat.class)` threw a `ClassCastException`.
   An interface its traits don't list gives `UnsupportedCapabilityException`, as on every other engine
   ([#567](https://github.com/liberation-data/fornax4j/issues/567)).
-- A song set whose engine's module isn't on the classpath now says which module to add (`org.fornax4j:fornax-yue2` for YuE2, `org.fornax4j:fornax-acestep` for ACE-Step) rather than "no model here", as transcription already did. With neither of the two modules that split songs (or transcription) on the classpath, the message names both.
+- A song set whose engine's module isn't on the classpath now says which module to add (`org.fornax4j:fornax-yue2` for
+  YuE2, `org.fornax4j:fornax-acestep` for ACE-Step) rather than "no model here", as transcription already did. With
+  neither of the two modules that split songs (or transcription) on the classpath, the message names both.
 - A YuE2 song can now run to the length asked, up to 600 seconds. It used to stop at 360 seconds: yue2.cpp's default
   frame budget ends there, and a requested length could lower it but not raise it. The model may still end a song
   sooner, as it may any song. `fornax song` now refuses a YuE2 song over 600 seconds, as it does ACE-Step's
