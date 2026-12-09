@@ -432,19 +432,28 @@ class StudioServerTest {
     }
 
     @Test void toolsDemoAnswers() throws Exception {
+        // no Hub address, so asking after the model's usage asks nothing of the network
+        server.about = new ModelAbout(null, null, false, () -> null, java.time.Clock.systemUTC(), new PrintStream(new ByteArrayOutputStream()));
         String s = call("POST", "/api/chat/tools", "{\"model\": \"chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf\","
                 + "\"messages\": [{\"role\": \"user\", \"content\": \"2+2?\"}]}").body();
         assertEquals("stop", event(s, "assistant").get("finishReason"));
         event(s, "done");
+        // a use (fornax4j#678), but no speed: the exchange's, tool calls and every round's prompt included, isn't the model's
+        var usage = (Map<?, ?>) server.about.about(QWEN).get("usage");
+        assertEquals(1L, usage.get("uses"), usage.toString());
+        assertNull(usage.get("tokensPerSecond"), usage.toString());
+        assertNull(usage.get("firstTokenSeconds"), usage.toString());
     }
 
     @Test void imageReportsStepsAndServesThePng() throws Exception {
+        server.about = new ModelAbout(null, null, false, () -> null, java.time.Clock.systemUTC(), new PrintStream(new ByteArrayOutputStream()));
         String s = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a neon sign\", \"steps\": 3,"
                 + "\"width\": 256, \"height\": 256, \"seed\": 7}").body();
         assertEquals(3L, event(s, "progress").get("step"));
         var done = event(s, "done");
         assertEquals(7L, done.get("seed"));
         assertEquals(Placement.THIS_COMPUTER, done.get("ranOn"));
+        assertEquals(1L, ((Map<?, ?>) server.about.about("image:flux2-klein").get("usage")).get("uses"), "a use (fornax4j#678)");
         var png = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + done.get("url"))).build(),
                 HttpResponse.BodyHandlers.ofByteArray());
         assertEquals("image/png", png.headers().firstValue("Content-Type").orElse(""));
@@ -471,6 +480,67 @@ class StudioServerTest {
         }
         var cleared = call("POST", "/api/settings/memory/budget", "{\"budgetGb\": null}");
         assertNull(Json.object(cleared.body()).get("savedGb"), cleared.body());
+    }
+
+    /**
+     * A model's about: its usage counted from the replies that finish (chat with its speed, a song without), its notes
+     * saved in the home's settings.json beside the budget, and the routes' 400s (fornax4j#678).
+     */
+    @Test void aModelsAboutCountsItsUsesAndKeepsItsNotes() throws Exception {
+        var clock = java.time.Clock.fixed(java.time.Instant.parse("2026-12-10T09:00:00Z"), java.time.ZoneOffset.UTC);
+        var nowhere = call("POST", "/api/models/notes", "{\"id\": \"" + QWEN + "\", \"notes\": \"x\"}");
+        assertEquals(500, nowhere.statusCode(), "a server with no home saves nothing, as for the budget: " + nowhere.body());
+        Files.writeString(dir.resolve(MemorySetting.FILE), "{\"budgetGb\": 24}");
+        // no Hub address: nothing is asked of the network, and the answer says why there is no description
+        server.about = new ModelAbout(dir, null, false, () -> null, clock, new PrintStream(new ByteArrayOutputStream()));
+
+        event(call("POST", "/api/chat", "{\"model\": \"" + QWEN + "\", \"messages\": [{\"role\": \"user\", \"content\":"
+                + " \"hello there\"}], \"think\": false}").body(), "done");
+        event(call("POST", "/api/song", "{\"model\": \"song:acestep-turbo\", \"caption\": \"country\", \"duration\": 1}").body(), "done");
+        var about = Json.object(call("GET", "/api/models/about?id=" + java.net.URLEncoder.encode(QWEN, java.nio.charset.StandardCharsets.UTF_8), null).body());
+        assertEquals("qwen/qwen3-0.6b-gguf/qwen3-0.6b-q8_0.gguf", about.get("key"));
+        assertNull(about.get("description"));
+        assertTrue(((String) about.get("descriptionProblem")).contains("HF_ENDPOINT"), about.toString());
+        var usage = (Map<?, ?>) about.get("usage");
+        assertEquals(1L, usage.get("uses"));
+        assertEquals("2026-12-10T09:00:00Z", usage.get("lastUsed"));
+        assertTrue(((Number) usage.get("tokensPerSecond")).doubleValue() > 0, usage.toString());
+        assertTrue(((Number) usage.get("firstTokenSeconds")).doubleValue() > 0, usage.toString());
+        var song = (Map<?, ?>) Json.object(call("GET", "/api/models/about?id=song:acestep-turbo", null).body()).get("usage");
+        assertEquals(1L, song.get("uses"));
+        assertNull(song.get("tokensPerSecond"));
+
+        var saved = call("POST", "/api/models/notes", "{\"id\": \"" + QWEN + "\", \"notes\": \"Quick for drafts.\"}");
+        assertEquals(200, saved.statusCode(), saved.body());
+        assertEquals("Quick for drafts.", Json.object(saved.body()).get("notes"));
+        assertEquals(usage, Json.object(saved.body()).get("usage"), "the answer as about has it");
+        assertEquals(24L, Json.object(Files.readString(dir.resolve(MemorySetting.FILE))).get("budgetGb"));
+        assertEquals("", Json.object(call("POST", "/api/models/notes", "{\"id\": \"" + QWEN + "\", \"notes\": \"\"}").body()).get("notes"));
+        // a settings.json that is there but can't be read is refused, with why, never saved over
+        var settings = dir.resolve(MemorySetting.FILE);
+        String held = Files.readString(settings);
+        Files.setPosixFilePermissions(settings, java.nio.file.attribute.PosixFilePermissions.fromString("-w-------"));
+        try {
+            if (!Files.isReadable(settings)) {   // root reads it whatever its permissions
+                var refused = call("POST", "/api/models/notes", "{\"id\": \"" + QWEN + "\", \"notes\": \"x\"}");
+                assertEquals(500, refused.statusCode(), refused.body());
+                assertTrue(refused.body().contains("can't be read, so it isn't saved over"), refused.body());
+            }
+        } finally { Files.setPosixFilePermissions(settings, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")); }
+        assertEquals(held, Files.readString(settings));
+
+        for (String bad : List.of("{\"notes\": \"x\"}", "{\"id\": \"chat:a/b\", \"notes\": 3}",
+                "{\"id\": \"chat:a/b\", \"notes\": \"" + "x".repeat(ModelAbout.MAX_NOTES + 1) + "\"}")) {
+            var r = call("POST", "/api/models/notes", bad);
+            assertEquals(400, r.statusCode(), r.body());
+        }
+        assertTrue(call("POST", "/api/models/notes", "{\"id\": \"chat:a/b\", \"notes\": \"" + "x".repeat(ModelAbout.MAX_NOTES + 1) + "\"}")
+                .body().contains("Notes can be at most 10,000 characters; these are 10,001."));
+        for (String query : List.of("", "?id=", "?id", "?other=chat:a/b")) {
+            var r = call("GET", "/api/models/about" + query, null);
+            assertEquals(400, r.statusCode(), query + ": " + r.body());
+            assertTrue(r.body().contains("id is required"), r.body());
+        }
     }
 
     /** Reference images go to the engine as OpenAI's images-edit request has them: one, or a list, beside the prompt. */
@@ -1358,6 +1428,8 @@ class StudioServerTest {
     }
 
     @Test void anOcrModelReadsThenAnotherFillsTheSchema() throws Exception {
+        // no Hub address, so asking after the models' usage asks nothing of the network
+        server.about = new ModelAbout(null, null, false, () -> null, java.time.Clock.systemUTC(), new PrintStream(new ByteArrayOutputStream()));
         String s = call("POST", "/api/inspect", "{\"model\": \"vision:paddleocr-vl\", \"prompt\": \"Read the invoice.\","
                 + "\"schema\": {\"type\": \"object\", \"properties\": {\"total\": {\"type\": \"number\"}}},"
                 + "\"image\": \"" + pngDataUrl(64, 48) + "\"}").body();
@@ -1366,6 +1438,11 @@ class StudioServerTest {
         assertEquals("vision:qwen3-vl-4b", done.get("filledBy"));
         assertTrue(done.get("read").toString().startsWith("(stub)"));
         assertEquals(1L, ((Map<?, ?>) done.get("json")).get("total"));
+        // a use of each (fornax4j#678), the answer's speed the filler's that made it, not the reader's
+        var read = (Map<?, ?>) server.about.about("vision:paddleocr-vl").get("usage");
+        var filled = (Map<?, ?>) server.about.about("vision:qwen3-vl-4b").get("usage");
+        assertEquals(List.of(1L, 1L), List.of(read.get("uses"), filled.get("uses")), read + " " + filled);
+        assertNull(read.get("tokensPerSecond"), read.toString());
     }
 
     @Test void aFillerWhoseThinkingIsOffFillsWithItOff() throws Exception {

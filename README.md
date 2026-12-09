@@ -667,7 +667,21 @@ else the one Studio's Settings saved, else this machine's (#247) ([#638](https:/
 (`automatic`: `bytes`, `source`, `reason`, as health says a budget); `POST
 /api/settings/memory/budget` (`{"budgetGb"}`, a number of GB above 0, or null to clear it) saves one in the home's
 `settings.json` for the next start, as the pool's budget is fixed while it runs, and the property or environment
-still wins over it. A saved file that can't be read is warned about and passed over, never refused.
+still wins over it. A saved file that can't be read is warned about and passed over, never refused; one that is there
+but can't be read (its permissions, a disk's error) isn't saved over, so a save is a 500 saying why, and the file stays.
+
+The Models window's detail says what a model is beyond its files ([#678](https://github.com/liberation-data/fornax4j/issues/678)),
+Studio's own with a server too. `GET /api/models/about?id=<id>` gives its `key` (what follows the kind in the id,
+lower-cased, so `chat:` and `vision:` of one model share it), its `description` (`{text, repo, url}`: the first
+paragraph of prose of its Hugging Face card, read from the Hub with Studio's token at the first ask or when its
+download completes, never under `HF_HUB_OFFLINE`, and kept in the home's `descriptions.json`, so it shows offline;
+null for a card with no prose or none read), `descriptionProblem` (why there is none, or null), the person's `notes`
+(`""` for none) and its `usage` (`{uses, lastUsed, tokensPerSecond, firstTokenSeconds}`, the speeds a moving average
+for chat and vision, null for a model never timed; null for a model not used), kept in the home's `usage.json`. `POST
+/api/models/notes` (`{"id", "notes"}`, up to 10,000 characters, `""` or null removing them) saves the notes in the
+home's `settings.json`, beside the budget, and answers as `about` does. A missing `id` (on `about` too), or notes that aren't a string
+or are too long, is a 400; a `settings.json` or `usage.json` that isn't JSON is warned about and started afresh, and one that is there
+but can't be read is never saved over: a notes save is then a 500, and a use goes uncounted (warned about once) until it can be.
 
 A model the catalogue doesn't name is added by its Hugging Face reference (fornax-studio#87). `/api/models/lookup`
 `{name}` says what the Hub has for it before anything downloads: the files the reference picks and their sizes, the

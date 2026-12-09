@@ -560,6 +560,8 @@ class ServerModelsTest {
      */
     @Test void aListedImageSongOrTranscriptionModelRunsOnTheServerByItsName() throws Exception {
         serveEveryKind();
+        // no Hub address, so asking after the models' usage asks nothing of the network
+        server.about = new ModelAbout(null, null, false, () -> null, java.time.Clock.systemUTC(), System.err);
         Object[][] routes = {
                 {"/api/image", "qwen-image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox", "width", 256, "height", 256)},
                 {"/api/image", "flux2-klein", Json.obj("model", "image:flux2-klein", "prompt", "a fox", "width", 256, "height", 256)},
@@ -572,6 +574,9 @@ class ServerModelsTest {
             assertEquals(200, r.statusCode(), route[0] + ": " + r.body());
             assertTrue(r.body().contains("event: done"), route[0] + ": " + r.body());
             assertEquals(route[1], remote.work.getFirst().get("model"), (String) route[0]);
+            // a use, here as on this computer (fornax4j#678)
+            var usage = (Map<?, ?>) server.about.about((String) ((Map<?, ?>) route[2]).get("model")).get("usage");
+            assertEquals(1L, usage.get("uses"), route[0] + ": " + usage);
         }
         assertEquals(List.of(), remote.manages, "nothing asked of the server's model routes");
         for (String id : EVERY_KIND.keySet()) assertFalse(studio.isLoaded(id), "nothing loaded on this computer: " + id);

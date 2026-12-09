@@ -24,6 +24,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -46,6 +47,8 @@ final class Pulls implements ModelDownloads {
     private final Map<String, Pull> active = new ConcurrentHashMap<>();
     /** The token the desktop app gave from its keychain ({@link #token(String)}); in memory only. */
     private volatile String token;
+    /** What is told of each download that completes ({@link #onPulled}); nothing until then. */
+    private volatile Consumer<ModelSet> pulled = s -> {};
 
     /** One download, and the streams watching it. */
     private static final class Pull {
@@ -269,7 +272,10 @@ final class Pulls implements ModelDownloads {
                     for (Sse w : p.watchers) if (!w.send("progress", data)) p.watchers.remove(w);
                 });
                 active.put(id, p);
-                p.task.result().whenComplete((files, error) -> active.remove(id, p));
+                p.task.result().whenComplete((files, error) -> {
+                    active.remove(id, p);
+                    if (error == null) completed(p.set);
+                });
             }
         }
         ModelSet s = pull.set;
@@ -292,6 +298,18 @@ final class Pulls implements ModelDownloads {
         } finally {
             pull.watchers.remove(sse);
         }
+    }
+
+    /**
+     * What to tell of each download that completes, with what it downloaded (a catalogue set, or a reference's files):
+     * Studio then reads the model's description (fornax4j#678). It is told on the download's own thread, so it does its
+     * work elsewhere; whatever it throws is warned about, and never fails the download.
+     */
+    void onPulled(Consumer<ModelSet> listener) { pulled = listener; }
+
+    private void completed(ModelSet set) {
+        try { pulled.accept(set); }
+        catch (RuntimeException e) { System.err.println("[fornax-studio] WARN: after " + set.id() + "'s download: " + e); }
     }
 
     /** Stops the set's download, if one is under way; what it has downloaded stays, for the next pull to resume. */

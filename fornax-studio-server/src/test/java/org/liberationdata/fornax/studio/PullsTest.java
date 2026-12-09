@@ -235,6 +235,24 @@ class PullsTest {
         assertEquals(before, gets.size());
     }
 
+    /**
+     * A completed download is told of ({@link Pulls#onPulled}), so Studio reads the model's description (fornax4j#678);
+     * a listener that throws fails nothing, and a download that fails isn't told of.
+     */
+    @Test void aCompletedPullIsToldOfAndAListenerThatThrowsFailsNothing() throws Exception {
+        List<String> told = new CopyOnWriteArrayList<>();
+        pulls.onPulled(s -> {
+            told.add(s.id());
+            throw new IllegalStateException("the listener broke");
+        });
+        String stream = call("POST", "/api/models/pull", "{\"id\": \"song:tiny\"}").body();
+        assertNotNull(event(stream, "done").get("files"), stream);
+        await(() -> told.equals(List.of("tiny")));
+        assertEquals("PRESENT", entry("tiny").get("state"));
+        assertNotNull(event(call("POST", "/api/models/pull", "{\"id\": \"locked\"}").body(), "error"));
+        assertFalse(told.contains("locked"), told.toString());
+    }
+
     @Test void aGatedModelWithoutATokenSaysWhereToAcceptItsTerms() throws Exception {
         String stream = call("POST", "/api/models/pull", "{\"id\": \"locked\"}").body();
         var error = event(stream, "error");

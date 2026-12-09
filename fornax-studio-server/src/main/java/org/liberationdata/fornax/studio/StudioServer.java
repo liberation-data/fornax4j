@@ -26,6 +26,7 @@ import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.HubToken;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.internal.ExifOrientation;
 import org.liberationdata.fornax.internal.StoppedWaiting;
@@ -47,6 +48,7 @@ import java.io.OutputStream;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -54,6 +56,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -113,7 +116,9 @@ import java.util.regex.Pattern;
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
  * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
  * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings, machine or default), savedGb, automatic (the machine's budget: bytes, source, reason)} ({@link MemorySetting})
- * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0
+ * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0; 500, saving nothing, where settings.json is there but can't be read
+ * GET  /api/models/about?id=   a model's description, notes and usage, Studio's own with a server too: {key (what follows the kind in the id, lower-cased: chat: and vision: of one model share it), description ({text, repo, url}: its Hugging Face card's summary, read from the Hub at the first ask or when its download completes, never under HF_HUB_OFFLINE, and kept in the home; null for a card with no prose, or none read), descriptionProblem (why none was read, or null), notes ("" for none), usage ({uses, lastUsed, tokensPerSecond, firstTokenSeconds}, the speeds null for a model never timed; null when unused)} ({@link ModelAbout}); 400 with no id
+ * POST /api/models/notes {id, notes}  saves the person's notes on the model in the home's settings.json ("" or null removes them): the answer as GET about has it; 400 for no id, notes that aren't a string, or notes over 10,000 characters; 500, saving nothing, where settings.json is there but can't be read
  * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
  *
@@ -204,6 +209,11 @@ public final class StudioServer {
      */
     MemorySetting memory;
     /**
+     * A model's description, notes and usage ({@link ModelAbout}, fornax4j#678); {@link #main} sets the one in Studio's
+     * home, before the server starts. Until then, one with no home: kept in memory, and notes not saved.
+     */
+    ModelAbout about;
+    /**
      * What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else, and no
      * longer than {@link Placement#checkTimeout} to connect, so a server that isn't there is said quickly.
      */
@@ -240,6 +250,9 @@ public final class StudioServer {
         this.serverDownloads = new ServerDownloads(placement, pulls.sets());
         this.serverModels = new ServerModels(placement, studio, serverDownloads);
         this.lookups = new Lookups(pulls.endpoint());
+        // the app's token alone until main's: a test's server never sends the Hub's own (HF_TOKEN, hf's token file)
+        this.about = new ModelAbout(null, pulls.endpoint(), () -> pulls.tokenOr(null), Clock.systemUTC(), System.err);
+        pulls.onPulled(set -> about.pulled(set));   // the about in force when the download completes
         this.secret = secret == null || secret.isBlank() ? null : secret.strip().getBytes(StandardCharsets.UTF_8);
         this.http = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
@@ -320,6 +333,13 @@ public final class StudioServer {
             memory.save(b.get("budgetGb") instanceof Number n ? n.doubleValue() : null);
             json(ex, 200, memory.status(System.err));
         });
+        route("/api/models/about", "GET", ex -> json(ex, 200, about.about(query(ex, "id"))));
+        route("/api/models/notes", "POST", ex -> {
+            var b = body(ex);
+            if (b.get("notes") != null && !(b.get("notes") instanceof String))
+                throw new IllegalArgumentException("notes is a string, or \"\" to remove them");
+            json(ex, 200, about.saveNotes(Json.str(b, "id", null), (String) b.get("notes")));
+        });
         route("/api/placement/check", "POST", ex -> {
             // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
             // the body is read, and before anything is asked of any server.
@@ -396,6 +416,7 @@ public final class StudioServer {
         var studio = new Studio(new Catalog(), budget, idle, stubs, home.resolve("outputs"));
         var server = new StudioServer(studio, port);
         server.memory = memory;
+        server.about = new ModelAbout(home, server.pulls.endpoint(), server::hubToken, Clock.systemUTC(), System.err);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown(server, studio, shutdown, System.err),
                 "fornax-studio-shutdown"));
         if (parent.isPresent()) {
@@ -684,7 +705,9 @@ public final class StudioServer {
                 });
                 if (thinking.get()) send.accept("\n</think>\n\n");
                 String text = r.reasoning().isEmpty() ? r.text() : "<think>\n" + r.reasoning() + "\n</think>\n\n" + r.text();
-                sse.send("done", done(run, t0, first.get(), r.promptTokens(), r.generatedTokens(), Json.obj("text", text)));
+                var finished = done(run, t0, first.get(), r.promptTokens(), r.generatedTokens(), Json.obj("text", text));
+                sse.send("done", finished);
+                used(m.id(), finished);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -746,6 +769,8 @@ public final class StudioServer {
                 // chatJson streams only the reply's words, not its reasoning or tool calls: over the whole exchange, then.
                 done.put("tokensPerSecond", generated / Math.max(1e-9, (double) done.get("seconds")));
                 sse.send("done", done);
+                // a use, but not its speeds: the exchange's take in its tool calls and each round's prompt, not the model's
+                used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -794,7 +819,7 @@ public final class StudioServer {
             Double cfg = req.containsKey("cfg") || d.containsKey("cfg") ? Json.dbl(req, "cfg", Json.dbl(d, "cfg", 4.0)) : null;
             // checked as the server checks it (steps, guidance), a 400 here rather than an error once the stream has begun
             var request = Requests.image(new ImageRequest(prompt, width, height, 1, steps, cfg, seed));
-            imageOnServer(ex, place(m, served, refs.isEmpty() ? Capability.IMAGE : Capability.IMAGE_EDIT), request, refs);
+            imageOnServer(ex, m, place(m, served, refs.isEmpty() ? Capability.IMAGE : Capability.IMAGE_EDIT), request, refs);
             return;
         }
         int steps = (int) Json.num(req, "steps", Json.num(d, "steps", 20));
@@ -812,6 +837,7 @@ public final class StudioServer {
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
                         "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image),
                         "ranOn", Placement.THIS_COMPUTER));
+                used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -826,7 +852,7 @@ public final class StudioServer {
      * and {@code cfg} are null where the server chose them; {@code stub} is false. A page that leaves hangs up, but the
      * server draws on to the end, as fornax-api says.
      */
-    private void imageOnServer(HttpExchange ex, Placement.Where where, ImageRequest request, List<BufferedImage> refs)
+    private void imageOnServer(HttpExchange ex, Catalog.Model m, Placement.Where where, ImageRequest request, List<BufferedImage> refs)
             throws IOException {
         List<Image> pngs = new ArrayList<>();
         for (BufferedImage r : refs) pngs.add(RemoteChat.png(r));
@@ -848,6 +874,7 @@ public final class StudioServer {
                         "seed", request.seed(), "seconds", seconds,
                         "secondsPerStep", steps == null ? null : seconds / Math.max(1, steps),
                         "refImages", refs.size(), "stub", false, "ranOn", where.ranOn()));
+                used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -1002,6 +1029,7 @@ public final class StudioServer {
                         "request", Json.raw(r.resolvedRequestJson() != null ? r.resolvedRequestJson() : requestJson),
                         "score", r.score(), "license", m.license(), "stub", studio.stubbed(Catalog.Kind.song),
                         "ranOn", Placement.THIS_COMPUTER));
+                used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -1050,6 +1078,7 @@ public final class StudioServer {
                         "seconds", seconds, "audioSeconds", audioSeconds, "realtime", audioSeconds / Math.max(1e-9, seconds),
                         "request", null, "score", null, "license", m.license(), "stub", false, "seed", made.seed(),
                         "ranOn", where.ranOn()));
+                used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -1115,6 +1144,7 @@ public final class StudioServer {
                         "width", f0.getWidth(), "height", f0.getHeight(), "frames", video.frames().size(), "fps", video.fps(),
                         "videoSeconds", video.seconds(), "audio", video.audio() != null, "steps", steps, "cfg", cfg, "seed", seed,
                         "twoStage", twoStage, "seconds", seconds, "stub", studio.stubbed(Catalog.Kind.video)));
+                used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -1238,7 +1268,11 @@ public final class StudioServer {
                         "filledBy", filler == null ? null : filler.id(), "stub", studio.stubbed(Catalog.Kind.vision),
                         "ranOn", ranOn, "readRanOn", readRanOn);
                 long promptTokens = Json.num(usage, "prompt_tokens", 0), made = Json.num(usage, "completion_tokens", 0);
-                sse.send("done", replies == null ? timing(t0, first.get(), promptTokens, made, more) : timing(replies, promptTokens, made, more));
+                var finished = replies == null ? timing(t0, first.get(), promptTokens, made, more) : timing(replies, promptTokens, made, more);
+                sse.send("done", finished);
+                // the answer's speed is the model's that made it: the filler's, when one filled the schema from what was read
+                used(filler == null ? m.id() : filler.id(), finished);
+                if (filler != null) used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -1318,7 +1352,7 @@ public final class StudioServer {
         String spoken = language;
         if (remote) {
             boolean silent = !timed && SpeechRecognition.tooShort(audio);
-            transcribeOnServer(ex, place(m, Capability.TRANSCRIPTION), audio, spoken, words, silent);
+            transcribeOnServer(ex, m, place(m, Capability.TRANSCRIPTION), audio, spoken, words, silent);
             return;
         }
 
@@ -1349,6 +1383,7 @@ public final class StudioServer {
                         "audioSeconds", audio.seconds(), "realtime", seconds > 0 ? audio.seconds() / seconds : null,
                         "cutShort", heard.cutShort(), "stub", studio.stubbed(Catalog.Kind.transcription),
                         "ranOn", Placement.THIS_COMPUTER));
+                used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -1359,7 +1394,7 @@ public final class StudioServer {
      * {@link #transcribe} on the server ({@code where}): {@code silent} audio, too short to hear anything in, is the
      * empty text without asking it, as here. {@code words} asks for the times of the words it heard.
      */
-    private void transcribeOnServer(HttpExchange ex, Placement.Where where, Audio audio, String language, boolean words,
+    private void transcribeOnServer(HttpExchange ex, Catalog.Model m, Placement.Where where, Audio audio, String language, boolean words,
             boolean silent)
             throws IOException {
         float[] mono = audio.mono();
@@ -1379,6 +1414,7 @@ public final class StudioServer {
                         "language", heard == null ? null : heard.language(), "words", words ? timings(heard) : null, "seconds", seconds, "audioSeconds", audio.seconds(),
                         "realtime", seconds > 0 ? audio.seconds() / seconds : null, "cutShort", heard == null ? false : null,
                         "stub", false, "ranOn", where.ranOn()));
+                used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
@@ -1616,6 +1652,49 @@ public final class StudioServer {
     private ModelDownloads downloads() { return placement.onServer() ? serverDownloads : pulls; }
 
     // ---- helpers ----
+
+    /**
+     * Records a request finished on model {@code id} in its usage ({@link ModelAbout#used}): for a chat or vision reply,
+     * with the speeds its {@code done} event's timing gives ({@link #timing}), each only where it was measured (none for
+     * a reply of no tokens, and no tokens per second for one of a single token, which {@link #timing} gives as 0);
+     * {@code done} null for other kinds, which count their uses alone. Whatever goes wrong in it is warned about: the
+     * request has finished all the same.
+     */
+    private void used(String id, Map<String, Object> done) {
+        try {
+            Double tps = null, first = null;
+            if (done != null && Json.num(done, "generatedTokens", 0) > 0) {
+                first = Json.dbl(done, "firstTokenSeconds", 0);
+                tps = Json.dbl(done, "tokensPerSecond", 0);
+            }
+            about.used(id, tps, first);
+        } catch (RuntimeException e) {
+            System.err.println("[fornax-studio] WARN: " + id + "'s use couldn't be recorded: " + e);
+        }
+    }
+
+    /** The Hub token a model's card is read with: the app's ({@link Pulls#token(String)}), else the Hub's own, or null. */
+    private String hubToken() {
+        String t = pulls.tokenOr(null);
+        return t != null ? t : HubToken.find().orElse(null);
+    }
+
+    /**
+     * A query parameter's value, decoded, or null where the query hasn't it.
+     *
+     * @throws IllegalArgumentException for a query that can't be decoded
+     */
+    static String query(HttpExchange ex, String name) {
+        String q = ex.getRequestURI().getRawQuery();
+        if (q == null) return null;
+        for (String pair : q.split("&")) {
+            int eq = pair.indexOf('=');
+            String k = eq < 0 ? pair : pair.substring(0, eq);
+            if (URLDecoder.decode(k, StandardCharsets.UTF_8).equals(name))
+                return eq < 0 ? "" : URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+        }
+        return null;
+    }
 
     /** A request's {@code token}, stripped, or null for none; one that isn't a string or a token is refused, unechoed. */
     private static String token(Map<String, Object> body) {
