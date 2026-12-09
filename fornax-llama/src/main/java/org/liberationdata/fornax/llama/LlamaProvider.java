@@ -350,9 +350,11 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * sends it ({@link Requests#engineChat}), its tools' and response schema's grammars checked as the server checks
      * them, so that one the engine can't take is refused with the server's message, before anything is loaded.
      *
+     * <p>Public for fornax-jitllm's handles, whose engine takes the same request (#567). <b>Not API.</b>
+     *
      * @throws IllegalArgumentException for a tool's parameters or a response schema past what the grammar takes
      */
-    static String request(ChatRequest r) {
+    public static String request(ChatRequest r) {
         Map<String, Object> req = Requests.engineChat(r);
         if (req.get("tools") != null) Schemas.requireBuildable(req.get("tools"), "tools");
         if (req.get("json_schema") != null) Schemas.requireBuildable(req.get("json_schema"), "response_format");
@@ -369,9 +371,11 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * the generation under way, so the stop would be lost and the whole reply generated for nobody. Nor is one whose
      * callback threw for its model's load, which {@link ChatAssembly} kept until now.
      *
+     * <p>Public for fornax-jitllm's handles, whose engine gives the same pieces and reply (#567). <b>Not API.</b>
+     *
      * @param engine runs the request, giving each piece to the consumer, and returns {@code chatJson}'s reply
      */
-    static Reply streamed(ChatAssembly into, Function<Consumer<String>, String> engine) {
+    public static Reply streamed(ChatAssembly into, Function<Consumer<String>, String> engine) {
         into.rethrow();
         if (into.cancelled()) throw new CancellationException("cancelled before it started");
         String json;
