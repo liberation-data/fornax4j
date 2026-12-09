@@ -1,5 +1,99 @@
 # Changelog
 
+## 0.3.10 (2026-12-10)
+
+The default model budget is now worked out from the machine instead of a fixed 24 GB, so a large GPU or shared-memory
+machine loads what fits. Fornax4j Server makes video as jobs, as OpenAI's videos API does, and fornax-api's
+`VideoMaker` runs there too. LiquidAI's LFM3-Audio speaks and transcribes, with a language on a server as in-process.
+`/v1/models` gives each model a title from its own file, and Studio keeps a budget chosen in its Settings.
+
+### Behaviour changes
+
+- **The default model budget is now worked out from the machine**, not a fixed 24 GB, in
+  Fornax4j Server, `fornax server`, Studio and `Fornax.open()` alike. It is the machine's memory less the pool's
+  free-memory floor, and no more than its GPUs may hold: a Mac's or an AMD APU's share of the system's memory, or
+  graphics cards' own. A 128 GB Strix Halo gets about 64.7 GB, an 8 GB card 8 GB and a 128 GB Mac 96 GB. 24 GB stays
+  the default only where the machine's memory can't be read, with a warning. A budget you set (`--budget-gb`,
+  `budgetBytes`, `FORNAX_STUDIO_BUDGET_GB`) always wins. The server and Studio say the budget and where it came from at
+  start and in `/health` (`budget`); fornax-core's `Budget` gives the rule
+  ([#247](https://github.com/liberation-data/fornax4j/issues/247)).
+
+### Fornax4j Server
+
+- Video on Fornax4j Server ([#554](https://github.com/liberation-data/fornax4j/issues/554), part 2): `POST /v1/videos`
+  makes an LTX-2.5 clip as a job, as OpenAI's videos API does, which `GET /v1/videos/{id}` reports as it goes (its
+  status, phase, step and stage, place in the line, the clip's size and the draft's), `GET /v1/videos` lists,
+  `GET /v1/videos/{id}/content` fetches as an mp4 once completed, and `DELETE /v1/videos/{id}` deletes, stopping the
+  clip between steps. Everything is checked before the job is queued: the request (its frames now at most 313, and
+  width × height × frames at most 1536 × 1536 × 49, in-process too, since every frame is held whole before the mp4; Studio's video takes 313
+  frames at most as well), the model (a 409 `model_not_loaded`
+  under `--load explicit`) and ffmpeg (a 400 `ffmpeg_not_found` without it; `GET /health` says `"video"`). One clip is
+  made at a time and 4 more may wait; past that, or while the finished clips kept take 2 GB or 100 jobs are kept, a new one is a 429 with
+  `Retry-After`. Finished jobs are kept an hour, their mp4s in a folder of the server's own in `--data-dir`'s `videos`
+  folder (or a temporary one), deleted when it stops, so servers sharing a data directory keep their own clips. A
+  video set is listed with `video` and loads, pins and downloads as any model. A clip at the default size takes about
+  45 GB: past a machine's default budget, raise `--budget-gb` for it.
+- Fornax4j Server's `/v1/audio/transcriptions` takes `language` for `lfm3-audio-asr`, whose prompt names the language
+  spoken, as in-process and `fornax transcribe --language` already did: a code (`de`) or a name (`German`) it knows,
+  or `auto`. One it doesn't know is a 400 naming `language`, before anything loads. Qwen3-ASR still refuses one: it
+  detects the language itself ([#608](https://github.com/liberation-data/fornax4j/issues/608)).
+- Each model in `GET /v1/models` has a `title`, a name to show people: the model's own, as its GGUF names it
+  (`general.name`, "BGE M3"), else its id. It is read with the rest of the header, once per file. fornax-api's
+  `ModelInfo` has it as `title()`, in-process and from a server alike (its id from a server from before titles, and
+  for a title with a control or format character or over 256 characters), so Studio and Worlds needn't parse references for a
+  name. `ModelFacts` has the name as `name()` ([#621](https://github.com/liberation-data/fornax4j/issues/621)).
+
+### fornax-api (preview)
+
+- fornax-api's `VideoMaker` runs on a server too: `Fornax.videoMaker(id)` for a model the config puts there posts the job,
+  polls it about once a second, tells its progress, and fetches the clip, then deletes the job, freeing the server's
+  slot and storage; cancelling the future, or closing the `Fornax` while the clip is made, deletes the job. A
+  server's 429 is the new `ServerBusyException` (a `ServerFailedException`), with `retryAfter()`
+  ([#554](https://github.com/liberation-data/fornax4j/issues/554)).
+
+### Engines
+
+- LiquidAI's LFM3-Audio 2B in the catalogue, from the same two files (Q8_0 and its F16 mmproj), under the LFM Open
+  License v1.0, which the catalogue shows before anything downloads (no commercial use by an organisation with US$10M or
+  more in annual revenue) ([#607](https://github.com/liberation-data/fornax4j/issues/607)): `lfm3-audio` speaks, in
+  its `female` and `male` voices, and `lfm3-audio-asr` (Fornax Studio's `transcription:lfm3-audio`) transcribes, as text
+  alone, with `fornax transcribe --model lfm3-audio-asr [--language de]`, in-process through
+  `Fornax.open().transcriber("lfm3-audio-asr")`, or on a Fornax4j Server. `SpeechRecognition` now asks each model in its
+  own way, a `SpeechRecognition.Recogniser` that is a property of its weights (`LlamaModel.Weights.recogniser()`):
+  Qwen3-ASR as before, and LFM3-Audio as llama.cpp's `common_chat_get_asr_prompt` does (a system turn, "Perform ASR."
+  or "Perform ASR in German.", and the audio alone), each piece after half a second of silence, as its streaming
+  encoder drops the first word without it.
+
+### Fornax4j Studio's backend
+
+- Fornax4j Studio says the devices models run on: its backend's `/api/health` lists this computer's, from
+  `Devices.list()`, and `/api/placement` a Fornax4j Server's, from its `/health`, for About
+  ([fornax-studio#163](https://github.com/liberation-data/fornax-studio/issues/163)).
+- Fornax4j Studio keeps a model budget chosen in its Settings: `POST /api/settings/memory/budget` `{budgetGb}` saves
+  it in Studio's home `settings.json` for the next start, and `GET /api/settings/memory` says the budget in force and
+  who chose it. `fornax.studio.budget` / `FORNAX_STUDIO_BUDGET_GB` still win over it
+  ([#638](https://github.com/liberation-data/fornax4j/issues/638)).
+- Fornax4j Studio holds each image model to its own limit of reference images, as `fornax server` does: 3 for
+  Qwen-Image-Edit and 4 for FLUX.2 [klein], where it allowed 4 for any model
+  ([#520](https://github.com/liberation-data/fornax4j/issues/520)).
+
+### Fixes
+
+- On a server whose language engine is jitllm, a model opened through its own `Fornax` (as Fornax4j Studio's chat
+  does) is now fornax-api's `Chat` or `Embedder`, as its traits say: `as(Chat.class)` threw a `ClassCastException`.
+  An interface its traits don't list gives `UnsupportedCapabilityException`, as on every other engine
+  ([#567](https://github.com/liberation-data/fornax4j/issues/567)).
+- A song set whose engine's module isn't on the classpath now says which module to add (`org.fornax4j:fornax-yue2` for YuE2, `org.fornax4j:fornax-acestep` for ACE-Step) rather than "no model here", as transcription already did. With neither of the two modules that split songs (or transcription) on the classpath, the message names both.
+- A YuE2 song can now run to the length asked, up to 600 seconds. It used to stop at 360 seconds: yue2.cpp's default
+  frame budget ends there, and a requested length could lower it but not raise it. The model may still end a song
+  sooner, as it may any song. `fornax song` now refuses a YuE2 song over 600 seconds, as it does ACE-Step's
+  ([#587](https://github.com/liberation-data/fornax4j/issues/587)).
+- A response schema on a catalogue model that never thinks (Qwen3 4B Instruct 2507 among them) is now always kept to.
+  The grammar used to allow a thinking block before the answer, with free text inside it. A model kept from the token
+  it wanted could open that block and never close it, so the reply came back with no content and the output in
+  `reasoning` until `max_tokens`. Seen with tools and `tool_choice: "none"`
+  ([#618](https://github.com/liberation-data/fornax4j/issues/618)).
+
 ## 0.3.9 (2026-12-09)
 
 A chat model can be loaded and pinned at the context it needs, on Fornax4j Server and through fornax-api, and a
