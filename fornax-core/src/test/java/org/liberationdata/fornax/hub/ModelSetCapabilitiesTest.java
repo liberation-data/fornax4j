@@ -14,6 +14,18 @@ class ModelSetCapabilitiesTest {
     private static final ModelSet BASE = ModelSet.of("m", Kind.VISION, "M", "llama.cpp",
             Part.of("model", "r/m", "m.gguf"), Part.of("mmproj", "r/m", "mmproj.gguf"));
 
+    /** The module that runs a set, by its engine (and, for llama.cpp, its kind); null for an engine no module binds (#580). */
+    @Test void moduleByEngine() {
+        Part p = Part.of("model", "r/m", "m.gguf");
+        assertEquals("fornax-acestep", ModelSet.of("a", Kind.SONG, "A", "acestep.cpp", p).module());
+        assertEquals("fornax-yue2", ModelSet.of("y", Kind.SONG, "Y", "yue2.cpp", p).module());
+        assertEquals("fornax-llama", ModelSet.of("c", Kind.CHAT, "C", "llama.cpp", p).module());
+        assertEquals("fornax-tts", ModelSet.of("s", Kind.SPEECH, "S", "llama.cpp", p).module());
+        assertEquals("fornax-whisper", ModelSet.of("w", Kind.TRANSCRIPTION, "W", "whisper.cpp", p).module());
+        assertNull(ModelSet.of("o", Kind.CHAT, "O", "odd.cpp", p).module());
+        ModelCatalog.all().forEach(m -> assertNotNull(m.module(), m.id() + " runs on " + m.engine() + ", which no module is named for"));
+    }
+
     /** A set the catalogue says nothing about has none, through either constructor or of(). */
     @Test void noneUnlessDeclared() {
         assertEquals(Set.of(), BASE.capabilities());

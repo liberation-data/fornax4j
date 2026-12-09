@@ -1,5 +1,9 @@
 package org.liberationdata.fornax.acestep;
 
+import java.util.EnumSet;
+import org.liberationdata.fornax.api.Model;
+import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.InProcessProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -44,6 +48,20 @@ class AceStepProviderTest {
         return new AceStepProvider(shared);
     }
 
+    /**
+     * A stand-in for fornax-yue2's provider, as Fornax makes it from its factory over the same shared state: for
+     * yue2.cpp's sets. Made after this module's, as ServiceLoader may.
+     */
+    InProcessProvider yue2() {
+        return new InProcessProvider(shared, EnumSet.of(Capability.SONG), Set.of("yue2.cpp")) {
+            @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits) {}; }
+
+            @Override protected AutoCloseable load(Found f) { throw new AssertionError("nothing loads"); }
+
+            @Override protected void stop(AutoCloseable model) {}
+        };
+    }
+
     @Test
     void isFoundThroughServiceLoader() {
         assertTrue(ServiceLoader.load(LocalProvider.Factory.class).stream().anyMatch(p -> p.type() == AceStepProvider.Factory.class));
@@ -52,7 +70,7 @@ class AceStepProviderTest {
     /** Every catalogue song set of acestep.cpp's, by the engine name the catalogue gives it, and no other model: YuE2's is fornax-yue2's. */
     @Test
     void opensAceStepsSongSetsOnly() {
-        try (var p = provider()) {
+        try (var p = provider(); var other = yue2()) {
             assertEquals(Set.of(Capability.SONG), p.capabilities());
             assertEquals(Set.of("acestep.cpp"), p.engines());
             assertEquals(Set.of(Capability.SONG), p.open("ace-step-turbo").capabilities());
@@ -61,6 +79,22 @@ class AceStepProviderTest {
             assertNull(p.open("yue2"));
             assertNull(p.open("qwen3-4b"));
             assertNull(p.open("no such model"));
+        }
+    }
+
+    /**
+     * Without fornax-yue2, its song set isn't "no model here" but the module to add, as Fornax says for a use no
+     * engine here has; nothing is downloaded or loaded (#580).
+     */
+    @Test
+    void withoutYue2SaysToAddIt() {
+        try (var p = provider()) {
+            var set = assertThrows(IllegalStateException.class, () -> p.open("yue2"));
+            assertEquals("No local provider for SONG on yue2.cpp (yue2): add org.fornax4j:fornax-yue2 "
+                    + "(or org.fornax4j:fornax, every engine), or set fornax.server to use a Fornax4j Server", set.getMessage());
+            assertThrows(IllegalStateException.class, () -> p.download("yue2", d -> {}));
+            assertEquals(Set.of(Capability.SONG), p.open("ace-step-turbo").capabilities(), "its own sets still open");
+            assertNull(p.open("qwen3-4b"), "and a model of a use it hasn't is still another provider's");
         }
     }
 
