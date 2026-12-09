@@ -113,8 +113,11 @@ class DeepSeekIT {
             System.out.println(name() + " tools: " + r);
             assertEquals("tool_calls", Json.get(r, "finish_reason"), String.valueOf(r));
             assertEquals("get_weather", Json.get(r, "message", "tool_calls", 0, "function", "name"));
-            assertEquals("Paris", Json.get(Json.parse((String) Json.get(r, "message", "tool_calls", 0, "function", "arguments")),
-                    "city"));
+            String city = (String) Json.get(Json.parse((String) Json.get(r, "message", "tool_calls", 0, "function", "arguments")),
+                    "city");
+            // on the CPU alone the 8B model writes it "paris": the city is checked there, not its case (#646)
+            if (ChatReference.cpuOnly()) assertTrue(city.equalsIgnoreCase("Paris"), city);
+            else assertEquals("Paris", city);
         }
     }
 
