@@ -187,7 +187,7 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
     /**
      * A chat or embedding model, as fornax-api's {@link Chat} and {@link Embedder}: every interface jitllm has, its
      * traits saying which it may be used as. A chat goes to the engine as a server's request does, through llama.cpp's
-     * handles' own request and reply ({@link LlamaProvider#request(ChatRequest)}, {@link LlamaProvider#streamed}). A
+     * handles' own request and reply ({@link LlamaProvider#request(ChatRequest)}, {@link LlamaProvider#streamedAsync}). A
      * request jitllm can't take (tools, a response schema) is refused with jitllm's message, as a server's 400 gives it,
      * but before anything is loaded or downloaded, as fornax-api's chat refuses a request (#567).
      */
