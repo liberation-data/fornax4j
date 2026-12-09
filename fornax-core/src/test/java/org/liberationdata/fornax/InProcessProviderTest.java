@@ -956,7 +956,10 @@ class InProcessProviderTest {
             assertEquals(1000L, p.call(id, Capability.CHAT, (Engine e) -> p.holding(id, Capability.CHAT, "echoing", 1000,
                     () -> p.pool().workingBytes())));
             assertEquals(0, p.pool().workingBytes(), "given back");
-            var e = assertThrows(NoRoomException.class, () -> p.call(id, Capability.CHAT, (Engine x) -> p.holding(id,
+            assertThrows(IllegalStateException.class, () -> p.call(id, Capability.CHAT, (Engine x) -> p.holding(id,
+                    Capability.CHAT, "echoing", 1000, () -> { throw new IllegalStateException("the engine failed"); })));
+            assertEquals(0, p.pool().workingBytes(), "given back when the work fails, or the budget would shrink for good");
+            var e =assertThrows(NoRoomException.class, () -> p.call(id, Capability.CHAT, (Engine x) -> p.holding(id,
                     Capability.CHAT, "echoing an hour", 1L << 50, () -> "no")));
             assertTrue(e.getMessage().startsWith(id + " echoing an hour needs"), e.getMessage());
             assertEquals(0, p.pool().workingBytes());
