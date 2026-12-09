@@ -21,7 +21,8 @@ Markdown.
   ([#525](https://github.com/liberation-data/fornax4j/issues/525))
 - **fornax-api's `ModelInfo` and `Transcription` have more components** (`contextLength`, `maxContextLength`, `kind`;
   `words`), so a record pattern on them no longer compiles, and `equals` compares the new ones too. The old
-  constructors are kept. fornax-api is a preview. See fornax-api below.
+  constructors are kept (`new Transcription(text, language)` makes one with no words). fornax-api is a preview. See
+  fornax-api below.
   ([#525](https://github.com/liberation-data/fornax4j/issues/525),
   [#579](https://github.com/liberation-data/fornax4j/issues/579))
 - **`tool_choice: "required"` (or a function by name) and `parallel_tool_calls: false` are kept to**: the call now
