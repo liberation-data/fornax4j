@@ -36,7 +36,7 @@ import org.liberationdata.fornax.sd.DiffusionModel;
 import org.liberationdata.fornax.sd.Mp4;
 import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.studio.Features.Feature;
-import org.liberationdata.fornax.whisper.WhisperProvider;
+import org.liberationdata.fornax.whisper.internal.Transcripts;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
 import javax.imageio.ImageIO;
@@ -1331,7 +1331,7 @@ public final class StudioServer {
                     seconds = 0;
                 } else {
                     try (var lease = leaseSaying(sse, m, Engines.Scribe.class);
-                         var held = studio.hold(m.id() + " " + WhisperProvider.transcribing(audio),
+                         var held = studio.hold(m.id() + " " + Transcripts.transcribing(audio),
                                  lease.model().workingBytes(audio))) {
                         sse.send("status", Json.obj("state", "generating"));
                         long t0 = System.nanoTime();

@@ -11,7 +11,7 @@ import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.sd.Sd;
 import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.WhisperModel;
-import org.liberationdata.fornax.whisper.WhisperProvider;
+import org.liberationdata.fornax.whisper.internal.Transcripts;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
 import java.awt.Color;
@@ -155,7 +155,7 @@ final class Engines {
                 return new Heard(t.text().strip(), t.language(), t.words(), false);
             }
 
-            @Override public long workingBytes(Audio audio) { return WhisperProvider.workingBytes(audio); }
+            @Override public long workingBytes(Audio audio) { return Transcripts.workingBytes(audio); }
 
             @Override public void close() { model.close(); }
         };
