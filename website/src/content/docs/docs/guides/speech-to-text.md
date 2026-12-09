@@ -429,6 +429,11 @@ server's `GET /v1/models` lists `word_times` in their `capabilities`. Whisper's 
 Qwen3-ASR's and LFM3-Audio's haven't. An empty `words()` after a run doesn't tell you, as a clip with no speech gives none too. A server
 from before the trait lists it for no model, so its absence means "no, or not known": there, only a run's words say.
 
+Whether a model takes a language is its `LANGUAGE` trait, listed the same way (`language` on a server):
+Whisper's sets, any whisper.cpp file and LFM3-Audio's have it; Qwen3-ASR's, which detect the language themselves and
+refuse one, haven't. An application that passes a language on can leave it out for a model without the trait rather
+than catch the refusal. Which languages a model knows isn't listed: one it doesn't know is still refused.
+
 ## Try it
 
 ```sh

@@ -2,6 +2,7 @@ package org.liberationdata.fornax.cli;
 
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -59,7 +60,7 @@ final class Transcribe {
             throw new UsageException(spec + " gives text only, with no word times: --words needs a Whisper model (" + whisperIds() + ")");
         if (textOnly && a.has("vad"))
             throw new UsageException(spec + " hears each piece of the audio whole: --vad is for a Whisper model (" + whisperIds() + ")");
-        if (textOnly && a.option("language", null) != null && !recogniser(spec).takesLanguage())
+        if (textOnly && a.option("language", null) != null && !takesLanguage(spec))
             throw new UsageException(spec + " detects the language itself: --language is for " + SpeechRecognition.languageIds());
         if (textOnly && a.option("language", null) != null) {   // an unknown one, before the model is fetched or loaded
             try { recogniser(spec).spoken(a.option("language", null)); }
@@ -143,6 +144,11 @@ final class Transcribe {
     /** Whether spec is a catalogue set that transcribes through llama.cpp (Qwen3-ASR, LFM3-Audio): text, without word times. */
     static boolean textOnly(String spec) {
         return ModelCatalog.byName(spec).filter(LocalModels::textOnly).isPresent();
+    }
+
+    /** Whether spec is a catalogue set that takes a language, as it says in {@link Capability#LANGUAGE} (#691). */
+    static boolean takesLanguage(String spec) {
+        return ModelCatalog.byName(spec).filter(m -> ModelCatalog.declared(m).contains(Capability.LANGUAGE)).isPresent();
     }
 
     private static String whisperIds() { return LocalModels.transcriptionIds(false); }

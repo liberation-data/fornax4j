@@ -402,6 +402,8 @@ class CommandsTest {
         // LFM3-Audio's prompt takes --language; Qwen3-ASR's doesn't
         assertTrue(Transcribe.recogniser("transcription:lfm3-audio").takesLanguage());
         assertFalse(Transcribe.recogniser("qwen3-asr-0.6b").takesLanguage());
+        assertTrue(Transcribe.takesLanguage("transcription:lfm3-audio"), "as its LANGUAGE trait says (#691)");
+        assertFalse(Transcribe.takesLanguage("qwen3-asr-0.6b"));
         assertEquals("Try it: fornax transcribe --model qwen3-asr-0.6b speech.wav", Pull.tryIt(ModelCatalog.require("qwen3-asr-0.6b")));
     }
 

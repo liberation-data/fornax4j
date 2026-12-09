@@ -765,7 +765,7 @@ class ProviderEnginesTest {
      */
     @Test void aModelsCapabilitiesAreWhatARequestCanAskOfIt() throws Exception {
         downloaded("qwen3-0.6b", "qwen3-vl-4b", "flux2-klein", "qwen-image-edit", "kokoro", "whisper-base.en", "ace-step-turbo",
-                "yue2", "qwen3-asr-0.6b", "qwen3-asr-1.7b");
+                "yue2", "qwen3-asr-0.6b", "qwen3-asr-1.7b", "lfm3-audio-asr");
         Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), header(1024));
         Files.write(dir.resolve("models/bge-m3-q8_0.gguf"), header(1024));
         try (var server = FornaxServer.builder().port(0).hub(hub()).log(s -> {}).build().start();
@@ -780,10 +780,11 @@ class ProviderEnginesTest {
             assertEquals(List.of("chat", "vision", "tools"), byId.get("qwen3-vl-4b").get("capabilities"));
             assertEquals(List.of("image", "image_edit"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
-            // Qwen3-ASR's too, each listed once, by fornax-llama's transcription provider (#553); only Whisper's
-            // times its words (#582)
-            for (String id : List.of("whisper-base.en", "qwen3-asr-0.6b", "qwen3-asr-1.7b")) {
-                assertEquals(id.startsWith("whisper") ? List.of("transcription", "word_times") : List.of("transcription"),
+            // Qwen3-ASR's and LFM3-Audio's too, each listed once, by fornax-llama's transcription provider (#553); only
+            // Whisper's times its words (#582), and Whisper's and LFM3-Audio's take a language (#691)
+            for (String id : List.of("whisper-base.en", "qwen3-asr-0.6b", "qwen3-asr-1.7b", "lfm3-audio-asr")) {
+                assertEquals(id.startsWith("whisper") ? List.of("transcription", "word_times", "language")
+                        : id.startsWith("lfm3") ? List.of("transcription", "language") : List.of("transcription"),
                         byId.get(id).get("capabilities"), id);
                 assertEquals("transcription", byId.get(id).get("kind"), id);
                 assertEquals(1, data.stream().filter(m -> id.equals(((java.util.Map<?, ?>) m).get("id"))).count(), id);

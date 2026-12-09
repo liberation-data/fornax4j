@@ -10,8 +10,8 @@ import java.util.stream.Collectors;
  * reranker never is.
  *
  * <p>Each trait that you call through an interface names it ({@link #api()}); {@code TOOLS}, {@code GENERIC_TOOLS} and
- * {@code THINKING} change how you chat with a model, and {@code WORD_TIMES} what a transcription gives, rather than add
- * a way to call it, so they have none.
+ * {@code THINKING} change how you chat with a model, and {@code WORD_TIMES} and {@code LANGUAGE} what a transcription
+ * gives and takes, rather than add a way to call it, so they have none.
  *
  * <p>A Fornax4j Server older than a trait doesn't list it, so a trait's absence means "no, or not known" rather than
  * "no".
@@ -61,6 +61,15 @@ public enum Capability {
      * server only a transcription's words say, and no words is also what a clip with no speech gives.
      */
     WORD_TIMES(null, "fornax-whisper"),
+    /**
+     * Is told the language spoken ({@link Transcriber#transcribe(float[], int, String)}'s {@code language}), listed
+     * with {@link #TRANSCRIPTION}: a whisper.cpp model (a catalogue Whisper set, or a whisper.cpp file by reference or
+     * path) and LFM3-Audio's set, whose prompt names it. A model without it, Qwen3-ASR, detects the language itself and
+     * refuses any, so a caller that sends one by habit can leave it out for such a model before the call. Which
+     * languages a model knows isn't said here: one it doesn't know is refused, as before. A server older than this
+     * trait lists it for none of its models, so its absence means "no, or not known".
+     */
+    LANGUAGE(null, "fornax-whisper"),
     /** Speaks text: {@link Speaker}. */
     SPEECH(Speaker.class, "fornax-tts"),
     /** Draws an image from a prompt: {@link ImageMaker}. */

@@ -1362,6 +1362,8 @@ class FornaxTest {
         assertEquals(Capability.TRANSLATION, Capability.fromWire("translation"));
         assertEquals(Capability.WORD_TIMES, Capability.fromWire("word_times"));
         assertNull(Capability.WORD_TIMES.api(), "a trait of how a model transcribes, not a way to call it");
+        assertEquals(Capability.LANGUAGE, Capability.fromWire("language"));
+        assertNull(Capability.LANGUAGE.api(), "what a transcription takes, not a way to call it");
     }
 
     @Test

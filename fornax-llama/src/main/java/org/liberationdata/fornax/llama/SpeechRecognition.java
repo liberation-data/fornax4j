@@ -1,7 +1,7 @@
 package org.liberationdata.fornax.llama;
 
 import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
@@ -139,12 +139,12 @@ public final class SpeechRecognition {
 
     /**
      * The catalogue's transcription sets that take a language ("whisper-large-v3-turbo, whisper-base.en,
-     * lfm3-audio-asr"): Whisper's, and those whose {@link Recogniser} {@link Recogniser#takesLanguage}; for a refusal
-     * that names what to use instead.
+     * lfm3-audio-asr"): those it declares {@link Capability#LANGUAGE} for, Whisper's and those whose {@link Recogniser}
+     * {@link Recogniser#takesLanguage} (kept equal by a test); for a refusal that names what to use instead.
      */
     public static String languageIds() {
         return String.join(", ", ModelCatalog.of(ModelSet.Kind.TRANSCRIPTION).stream()
-                .filter(m -> !LocalModels.textOnly(m) || Recogniser.of(m).takesLanguage()).map(ModelSet::id).toList());
+                .filter(m -> ModelCatalog.declared(m).contains(Capability.LANGUAGE)).map(ModelSet::id).toList());
     }
 
     /** LFM3-Audio's languages by code, as llama.cpp's {@code lfm3_language_name} names them in its prompt. */

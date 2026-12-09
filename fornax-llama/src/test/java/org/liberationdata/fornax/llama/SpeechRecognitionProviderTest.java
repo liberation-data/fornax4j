@@ -88,7 +88,8 @@ class SpeechRecognitionProviderTest {
             assertEquals(Set.of(Capability.TRANSCRIPTION), p.capabilities());
             for (String id : List.of("qwen3-asr-0.6b", "qwen3-asr-1.7b", "transcription:qwen3-asr-0.6b", "lfm3-audio-asr",
                     "transcription:lfm3-audio"))
-                assertEquals(Set.of(Capability.TRANSCRIPTION), p.open(id).as(Transcriber.class).capabilities(), id);
+                assertEquals(id.contains("lfm3") ? Set.of(Capability.TRANSCRIPTION, Capability.LANGUAGE)
+                        : Set.of(Capability.TRANSCRIPTION), p.open(id).as(Transcriber.class).capabilities(), id);
             assertNull(p.open("whisper-base.en"));
             assertNull(p.open("ggerganov/whisper.cpp:ggml-base.en.bin"));
             assertNull(p.open(Files.writeString(dir.resolve("ggml-whisper-tiny.bin"), "x").toString()));

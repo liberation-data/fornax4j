@@ -600,7 +600,8 @@ here or on a server, and each set in
 `/api/catalogue` is listed with `capabilities` (fornax4j#540), its traits as a server's `GET /v1/models` names them:
 `"tools"` for a chat model that calls tools (with `"generic_tools"` where it calls them through Fornax4j's generic
 format), so Studio can offer a Tools segment, `"image"`, `"image_edit"` or both for an image model, and `"word_times"` for a transcription model that times each
-word (Whisper's, not Qwen3-ASR's; fornax4j#582), so its Word times option is known before a run. They come from one place: what Fornax4j's catalogue declares for its sets
+word (Whisper's, not Qwen3-ASR's; fornax4j#582), so its Word times option is known before a run, and `"language"` for
+one that takes a language (Whisper's and LFM3-Audio's; Qwen3-ASR detects it itself; fornax4j#691). They come from one place: what Fornax4j's catalogue declares for its sets
 (`ModelCatalog.declared`, the data the website's Tools segment shows), and for any other GGUF what llama.cpp reads from
 its chat template once it is downloaded (`LlamaModel.templateTraits`), through the mapping the server and `Fornax.models()`
 use (`LocalModels.traits`); a server's models list what the server says. Reading such a template, once a file until

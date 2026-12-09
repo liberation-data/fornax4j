@@ -79,6 +79,7 @@ test('a model that declares no capabilities shows no trait chips', () => {
 test('every trait a model declares has a name for people', () => {
     for (const t of declaredTraits(catalog)) assert.notEqual(traitLabel(t), t, t);
     assert.equal(traitLabel('word_times'), 'Word times');
+    assert.equal(traitLabel('language'), 'Language');
 });
 
 test('one dot per screenful, in three states', () => {
