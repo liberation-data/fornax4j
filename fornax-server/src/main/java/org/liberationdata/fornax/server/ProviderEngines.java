@@ -654,11 +654,10 @@ final class ProviderEngines implements Engines {
      */
     @Override public Video video(VideoJob job, Consumer<VideoProgress> progress, Stopper stop) {
         if (videoProvider == null) throw new IllegalStateException("no engine of this server makes video");
-        Found f = find(job.model(), Capability.VIDEO, true);
-        // stopped while the set was found (a download, which a stop doesn't reach): not loaded for a clip no one waits for.
-        // Every early exit added before the set is opened must check stop.requested() as this does: a stop before
-        // stop.during isn't heard, and VideoJobs keeps nothing of a job deleted only when its clip ends in a
-        // CancellationException with a stop requested.
+        Found f = found(job.model(), stop);
+        // stopped as its set was found: not loaded for a clip no one waits for. Every early exit added before the set is
+        // opened must check stop.requested() as this does: a stop before stop.during isn't heard, and VideoJobs keeps
+        // nothing of a job deleted only when its clip ends in a CancellationException with a stop requested.
         if (stop.requested()) throw new CancellationException("stopped before the clip began");
         String key = LocalModels.key(Capability.VIDEO, f.id());
         ModelPool.Entry e = pooled().get(key);
@@ -682,6 +681,24 @@ final class ProviderEngines implements Engines {
             });
         } finally {
             if (run.isCancelled()) givenBack(key);
+        }
+    }
+
+    /**
+     * The clip's set, found as {@link #find} finds it for a call, its download stopped by {@code stop} (#605): the stop
+     * interrupts this thread, the clips' maker, which the Hub's pull takes as a cancel, keeping what it has downloaded
+     * for the next pull of the set. Without it, a job deleted while its set downloads would hold the line behind it until
+     * the download ended. A pull of the same set by another caller isn't stopped: it waits on this one's lock on each
+     * file, and takes it over. The interrupt is this stop's alone, so it is cleared before the maker goes on to the next
+     * clip.
+     */
+    private Found found(String model, Stopper stop) {
+        try { return stop.during(Thread.currentThread()::interrupt, () -> find(model, Capability.VIDEO, true)); }
+        catch (RuntimeException e) {
+            if (stop.requested()) throw new CancellationException("stopped while its set was found");   // however it ended
+            throw e;
+        } finally {
+            if (stop.requested()) Thread.interrupted();
         }
     }
 
