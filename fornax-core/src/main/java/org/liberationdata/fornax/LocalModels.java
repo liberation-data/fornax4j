@@ -732,13 +732,19 @@ public final class LocalModels {
      * asked of it. An image set that takes reference images ({@link ModelCatalog#takesRefImages}) edits them too
      * ({@link Capability#IMAGE_EDIT}), and one that needs one to edit ({@link ModelCatalog#needsRefImage}) has only
      * that: it draws nothing from a prompt alone. A transcription model whisper.cpp runs times its words
-     * ({@link Capability#WORD_TIMES}): a whisper.cpp file (the only transcription model by file or reference) or a set
-     * that isn't {@link #textOnly}, as the catalogue declares for its own. One mapping, so a model has the same traits
+     * ({@link Capability#WORD_TIMES}) and takes a language ({@link Capability#LANGUAGE}): a whisper.cpp file (the only
+     * transcription model by file or reference) or a set that isn't {@link #textOnly}, as the catalogue declares for
+     * its own. A text-only set takes a language where the catalogue declares it does, as only the engine's recogniser
+     * knows (LFM3-Audio's prompt names one; Qwen3-ASR detects it itself). One mapping, so a model has the same traits
      * in-process as on a server.
      */
     public static Set<Capability> traits(Capability use, ModelSet set) {
         if (use == Capability.TRANSCRIPTION && (set == null || set.kind() == Kind.TRANSCRIPTION && !textOnly(set)))
-            return Collections.unmodifiableSet(EnumSet.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES));
+            return Collections.unmodifiableSet(
+                    EnumSet.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES, Capability.LANGUAGE));
+        if (use == Capability.TRANSCRIPTION && textOnly(set)
+                && ModelCatalog.declared(set).contains(Capability.LANGUAGE))
+            return Collections.unmodifiableSet(EnumSet.of(Capability.TRANSCRIPTION, Capability.LANGUAGE));
         if (set == null || BY_FILE.contains(use)) return Collections.unmodifiableSet(EnumSet.of(use));
         if (use == Capability.IMAGE && ModelCatalog.needsRefImage(set)) return Set.of(Capability.IMAGE_EDIT);
         if (use == Capability.IMAGE && ModelCatalog.takesRefImages(set))

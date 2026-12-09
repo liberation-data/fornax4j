@@ -441,13 +441,25 @@ abstract class ModelsContract {
      * sets, which give text alone, haven't; so {@code models(WORD_TIMES)} finds Whisper's alone.
      */
     @Test void whetherATranscriptionModelTimesItsWordsIsListedTheSameWhereverItRuns() {
-        var timed = Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES);
+        var timed = Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES, Capability.LANGUAGE);
         assertEquals(timed, listed().get(TRANSCRIPTION).capabilities(), "a Whisper set, before a load");
         for (String id : List.of(ASR, ASR_LARGE))
             assertEquals(Set.of(Capability.TRANSCRIPTION), listed().get(id).capabilities(), id);
         assertEquals(timed, fornax.load(TRANSCRIPTION).capabilities(), "loaded");
         assertEquals(timed, listed().get(TRANSCRIPTION).capabilities());
         assertEquals(List.of(TRANSCRIPTION), fornax.models(Capability.WORD_TIMES).stream().map(ModelInfo::id).toList());
+    }
+
+    /**
+     * Whether a transcription model takes a language is listed the same in-process and on a server (#691), so a caller
+     * can leave one out before the call: a Whisper set has {@code LANGUAGE}, and Qwen3-ASR's sets, which detect it
+     * themselves and refuse any, haven't; so {@code models(LANGUAGE)} finds Whisper's alone of these.
+     */
+    @Test void whetherATranscriptionModelTakesALanguageIsListedTheSameWhereverItRuns() {
+        assertTrue(listed().get(TRANSCRIPTION).capabilities().contains(Capability.LANGUAGE), "a Whisper set");
+        for (String id : List.of(ASR, ASR_LARGE))
+            assertFalse(listed().get(id).capabilities().contains(Capability.LANGUAGE), id);
+        assertEquals(List.of(TRANSCRIPTION), fornax.models(Capability.LANGUAGE).stream().map(ModelInfo::id).toList());
     }
 
     // ---- calls ----

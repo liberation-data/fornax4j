@@ -2,7 +2,10 @@ package org.liberationdata.fornax.llama;
 
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Weights;
 import org.liberationdata.fornax.llama.SpeechRecognition.Recogniser;
@@ -169,6 +172,19 @@ class SpeechRecognitionTest {
         assertEquals(Recogniser.DEFAULT, Recogniser.of(ModelCatalog.require("whisper-base.en")), "no gguf part");
         assertEquals(Recogniser.DEFAULT, Recogniser.of(null));
         assertEquals("whisper-large-v3-turbo, whisper-base.en, lfm3-audio-asr", SpeechRecognition.languageIds());
+    }
+
+    /**
+     * The catalogue says a transcription set takes a language ({@code LANGUAGE}, #691) exactly where its engine does,
+     * so the two can't drift: whisper.cpp always, a llama.cpp set where its weights' recogniser
+     * {@link Recogniser#takesLanguage}; and {@link LocalModels#traits}, which lists it, says the same.
+     */
+    @Test void theCatalogueSaysASetTakesALanguageExactlyWhereItsEngineDoes() {
+        for (ModelSet m : ModelCatalog.of(ModelSet.Kind.TRANSCRIPTION)) {
+            boolean takes = m.engine().equals("whisper.cpp") || Recogniser.of(m).takesLanguage();
+            assertEquals(takes, ModelCatalog.declared(m).contains(Capability.LANGUAGE), m.id());
+            assertEquals(takes, LocalModels.traits(Capability.TRANSCRIPTION, m).contains(Capability.LANGUAGE), m.id());
+        }
     }
 
     /** A language the model doesn't take is refused before the model is asked, even for audio too short to hear. */

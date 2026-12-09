@@ -165,7 +165,9 @@ class ModelCatalogTest {
                 case EMBEDDING -> assertEquals(Set.of(Capability.EMBEDDING), c, m.id());
                 case SPEECH -> assertEquals(Set.of(Capability.SPEECH), c, m.id());
                 case TRANSCRIPTION -> assertEquals(m.engine().equals("whisper.cpp")
-                        ? Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES) : Set.of(Capability.TRANSCRIPTION), c, m.id());
+                        ? Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES, Capability.LANGUAGE)
+                        : m.id().equals("lfm3-audio-asr") ? Set.of(Capability.TRANSCRIPTION, Capability.LANGUAGE)
+                        : Set.of(Capability.TRANSCRIPTION), c, m.id());
                 case IMAGE -> assertEquals(ModelCatalog.needsRefImage(m) ? Set.of(Capability.IMAGE_EDIT)
                         : ModelCatalog.takesRefImages(m) ? Set.of(Capability.IMAGE, Capability.IMAGE_EDIT)
                         : Set.of(Capability.IMAGE), c, m.id());
@@ -232,7 +234,8 @@ class ModelCatalogTest {
         assertEquals(List.of("LiquidAI/LFM3-Audio-2B-GGUF", "LFM3-Audio-2B-Q8_0.gguf", "mmproj-LFM3-Audio-2B-F16.gguf"),
                 List.of(gguf.repo(), gguf.file(), speech.part("mmproj").orElseThrow().primary().file()));
         assertEquals(Set.of(Capability.SPEECH), speech.capabilities());
-        assertEquals(Set.of(Capability.TRANSCRIPTION), asr.capabilities(), "no word times: nothing to shift by its lead-in");
+        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.LANGUAGE), asr.capabilities(),
+                "no word times (nothing to shift by its lead-in), but its prompt names a language");
         assertFalse(speech.gated() || asr.gated());
         assertEquals(speech, ModelCatalog.pulling(speech.parts().stream().map(ModelSet.Part::primary).toList()).orElseThrow());
     }

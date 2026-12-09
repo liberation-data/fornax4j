@@ -293,18 +293,22 @@ class StudioServerTest {
     }
 
     /**
-     * A transcription model says whether it times its words (#582), here as a server would, so the Transcribe window's
-     * Word times option knows before a run: Whisper's presets and sets {@code word_times}, Qwen3-ASR's not.
+     * A transcription model says whether it times its words (#582) and takes a language (#691), here as a server would,
+     * so the Transcribe window's Word times option knows before a run: Whisper's presets and sets {@code word_times}
+     * and {@code language}, LFM3-Audio's {@code language} alone, Qwen3-ASR's neither.
      */
     @SuppressWarnings("unchecked")
     @Test void eachTranscriptionModelAndSetSaysWhetherItTimesItsWords() throws Exception {
-        assertEquals(List.of("transcription", "word_times"), model("transcription:whisper-base.en").get("capabilities"));
-        assertEquals(List.of("transcription", "word_times"), model("transcription:whisper-large-v3-turbo").get("capabilities"));
+        var whisper = List.of("transcription", "word_times", "language");
+        assertEquals(whisper, model("transcription:whisper-base.en").get("capabilities"));
+        assertEquals(whisper, model("transcription:whisper-large-v3-turbo").get("capabilities"));
         assertEquals(List.of("transcription"), model("transcription:qwen3-asr-0.6b").get("capabilities"));
+        assertEquals(List.of("transcription", "language"), model("transcription:lfm3-audio").get("capabilities"));
         var sets = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
                 .map(o -> (Map<String, Object>) o).collect(java.util.stream.Collectors.toMap(m -> (String) m.get("id"), m -> m));
-        assertEquals(List.of("transcription", "word_times"), sets.get("whisper-base.en").get("capabilities"));
+        assertEquals(whisper, sets.get("whisper-base.en").get("capabilities"));
         assertEquals(List.of("transcription"), sets.get("qwen3-asr-1.7b").get("capabilities"));
+        assertEquals(List.of("transcription", "language"), sets.get("lfm3-audio-asr").get("capabilities"));
     }
 
     /**

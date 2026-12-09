@@ -517,8 +517,9 @@ class InProcessProviderTest {
         assertEquals(Set.of(Capability.CHAT, Capability.VISION), LocalModels.traits(Capability.CHAT,
                 org.liberationdata.fornax.hub.ModelCatalog.byName("qwen3-vl-4b").orElseThrow()));
         assertEquals(Set.of(Capability.CHAT), LocalModels.traits(Capability.CHAT, null));
-        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES), LocalModels.traits(Capability.TRANSCRIPTION, null),
-                "a whisper.cpp file times its words");
+        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES, Capability.LANGUAGE),
+                LocalModels.traits(Capability.TRANSCRIPTION, null),
+                "a whisper.cpp file times its words and takes a language");
         assertEquals(Set.of(Capability.EMBEDDING), LocalModels.traits(Capability.EMBEDDING, null));
     }
 

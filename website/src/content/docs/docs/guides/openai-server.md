@@ -62,7 +62,7 @@ Each model in `GET /v1/models` has a `title` to show people: a language, embeddi
 its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
 changes, else its `id` (also for a name with a control or format character, such as a right-to-left override, or longer than 256 characters). A
 request still names a model by its `id`. Each has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `stems`, `song`, `video`). A reranker is
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `language`, `stems`, `song`, `video`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `max_context_length`, the
@@ -126,7 +126,10 @@ request on: a vision model with `--engine jitllm`. An image set that edits has `
 A transcription model that times each word lists `word_times` beside `transcription`: Whisper's sets and any
 whisper.cpp file, whose `verbose_json` has `words`, but not Qwen3-ASR's, which give text alone and refuse a request for
 times ([below](#speech-and-transcription)). A server from before `word_times` lists it for no model, so a client should
-read its absence as "no, or not known", not "no".
+read its absence as "no, or not known", not "no". A transcription model that takes a `language` lists `language` too:
+Whisper's sets, any whisper.cpp file and `lfm3-audio-asr`, but not Qwen3-ASR's, which detect it themselves and refuse
+one with a 400; a client that sends a language by habit can leave it out for those, and read the trait's absence the
+same way.
 
 Fornax4j Studio lists these same `capabilities` for each model it shows from a server (its `GET /api/models`), and the
 same traits, worked out the same way, for the models on its own computer and the catalogue's sets, so its Tools segment
@@ -362,7 +365,7 @@ resample to whisper's 16 kHz a 400 naming `file`, as fornax-api's in-process tra
 
 `qwen3-asr-0.6b`, `qwen3-asr-1.7b` and `lfm3-audio-asr` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
 faster, but with no times, and the language detected but not said. They are listed with `kind: transcription` and
-`capabilities: ["transcription"]`, where Whisper's sets list `["transcription", "word_times"]`, and load, pin and count against the memory budget as any model does (their GGUF,
+`capabilities: ["transcription"]` (`["transcription", "language"]` for `lfm3-audio-asr`), where Whisper's sets list `["transcription", "word_times", "language"]`, and load, pin and count against the memory budget as any model does (their GGUF,
 their audio mmproj and an 8192-token KV cache). For them `json` and `text` are as Whisper's, and `verbose_json` is
 OpenAI's shape without its optional `segments` and `words`, which a model with no times can't fill, and with
 `language: null`:

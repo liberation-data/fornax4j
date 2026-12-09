@@ -621,11 +621,26 @@ class LocalModelsTest {
     @Test void aTranscriptionModelWhisperRunsTimesItsWords() {
         for (ModelSet s : ModelCatalog.of(ModelSet.Kind.TRANSCRIPTION))
             assertEquals(ModelCatalog.declared(s), LocalModels.traits(Capability.TRANSCRIPTION, s), s.id());
-        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES),
-                LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("whisper-base.en")));
+        var whisper = Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES, Capability.LANGUAGE);
+        assertEquals(whisper, LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("whisper-base.en")));
         assertEquals(Set.of(Capability.TRANSCRIPTION), LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("qwen3-asr-0.6b")));
-        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES), LocalModels.traits(Capability.TRANSCRIPTION, null));
+        assertEquals(whisper, LocalModels.traits(Capability.TRANSCRIPTION, null));
         assertEquals(Set.of(), LocalModels.traits(Capability.TRANSCRIPTION, ModelCatalog.require("qwen3-4b")));
+    }
+
+    /**
+     * Which transcription models take a language (#691): Whisper's sets, a whisper.cpp file (no set) and LFM3-Audio's
+     * set, whose prompt names one, but not Qwen3-ASR's, which detect it themselves; LFM3-Audio's gives text alone.
+     */
+    @Test void aTranscriptionModelSaysWhetherItTakesALanguage() {
+        java.util.function.Function<String, Set<Capability>> traits =
+                id -> LocalModels.traits(Capability.TRANSCRIPTION, id == null ? null : ModelCatalog.require(id));
+        for (String id : List.of("whisper-large-v3-turbo", "whisper-base.en"))
+            assertTrue(traits.apply(id).contains(Capability.LANGUAGE), id);
+        assertTrue(traits.apply(null).contains(Capability.LANGUAGE), "a whisper.cpp file");
+        assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.LANGUAGE), traits.apply("lfm3-audio-asr"));
+        for (String id : List.of("qwen3-asr-0.6b", "qwen3-asr-1.7b"))
+            assertEquals(Set.of(Capability.TRANSCRIPTION), traits.apply(id), id);
     }
 
     /** The Hub not having a reference is an unknown model; the Hub failing otherwise is an I/O failure. */

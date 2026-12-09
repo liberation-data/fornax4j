@@ -131,7 +131,9 @@ public final class ModelCatalog {
      * Each set's {@link ModelSet#capabilities}, by id: what {@link #declared} gives. A chat model's are what its template
      * gives less what the model hasn't got, so a request it can't take is refused before it downloads; checked against
      * the GGUFs by {@code CatalogueTraitsIT}. A transcription set times its words ({@code WORD_TIMES}) where whisper.cpp
-     * runs it, as {@code LocalModels.traits} says too. A voice activity detector has none, as nothing asks one by name.
+     * runs it, as {@code LocalModels.traits} says too, and takes a language ({@code LANGUAGE}) where whisper.cpp runs
+     * it or its llama.cpp prompt names one (LFM3-Audio's; Qwen3-ASR detects it itself), checked against the engine's
+     * recogniser by {@code SpeechRecognitionTest}. A voice activity detector has none, as nothing asks one by name.
      */
     private static final Map<String, Set<Capability>> CAPABILITIES = Map.ofEntries(
             Map.entry("qwen3-0.6b", EnumSet.of(CHAT, TOOLS, THINKING)),
@@ -163,11 +165,11 @@ public final class ModelCatalog {
             Map.entry("zonos3-mini", EnumSet.of(SPEECH)),
             Map.entry("voxcpm2", EnumSet.of(SPEECH)),
             Map.entry("lfm3-audio", EnumSet.of(SPEECH)),
-            Map.entry("whisper-large-v3-turbo", EnumSet.of(TRANSCRIPTION, WORD_TIMES)),
-            Map.entry("whisper-base.en", EnumSet.of(TRANSCRIPTION, WORD_TIMES)),
+            Map.entry("whisper-large-v3-turbo", EnumSet.of(TRANSCRIPTION, WORD_TIMES, LANGUAGE)),
+            Map.entry("whisper-base.en", EnumSet.of(TRANSCRIPTION, WORD_TIMES, LANGUAGE)),
             Map.entry("qwen3-asr-0.6b", EnumSet.of(TRANSCRIPTION)),
             Map.entry("qwen3-asr-1.7b", EnumSet.of(TRANSCRIPTION)),
-            Map.entry("lfm3-audio-asr", EnumSet.of(TRANSCRIPTION)),
+            Map.entry("lfm3-audio-asr", EnumSet.of(TRANSCRIPTION, LANGUAGE)),
             Map.entry("flux2-klein", EnumSet.of(IMAGE, IMAGE_EDIT)),
             Map.entry("qwen-image", EnumSet.of(IMAGE)),
             Map.entry("qwen-image-edit", EnumSet.of(IMAGE_EDIT)),

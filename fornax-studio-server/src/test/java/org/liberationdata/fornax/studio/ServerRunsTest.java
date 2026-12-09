@@ -50,9 +50,9 @@ class ServerRunsTest {
         served.put("flux2-klein", List.of("image", "image_edit"));
         served.put("acme/painter", List.of("image_edit"));   // no preset of this computer's: its traits say what it takes
         served.put("ace-step-turbo", List.of("song"));
-        served.put("whisper-base.en", List.of("transcription", "word_times"));
+        served.put("whisper-base.en", List.of("transcription", "word_times", "language"));
         served.put("qwen3-asr-0.6b", List.of("transcription"));
-        served.put("lfm3-audio-asr", List.of("transcription"));
+        served.put("lfm3-audio-asr", List.of("transcription", "language"));
         remote.served = served;
         // every kind stubbed here, so that a run on this computer would answer rather than fail: none must
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));

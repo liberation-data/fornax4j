@@ -1146,7 +1146,7 @@
       "module" : "fornax-whisper"
     },
     "line" : "Speech to text in 99 languages, with a time for every word.",
-    "capabilities" : [ "transcription", "word_times" ],
+    "capabilities" : [ "transcription", "word_times", "language" ],
     "segments" : [ "audio" ],
     "featured" : true,
     "gated" : false,
@@ -1182,7 +1182,7 @@
       "module" : "fornax-whisper"
     },
     "line" : "Small, fast English speech to text.",
-    "capabilities" : [ "transcription", "word_times" ],
+    "capabilities" : [ "transcription", "word_times", "language" ],
     "segments" : [ "audio" ],
     "featured" : false,
     "gated" : false,
@@ -1302,7 +1302,7 @@
       "module" : "fornax-llama"
     },
     "line" : "LiquidAI's audio model hearing: speech to text. Read its license.",
-    "capabilities" : [ "transcription" ],
+    "capabilities" : [ "transcription", "language" ],
     "segments" : [ "audio" ],
     "featured" : false,
     "gated" : false,

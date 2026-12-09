@@ -54,8 +54,9 @@ class WhisperProviderTest {
     void isFoundThroughServiceLoader() {
         assertTrue(ServiceLoader.load(LocalProvider.Factory.class).stream().anyMatch(p -> p.type() == WhisperProvider.Factory.class));
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
-            assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES),
-                    fornax.transcriber("whisper-base.en").capabilities(), "a Whisper set times its words (#582)");
+            assertEquals(Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES, Capability.LANGUAGE),
+                    fornax.transcriber("whisper-base.en").capabilities(),
+                    "a Whisper set times its words (#582) and takes a language (#691)");
         }
     }
 
@@ -63,7 +64,8 @@ class WhisperProviderTest {
     void opensWhisperModelsOnly() throws Exception {
         try (var p = provider()) {
             assertEquals(Set.of(Capability.TRANSCRIPTION), p.capabilities());
-            var timed = Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES);   // a whisper.cpp file's too (#582)
+            // a whisper.cpp file's too (#582, #691)
+            var timed = Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES, Capability.LANGUAGE);
             assertEquals(timed, p.open("ggerganov/whisper.cpp:ggml-base.en.bin").capabilities());
             Path file = Files.writeString(dir.resolve("my-whisper.bin"), "not loaded");
             assertEquals(timed, p.open(file.toString()).capabilities());

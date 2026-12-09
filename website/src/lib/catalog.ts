@@ -126,7 +126,7 @@ export const sizeBand = (bytes: number): string => SIZE_BANDS.find((b) => bytes 
 /** Trait names for people, from the wire spelling. */
 const TRAITS: Record<string, string> = {
     chat: 'Chat', vision: 'Vision', audio_input: 'Hears audio', tools: 'Tools', generic_tools: 'Generic tools', thinking: 'Thinking',
-    embedding: 'Embeddings', rerank: 'Rerank', transcription: 'Transcription', word_times: 'Word times', speech: 'Speech', image: 'Image', image_edit: 'Image edit',
+    embedding: 'Embeddings', rerank: 'Rerank', transcription: 'Transcription', word_times: 'Word times', language: 'Language', speech: 'Speech', image: 'Image', image_edit: 'Image edit',
     video: 'Video', song: 'Song', stems: 'Stems', detection: 'Detection', segmentation: 'Segmentation', ocr: 'OCR', translation: 'Translation',
 };
 export const traitLabel = (wire: string): string => TRAITS[wire] ?? wire;
