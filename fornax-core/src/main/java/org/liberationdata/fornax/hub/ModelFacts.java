@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.hub;
 
+import org.liberationdata.fornax.api.internal.Titles;
+
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Map;
@@ -32,19 +34,11 @@ public record ModelFacts(Integer dimensions, Integer contextLength, String name)
                 name(h.get("general.name")));
     }
 
-    /** The longest {@code general.name} taken as a name: a header may hold 1 MiB there, and every listing carries it. */
-    static final int MAX_NAME = 256;
-
     /**
-     * {@code general.name}, trimmed, if it is one to show people; else none, so the model is shown by its id. One with a
-     * control character ({@link RepoIndex#CONTROL}: a terminal escape, a line break) or longer than {@link #MAX_NAME}
-     * isn't: the file is anyone's, and its name goes as it is to every client that lists models.
+     * {@code general.name}, trimmed, if it is one to show people ({@link Titles#fit}); else none, so the model is shown
+     * by its id: the file is anyone's, and its name goes as it is to every client that lists models.
      */
-    private static String name(Object v) {
-        if (!(v instanceof String s)) return null;
-        String n = s.strip();
-        return n.isEmpty() || n.length() > MAX_NAME || RepoIndex.CONTROL.matcher(n).find() ? null : n;
-    }
+    private static String name(Object v) { return v instanceof String s ? Titles.fit(s) : null; }
 
     /**
      * The width a model embeds to: {@code embedding_length_out} where the header gives one (EmbeddingGemma's 768 over

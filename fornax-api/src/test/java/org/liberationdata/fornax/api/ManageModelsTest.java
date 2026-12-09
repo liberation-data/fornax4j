@@ -119,7 +119,8 @@ class ManageModelsTest {
                 + model("d", "downloading", 0, -1, -1, false) + ","
                 + "{\"id\":\"e\",\"size_bytes\":\"big\",\"disk_bytes\":-5},"
                 + "{\"id\":\"old\",\"loaded\":true,\"capabilities\":[\"chat\"]},{\"id\":\"older\"},"
-                + "{\"id\":\"bge-m3\",\"title\":\" BGE M3 \"},{\"id\":\"blank\",\"title\":\" \"},{\"id\":\"odd\",\"title\":7}]}");
+                + "{\"id\":\"bge-m3\",\"title\":\" BGE M3 \"},{\"id\":\"blank\",\"title\":\" \"},{\"id\":\"odd\",\"title\":7},"
+                + "{\"id\":\"esc\",\"title\":\"BGE\\u001b]0;x\\u0007\"},{\"id\":\"long\",\"title\":\"" + "x".repeat(257) + "\"}]}");
         try (Fornax fornax = remote()) {
             var tools = Set.of(Capability.CHAT, Capability.TOOLS);
             assertEquals(List.of(new ModelInfo("a", tools, ModelInfo.State.LOADED, 300, 300, 200, true, null, -1, -1, "chat"),
@@ -130,9 +131,11 @@ class ManageModelsTest {
                     new ModelInfo("old", Set.of(Capability.CHAT), ModelInfo.State.LOADED, 0, -1, -1, false),
                     new ModelInfo("older", Set.of()),
                     new ModelInfo("bge-m3", Set.of(), ModelInfo.State.NOT_LOADED, 0, -1, -1, false, null, -1, -1, null, "BGE M3"),
-                    new ModelInfo("blank", Set.of()), new ModelInfo("odd", Set.of())), fornax.models());
-            assertEquals(List.of("a", "b", "c", "d", "e", "old", "older", "BGE M3", "blank", "odd"),
-                    fornax.models().stream().map(ModelInfo::title).toList(), "the server's title, else the id");
+                    new ModelInfo("blank", Set.of()), new ModelInfo("odd", Set.of()),
+                    new ModelInfo("esc", Set.of()), new ModelInfo("long", Set.of())), fornax.models());
+            assertEquals(List.of("a", "b", "c", "d", "e", "old", "older", "BGE M3", "blank", "odd", "esc", "long"),
+                    fornax.models().stream().map(ModelInfo::title).toList(),
+                    "the server's title, else the id: also for one not fit to show (an escape, too long)");
         }
     }
 

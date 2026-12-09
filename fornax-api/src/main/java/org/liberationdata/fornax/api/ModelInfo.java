@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.api;
 
 import org.liberationdata.fornax.api.internal.DownloadFailures;
+import org.liberationdata.fornax.api.internal.Titles;
 
 import java.util.Objects;
 import java.util.Set;
@@ -52,7 +53,8 @@ import java.util.Set;
  *                      say what may be asked of it here, it says what the model is. Null where not known (a server from
  *                      before kinds were listed)
  * @param title         a name to show people for it: the model's own, as its file names it ("BGE M3", from a GGUF's
- *                      {@code general.name}), else its {@code id}. Never null: given none, or a blank one, it is the
+ *                      {@code general.name}), else its {@code id}. Never null: given none, a blank one, or one not fit
+ *                      to show (a control character, or over 256 characters, as a server's reply may hold), it is the
  *                      id. Only for showing: a model is always asked for by its id
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
@@ -90,7 +92,7 @@ public record ModelInfo(String id, Set<Capability> capabilities, State state, lo
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(state, "state");
         capabilities = Set.copyOf(capabilities);
-        title = title == null || title.isBlank() ? id : title.strip();
+        title = Objects.requireNonNullElse(Titles.fit(title), id);   // a server's reply is anyone's: as a file's name is
     }
 
     /** A model titled by its id. */
