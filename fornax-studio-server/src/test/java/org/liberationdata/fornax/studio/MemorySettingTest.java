@@ -4,15 +4,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import org.liberationdata.fornax.Budget;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -107,6 +110,23 @@ class MemorySettingTest {
         }
         new MemorySetting(file(), MACHINE, MemorySetting.Source.MACHINE, MACHINE).save(32.0);
         assertEquals(32 * GB, StudioServer.memory(file(), err, () -> MACHINE).budget().bytes(), "a good one saved over it is read");
+    }
+
+    /**
+     * A file that is there but can't be read (its permissions, a disk's error) isn't taken for an empty one: saving over
+     * it would lose what else it holds (every note on a model), so the save is refused, saying why, and it stays.
+     */
+    @Test void aFileThatCantBeReadIsntSavedOver() throws Exception {
+        Files.writeString(file(), "{\"budgetGb\": 8, \"notes\": {\"qwen3-0.6b\": \"kept\"}}");
+        Files.setPosixFilePermissions(file(), PosixFilePermissions.fromString("-w-------"));
+        try {
+            assumeFalse(Files.isReadable(file()), "this user reads a file whatever its permissions (root)");
+            var m = new MemorySetting(file(), MACHINE, MemorySetting.Source.MACHINE, MACHINE);
+            var e = assertThrows(IOException.class, () -> m.save(16.0));
+            assertTrue(e.getMessage().contains("can't be read, so it isn't saved over"), e.getMessage());
+            assertThrows(IOException.class, () -> MemorySetting.update(file(), all -> all.put("x", 1)));
+        } finally { Files.setPosixFilePermissions(file(), PosixFilePermissions.fromString("rw-------")); }
+        assertEquals("{\"budgetGb\": 8, \"notes\": {\"qwen3-0.6b\": \"kept\"}}", Files.readString(file()));
     }
 
     /** Saves at once (two Settings windows, a double click) each land whole, none failing on another's file. */

@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * The model budget chosen in Studio's Settings (fornax4j#638), kept in Studio's home as {@code settings.json}'s
@@ -110,32 +111,78 @@ final class MemorySetting {
     }
 
     /**
-     * Saves {@code gb} for the next start, or clears it (null), keeping anything else the file holds; written whole
-     * to a file beside it and moved over it, so a reader never sees half of one.
+     * Saves {@code gb} for the next start, or clears it (null), keeping anything else the file holds ({@link #update}).
      *
      * @throws IllegalArgumentException for a budget that isn't a number of GB above 0
      * @throws IllegalStateException    where there is nowhere to save
      */
     void save(Double gb) throws IOException {
         if (gb != null) bytes(gb);
-        if (file == null) throw new IllegalStateException("this server has nowhere to save settings");
-        // One save at a time: each reads the file, and all write the same part file before moving it over.
-        synchronized (SAVES) { write(gb); }
+        update(file, all -> {
+            if (gb == null) all.remove(KEY);
+            else all.put(KEY, gb);
+        });
     }
 
     private static final Object SAVES = new Object();
 
-    private void write(Double gb) throws IOException {
+    /**
+     * What {@code file} holds, to show: empty when there is no file, or one that can't be read or parsed, as
+     * {@link #saved} passes it over.
+     */
+    static Map<String, Object> read(Path file) {
+        try { return readToChange(file); }
+        catch (IOException e) { return new LinkedHashMap<>(); }
+    }
+
+    /**
+     * What {@code file} holds, as a map to change: empty when there is no file, or one that isn't JSON (passed over, as
+     * {@link #saved} passes it over), which the change then replaces.
+     *
+     * @throws IOException for a file that is there but can't be read (its permissions, a disk's error): taken for an
+     *                     empty one, the change would be saved over everything else it holds, every note and the budget
+     */
+    private static Map<String, Object> readToChange(Path file) throws IOException {
         Map<String, Object> all = new LinkedHashMap<>();
-        if (Files.exists(file)) {
-            try { all.putAll(Json.object(Files.readString(file))); }
-            catch (RuntimeException e) { /* a file that can't be read is replaced, as saved() passes it over */ }
+        if (file == null || !Files.exists(file)) return all;
+        String text;
+        try { text = Files.readString(file); }
+        catch (IOException e) {
+            throw new IOException(file + " can't be read, so it isn't saved over, which would lose what else it holds: " + e, e);
         }
-        if (gb == null) all.remove(KEY);
-        else all.put(KEY, gb);
-        Files.createDirectories(file.getParent());
-        Path part = file.resolveSibling(FILE + ".part");
-        Files.writeString(part, Json.write(all));
-        Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        try { all.putAll(Json.object(text)); }
+        catch (RuntimeException e) { /* not JSON: replaced, as saved() passes it over */ }
+        return all;
+    }
+
+    /**
+     * Changes what {@code file} holds and saves it whole ({@link #writeWhole}), keeping every key {@code change} doesn't
+     * touch: the budget, the notes on models ({@link ModelAbout}) and anything a later Studio adds share the one file.
+     * One change at a time: each reads the file, and all write the same part file before moving it over.
+     *
+     * @throws IOException           for a file that is there but can't be read, which is left as it is ({@link #readToChange})
+     * @throws IllegalStateException where there is nowhere to save ({@code file} null: a test's server)
+     */
+    static void update(Path file, Consumer<Map<String, Object>> change) throws IOException {
+        if (file == null) throw new IllegalStateException("this server has nowhere to save settings");
+        synchronized (SAVES) {
+            Map<String, Object> all = readToChange(file);
+            change.accept(all);
+            writeWhole(file, all);
+        }
+    }
+
+    /**
+     * Writes {@code json} to {@code file} whole, to a part file beside it moved over it, so a reader never sees half of
+     * one. One write at a time, whoever writes: writers of one file share its part file, and {@link ModelCards} locks
+     * only itself, so two on one home would otherwise interleave in it.
+     */
+    static void writeWhole(Path file, Object json) throws IOException {
+        synchronized (SAVES) {
+            Files.createDirectories(file.getParent());
+            Path part = file.resolveSibling(file.getFileName() + ".part");
+            Files.writeString(part, Json.write(json));
+            Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        }
     }
 }
