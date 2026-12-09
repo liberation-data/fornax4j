@@ -131,7 +131,8 @@ class LogprobsIT {
         assertNull(Json.get(off, "logprobs"), "none unless asked");
         assertEquals(content(five), content(off), "asking changes nothing of the reply");
 
-        // streamed: the same tokens as the response's, and as an unstreamed call's with the same seed, sampled freely
+        // streamed: the same tokens as the response's, sampled freely. Not compared with a second call's: a seed
+        // repeats a reply only where the logits do, and on a GPU they move with the batch (a slot's cached prompt)
         String sampled = "{\"messages\":[{\"role\":\"user\",\"content\":\"Write a short poem about the sea.\"}],"
                 + "\"temperature\":0.9,\"seed\":42,\"max_tokens\":40,\"enable_thinking\":false,\"logprobs\":true,\"top_logprobs\":3}";
         Streamed s = streamed(m, sampled);
@@ -139,8 +140,8 @@ class LogprobsIT {
         assertEquals(logprobs(whole), s.tokens(), "streamed as in the response");
         assertEquals(content(whole), s.content());
         Object unstreamed = Json.parse(m.chatJson(sampled, null));
-        assertEquals(content(unstreamed), s.content(), "the seed gives the same reply");
-        assertEquals(logprobs(unstreamed), s.tokens(), "streamed or not, the same logprobs");
+        assertArrayEquals(content(unstreamed).getBytes(StandardCharsets.UTF_8), bytes(logprobs(unstreamed)),
+                "unstreamed, the tokens are the content too");
         for (Object t : s.tokens()) {
             assertTrue(logprob(t) <= 0);
             assertEquals(3, list(Json.get(t, "top_logprobs")).size());
