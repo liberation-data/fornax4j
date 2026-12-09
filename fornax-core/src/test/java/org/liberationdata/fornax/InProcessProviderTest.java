@@ -945,6 +945,55 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A call's own memory is held against the budget while its work runs, and given back after (#460); one that can't
+     * fit fails the call as a load would, naming the model by its id and what the call does, its model left loaded.
+     */
+    @Test
+    void aCallsOwnMemoryIsHeldWhileItRuns() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String id = chatGguf("model.gguf").toString();
+            assertEquals(1000L, p.call(id, Capability.CHAT, (Engine e) -> p.holding(id, Capability.CHAT, "echoing", 1000,
+                    () -> p.pool().workingBytes())));
+            assertEquals(0, p.pool().workingBytes(), "given back");
+            assertThrows(IllegalStateException.class, () -> p.call(id, Capability.CHAT, (Engine x) -> p.holding(id,
+                    Capability.CHAT, "echoing", 1000, () -> { throw new IllegalStateException("the engine failed"); })));
+            assertEquals(0, p.pool().workingBytes(), "given back when the work fails, or the budget would shrink for good");
+            var e =assertThrows(NoRoomException.class, () -> p.call(id, Capability.CHAT, (Engine x) -> p.holding(id,
+                    Capability.CHAT, "echoing an hour", 1L << 50, () -> "no")));
+            assertTrue(e.getMessage().startsWith(id + " echoing an hour needs"), e.getMessage());
+            assertEquals(0, p.pool().workingBytes());
+            assertEquals(1, p.loaded.size(), "its model still loaded, not unloaded for it");
+        }
+    }
+
+    /**
+     * Where the runtime loads models only when told to, a call's own memory unloads none of the models the host loaded
+     * (#460): their next calls would be refused as not loaded. One that fits only with an idle model gone is refused.
+     */
+    @Test
+    void aCallsOwnMemoryUnloadsNothingWhereModelsLoadOnlyWhenTold() throws Exception {
+        String a = chatGguf("a.gguf").toString(), b = chatGguf("b.gguf").toString();
+        var d = explicit(hub(), false, a, b);
+        long size = Files.size(Path.of(a)) + 1000;
+        shared.put(LocalRuntime.class, new LocalRuntime(new LocalRuntime.Settings(d.hub(), 3 * size, 3 * size,
+                d.idleTimeout(), d.contextSize(), d.parallel(), d.models(), d.allowDownloads(), d.loading(),
+                d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log())));
+        try (var p = new Echo(shared, hub())) {
+            p.extraBytes = 1000;
+            LocalRuntime runtime = LocalRuntime.in(shared);
+            runtime.load(runtime.models().findDownloaded(a, Capability.CHAT));
+            runtime.load(runtime.models().findDownloaded(b, Capability.CHAT));
+            // as a request's load, a would be unloaded for it: it fits beside b alone
+            var e = assertThrows(NoRoomException.class, () -> p.call(b, Capability.CHAT, (Engine x) -> p.holding(b,
+                    Capability.CHAT, "echoing", 3 * size / 2, () -> "no")));
+            assertTrue(e.getMessage().contains("Nothing is unloaded"), e.getMessage());
+            assertTrue(p.loaded.stream().noneMatch(x -> x.closed), "a and b still loaded");
+            assertEquals("yes", p.call(b, Capability.CHAT, (Engine x) -> p.holding(b, Capability.CHAT, "echoing",
+                    size / 2, () -> "yes")), "within the budget as things are");
+        }
+    }
+
     /** Cancelled while its work runs, a stopping call stops the model, and the future is cancelled. */
     @Test
     void aStoppingCallCancelledWhileItRunsStopsTheModel() throws Exception {

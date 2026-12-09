@@ -141,6 +141,17 @@ public final class DemucsModel implements FailableModel {
     /** The stems it makes, in order: "drums", "bass", "other", "vocals" (then "guitar", "piano" for htdemucs_6s). */
     public List<String> sources() { return sources; }
 
+    /**
+     * About what separating {@code audio} takes beside the model (#460): the input's stereo copy for the engine, and
+     * each stem as the engine's output (its channels) and as the stereo arrays it is copied to (a mono model's channel
+     * copied twice, as both sides). 15 minutes of a 44.1 kHz song into 4 stereo stems is about 2.7 GB.
+     */
+    public long workingBytes(Audio audio) { return workingBytes(audio.left().length, sources.size(), channels); }
+
+    static long workingBytes(long frames, int sources, int channels) {
+        return frames * Float.BYTES * (2L + (long) sources * (channels + 2));
+    }
+
     /** The rate the model runs at (44100); input at another rate is resampled to it and the stems back. */
     public int sampleRate() { return sampleRate; }
 

@@ -173,6 +173,14 @@ try (var lease = pool.acquire("flux2-klein", ModelPool.sizeOf(flux, vae, qwen3),
 
 Any `AutoCloseable` can go in a pool, so the same pool can hold your own resources too.
 
+What a request makes beside its model can be held against the budget as well: `pool.hold(what, bytes)` admits
+`bytes` as a load of that size is admitted (idle models unloaded to make room, past the budget only while the floor
+holds; a `NoRoomException` naming `what` if not), and counts it until the hold is closed. Take it once the model is
+leased, so that the model isn't unloaded for its own request. `pool.hold(what, bytes, Admission.STRICT)` unloads
+nothing, as an explicit load: Fornax4j's calls hold that way where models load only when told to. Fornax4j's stem
+separation and Whisper transcription hold their decoded audio and output this way: 15 minutes of a song into four
+stereo stems is about 2.7 GB.
+
 ## Looking inside, and letting go
 
 <!-- snippet: ModelPoolGuide#entries -->

@@ -46,9 +46,15 @@ public final class DemucsProvider extends InProcessProvider implements Separatio
 
     @Override protected void stop(AutoCloseable model) { ((DemucsModel) model).cancel(); }
 
-    /** In one deterministic pass with the model's own overlap ({@link DemucsModel.Options#DEFAULT}). */
+    /**
+     * In one deterministic pass with the model's own overlap ({@link DemucsModel.Options#DEFAULT}), holding what it takes
+     * beside the model against the budget meanwhile ({@link DemucsModel#workingBytes}).
+     */
     @Override public Stems stems(String model, Audio audio) {
-        return call(model, Capability.STEMS, (DemucsModel m) -> m.separate(audio));
+        // its own memory held against the budget too: gigabytes for a long song (#460)
+        return call(model, Capability.STEMS, (DemucsModel m) -> holding(model, Capability.STEMS,
+                String.format(java.util.Locale.ROOT, "separating %.0f s of audio", audio.seconds()), m.workingBytes(audio),
+                () -> m.separate(audio)));
     }
 
     /** A stems.cpp model as a {@link StemSeparator}. */

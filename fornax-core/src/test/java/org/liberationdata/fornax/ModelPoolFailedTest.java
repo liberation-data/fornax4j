@@ -418,6 +418,21 @@ class ModelPoolFailedTest {
         try (var pool = new ModelPool(100, null, 0, 50, MadeUp.roomy(), new Stranded())) { use(pool, "big", 500); }
     }
 
+    /**
+     * While anything is kept, a request's own memory ({@link ModelPool#hold}) doesn't go past the budget either, however
+     * much the machine has free (#460): it is refused as a load would be, and nothing is held.
+     */
+    @Test void whileAnythingIsKeptNoHoldGoesPastTheBudget() throws Exception {
+        try (var pool = new ModelPool(100, null, 0, 50, MadeUp.roomy(), stranded)) {
+            fail(pool, "a", 60, true);
+            pool.unload("a");
+            refused("doesn't fit", () -> pool.hold("STEMS:x separating 9 s of audio", 41));
+            assertEquals(0, pool.workingBytes());
+            try (var held = pool.hold("STEMS:x separating 9 s of audio", 40)) { assertEquals(40, pool.workingBytes()); }
+            assertEquals(0, pool.workingBytes());
+        }
+    }
+
     /** A pinned model stays as surely as one in use: a load that can't fit beside it and what is kept unloads nothing. */
     @Test void whileAnythingIsKeptALoadThatCantFitBesideAPinnedModelUnloadsNothing() throws Exception {
         try (var pool = new ModelPool(100, null, 0, 100, MadeUp.roomy(), stranded)) {
