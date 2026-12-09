@@ -693,6 +693,25 @@ class FornaxServerTest {
     }
 
     /**
+     * A parameter the engine doesn't do yet is a 400 naming it, streamed or not, before any model is asked (so before a
+     * load); its value that asks for nothing goes on to the model (#393).
+     */
+    @Test void parametersNotDoneYetAreA400BeforeAnyModelIsAsked() throws Exception {
+        String ask = "\"model\": \"qwen3-4b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        for (String stream : List.of("false", "true"))
+            for (String[] bad : new String[][] {{"\"logprobs\": true", "logprobs"}, {"\"frequency_penalty\": 0.5", "frequency_penalty"},
+                    {"\"logit_bias\": {\"1\": 5}", "logit_bias"}, {"\"modalities\": [\"audio\"]", "modalities"}}) {
+                var r = post("/v1/chat/completions", "{" + ask + ", \"stream\": " + stream + ", " + bad[0] + "}");
+                assertEquals(400, r.statusCode(), bad[0] + ": " + r.body());
+                assertEquals(bad[1], get(json(r), "error", "param"), bad[0]);
+                assertEquals("invalid_request_error", get(json(r), "error", "type"), bad[0]);
+            }
+        assertEquals(List.of(), engines.requests, "no model was asked");
+        assertEquals(200, post("/v1/chat/completions", "{" + ask + ", \"logprobs\": false, \"frequency_penalty\": 0,"
+                + " \"logit_bias\": {}, \"modalities\": [\"text\"]}").statusCode());
+    }
+
+    /**
      * A client of a server lists each model with the traits it has in-process, over the same provider: a chat model's
      * template's (tools, thinking) among them, less what the catalogue knows its model hasn't got, so an application
      * picks a model for tools or thinking the same way either side.
