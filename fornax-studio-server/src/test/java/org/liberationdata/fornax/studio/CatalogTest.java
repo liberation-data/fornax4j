@@ -290,6 +290,8 @@ class CatalogTest {
             String refs = org.liberationdata.fornax.hub.ModelCatalog.needsRefImage(set) ? "required"
                     : org.liberationdata.fornax.hub.ModelCatalog.takesRefImages(set) ? "optional" : null;
             assertEquals(refs, m.defaults().get("refImages"), m.id());
+            assertEquals(refs == null ? null : (long) org.liberationdata.fornax.hub.ModelCatalog.maxRefImages(set),
+                    m.defaults().get("maxRefImages"), m.id());
         }
     }
 

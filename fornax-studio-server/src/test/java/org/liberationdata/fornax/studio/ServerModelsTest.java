@@ -449,6 +449,10 @@ class ServerModelsTest {
         assertEquals("required", ((Map<String, Object>) listed("image:qwen-image-edit").get("defaults")).get("refImages"));
         assertEquals("optional", ((Map<String, Object>) listed("image:flux2-klein").get("defaults")).get("refImages"));
         assertNull(((Map<String, Object>) listed("image:qwen-image-2512").get("defaults")).get("refImages"));
+        // and how many, as the server holds each set to
+        assertEquals(3L, ((Map<String, Object>) listed("image:qwen-image-edit").get("defaults")).get("maxRefImages"));
+        assertEquals(4L, ((Map<String, Object>) listed("image:flux2-klein").get("defaults")).get("maxRefImages"));
+        assertNull(((Map<String, Object>) listed("image:qwen-image-2512").get("defaults")).get("maxRefImages"));
         assertEquals(true, ((Map<String, Object>) listed("transcription:whisper-base.en").get("defaults")).get("words"));
         assertEquals(Map.of(), listed("speech:kokoro").get("defaults"));
 

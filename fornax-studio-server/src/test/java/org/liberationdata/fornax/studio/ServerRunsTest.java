@@ -19,6 +19,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -174,6 +175,11 @@ class ServerRunsTest {
         var none = post("/api/image", Json.obj("model", "image:qwen-image-edit", "prompt", "night"));
         assertEquals(400, none.statusCode(), none.body());
         assertTrue(none.body().contains("edits an image: add a reference image"), none.body());
+        // more than the set takes, which the server would refuse too
+        var many = post("/api/image", Json.obj("model", "image:qwen-image-edit", "prompt", "night",
+                "image", Collections.nCopies(4, png(32, 32))));
+        assertEquals(400, many.statusCode(), many.body());
+        assertTrue(many.body().contains("takes at most 3 reference images, not 4"), many.body());
         // no preset here: its traits on the server say it needs one
         var painter = post("/api/image", Json.obj("model", "image:acme/painter", "prompt", "night"));
         assertEquals(400, painter.statusCode(), painter.body());
@@ -199,6 +205,11 @@ class ServerRunsTest {
         var unwanted = post("/api/image", Json.obj("model", "image:acme/drawer", "prompt", "night", "image", png(64, 64)));
         assertEquals(400, unwanted.statusCode(), unwanted.body());
         assertTrue(unwanted.body().contains("takes no reference image"), unwanted.body());
+        // with no preset to say how many, at most MAX_REF_IMAGES, and the server holds it to its own
+        var many = post("/api/image", Json.obj("model", "image:acme/both", "prompt", "night",
+                "image", Collections.nCopies(StudioServer.MAX_REF_IMAGES + 1, png(32, 32))));
+        assertEquals(400, many.statusCode(), many.body());
+        assertTrue(many.body().contains("takes at most 4 reference images, not 5"), many.body());
         var unlisted = post("/api/image", Json.obj("model", "image:acme/ghost", "prompt", "night", "image", png(64, 64)));
         assertEquals(409, unlisted.statusCode(), unlisted.body());
         assertEquals(Placement.MODEL_NOT_SERVED, Json.object(unlisted.body()).get("code"));

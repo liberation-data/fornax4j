@@ -310,11 +310,15 @@ final class Catalog {
 
     /**
      * An image preset's defaults, with "refImages" as the catalogue's set takes them ({@link ModelCatalog#takesRefImages}):
-     * "required" for one that edits a picture, "optional" for one that may compose from some, and absent for the rest.
+     * "required" for one that edits a picture, "optional" for one that may compose from some, and absent for the rest;
+     * and "maxRefImages", the most it takes in one request ({@link ModelCatalog#maxRefImages}), as a server holds it to.
      */
     private static Map<String, Object> refImages(String set, Map<String, Object> defaults) {
         ModelSet m = ModelCatalog.require(set);
-        if (ModelCatalog.takesRefImages(m)) defaults.put("refImages", ModelCatalog.needsRefImage(m) ? "required" : "optional");
+        if (ModelCatalog.takesRefImages(m)) {
+            defaults.put("refImages", ModelCatalog.needsRefImage(m) ? "required" : "optional");
+            defaults.put("maxRefImages", (long) ModelCatalog.maxRefImages(m));
+        }
         return defaults;
     }
 
