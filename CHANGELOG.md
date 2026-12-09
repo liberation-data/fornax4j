@@ -4,13 +4,14 @@
 
 A request's own working memory now counts in the model budget, and the budget respects a container's memory limit.
 Fornax4j Server takes OpenAI's sampling penalties, `logit_bias` and `logprobs`; fornax-api says which transcription
-models take a language. The catalogue has embedding sets, and Studio's backend tells more about each model.
+models take a language. The catalogue has embedding sets, and Fornax4j Studio's backend tells more about each
+model.
 
 ### Behaviour changes
 
 - The default model budget now counts a container's memory limit, or any other on the process, such as a systemd scope's
-  `MemoryMax` (cgroup v2's `memory.max`). A Fornax4j Server or Studio in a 16 GB container on a 64 GB host works its
-  budget out from 16 GB, less a 4 GB floor, where it used to take the host's 64 GB less 16 GB. The pool's free-memory
+  `MemoryMax` (cgroup v2's `memory.max`). A Fornax4j Server or Fornax4j Studio in a 16 GB container on a 64 GB host
+  works its budget out from 16 GB, less a 4 GB floor, where it used to take the host's 64 GB less 16 GB. The pool's free-memory
   floor scales with the limit too. What a graphics card or an APU maps isn't charged to a container, so their share is
   still read from the host. `MemoryReader.allowed()` gives the memory the budget is worked out from, and the budget's
   reason says "this process's 16 GB memory limit" ([#644](https://github.com/liberation-data/fornax4j/issues/644)).
@@ -65,8 +66,8 @@ models take a language. The catalogue has embedding sets, and Studio's backend t
 
 ### Fornax4j Studio's backend
 
-- Studio transcribes with LFM3-Audio in a chosen language: its preset lists the 18 languages its prompt can name (a
-  `languages` default), and `/api/transcribe` takes one by code or name, here or with a Fornax4j Server (which takes it
+- Fornax4j Studio transcribes with LFM3-Audio in a chosen language: its preset lists the 18 languages its prompt can
+  name (a `languages` default), and `/api/transcribe` takes one by code or name, here or with a Fornax4j Server (which takes it
   since #608), refusing one it doesn't know before the model loads or the server is asked.
   `SpeechRecognition.Recogniser.languages()` gives them
   ([#660](https://github.com/liberation-data/fornax4j/issues/660)).
