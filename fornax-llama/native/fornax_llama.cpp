@@ -19,7 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <cerrno>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -538,6 +538,14 @@ int request_int(const common_json & req, const char * key, int dflt) {
     return (int) std::clamp(req.at(key).get<int64_t>(), (int64_t) INT32_MIN, (int64_t) INT32_MAX);
 }
 
+// A request's number as a float, which it must fit: a double past a float's range (1e300) made one is undefined
+// behaviour.
+float request_float(const common_json & v, const std::string & what) {
+    const double d = v.is_number() ? v.get<double>() : NAN;
+    if (!(std::fabs(d) <= FLT_MAX)) throw std::invalid_argument(what + " must be a number");
+    return (float) d;
+}
+
 // A request's "logit_bias", OpenAI's: an object from token ids (as strings) to a number added to that token's logit, or
 // false to ban it, as llama-server takes it. Network input, so an id that isn't a whole number in the model's vocabulary
 // is refused (an exception: rc 7, a 400), where llama-server drops it: a reply made without a bias the caller asked for
@@ -550,17 +558,15 @@ std::vector<llama_logit_bias> chat_logit_bias(const common_json & req, const lla
     if (!bias.is_object()) throw std::invalid_argument("logit_bias must be an object from token ids to biases");
     const int64_t n_vocab = llama_vocab_n_tokens(vocab);
     for (const auto & [key, value] : bias.items()) {
-        errno = 0;
-        char * end = nullptr;
-        const long long id = key.empty() ? -1 : std::strtoll(key.c_str(), &end, 10);
-        if (key.empty() || *end != 0 || errno == ERANGE || id < 0 || id >= n_vocab)
+        // digits alone, without a leading 0: " 7", "+7" and "007" would each be 7, and two keys for one token add up
+        const bool digits = !key.empty() && key.size() <= 10 && (key == "0" || key[0] != '0')
+                            && std::all_of(key.begin(), key.end(), [](unsigned char c) { return std::isdigit(c); });
+        const long long id = digits ? std::stoll(key) : -1;
+        if (id < 0 || id >= n_vocab)
             throw std::invalid_argument("logit_bias: " + key + " isn't a token id of this model (0 to "
                                         + std::to_string(n_vocab - 1) + ")");
-        float b;
-        if (value.is_number()) b = value.get<float>();
-        else if (value.is_boolean() && !value.get<bool>()) b = -INFINITY;  // llama-server's ban
-        else throw std::invalid_argument("logit_bias: token " + key + "'s bias must be a number");
-        if (std::isnan(b)) throw std::invalid_argument("logit_bias: token " + key + "'s bias must be a number");
+        const float b = value.is_boolean() && !value.get<bool>() ? -INFINITY  // llama-server's ban
+                        : request_float(value, "logit_bias: token " + key + "'s bias");
         out.push_back({(llama_token) id, b});
     }
     return out;
@@ -578,7 +584,7 @@ common_params_sampling chat_sampling(const common_json & req, const common_chat_
     sp.top_k = request_int(req, "top_k", 40);
     int64_t seed = req.value("seed", (int64_t) -1);
     sp.seed = seed < 0 ? LLAMA_DEFAULT_SEED : (uint32_t) seed;
-    auto number = [&](const char * key) { return req.contains(key) && !req.at(key).is_null() ? req.at(key).get<float>() : 0.0f; };
+    auto number = [&](const char * key) { return req.contains(key) && !req.at(key).is_null() ? request_float(req.at(key), key) : 0.0f; };
     sp.penalty_freq    = number("frequency_penalty");
     sp.penalty_present = number("presence_penalty");
     sp.logit_bias      = chat_logit_bias(req, vocab);

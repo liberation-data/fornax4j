@@ -128,7 +128,8 @@ public final class Requests {
     /** The most a {@code logit_bias} may add to or take from a token's logit, as OpenAI's. */
     public static final int MAX_LOGIT_BIAS = 100;
     private static final String LOGIT_BIAS_KEYS = "logit_bias's keys must be token ids (whole numbers, 0 or more)";
-    private static final Pattern TOKEN_ID = Pattern.compile("\\d{1,10}");
+    /** Digits without a leading 0, as the engine takes them: "007" and "7" would be two keys for one token, adding up. */
+    private static final Pattern TOKEN_ID = Pattern.compile("0|[1-9]\\d{0,9}");
 
     /**
      * A request's {@code logit_bias} as OpenAI's takes it, an object from token ids (as strings: JSON's keys are) to
@@ -136,7 +137,7 @@ public final class Requests {
      * model's vocabulary only the engine knows, once the model is loaded: it refuses one that isn't.
      *
      * @return the biases, or null for none
-     * @throws IllegalArgumentException for another value, a key that isn't a whole number from 0 to
+     * @throws IllegalArgumentException for another value, a key that isn't a whole number (without a leading 0) from 0 to
      *                                  {@link Integer#MAX_VALUE}, or a bias that isn't a number in range
      */
     public static Map<String, Object> logitBias(Object bias) {

@@ -8,8 +8,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * OpenAI's {@code logit_bias}, {@code frequency_penalty} and {@code presence_penalty} reach llama.cpp's sampler, on a
- * serial model and in a slot (the two places a chat's sampling is built), and a token id the model hasn't got is
- * refused rather than read past the vocabulary (#666). Greedy, so each reply is the one the logits make. Against Qwen3
+ * serial model and in a slot (the two places a chat's sampling is built), and a token id the model hasn't got (or a
+ * key that isn't one written plainly, or a value that isn't a float) is refused rather than read past the vocabulary
+ * (#666). Greedy, so each reply is the one the logits make. Against Qwen3
  * 0.6B, when it's in the Hugging Face cache and the native library is built; skipped otherwise.
  */
 class SamplingPenaltiesIT {
@@ -44,12 +45,20 @@ class SamplingPenaltiesIT {
     }
 
     private static void anIdPastTheVocabularyIsRefused(LlamaModel m) {
-        for (String id : new String[] {String.valueOf(N_VOCAB), "2147483647", "-1", "Paris"}) {
+        for (String id : new String[] {String.valueOf(N_VOCAB), "2147483647", "-1", "Paris", "+5", " 5", "05", ""}) {
             var e = assertThrows(IllegalStateException.class, () -> m.chatJson(ask(CAPITAL, 4, "\"logit_bias\":{\"" + id + "\":5}"), null));
             assertTrue(e.getMessage().contains("(rc=7)") && e.getMessage().contains("logit_bias: " + id
                     + " isn't a token id of this model (0 to " + (N_VOCAB - 1) + ")"), e.getMessage());
         }
         assertTrue(reply(m, ask(CAPITAL, 8, "\"logit_bias\":{\"" + (N_VOCAB - 1) + "\":0}")).contains("Paris"), "the last id is one");
+        // 1e300 is a double past a float's range: refused, as anything not a float holds, rather than made one
+        for (String[] bad : new String[][] {{"\"logit_bias\":{\"5\":1e300}", "logit_bias: token 5's bias must be a number"},
+                {"\"logit_bias\":{\"5\":\"5\"}", "logit_bias: token 5's bias must be a number"},
+                {"\"frequency_penalty\":-1e300", "frequency_penalty must be a number"},
+                {"\"presence_penalty\":\"high\"", "presence_penalty must be a number"}}) {
+            var e = assertThrows(IllegalStateException.class, () -> m.chatJson(ask(CAPITAL, 4, bad[0]), null), bad[0]);
+            assertTrue(e.getMessage().contains("(rc=7)") && e.getMessage().endsWith(bad[1]), e.getMessage());
+        }
     }
 
     @Test void logitBiasSteersAndRefusesOnASerialModel() {
