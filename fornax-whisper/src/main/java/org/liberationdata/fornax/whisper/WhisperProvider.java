@@ -62,7 +62,10 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
      */
     @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
         var options = options(language, prompt);
-        return call(model, Capability.TRANSCRIPTION, (WhisperModel m) -> m.transcribe(audio, options));
+        // its own memory held against the budget too (#460)
+        return call(model, Capability.TRANSCRIPTION, (WhisperModel m) -> holding(model, Capability.TRANSCRIPTION,
+                String.format(java.util.Locale.ROOT, "transcribing %.0f s of audio", audio.seconds()),
+                WhisperModel.workingBytes(audio), () -> m.transcribe(audio, options)));
     }
 
     /** whisper's defaults with the route's language and prompt (null for none): apart, to be checked without a model. */

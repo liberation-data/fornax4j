@@ -978,6 +978,48 @@ class ModelPoolTest {
     }
 
     /** A pool with this budget on a machine with plenty free, so that going over the budget is up to the floor alone. */
+    // ---- a request's own memory (#460) ----
+
+    /** A hold counts in the budget while it is held: a load after it makes room for both, and closing it gives it back. */
+    @Test
+    void aHoldCountsInTheBudgetUntilItIsClosed() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(400L), 100)) {
+            pool.acquire("a", 40, () -> new Fake("a", log)).close();
+            pool.acquire("b", 40, () -> new Fake("b", log)).close();
+            ModelPool.Hold held = pool.hold("c:x separating 9 s of audio", 50);   // a, the least recent, is unloaded for it
+            assertEquals(List.of("load a", "load b", "close a"), log);
+            assertEquals(50, pool.workingBytes());
+            pool.acquire("d", 40, () -> new Fake("d", log)).close();   // b goes too: the hold stays
+            assertEquals(List.of("load a", "load b", "close a", "close b", "load d"), log);
+            held.close();
+            held.close();   // again: nothing more is given back
+            assertEquals(0, pool.workingBytes());
+            pool.acquire("e", 60, () -> new Fake("e", log)).close();   // fits beside d now, without unloading it
+            assertEquals(List.of("load a", "load b", "close a", "close b", "load d", "load e"), log);
+            try (var none = pool.hold("c:x", 0)) { assertEquals(0, pool.workingBytes()); }
+        }
+    }
+
+    /**
+     * A hold that doesn't fit, with the models in use and going over the budget breaking the floor, is refused as a
+     * load would be, naming what it is for; models in use aren't unloaded for it, and nothing is held.
+     */
+    @Test
+    void aHoldThatDoesntFitIsRefusedNamingItsWork() {
+        List<String> log = new ArrayList<>();
+        var machine = new Machine(400L);
+        try (var pool = on(machine, 100); var a = pool.acquire("a", 80, () -> new Fake("a", log))) {
+            NoRoomException e = assertThrows(NoRoomException.class, () -> pool.hold("STEMS:htdemucs separating 900 s of audio", 50));
+            assertTrue(e.getMessage().startsWith("STEMS:htdemucs separating 900 s of audio needs"), e.getMessage());
+            assertTrue(e.told().getMessage().startsWith("htdemucs separating 900 s of audio needs"), e.told().getMessage());
+            assertEquals(List.of("load a"), log);
+            assertEquals(0, pool.workingBytes());
+            machine.free = 10_000L;   // the floor holds past the budget: let in, as a load would be
+            try (var held = pool.hold("STEMS:htdemucs separating 900 s of audio", 50)) { assertEquals(50, pool.workingBytes()); }
+        }
+    }
+
     static ModelPool roomy(long budget) { return new ModelPool(budget, null, 0, budget / 2, MadeUp.roomy(), new Stranded()); }
 
     /**

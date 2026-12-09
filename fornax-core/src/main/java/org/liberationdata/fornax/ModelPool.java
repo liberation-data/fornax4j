@@ -178,6 +178,8 @@ public final class ModelPool implements AutoCloseable {
     private final Stranded stranded;
     /** The sizes of failed models being closed, off the caller's thread: still held until the close says. Under budgetLock. */
     private long closing;
+    /** What requests hold of their own while they run ({@link #hold}): their input and output, apart from any model. */
+    private long working;
     /**
      * Making room and reserving it are one step: two loads at once can't both take the same free space. Held only
      * around the accounting and the unloading of idle models (which other loads wait for), never while a loader runs,
@@ -610,6 +612,40 @@ public final class ModelPool implements AutoCloseable {
         return n;
     }
 
+    /**
+     * Holds {@code bytes} of the budget for a request's own memory while it runs (#460): the audio it decodes and the
+     * stems or text it makes, which no model's size counts, and which for 15 minutes of a song is gigabytes. Admitted
+     * as a request's load is ({@link Admission#ON_DEMAND}): idle unpinned models are unloaded to make room, and past
+     * the budget only while the machine keeps its floor. Taken once the request's model is leased, so that its own
+     * model, in use, isn't unloaded for it. Closing the hold gives it back; closing it again does nothing.
+     *
+     * @param what  what holds it, for the refusal to name ("STEMS:htdemucs separating 180 s of audio"); the pool's key
+     *              of the model first, so that a refusal tells it by the model's id as a load's does
+     * @param bytes an estimate of its peak; 0 or less holds nothing
+     * @throws NoRoomException if it doesn't fit, as a load that doesn't
+     */
+    public Hold hold(String what, long bytes) {
+        if (bytes <= 0) return () -> {};
+        synchronized (budgetLock) {
+            makeRoomOrRefuse(what, bytes, null);
+            working += bytes;
+        }
+        var given = new java.util.concurrent.atomic.AtomicBoolean();
+        return () -> {
+            if (given.compareAndSet(false, true)) synchronized (budgetLock) { working -= bytes; }
+        };
+    }
+
+    /** A request's hold on the budget ({@link #hold}): closing it gives it back, and throws nothing. */
+    public interface Hold extends AutoCloseable {
+        @Override void close();
+    }
+
+    /** What requests hold now of their own ({@link #hold}). */
+    long workingBytes() {
+        synchronized (budgetLock) { return working; }
+    }
+
     /** Bytes reserved by models loading now, which {@link #loadedBytes} counts once they have loaded. */
     private long reservedBytes() {
         long n = 0;
@@ -936,10 +972,13 @@ public final class ModelPool implements AutoCloseable {
         return out;
     }
 
-    /** What the budget counts now: loaded and loading models, failed models' kept memory, and those being closed. */
+    /**
+     * What the budget counts now: loaded and loading models, failed models' kept memory, those being closed, and what
+     * requests hold of their own ({@link #hold}).
+     */
     private long heldBytes() {
         // a failed model being closed is still there until its close returns, and may keep what it holds
-        return loadedBytes() + reservedBytes() + stranded.bytes() + closing;
+        return loadedBytes() + reservedBytes() + stranded.bytes() + closing + working;
     }
 
     /** Whether makeRoom may unload it: loaded, unpinned, and nobody's using it now. */

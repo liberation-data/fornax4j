@@ -25,6 +25,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** fornax-demucs' provider without a model or the native library: what it opens, refuses and gives back. */
 class DemucsProviderTest {
+    /** What separating takes beside the model, held against the budget (#460): 15 minutes of a song is gigabytes. */
+    @Test void separatingHoldsTheInputsCopyAndEachStemTwice() {
+        long frames = 44_100L * 900;
+        assertEquals(frames * 4 * (2 + 2 * 4 * 2), DemucsModel.workingBytes(frames, 4, 2));
+        assertTrue(DemucsModel.workingBytes(frames, 4, 2) > 2L << 30);
+        assertEquals(frames * 4 * (2 + 2 * 6), DemucsModel.workingBytes(frames, 6, 1), "a mono model's six stems");
+    }
+
     @TempDir Path dir;
     /** The state a Fornax would give its providers, closed after them. */
     final SharedState shared = new SharedState();

@@ -355,6 +355,18 @@ public final class WhisperModel implements FailableModel {
 
     public Transcript transcribe(Audio audio, Options options) { return transcribe(audio, options, null); }
 
+    /**
+     * About what transcribing {@code audio} takes beside the model (#460): its mono mix, the 16 kHz copy, that copy's
+     * again for the engine, and whisper.cpp's spectrogram of it (up to 128 bands every 10 ms). An hour of 48 kHz audio
+     * is about 1.2 GB.
+     */
+    public static long workingBytes(Audio audio) { return workingBytes(audio.left().length, audio.sampleRate()); }
+
+    static long workingBytes(long frames, int sampleRate) {
+        long at16k = (long) Math.ceil(frames * (double) SAMPLE_RATE / sampleRate);
+        return Float.BYTES * (frames + 2 * at16k + 128 * (at16k / 160 + 1));
+    }
+
     /** Transcribes audio at any rate: it is mixed to mono and resampled to 16 kHz first. */
     public Transcript transcribe(Audio audio, Options options, Listener listener) {
         return transcribe(Audio.resample(audio.mono(), audio.sampleRate(), SAMPLE_RATE), options, listener);

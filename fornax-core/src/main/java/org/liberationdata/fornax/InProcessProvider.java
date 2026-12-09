@@ -611,6 +611,18 @@ public abstract class InProcessProvider implements LocalProvider {
         return new IllegalStateException("this Fornax is closed", cause);
     }
 
+    /**
+     * {@code work}, holding {@code bytes} of the pool's budget meanwhile for the call's own memory ({@link
+     * ModelPool#hold}): what the model it runs on makes, which no model's size counts. Called within {@link #call}'s
+     * work, once the model is leased, so that it isn't unloaded for its own call's memory. A hold that doesn't fit
+     * fails the call as a load that doesn't would, with a {@link NoRoomException} naming the model and what it does.
+     *
+     * @param doing what the call does, for the refusal: "separating 180 s of audio"
+     */
+    protected final <R> R holding(String id, Capability use, String doing, long bytes, java.util.function.Supplier<R> work) {
+        try (ModelPool.Hold held = pool().hold(LocalModels.key(use, id) + " " + doing, bytes)) { return work.get(); }
+    }
+
     /** The pool its models are kept in: shared by the providers of its {@code Fornax}. */
     final ModelPool pool() { return runtime.pool(); }
 

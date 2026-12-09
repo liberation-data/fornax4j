@@ -945,6 +945,25 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A call's own memory is held against the budget while its work runs, and given back after (#460); one that can't
+     * fit fails the call as a load would, naming the model by its id and what the call does, its model left loaded.
+     */
+    @Test
+    void aCallsOwnMemoryIsHeldWhileItRuns() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String id = chatGguf("model.gguf").toString();
+            assertEquals(1000L, p.call(id, Capability.CHAT, (Engine e) -> p.holding(id, Capability.CHAT, "echoing", 1000,
+                    () -> p.pool().workingBytes())));
+            assertEquals(0, p.pool().workingBytes(), "given back");
+            var e = assertThrows(NoRoomException.class, () -> p.call(id, Capability.CHAT, (Engine x) -> p.holding(id,
+                    Capability.CHAT, "echoing an hour", 1L << 50, () -> "no")));
+            assertTrue(e.getMessage().startsWith(id + " echoing an hour needs"), e.getMessage());
+            assertEquals(0, p.pool().workingBytes());
+            assertEquals(1, p.loaded.size(), "its model still loaded, not unloaded for it");
+        }
+    }
+
     /** Cancelled while its work runs, a stopping call stops the model, and the future is cancelled. */
     @Test
     void aStoppingCallCancelledWhileItRunsStopsTheModel() throws Exception {

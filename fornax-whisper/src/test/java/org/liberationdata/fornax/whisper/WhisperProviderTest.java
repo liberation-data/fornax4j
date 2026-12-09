@@ -28,6 +28,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** fornax-whisper's provider without a model or the native library: what it opens, refuses and gives back. */
 class WhisperProviderTest {
+    /** What transcribing takes beside the model, held against the budget (#460): the mono mix, two 16 kHz copies, the spectrogram. */
+    @Test void transcribingHoldsItsCopiesAndSpectrogram() {
+        assertEquals(4L * (16_000 + 2 * 16_000 + 128 * 101), WhisperModel.workingBytes(16_000, 16_000));
+        assertEquals(4L * (48_000 + 2 * 16_000 + 128 * 101), WhisperModel.workingBytes(48_000, 48_000), "a second at 48 kHz");
+        long hour = WhisperModel.workingBytes(48_000L * 3600, 48_000);
+        assertTrue(hour > 1L << 30 && hour < 3L << 29, "an hour is about 1.2 GB: " + hour);
+    }
+
     @TempDir Path dir;
     /** The state a Fornax would give its providers, closed after them. */
     final SharedState shared = new SharedState();
