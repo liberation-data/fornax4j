@@ -30,7 +30,7 @@ class DemucsProviderTest {
         long frames = 44_100L * 900;
         assertEquals(frames * 4 * (2 + 2 * 4 * 2), DemucsModel.workingBytes(frames, 4, 2));
         assertTrue(DemucsModel.workingBytes(frames, 4, 2) > 2L << 30);
-        assertEquals(frames * 4 * (2 + 2 * 6), DemucsModel.workingBytes(frames, 6, 1), "a mono model's six stems");
+        assertEquals(frames * 4 * (2 + 6 * (1 + 2)), DemucsModel.workingBytes(frames, 6, 1), "a mono model's six stems, each copied to both sides");
     }
 
     @TempDir Path dir;

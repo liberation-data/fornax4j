@@ -616,11 +616,17 @@ public abstract class InProcessProvider implements LocalProvider {
      * ModelPool#hold}): what the model it runs on makes, which no model's size counts. Called within {@link #call}'s
      * work, once the model is leased, so that it isn't unloaded for its own call's memory. A hold that doesn't fit
      * fails the call as a load that doesn't would, with a {@link NoRoomException} naming the model and what it does.
+     * Where calls load nothing ({@link LocalRuntime.Loading#EXPLICIT}) nothing is unloaded for it either: the models
+     * the host loaded stay loaded for its other calls.
      *
      * @param doing what the call does, for the refusal: "separating 180 s of audio"
      */
     protected final <R> R holding(String id, Capability use, String doing, long bytes, java.util.function.Supplier<R> work) {
-        try (ModelPool.Hold held = pool().hold(LocalModels.key(use, id) + " " + doing, bytes)) { return work.get(); }
+        var admission = runtime.callAdmission() == ModelPool.Admission.ON_DEMAND
+                ? ModelPool.Admission.ON_DEMAND : ModelPool.Admission.STRICT;
+        try (ModelPool.Hold held = pool().hold(LocalModels.key(use, id) + " " + doing, bytes, admission)) {
+            return work.get();
+        }
     }
 
     /** The pool its models are kept in: shared by the providers of its {@code Fornax}. */

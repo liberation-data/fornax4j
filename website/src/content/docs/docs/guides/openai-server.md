@@ -404,8 +404,8 @@ for name, wav in r["stems"].items():
   (64 MB, `maxBodyBytes`; about 6 minutes of 44.1 kHz 16-bit stereo) is a 413.
 - What separating takes beside the model, the song's copy for the engine and each stem twice (about 2.7 GB for 15
   minutes into four stereo stems), counts in the memory budget while it runs, as a model's load does: idle models are
-  unloaded to make room, and one that doesn't fit is a 409 `insufficient_memory`, its model left loaded. Whisper's
-  transcriptions count theirs the same way (about 1.2 GB for an hour of 48 kHz audio).
+  unloaded to make room (none with `--load explicit`), and one that doesn't fit is a 409 `insufficient_memory`, its
+  model left loaded. Whisper's transcriptions count theirs the same way (about 1.2 GB for an hour of 48 kHz audio).
 - `model` is a stems.cpp GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
   `--allow-downloads`. A request that names none gets the first one the server was started with; with none, the request
   must name one, as no stems model is downloaded by default. Any other kind of model is a `400` on `model`, as a stems

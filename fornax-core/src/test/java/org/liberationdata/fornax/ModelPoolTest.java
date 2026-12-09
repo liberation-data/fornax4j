@@ -977,7 +977,6 @@ class ModelPoolTest {
         assertEquals(16 * g, ModelPool.defaultFloorBytes(new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN)));
     }
 
-    /** A pool with this budget on a machine with plenty free, so that going over the budget is up to the floor alone. */
     // ---- a request's own memory (#460) ----
 
     /** A hold counts in the budget while it is held: a load after it makes room for both, and closing it gives it back. */
@@ -1020,6 +1019,29 @@ class ModelPoolTest {
         }
     }
 
+    /**
+     * A strict hold (a host whose requests load nothing) unloads nothing for it: one that would fit only with an idle
+     * model gone is refused, saying nothing is unloaded for it, and the model stays loaded; one within the budget as
+     * things are is let in.
+     */
+    @Test
+    void aStrictHoldUnloadsNothing() {
+        List<String> log = new ArrayList<>();
+        try (var pool = on(new Machine(10_000L), 100)) {
+            pool.acquire("a", 60, () -> new Fake("a", log)).close();
+            NoRoomException e = assertThrows(NoRoomException.class,
+                    () -> pool.hold("STEMS:x separating 9 s of audio", 50, ModelPool.Admission.STRICT));
+            assertTrue(e.getMessage().contains("Nothing is unloaded to make room for a request's own memory"), e.getMessage());
+            assertEquals(List.of("load a"), log, "a, idle, still loaded");
+            assertEquals(0, pool.workingBytes());
+            try (var held = pool.hold("STEMS:x separating 9 s of audio", 40, ModelPool.Admission.STRICT)) {
+                assertEquals(40, pool.workingBytes());
+            }
+            assertEquals(List.of("load a"), log);
+        }
+    }
+
+    /** A pool with this budget on a machine with plenty free, so that going over the budget is up to the floor alone. */
     static ModelPool roomy(long budget) { return new ModelPool(budget, null, 0, budget / 2, MadeUp.roomy(), new Stranded()); }
 
     /**

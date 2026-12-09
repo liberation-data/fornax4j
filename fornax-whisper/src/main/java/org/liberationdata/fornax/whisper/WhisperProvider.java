@@ -61,7 +61,14 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
      * language and prompt as the route checked them: whisper refuses a language it doesn't know.
      */
     @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
-        var options = options(language, prompt);
+        return transcribed(model, audio, options(language, prompt));
+    }
+
+    /**
+     * The model's transcript of {@code audio}, for the route and fornax-api's {@link Transcriber} alike: holding what it
+     * takes beside the model against the budget meanwhile ({@link WhisperModel#workingBytes}), an hour's about 1.2 GB.
+     */
+    private Transcript transcribed(String model, Audio audio, WhisperModel.Options options) {
         // its own memory held against the budget too (#460)
         return call(model, Capability.TRANSCRIPTION, (WhisperModel m) -> holding(model, Capability.TRANSCRIPTION,
                 String.format(java.util.Locale.ROOT, "transcribing %.0f s of audio", audio.seconds()),
@@ -82,8 +89,7 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
             Requests.audio(samples, sampleRate);
             var options = WhisperModel.Options.DEFAULT.withLanguage(Requests.language(language));
             Audio audio = Audio.ofMono(samples, sampleRate);
-            return call(id(), Capability.TRANSCRIPTION,
-                    (WhisperModel m) -> Transcripts.transcription(m.transcribe(audio, options)));
+            return Transcripts.transcription(transcribed(id(), audio, options));
         }
     }
 }

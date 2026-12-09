@@ -480,7 +480,7 @@ public final class ModelPool implements AutoCloseable {
                         refuse(key, sizeBytes, slot);   // before anything is unloaded for a load that won't be
                         // pinned already too: one that failed keeps its pin, and may load again larger than it was
                         if (pin || slot.pinned) checkPinCap(key, sizeBytes, slot);
-                        if (admission == Admission.STRICT) admitStrictly(key, sizeBytes, slot);
+                        if (admission == Admission.STRICT) admitStrictly(key, sizeBytes, slot, "an explicit load or a pin");
                         else makeRoomOrRefuse(key, sizeBytes, slot);   // each holds kept memory to the budget
                         slot.reserved = sizeBytes;
                         // what it loads as, from its reservation on: a lease asking for another is refused meanwhile
@@ -622,12 +622,22 @@ public final class ModelPool implements AutoCloseable {
      * @param what  what holds it, for the refusal to name ("STEMS:htdemucs separating 180 s of audio"); the pool's key
      *              of the model first, so that a refusal tells it by the model's id as a load's does
      * @param bytes an estimate of its peak; 0 or less holds nothing
-     * @throws NoRoomException if it doesn't fit, as a load that doesn't
+     * @throws NoRoomException      if it doesn't fit, as a load that doesn't
+     * @throws ModelFailedException if it would go past the budget while failed models keep memory, as a load would
      */
-    public Hold hold(String what, long bytes) {
+    public Hold hold(String what, long bytes) { return hold(what, bytes, Admission.ON_DEMAND); }
+
+    /**
+     * {@link #hold(String, long)}, admitted as {@code admission} says: {@link Admission#ON_DEMAND} as a request's load,
+     * or otherwise as an explicit load ({@link Admission#STRICT}), unloading nothing, for a host whose requests load
+     * nothing ({@link Admission#EXISTING}): unloading the models it loaded for one request's memory would leave its
+     * other requests refused, as not loaded.
+     */
+    public Hold hold(String what, long bytes, Admission admission) {
         if (bytes <= 0) return () -> {};
         synchronized (budgetLock) {
-            makeRoomOrRefuse(what, bytes, null);
+            if (admission == Admission.ON_DEMAND) makeRoomOrRefuse(what, bytes, null);
+            else admitStrictly(what, bytes, null, "a request's own memory where models load only when told to");
             working += bytes;
         }
         var given = new java.util.concurrent.atomic.AtomicBoolean();
@@ -888,11 +898,13 @@ public final class ModelPool implements AutoCloseable {
      * Where free memory can't be read, the budget alone decides: the floor is a check on top of it, not a budget of its
      * own, and refusing every strict load on a machine whose memory can't be read would leave it unable to load at all.
      * {@link #room} weighs a load the same way, without one. Holds budgetLock.
+     *
+     * @param forWhat what is refused, for the message: "an explicit load or a pin"
      */
-    private void admitStrictly(String key, long needed, Slot requester) {
+    private void admitStrictly(String key, long needed, Slot requester, String forWhat) {
         Strictly w = strictly(needed, 0);
         if (!w.inBudget())
-            throw noRoomFor(key, needed, w.free(), ". Nothing is unloaded to make room for an explicit load or a pin:"
+            throw noRoomFor(key, needed, w.free(), ". Nothing is unloaded to make room for " + forWhat + ":"
                     + " unload or unpin a model first, or raise the budget", requester);
         if (!w.keepsFloor())
             throw noRoomFor(key, needed, w.free(), ". It fits in the budget, but loading it would leave "
