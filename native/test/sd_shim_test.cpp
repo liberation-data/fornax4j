@@ -60,6 +60,7 @@ const char * sd_get_last_error(void) { return "sd.cpp's own message"; }
 sd_status_t sd_ctx_create(const sd_ctx_opt_t *, sd_ctx_t ** out) {
     if (g_next == next::status) return SD_STATUS_LOAD_FAILED;
     if (g_next == next::throws) throw std::runtime_error("a model it couldn't read");
+    if (g_next == next::flag) { g_threw = true; return SD_STATUS_LOAD_FAILED; }  // a compute of its failed part-way, which freed nothing
     *out = &g_ctx;
     return SD_STATUS_OK;
 }
@@ -160,6 +161,18 @@ int main() {
         check(fornax_sd_upscaler_free(u) == FORNAX_SD_DEAD && g_frees == 1, "freeing nothing more");
         check(strstr(fornax_sd_last_error(), "memory is kept") != nullptr, "saying its memory is kept");
         __lsan_ignore_object(u);
+    }
+    {   // last: the count of loads that failed part-way is the library's, and never goes down
+        reset();
+        fornax_sd_ctx * h = nullptr;
+        g_next = next::flag;
+        for (int i = 0; i < 3; i++)
+            check(fornax_sd_ctx_create(nullptr, &h) == SD_STATUS_LOAD_FAILED && !h, "a load that fails part-way gives no handle");
+        g_next = next::ok;
+        check(fornax_sd_ctx_create(nullptr, &h) == SD_STATUS_LOAD_FAILED && !h && strstr(fornax_sd_last_error(), "restart it") != nullptr,
+              "after three of them, no model loads: restart");
+        fornax_sd_upscaler * u = nullptr;
+        check(fornax_sd_upscaler_create(nullptr, &u) == SD_STATUS_LOAD_FAILED && !u, "nor an upscaler");
     }
     printf("%s\n", g_failures ? "FAILED" : "all ok");
     return g_failures ? 1 : 0;

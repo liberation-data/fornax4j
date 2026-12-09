@@ -8,7 +8,8 @@ of the device's, waits for nothing and starts nothing, since the device may stil
 fornax_sd shim reads the flag around each call, as every Fornax shim does (native/fornax_failed.h).
 
 stable-diffusion.cpp's ggml has plans of its own (ggml_ext): ggml_backend_graph_compute_async computes through one
-when it can, and ggml_backend_free frees the backend's ggml_ext state first. Both are covered as the plain paths are.
+when it can, and ggml_backend_free frees the backend's ggml_ext state first. Both are covered as the plain paths are. Its
+scheduler also computes each split directly (not through ggml_backend_graph_compute_async), so that status is read too.
 A test build alone (FORNAX_TEST_THROW) has the counters native/test uses to make a compute fail on purpose.
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
@@ -372,7 +373,19 @@ A test build alone (FORNAX_TEST_THROW) has the counters native/test uses to make
      GGML_ASSERT(sched);
      struct ggml_backend_sched_split * splits = sched->splits;
  
-@@ -2436,6 +2564,8 @@
+@@ -2312,8 +2440,9 @@
+         }
+ 
+         if (!sched->callback_eval) {
+-            enum ggml_status ec = split->ext_plan ? ggml_ext_plan_compute(split->ext_plan, &split->graph) :
+-                split_backend->iface.graph_compute(split_backend, &split->graph);
++            // sd.cpp computes a split itself, not through ggml_backend_graph_compute_async: its status is the compute's too
++            enum ggml_status ec = fornax_status(FORNAX_TEST_STATUS(split->ext_plan ? ggml_ext_plan_compute(split->ext_plan, &split->graph) :
++                split_backend->iface.graph_compute(split_backend, &split->graph)));
+             if (ec != GGML_STATUS_SUCCESS) {
+                 return ec;
+             }
+@@ -2436,6 +2565,8 @@
  }
  
  void ggml_backend_sched_free(ggml_backend_sched_t sched) {
@@ -381,7 +394,7 @@ A test build alone (FORNAX_TEST_THROW) has the counters native/test uses to make
      if (sched == NULL) {
          return;
      }
-@@ -2539,12 +2669,18 @@
+@@ -2539,12 +2670,18 @@
  }
  
  enum ggml_status ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
@@ -400,7 +413,7 @@ A test build alone (FORNAX_TEST_THROW) has the counters native/test uses to make
      GGML_ASSERT(sched);
      if (!sched->is_reset && !sched->is_alloc) {
          ggml_backend_sched_reset(sched);
-@@ -2560,6 +2696,10 @@
+@@ -2560,6 +2697,10 @@
  }
  
  void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {

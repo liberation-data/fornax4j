@@ -144,7 +144,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/native/${{ matrix.dir }}
-          key: natives-${{ matrix.platform }}-${{ env.VULKAN_SDK_VERSION }}-${{ hashFiles('native/**', 'fornax-llama/native/**', 'fornax-tts/native/**', 'fornax-acestep/native/**', 'fornax-yue2/native/**', 'fornax-whisper/native/**', 'fornax-demucs/native/**') }}
+          key: natives-${{ matrix.platform }}-${{ env.VULKAN_SDK_VERSION }}-${{ hashFiles('native/**', 'fornax-llama/native/**', 'fornax-tts/native/**', 'fornax-sd/native/**', 'fornax-acestep/native/**', 'fornax-yue2/native/**', 'fornax-whisper/native/**', 'fornax-demucs/native/**') }}
 
       - name: Build the native libraries
         if: steps.cache.outputs.cache-hit != 'true'
