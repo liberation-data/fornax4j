@@ -36,6 +36,7 @@ import org.liberationdata.fornax.sd.DiffusionModel;
 import org.liberationdata.fornax.sd.Mp4;
 import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.studio.Features.Feature;
+import org.liberationdata.fornax.whisper.WhisperProvider;
 import org.liberationdata.fornax.yue2.Yue2Model;
 
 import javax.imageio.ImageIO;
@@ -1277,6 +1278,8 @@ public final class StudioServer {
      * "cutShort" (true when a piece Qwen3-ASR heard may be cut short; always false from Whisper) and "stub". A page
      * that leaves stops it at its next progress (Whisper's, or Qwen3-ASR's next token). A request over
      * {@link #MAX_TRANSCRIBE_BYTES} is a 413. done's "ranOn" says where it ran ("this computer" or the server's URL).
+     * Whisper here holds its copies of the audio against the budget while it runs, as a server's does (#670): with no
+     * room for them, once its model is leased, the error event says what is held.
      *
      * <p>With a server it is transcribed there ({@code /v1/audio/transcriptions}, through fornax-api's
      * {@code Transcriber}), on the model it serves for transcription, the audio sent mixed down to mono at its own rate.
@@ -1286,6 +1289,7 @@ public final class StudioServer {
      * {@code cutShort} is null, as the server doesn't say; {@code stub} is false. A page that leaves hangs up, but the
      * server goes on to the end.
      */
+    @SuppressWarnings("try")   // the hold is kept for the block, not used in it
     private void transcribe(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex, maxTranscribeBytes);
         boolean remote = placement.onServer();
@@ -1327,8 +1331,8 @@ public final class StudioServer {
                     seconds = 0;
                 } else {
                     try (var lease = leaseSaying(sse, m, Engines.Scribe.class);
-                         var held = studio.hold(String.format(java.util.Locale.ROOT, "%s transcribing %.0f s of audio",
-                                 m.id(), audio.seconds()), lease.model().workingBytes(audio))) {
+                         var held = studio.hold(m.id() + " " + WhisperProvider.transcribing(audio),
+                                 lease.model().workingBytes(audio))) {
                         sse.send("status", Json.obj("state", "generating"));
                         long t0 = System.nanoTime();
                         heard = lease.model().transcribe(audio, spoken, percent -> sse.stream("progress", Json.obj("percent", (long) percent)));

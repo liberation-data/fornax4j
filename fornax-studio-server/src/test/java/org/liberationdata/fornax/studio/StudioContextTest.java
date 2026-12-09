@@ -150,6 +150,7 @@ class StudioContextTest {
      * estimate meanwhile finds it taken, and finds it back once given back. Whether one past the budget is let in hangs
      * on the machine's free memory (the pool's floor), as a load's does, which ModelPoolTest covers with its own machine.
      */
+    @SuppressWarnings("try")
     @Test void aRequestsOwnMemoryIsTakenFromTheBudgetWhileItRuns() throws Exception {
         start(EnumSet.complementOf(EnumSet.of(Catalog.Kind.chat)), 64L << 20);
         assertEquals(64L << 20, available());

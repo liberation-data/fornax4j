@@ -16,5 +16,6 @@ class StudioHoldTest {
         assertEquals(0, Engines.stubScribe(true).workingBytes(audio), "a stub makes no copies");
         assertEquals(0, Engines.stubScribe(false).workingBytes(audio));
         assertEquals(4L * (48_000 + 2 * 16_000 + 128 * 101), WhisperProvider.workingBytes(audio), "Whisper's, as a server holds it");
+        assertEquals("transcribing 1 s of audio", WhisperProvider.transcribing(audio), "named as a server names it");
     }
 }

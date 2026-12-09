@@ -71,8 +71,15 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
     private Transcript transcribed(String model, Audio audio, WhisperModel.Options options) {
         // its own memory held against the budget too (#460)
         return call(model, Capability.TRANSCRIPTION, (WhisperModel m) -> holding(model, Capability.TRANSCRIPTION,
-                String.format(java.util.Locale.ROOT, "transcribing %.0f s of audio", audio.seconds()),
-                workingBytes(audio), () -> m.transcribe(audio, options)));
+                transcribing(audio), workingBytes(audio), () -> m.transcribe(audio, options)));
+    }
+
+    /**
+     * What a hold on the budget while transcribing {@code audio} is called, after the model's key, for a refusal to name
+     * ("transcribing 60 s of audio"): the server's and Studio's alike (#670).
+     */
+    public static String transcribing(Audio audio) {
+        return String.format(java.util.Locale.ROOT, "transcribing %.0f s of audio", audio.seconds());
     }
 
     /**
