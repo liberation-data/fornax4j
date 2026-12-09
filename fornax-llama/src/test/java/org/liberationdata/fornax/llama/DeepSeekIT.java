@@ -113,8 +113,9 @@ class DeepSeekIT {
             System.out.println(name() + " tools: " + r);
             assertEquals("tool_calls", Json.get(r, "finish_reason"), String.valueOf(r));
             assertEquals("get_weather", Json.get(r, "message", "tool_calls", 0, "function", "name"));
-            assertEquals("Paris", Json.get(Json.parse((String) Json.get(r, "message", "tool_calls", 0, "function", "arguments")),
-                    "city"));
+            // the city the question names, however the model writes it: greedy decoding on another backend may lower its case
+            String city = (String) Json.get(Json.parse((String) Json.get(r, "message", "tool_calls", 0, "function", "arguments")), "city");
+            assertEquals("paris", city.toLowerCase(java.util.Locale.ROOT), city);
         }
     }
 
