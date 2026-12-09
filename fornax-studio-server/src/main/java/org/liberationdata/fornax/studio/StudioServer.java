@@ -358,12 +358,8 @@ public final class StudioServer {
             port = setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191", "a port, from 0 to 65535",
                     v -> (int) within(v, 0, 65535));
             // unset: worked out from this machine (Budget.of), as Fornax4j Server's default is
-            budget = setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "", "a number of GB above 0", v -> {
-                if (v.isEmpty()) return Budget.ofThisMachine();
-                double gb = Double.parseDouble(v);
-                if (!(gb > 0) || Double.isInfinite(gb)) throw new IllegalArgumentException();
-                return Budget.set((long) (gb * (1L << 30)));
-            });
+            budget = setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "", "a number of GB above 0",
+                    v -> budget(v, Budget::ofThisMachine));
             stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
             // The default only when no home is set: it may move the one from before the rename.
             String chosen = setting("fornax.studio.home", "FORNAX_STUDIO_HOME", "");
@@ -389,12 +385,24 @@ public final class StudioServer {
                     () -> System.exit(0));
         }
         server.start(StudioServer::gpuBackend, () -> server.devicesHere(Devices::list));
+        if (budget.source() == Budget.Source.DEFAULT) System.err.println("[fornax-studio] warning: " + budget.describe());
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
                 + ", " + budget.describe() + (stubs.isEmpty() ? "" : ", stubs " + stubs)
                 + (server.placement.server() == null ? "" : ", server " + server.placement.server())
                 + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
                 + ")");
+    }
+
+    /**
+     * The budget setting's: a number of GB above 0, set; blank (unset), {@code machine}'s, worked out from this machine
+     * as Fornax4j Server's default is. Anything else is an {@link IllegalArgumentException}.
+     */
+    static Budget budget(String gb, Supplier<Budget> machine) {
+        if (gb.isEmpty()) return machine.get();
+        double v = Double.parseDouble(gb);
+        if (!(v > 0) || Double.isInfinite(v)) throw new IllegalArgumentException();
+        return Budget.set((long) (v * (1L << 30)));
     }
 
     /**

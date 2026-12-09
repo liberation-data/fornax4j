@@ -103,6 +103,25 @@ class BudgetTest {
                 GpuReader.UNKNOWN)).bytes());
     }
 
+    /** A GPU whose kind or counters can't be read: no telling what it may hold, so the machine's memory less the floor. */
+    @Test void aGpuWhoseKindOrCountersCantBeRead() throws IOException {
+        card(0, 1, 8 * GB, 8 * GB);
+        card(1, 9, 8 * GB, 8 * GB);   // a metrics format amdgpu doesn't have yet
+        assertEquals(112 * GB, Budget.of(linux(128 * GB)).bytes());
+        Files.delete(root.resolve("sys/class/drm/card1/device/gpu_metrics"));
+        assertEquals(112 * GB, Budget.of(linux(128 * GB)).bytes());
+        card(1, 1, 8 * GB, 8 * GB);
+        Files.delete(root.resolve("sys/class/drm/card1/device/mem_info_vram_used"));
+        assertEquals(112 * GB, Budget.of(linux(128 * GB)).bytes());
+    }
+
+    /** Metal's share is two thirds at 36 GB and under, and a wired limit past the memory is held to it. */
+    @Test void aMacsShareAtThirtySixGbAndALimitPastItsMemory() {
+        assertEquals(36 * GB / 3 * 2, Budget.of(mac(36 * GB, null)).bytes());
+        assertEquals(java.util.Optional.of(new MemoryReader.GpuShare(16 * GB, true, "the GPU's wired-memory limit")),
+                mac(16 * GB, 65_536L).gpuShare());
+    }
+
     @Test void aMachineThatCantBeReadHasTheStatedDefault() {
         var b = Budget.of(new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN));
         assertEquals(new Budget(ModelPool.DEFAULT_BUDGET_BYTES, Budget.Source.DEFAULT,

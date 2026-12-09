@@ -1429,6 +1429,23 @@ class StudioServerTest {
         }
     }
 
+    /** FORNAX_STUDIO_BUDGET_GB: a number of GB above 0, set; unset or blank, this machine's (#247); anything else refused. */
+    @Test
+    void theBudgetSettingTakesGbOrTheMachines() {
+        var machine = new org.liberationdata.fornax.Budget(7L << 30, org.liberationdata.fornax.Budget.Source.MACHINE, "made up");
+        assertSame(machine, StudioServer.budget("", () -> machine));
+        assertEquals(org.liberationdata.fornax.Budget.set(3L << 29), StudioServer.budget("1.5", () -> machine));
+        for (String bad : new String[] {"0", "-1", "Infinity", "NaN", "lots", "1e-12"})
+            assertThrows(IllegalArgumentException.class, () -> StudioServer.budget(bad, () -> machine), bad);
+    }
+
+    /** Health says the pool's budget and where it came from (#247): this one's, set by its test. */
+    @Test
+    void healthSaysTheBudget() throws Exception {
+        assertEquals(Map.of("bytes", 1L << 30, "source", "set", "reason", "set"),
+                Json.object(call("GET", "/api/health", null).body()).get("budget"));
+    }
+
     /** FORNAX_STUDIO_PARENT_PID: a pid above 0, or none when unset or blank; anything else refused in one line naming it. */
     @Test
     void theParentSettingTakesAPidOrNothing() {

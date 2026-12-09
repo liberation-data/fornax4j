@@ -66,10 +66,7 @@ public record Budget(long bytes, Source source, String reason) {
 
     /** As a server's health says it: {@code bytes}, {@code source} ({@code set}, {@code machine}, {@code default}) and {@code reason}. */
     public java.util.Map<String, Object> json() {
-        var out = new java.util.LinkedHashMap<String, Object>();
-        out.put("bytes", bytes);
-        out.put("source", source.name().toLowerCase(java.util.Locale.ROOT));
-        out.put("reason", reason);
-        return out;
+        return org.liberationdata.fornax.api.internal.Json.obj("bytes", bytes, "source",
+                source.name().toLowerCase(java.util.Locale.ROOT), "reason", reason);
     }
 }

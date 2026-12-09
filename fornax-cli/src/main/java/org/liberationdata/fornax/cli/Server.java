@@ -180,13 +180,18 @@ final class Server {
         if (keys != null && keys.isBlank()) throw new UsageException("--keys needs a file");
         // not given: worked out from this machine, as the server's own default is, and said at start
         Budget chosen = a.option("budget-gb", null) == null ? Budget.ofThisMachine() : null;
-        float budget = chosen != null ? chosen.bytes() / (float) (1L << 30) : a.floatOption("budget-gb", 24);
-        if (!(budget > 0)) throw new UsageException("--budget-gb must be more than 0");
-        float pinCap = a.floatOption("pin-cap-gb", budget / 2);
-        if (!(pinCap >= 0)) throw new UsageException("--pin-cap-gb must be 0 or more");
-        if (pinCap > budget)
-            throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + (chosen != null
-                    ? chosen.describe() : a.option("budget-gb", null)) + "): pinned models are kept within the budget");
+        if (chosen == null) {
+            float gb = a.floatOption("budget-gb", 24);
+            if (!(gb > 0) || (long) (gb * (1L << 30)) <= 0) throw new UsageException("--budget-gb must be more than 0");
+            chosen = Budget.set((long) (gb * (1L << 30)));
+        }
+        // in bytes, as the server holds them: a pin cap at the budget is never refused for a float's rounding
+        float pinCapGb = a.floatOption("pin-cap-gb", 0);
+        if (!(pinCapGb >= 0)) throw new UsageException("--pin-cap-gb must be 0 or more");
+        long pinCap = a.option("pin-cap-gb", null) == null ? chosen.bytes() / 2 : (long) (pinCapGb * (1L << 30));
+        if (pinCap > chosen.bytes())
+            throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + (chosen.source() == Budget.Source.SET
+                    ? a.option("budget-gb", null) : chosen.describe()) + "): pinned models are kept within the budget");
         var loading = loading(a);
         Path dataDir = dataDir(a, System::getenv);
         int idle = a.intOption("idle-minutes", 15);
@@ -204,8 +209,7 @@ final class Server {
         boolean terminal = Main.terminal();
 
         var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub)
-                .budget(chosen != null ? chosen : Budget.set((long) (budget * (1L << 30))))
-                .pinCapBytes((long) (pinCap * (1L << 30))).loading(loading).dataDir(dataDir)
+                .budget(chosen).pinCapBytes(pinCap).loading(loading).dataDir(dataDir)
                 .keysFile(keys == null ? null : Path.of(keys))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
