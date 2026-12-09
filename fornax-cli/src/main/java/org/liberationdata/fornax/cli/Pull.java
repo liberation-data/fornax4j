@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -188,7 +189,9 @@ final class Pull {
         }
         if (!interactive) {
             List<String> plain = keys.stream().filter(Fmt::plain).toList();
-            String example = plain.stream().filter(k -> k.contains("Q4_K_M")).findFirst().orElse(plain.isEmpty() ? "FILE" : plain.get(0));
+            // Q4_K_M first, however a repo writes it: some name their files in lower case (qwen2.5-1.5b-instruct-q4_k_m.gguf)
+            String example = plain.stream().filter(k -> k.toUpperCase(Locale.ROOT).contains("Q4_K_M")).findFirst()
+                    .orElse(plain.isEmpty() ? "FILE" : plain.get(0));
             out.println("Pick one, e.g.: fornax pull " + info.repo() + ":" + example);
             return List.of();
         }
