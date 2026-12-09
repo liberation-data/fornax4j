@@ -16,6 +16,7 @@ import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.ChatRequest;
 import org.liberationdata.fornax.api.Chat;
+import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -197,6 +198,12 @@ class JitLlmProviderTest {
                 assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ChatRequest.of(List.of()), d -> {})).getMessage());
         assertEquals("temperature must be a number from 0 to 2", assertThrows(IllegalArgumentException.class,
                 () -> chat.chat(ChatRequest.of(List.of(Message.user("hi"))).withTemperature(3), d -> {})).getMessage());
+        // what jitllm can't take, with its message: not a load (offline, of a model that isn't here) first
+        var hi = ChatRequest.of(List.of(Message.user("hi")));
+        assertEquals("tools aren't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
+                () -> chat.chatAsync(hi.withTools(List.of(new Tool("f", null, "{\"type\":\"object\"}"))), d -> {})).getMessage());
+        assertEquals("json_schema isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
+                () -> chat.chatAsync(hi.withResponseSchema("{\"type\":\"object\"}"), d -> {})).getMessage());
         p.close();
         assertEquals("this Fornax is closed",
                 assertThrows(IllegalStateException.class, () -> chat.chat(List.of(Message.user("hi")))).getMessage());

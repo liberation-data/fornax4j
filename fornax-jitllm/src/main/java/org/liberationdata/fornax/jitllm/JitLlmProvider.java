@@ -188,9 +188,9 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
     /**
      * A chat or embedding model, as fornax-api's {@link Chat} and {@link Embedder}: every interface jitllm has, its
      * traits saying which it may be used as. A chat goes to the engine as a server's request does, through llama.cpp's
-     * handles' own request and reply ({@link LlamaProvider#request(ChatRequest)}, {@link LlamaProvider#streamed}), so a
-     * request jitllm can't take (tools, a response schema) is refused as the server refuses it, with jitllm's message
-     * (#567).
+     * handles' own request and reply ({@link LlamaProvider#request(ChatRequest)}, {@link LlamaProvider#streamed}). A
+     * request jitllm can't take (tools, a response schema) is refused with jitllm's message, as a server's 400 gives it,
+     * but before anything is loaded or downloaded, as fornax-api's chat refuses a request (#567).
      */
     final class Handle extends InProcessProvider.Handle implements Chat, Embedder {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
@@ -208,6 +208,8 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
         @Override public CompletableFuture<Reply> chatAsync(ChatRequest request, Consumer<ChatDelta> onDelta) {
             Requests.chat(request, this::need);
             String engineRequest = LlamaProvider.request(request);
+            try { ChatJson.parse(engineRequest); }   // what jitllm can't take, before its model is loaded for nothing
+            catch (IllegalStateException e) { throw EngineFailure.typed(e); }
             var into = new ChatAssembly(onDelta);
             LoadListener loads = LoadListener.of(into::loading, into::loaded);
             CompletableFuture<Reply> reply = callAsync(id(), Capability.CHAT, loads,
