@@ -517,10 +517,13 @@ final class Placement implements AutoCloseable {
                 .toList();
     }
 
-    /** {@code v} where it is a string with something in it, cut to {@link #LONGEST_TEXT}; else null. */
+    /**
+     * {@code v} where it is a string with something in it, cut to {@link #LONGEST_TEXT}; else null. A control character
+     * in it is {@code ?}, so that what a server says stays one line in About.
+     */
     private static String text(Object v) {
         if (!(v instanceof String s) || s.isBlank()) return null;
-        String t = s.strip();
+        String t = s.strip().replaceAll("\\p{Cc}", "?");
         return t.length() <= LONGEST_TEXT ? t : t.substring(0, LONGEST_TEXT - 1) + "…";
     }
 
@@ -546,7 +549,7 @@ final class Placement implements AutoCloseable {
      * The server's {@code GET /health}, as {@link #downloads} and {@link #loads} read it. Asked each time, for at most
      * {@link #askTimeout}, with the server's key (its health needs one when the server has keys), sent to that server
      * alone, as no redirect is followed. Only the fields' types are read, and nothing the server says is shown but its
-     * devices' names and labels ({@link #devices}).
+     * devices' names, backends, types and labels ({@link #devices}).
      */
     Health health() {
         if (fornax == null) return Health.UNKNOWN;

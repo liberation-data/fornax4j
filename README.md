@@ -646,6 +646,10 @@ it runs on the `server`, runs `local`ly, is `unsupported`, or is `off` on the se
 deciding for itself. Where the server's `/health` says its idle timeout (`idle_minutes`,
 [#542](https://github.com/liberation-data/fornax4j/issues/542)), `GET /api/placement` also gives `idleMinutes`: how long
 an unpinned model stays loaded unused there, or null for a server that never unloads one; absent where it isn't known.
+Its `devices` says what models run on there, as the server's `/health` lists them (each one's `name`, `backend`, `type`
+and `label`, strings only, at most 16), and is empty where the server doesn't say; `GET /api/health`'s `devices` is
+this computer's, in the same shape, empty until they are read in the background, and with a server, where none run
+here (fornax-studio#163).
 Reading (`GET /api/models`, `/api/catalogue`, `/api/hub`, `/api/outputs/…`) stays open. `POST /api/placement/check` (`{"url", "key"}`) asks the server
 being saved in Settings for its models (`<url>/v1/models`, and nothing else) before the app restarts the backend with
 it, and says whether it answered, refused the key, or how many models it serves, warning of plain http to another

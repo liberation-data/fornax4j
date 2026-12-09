@@ -381,6 +381,9 @@ class ServerLoadTest {
             var label = (String) ((Map<?, ?>) ((List<?>) get("/api/placement").get("devices")).get(0)).get("label");
             assertEquals(Placement.LONGEST_TEXT, label.length());
             assertTrue(label.endsWith("…"), label);
+            remote.health = base + ", \"devices\": [{\"label\": \" \\t \"}, {\"label\": \"GPU\\nOK\\u001b[2J\\u0085!\"}]}";
+            assertEquals(List.of(Json.obj("name", null, "backend", null, "type", null, "label", "GPU?OK?[2J?!")),
+                    get("/api/placement").get("devices"), "a blank label is left out, and a control character can't break the line");
             remote.health = base + ", \"devices\": [" + String.join(", ", java.util.Collections.nCopies(40, "{\"label\": \"GPU\"}")) + "]}";
             assertEquals(Placement.MOST_DEVICES, ((List<?>) get("/api/placement").get("devices")).size());
             for (String unsaid : List.of(base + "}", base + ", \"devices\": \"Vulkan\"}", "not json")) {

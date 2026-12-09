@@ -8,6 +8,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.acestep.AceStepModel;
+import org.liberationdata.fornax.llama.Devices;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.sd.Mp4;
 import org.liberationdata.fornax.yue2.Yue2Model;
@@ -25,6 +26,7 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -209,6 +211,34 @@ class StudioServerTest {
             assertEquals(List.of(), Json.object(r.body()).get("devices"));
         } finally {
             failed.stop();
+        }
+    }
+
+    /**
+     * The devices health gives are {@link Devices#list}'s in a server's health shape: name, backend, type in lower case
+     * and label; none, saying why, where they can't be listed (no engine library, or one from before the list).
+     */
+    @Test void theDevicesAreListedInAServersShapeAndNoneWhereTheyCantBe() {
+        var gpu = new Devices.Device("Vulkan0", "AMD Radeon 8060S Graphics", "Vulkan", Devices.Type.INTEGRATED_GPU,
+                Optional.of(new Devices.Driver("radv", "Mesa 26.2.8")), 96_000_000_000L, 90_000_000_000L);
+        var cpu = new Devices.Device("CPU", "AMD RYZEN AI MAX+ 395", "CPU", Devices.Type.CPU, Optional.empty(), 128_000_000_000L, 1);
+        assertEquals(List.of(
+                Json.obj("name", "Vulkan0", "backend", "Vulkan", "type", "integrated_gpu", "label", gpu.label()),
+                Json.obj("name", "CPU", "backend", "CPU", "type", "cpu", "label", cpu.label())),
+                StudioServer.devices(() -> List.of(gpu, cpu)));
+        assertEquals(List.of(), StudioServer.devices(() -> { throw new IllegalStateException("no engine library"); }));
+        assertEquals(List.of(), StudioServer.devices(() -> { throw new UnsatisfiedLinkError("fornax_llama_devices"); }));
+        assertEquals(1, server.devicesHere(() -> List.of(gpu)).size(), "models run here: this computer's");
+    }
+
+    /** With a server, this computer's devices aren't listed: About says the server's, and listing starts a GPU runtime. */
+    @Test void theDevicesHereArentListedWhereModelsRunOnAServer() throws Exception {
+        var placement = new Placement("http://127.0.0.1:9", null, true, true);
+        var withServer = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null, placement);
+        try {
+            assertEquals(List.of(), withServer.devicesHere(() -> { throw new AssertionError("listed with a server"); }));
+        } finally {
+            placement.close();
         }
     }
 
