@@ -301,6 +301,8 @@ class InProcessProviderTest {
             p.open(plain).as(Chat.class).chat(List.of(Message.user("hi")));
             assertEquals(Map.of(named, "Qwen3 Local", plain, plain),
                     p.models().stream().collect(java.util.stream.Collectors.toMap(ModelInfo::id, ModelInfo::title)));
+            assertEquals("Qwen3 Local", p.manage(named, LocalProvider.Action.PIN).title(),
+                    "a model route's answer titles it as the listing does, as a server's does");
         }
     }
 
