@@ -204,11 +204,28 @@ class JitLlmProviderTest {
                 () -> chat.chatAsync(hi.withTools(List.of(new Tool("f", null, "{\"type\":\"object\"}"))), d -> {})).getMessage());
         assertEquals("json_schema isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
                 () -> chat.chatAsync(hi.withResponseSchema("{\"type\":\"object\"}"), d -> {})).getMessage());
+        // an embedding the server would refuse, before its model is loaded
+        assertEquals("texts can't be empty", assertThrows(IllegalArgumentException.class, () -> embedder.embed(List.of())).getMessage());
+        assertEquals("texts can't have an empty string: it has no tokens to embed",
+                assertThrows(IllegalArgumentException.class, () -> embedder.embed(List.of("a", ""))).getMessage());
+        assertEquals("texts can't have a NUL character in them",
+                assertThrows(IllegalArgumentException.class, () -> embedder.embed(List.of("a\0"))).getMessage());
         p.close();
         assertEquals("this Fornax is closed",
                 assertThrows(IllegalStateException.class, () -> chat.chat(List.of(Message.user("hi")))).getMessage());
         assertEquals("this Fornax is closed",
                 assertThrows(IllegalStateException.class, () -> embedder.embed(List.of("a"))).getMessage());
+    }
+
+    /** A BERT embedding model (bge-m3) opened as an Embedder is refused for itself, as the server refuses it: jitllm has no BERT. */
+    @Test void aBertModelsHandleRefusesItsEmbedding() throws Exception {
+        Files.write(Files.createDirectories(dir.resolve("models")).resolve("bge-m3-q8_0.gguf"), BERT);
+        try (var p = provider(1)) {
+            Embedder bge = p.open("bge-m3").as(Embedder.class);
+            var refused = assertThrows(ModelRefusedException.class, () -> bge.embed(List.of("a")));
+            assertEquals("bge-m3 is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                    + "the llama.cpp engine does", refused.getMessage());
+        }
     }
 
     /** A name that names nothing, and any call once it is closed, fail before a model is looked for or loaded. */
