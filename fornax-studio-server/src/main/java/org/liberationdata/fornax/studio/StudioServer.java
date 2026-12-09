@@ -109,6 +109,8 @@ import java.util.regex.Pattern;
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
  * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
+ * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings or default), savedGb, defaultGb} ({@link MemorySetting})
+ * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0
  * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
  *
@@ -140,7 +142,8 @@ import java.util.regex.Pattern;
  *
  * Settings, as system properties or the environment (the property first; blank is unset):
  * {@code fornax.studio.port} / {@code FORNAX_STUDIO_PORT} (a port from 0 to 65535, 0 for any free one; 5191),
- * {@code fornax.studio.budget} / {@code FORNAX_STUDIO_BUDGET_GB} (the pool's budget, a number of GB above 0; 24),
+ * {@code fornax.studio.budget} / {@code FORNAX_STUDIO_BUDGET_GB} (the pool's budget, a number of GB above 0; else the
+ * one Settings saved in the home's {@code settings.json}, else 24: {@link #memory}),
  * {@code fornax.studio.stub} / {@code FORNAX_STUDIO_STUB} (kinds answered by stubs, as {@code image,song,video}: any
  * of chat, image, song, video, vision and transcription),
  * {@code fornax.studio.ffmpeg} / {@code FORNAX_STUDIO_FFMPEG} (the ffmpeg that makes a video's .mp4; else the PATH's),
@@ -192,6 +195,11 @@ public final class StudioServer {
     /** Where each model runs: here, or on a Fornax4j Server. */
     private final Placement placement;
     /**
+     * The model budget and where Settings saves one ({@link MemorySetting}); {@link #main} sets the one it started with,
+     * before the server starts. Until then, the pool's budget, chosen by default, with nowhere to save.
+     */
+    MemorySetting memory;
+    /**
      * What {@code /api/placement/check} asks a server with: redirects not followed, so a key goes nowhere else, and no
      * longer than {@link Placement#checkTimeout} to connect, so a server that isn't there is said quickly.
      */
@@ -224,6 +232,7 @@ public final class StudioServer {
         this.ffmpeg = ffmpeg;
         this.pulls = pulls;
         this.placement = placement;
+        this.memory = new MemorySetting(null, studio.budgetBytes(), MemorySetting.Source.DEFAULT);
         this.serverDownloads = new ServerDownloads(placement, pulls.sets());
         this.serverModels = new ServerModels(placement, studio, serverDownloads);
         this.lookups = new Lookups(pulls.endpoint());
@@ -299,6 +308,14 @@ public final class StudioServer {
         });
         route("/api/models/pull/cancel", "POST", Feature.PULL, ex -> json(ex, 200, Json.obj("cancelled", downloads().cancel(Json.str(body(ex), "id", null)))));
         route("/api/placement", "GET", ex -> json(ex, 200, placement.status()));
+        route("/api/settings/memory", "GET", ex -> json(ex, 200, memory.status(System.err)));
+        route("/api/settings/memory/budget", "POST", ex -> {
+            var b = body(ex);
+            if (!b.containsKey("budgetGb") || b.get("budgetGb") != null && !(b.get("budgetGb") instanceof Number))
+                throw new IllegalArgumentException("budgetGb is a number of GB above 0, or null for the default");
+            memory.save(b.get("budgetGb") instanceof Number n ? n.doubleValue() : null);
+            json(ex, 200, memory.status(System.err));
+        });
         route("/api/placement/check", "POST", ex -> {
             // A provided server isn't Settings' to change, so there is no server being saved to check: refused before
             // the body is read, and before anything is asked of any server.
@@ -347,6 +364,7 @@ public final class StudioServer {
         OptionalLong parent;
         int port;
         long budget;
+        MemorySetting memory;
         Set<Catalog.Kind> stubs;
         Path home;
         Duration idle, shutdown;
@@ -354,16 +372,13 @@ public final class StudioServer {
             parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID"));
             port = setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191", "a port, from 0 to 65535",
                     v -> (int) within(v, 0, 65535));
-            budget = setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "24", "a number of GB above 0", v -> {
-                double gb = Double.parseDouble(v);
-                if (!(gb > 0) || Double.isInfinite(gb)) throw new IllegalArgumentException();
-                return (long) (gb * (1L << 30));
-            });
             stubs = stubKinds(setting("fornax.studio.stub", "FORNAX_STUDIO_STUB", ""));
             // The default only when no home is set: it may move the one from before the rename.
             String chosen = setting("fornax.studio.home", "FORNAX_STUDIO_HOME", "");
             home = chosen.isEmpty() ? defaultHome(Path.of(System.getProperty("user.home")), System.err)
                     : setting("fornax.studio.home", "FORNAX_STUDIO_HOME", chosen, "a folder", Path::of);
+            memory = memory(home.resolve(MemorySetting.FILE), System.err);
+            budget = memory.budgetBytes();
             idle = setting("fornax.studio.idle", "FORNAX_STUDIO_IDLE_MINUTES", "15", "a whole number of minutes, 0 or more",
                     v -> Duration.ofMinutes(within(v, 0, MAX_IDLE_MINUTES)));
             shutdown = setting("fornax.studio.shutdown", "FORNAX_STUDIO_SHUTDOWN_SECONDS", "10", "a whole number of seconds, 0 or more",
@@ -376,6 +391,7 @@ public final class StudioServer {
 
         var studio = new Studio(new Catalog(), budget, idle, stubs, home.resolve("outputs"));
         var server = new StudioServer(studio, port);
+        server.memory = memory;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown(server, studio, shutdown, System.err),
                 "fornax-studio-shutdown"));
         if (parent.isPresent()) {
@@ -465,6 +481,24 @@ public final class StudioServer {
         String v = System.getProperty(property);
         if (v == null || v.isBlank()) v = System.getenv(env);
         return v == null || v.isBlank() ? dflt : v;
+    }
+
+    /**
+     * The pool's budget, and who chose it: the property, then the environment (a malformed one refused, as every start
+     * setting is), then what Settings saved in {@code file} (one that can't be read passed over, with a warning), then
+     * {@link MemorySetting#DEFAULT_GB}.
+     */
+    static MemorySetting memory(Path file, PrintStream err) {
+        String property = System.getProperty("fornax.studio.budget"), env = System.getenv("FORNAX_STUDIO_BUDGET_GB");
+        if (property != null && !property.isBlank() || env != null && !env.isBlank()) {
+            long bytes = setting("fornax.studio.budget", "FORNAX_STUDIO_BUDGET_GB", "", "a number of GB above 0",
+                    v -> MemorySetting.bytes(Double.parseDouble(v)));
+            return new MemorySetting(file, bytes, property != null && !property.isBlank()
+                    ? MemorySetting.Source.PROPERTY : MemorySetting.Source.ENVIRONMENT);
+        }
+        Double saved = MemorySetting.saved(file, err);
+        return saved != null ? new MemorySetting(file, MemorySetting.bytes(saved), MemorySetting.Source.SETTINGS)
+                : new MemorySetting(file, MemorySetting.bytes(MemorySetting.DEFAULT_GB), MemorySetting.Source.DEFAULT);
     }
 
     /**

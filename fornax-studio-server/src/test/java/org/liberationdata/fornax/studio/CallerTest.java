@@ -140,7 +140,7 @@ class CallerTest {
         assertTrue(send("GET", "/api/health", null, host()).startsWith("HTTP/1.1 200"), "the app waits on health before it has a page");
         for (String[] r : List.of(new String[]{"GET", "/api/catalogue", null}, new String[]{"GET", "/api/models", null},
                 new String[]{"POST", "/api/hub/token", "{\"token\": \"hf_x\"}"}, new String[]{"POST", "/api/models/pull", "{\"id\": \"tiny\"}"},
-                new String[]{"GET", "/api/outputs/a.png", null})) {
+                new String[]{"GET", "/api/outputs/a.png", null}, new String[]{"POST", "/api/settings/memory/budget", "{\"budgetGb\": 8}"})) {
             assertTrue(send(r[0], r[1], r[2], host()).startsWith("HTTP/1.1 403"), r[1] + " without the secret");
             String wrong = send(r[0], r[1], r[2], host(), StudioServer.SECRET_HEADER + ": " + SECRET + "x");
             assertTrue(wrong.startsWith("HTTP/1.1 403"), r[1] + " with a wrong secret");

@@ -327,6 +327,9 @@ final class Studio implements AutoCloseable, ModelListing {
         return status;
     }
 
+    /** The pool's budget, as it started with it. */
+    long budgetBytes() { return budgetBytes; }
+
     /** This computer's memory, as the status gives it: the pool's budget and what it holds, the GPU's, and the stubs. */
     Map<String, Object> memory() {
         return Json.obj("budgetBytes", budgetBytes, "loadedBytes", pool.loadedBytes(), "gpu", gpu(MemoryReader.thisMachine()),

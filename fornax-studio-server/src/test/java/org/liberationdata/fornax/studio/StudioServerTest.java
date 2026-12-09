@@ -451,6 +451,28 @@ class StudioServerTest {
         assertEquals((byte) 0x89, png.body()[0]);
     }
 
+    /** Settings saves a model budget for the next start, and says the one in force and who chose it (fornax4j#638). */
+    @Test void theModelBudgetIsSavedForTheNextStart() throws Exception {
+        var none = Json.object(call("GET", "/api/settings/memory", null).body());
+        assertEquals("default", none.get("source"));
+        assertEquals(24.0, ((Number) none.get("defaultGb")).doubleValue());
+        assertNull(none.get("savedGb"));
+        var nowhere = call("POST", "/api/settings/memory/budget", "{\"budgetGb\": 48}");
+        assertEquals(500, nowhere.statusCode(), "a server with no home saves nothing: " + nowhere.body());
+
+        server.memory = new MemorySetting(dir.resolve(MemorySetting.FILE), 24L << 30, MemorySetting.Source.DEFAULT);
+        var saved = call("POST", "/api/settings/memory/budget", "{\"budgetGb\": 48}");
+        assertEquals(200, saved.statusCode(), saved.body());
+        assertEquals(48.0, ((Number) Json.object(saved.body()).get("savedGb")).doubleValue());
+        assertEquals(24L << 30, ((Number) Json.object(saved.body()).get("budgetBytes")).longValue(), "in force at the next start");
+        for (String bad : List.of("{\"budgetGb\": 0}", "{\"budgetGb\": \"48\"}", "{}")) {
+            var r = call("POST", "/api/settings/memory/budget", bad);
+            assertEquals(400, r.statusCode(), bad + ": " + r.body());
+        }
+        var cleared = call("POST", "/api/settings/memory/budget", "{\"budgetGb\": null}");
+        assertNull(Json.object(cleared.body()).get("savedGb"), cleared.body());
+    }
+
     /** Reference images go to the engine as OpenAI's images-edit request has them: one, or a list, beside the prompt. */
     @Test void referenceImagesReachTheEngine() throws Exception {
         String one = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"make it night\", \"steps\": 1,"
