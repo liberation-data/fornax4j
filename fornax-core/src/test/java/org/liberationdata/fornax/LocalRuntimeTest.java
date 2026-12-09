@@ -84,6 +84,33 @@ class LocalRuntimeTest {
         assertEquals(FornaxHub.standard().cacheRoot(), LocalRuntime.Settings.defaults().hub().cacheRoot(), "the standard hub");
     }
 
+    /**
+     * A machine whose memory can't be read (#247): the stated 24 GB, warned of once in the process, not on every
+     * {@code Fornax.open()}, each of which makes its settings anew.
+     */
+    @Test
+    void theStatedDefaultBudgetIsWarnedOfOncePerProcess() {
+        var said = new CopyOnWriteArrayList<String>();
+        var log = java.util.logging.Logger.getLogger(LocalRuntime.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) { said.add(r.getLevel() + " " + r.getMessage()); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        log.addHandler(h);
+        LocalRuntime.Settings.warnedDefault.set(false);
+        try {
+            var unread = Budget.of(new MemoryReader(SystemReader.UNKNOWN, GpuReader.UNKNOWN));
+            assertEquals(ModelPool.DEFAULT_BUDGET_BYTES, LocalRuntime.Settings.defaults(hub(), unread).budgetBytes());
+            LocalRuntime.Settings.defaults(hub(), unread);
+            assertEquals(List.of("WARNING " + unread.describe()), said);
+            LocalRuntime.Settings.defaults(hub(), Budget.set(8L << 30));
+            assertEquals(1, said.size(), "nor one that isn't the stated default");
+        } finally {
+            log.removeHandler(h);
+        }
+    }
+
     /** A bad setting fails when the runtime is made, as a server's flag does, not on the first request. */
     @Test
     void refusesSettingsNoModelCouldLoadWith() {
