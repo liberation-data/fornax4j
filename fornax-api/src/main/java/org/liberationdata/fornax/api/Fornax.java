@@ -120,8 +120,8 @@ public final class Fornax implements AutoCloseable {
     public SongMaker songMaker(String id) { return open(id, SongMaker.class); }
 
     /**
-     * {@code open(id).as(VideoMaker.class)}, refused first as {@link #chat} is; and, for a model on a Fornax4j Server,
-     * with an {@link IllegalStateException} before any request, as no server makes video yet: run it in-process.
+     * {@code open(id).as(VideoMaker.class)}, refused first as {@link #chat} is. On a Fornax4j Server, a clip is a job
+     * there ({@code POST /v1/videos}), polled until it is done.
      */
     public VideoMaker videoMaker(String id) { return open(id, VideoMaker.class); }
 
@@ -426,8 +426,9 @@ public final class Fornax implements AutoCloseable {
     }
 
     /**
-     * What to add when no engine here runs a model in-process: the trait's own module, for an app that carries only
-     * what it uses, or org.fornax4j:fornax, which brings every engine.
+     * What to add when no engine here runs a model in-process: the trait's own module (both, for a trait two modules
+     * split by engine: {@link #otherModule}), for an app that carries only what it uses, or org.fornax4j:fornax, which
+     * brings every engine.
      */
     static IllegalStateException noProvider(Capability c) {
         if (c == null)
@@ -436,8 +437,21 @@ public final class Fornax implements AutoCloseable {
                     + "Fornax4j Server");
         if (c.module() == null)
             return new IllegalStateException(c + " isn't available in-process yet: set fornax.server to use a Fornax4j Server that has it");
-        return new IllegalStateException("No local provider for " + c + ": add org.fornax4j:" + c.module()
+        return new IllegalStateException("No local provider for " + c + ": add org.fornax4j:" + c.module() + otherModule(c)
                 + " (or org.fornax4j:fornax, every engine), or set fornax.server to use a Fornax4j Server");
+    }
+
+    /**
+     * For a trait two modules split by engine, what follows {@link Capability#module}'s name in the message: which models
+     * that one runs, and the second module and its models (fornax-api has no catalogue to tell which a model needs, so
+     * the message names both, #580); else nothing.
+     */
+    private static String otherModule(Capability c) {
+        return switch (c) {
+            case TRANSCRIPTION -> " for Whisper or org.fornax4j:fornax-llama for Qwen3-ASR";
+            case SONG -> " for ACE-Step or org.fornax4j:fornax-yue2 for YuE2";
+            default -> "";
+        };
     }
 
     /** For a trait whose interface no Fornax4j Server serves: where it runs instead, as {@link #noProvider} says. */

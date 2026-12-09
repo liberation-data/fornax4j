@@ -183,6 +183,24 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         return new ModelSet(id, kind, title, engine, List.of(parts), null, false, List.of(), Set.of());
     }
 
+    /**
+     * The published module (as {@code org.fornax4j:<module>}) whose engine runs this set in-process: what an app adds to
+     * run it, which may differ for one use (songs: ACE-Step's or YuE2's; transcription: Whisper's or llama.cpp's
+     * Qwen3-ASR). llama.cpp is bound twice: fornax-tts has its own for speech. Null for an engine no published module
+     * binds (#580).
+     */
+    public String module() {
+        return switch (engine) {
+            case "llama.cpp" -> kind == Kind.SPEECH ? "fornax-tts" : "fornax-llama";
+            case "stable-diffusion.cpp" -> "fornax-sd";
+            case "acestep.cpp" -> "fornax-acestep";
+            case "yue2.cpp" -> "fornax-yue2";
+            case "whisper.cpp" -> "fornax-whisper";
+            case "onnxruntime" -> "fornax-onnx";
+            default -> null;
+        };
+    }
+
     public ModelSet withLicense(String license) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities); }
 
     public ModelSet withGated(boolean gated) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities); }

@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SpeechCatalogTest {
     @Test void eachSpeechSetHasItsWeightsFiles() {
         Map<String, TtsModel.Weights> sets = Map.of("kokoro", TtsModel.Weights.KOKORO, "zonos3-mini", TtsModel.Weights.ZONOS3,
-                "voxcpm2", TtsModel.Weights.VOXCPM2);
+                "voxcpm2", TtsModel.Weights.VOXCPM2, "lfm3-audio", TtsModel.Weights.LFM3_AUDIO);
         sets.forEach((id, w) -> {
             ModelSet m = ModelCatalog.require(id);
             assertEquals(ModelSet.Kind.SPEECH, m.kind(), id);
@@ -26,9 +26,16 @@ class SpeechCatalogTest {
         });
     }
 
+    /** LFM3-Audio's speech set is TtsModel's by its name, and shows its licence before anything downloads. */
+    @Test void lfm3AudioIsNamedAsTtsModelNamesItAndShowsItsLicence() {
+        ModelSet m = ModelCatalog.require("lfm3-audio");
+        assertEquals(TtsModel.Weights.LFM3_AUDIO, TtsModel.Weights.named(m.id()));
+        assertEquals(ModelCatalog.LFM3_LICENSE, m.license());
+    }
+
     /** Weights outside the catalogue are fetched with hf, model and mmproj in one command. */
     @Test void weightsOutsideTheCatalogueAreFetchedWithHf() {
-        var w = TtsModel.Weights.LFM3_AUDIO;
+        var w = TtsModel.Weights.TINY_VOCA;
         assertEquals("hf download " + w.repo + " " + w.modelFile + " " + w.mmprojFile, w.downloadCommand());
     }
 }

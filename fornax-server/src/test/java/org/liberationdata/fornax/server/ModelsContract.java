@@ -27,6 +27,9 @@ import org.liberationdata.fornax.api.Track;
 import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.api.UnknownModelException;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.Video;
+import org.liberationdata.fornax.api.VideoProgress;
+import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -39,6 +42,11 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -46,8 +54,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * What fornax-api's {@link Fornax#load}, {@link Fornax#unload}, {@link Fornax#pin}, {@link Fornax#unpin} and
- * {@link Fornax#models} do, and its calls of the kinds a server's own routes run (reranking, image edits, songs and
- * stems), wherever the model runs: in-process ({@link InProcessModelsTest}) and on a Fornax4j Server
+ * {@link Fornax#models} do, and its calls of the kinds a server's own routes run (reranking, image edits, songs, stems
+ * and video), wherever the model runs: in-process ({@link InProcessModelsTest}) and on a Fornax4j Server
  * through fornax-api's client ({@link RemoteModelsTest}). Both run on the real runtime and pool, and on Fornax4j
  * Server's own routes for the remote side, with a provider that loads nothing ({@link ProviderEnginesTest.Fake}), so
  * that they run without models or natives. Four catalogue models are "downloaded" (files of a header, in a model folder
@@ -329,6 +337,24 @@ abstract class ModelsContract {
         assertEquals(List.of("RERANK:" + id, "RERANK:" + id), fake.loaded);
     }
 
+    /**
+     * A model is titled by its GGUF's own name ({@code general.name}) in the listing and in each model route's answer
+     * alike, on both sides; one whose file names it not, or that isn't a GGUF set's language model, by its id.
+     */
+    @Test void aModelIsTitledByItsFilesOwnNameWhereverItIsAnswered() throws Exception {
+        String id = reranker().toString();
+        Files.write(reranker(), org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "qwen3",
+                "qwen3.pooling_type", 4L, "general.name", " My Scorer "));
+        assertEquals("My Scorer", fornax.pin(id).title(), "pin");
+        assertEquals("My Scorer", listed().get(id).title(), "listed");
+        assertEquals("My Scorer", fornax.unpin(id).title(), "unpin");
+        assertEquals("My Scorer", fornax.unload(id).title(), "unload");
+        assertEquals("My Scorer", fornax.load(id).title(), "load");
+        assertEquals(CHAT, fornax.load(CHAT).title(), "no name in its file");
+        assertEquals(CHAT, listed().get(CHAT).title());
+        assertEquals(IMAGE, listed().get(IMAGE).title(), "an image set: its id");
+    }
+
     /** A stems model (a GGUF whose header has {@code stems.model}) loads and pins as its own use, listed with {@code STEMS} alone. */
     @Test void aStemsModelLoadsAndPinsAsItsOwnUse() {
         String id = separator().toString();
@@ -515,6 +541,89 @@ abstract class ModelsContract {
             assertEquals(-1, m.maxContextLength(), id + " loaded");
             assertEquals(m, listed().get(id), id);
         }
+    }
+
+    /**
+     * A video set on disk is listed with {@code VIDEO} alone, as a video model, and never as a chat model; it loads and
+     * pins as its own use, sized as any model is (#554).
+     */
+    @Test void aVideoSetIsListedAndLoadsAsItsOwnUse() throws Exception {
+        onDisk(VIDEO);
+        var listed = fornax.models(Capability.VIDEO);
+        assertEquals(List.of(VIDEO), listed.stream().map(ModelInfo::id).toList());
+        assertEquals(Set.of(Capability.VIDEO), listed.getFirst().capabilities());
+        assertEquals("video", listed.getFirst().kind());
+        assertTrue(fornax.models(Capability.CHAT).stream().noneMatch(m -> m.id().equals(VIDEO)));
+        ModelInfo pinned = fornax.pin(VIDEO);
+        assertEquals(new ModelInfo(VIDEO, Set.of(Capability.VIDEO), ModelInfo.State.LOADED, size(VIDEO), size(VIDEO),
+                disk(VIDEO), true, null, -1, -1, "video"), pinned);
+        assertEquals(List.of("VIDEO:" + VIDEO), fake.loaded);
+    }
+
+    /**
+     * A clip made through the side's stand-in engine (#554): its caller told how far it has got, sampling among it (the
+     * engine waits at its first step until the caller has heard it, as a server's client hears it only when it next
+     * polls), and the clip the set's recipe makes, the distilled set's twice the draft, with the seed asked for, as its
+     * mp4. On a server, a job polled until it is done, its mp4 fetched then. The request reaches the engine as asked,
+     * and a clip waited for comes back alike.
+     */
+    @Test void aVideoSetMakesTheClipAskedFor() throws Exception {
+        onDisk(VIDEO);
+        fornax.models();   // the side's provider made, to hold its engine
+        var heard = new CountDownLatch(1);
+        fake.videoHold = heard;
+        List<VideoProgress> told = new CopyOnWriteArrayList<>();
+        VideoRequest asked = VideoRequest.of("a kiln at dusk").withSeed(7).withFrames(9);
+        Video clip = fornax.videoMaker(VIDEO).videoAsync(asked, p -> {
+            told.add(p);
+            if (p.phase() == VideoProgress.Phase.GENERATING) heard.countDown();
+        }).get(30, TimeUnit.SECONDS);
+        assertEquals(List.of(1344, 896, 9, 24), List.of(clip.width(), clip.height(), clip.frames(), clip.fps()));
+        assertEquals(7, clip.seed());
+        assertTrue(clip.audio());
+        assertEquals(9 / 24.0, clip.seconds(), 1e-9);
+        assertArrayEquals(ProviderEnginesTest.Fake.mp4(7), clip.mp4());
+        assertTrue(told.stream().anyMatch(p -> p.phase() == VideoProgress.Phase.GENERATING && p.stages() == 2
+                && p.step() >= 1), told.toString());
+        assertEquals(List.of(asked), fake.filmed);
+
+        fake.videoHold = null;
+        Video quiet = fornax.videoMaker(VIDEO).video(VideoRequest.of("a kiln").withSeed(8).withFrames(9).withAudio(false));
+        assertFalse(quiet.audio());
+        assertArrayEquals(ProviderEnginesTest.Fake.mp4(8), quiet.mp4());
+        assertEquals(List.of("VIDEO:" + VIDEO), fake.loaded, "loaded once");
+    }
+
+    /**
+     * Cancelling a clip stops its engine between steps, on both sides: in-process the run, on a server by deleting its
+     * job, which stops the server's work rather than leaving it to run on for no one (#554).
+     */
+    @Test void cancellingAClipStopsItsEngine() throws Exception {
+        onDisk(VIDEO);
+        fornax.models();
+        fake.videoHold = new CountDownLatch(1);   // held until stopped
+        var sampling = new CountDownLatch(1);
+        var clip = fornax.videoMaker(VIDEO).videoAsync(VideoRequest.of("a kiln").withFrames(9), p -> {
+            if (p.phase() == VideoProgress.Phase.GENERATING) sampling.countDown();
+        });
+        assertTrue(sampling.await(30, TimeUnit.SECONDS), "it samples");
+        assertTrue(clip.cancel(true));
+        assertTrue(fake.videoStopped.await(30, TimeUnit.SECONDS), "the engine stopped");
+        assertThrows(CancellationException.class, clip::join);
+    }
+
+    /**
+     * A clip the engine refuses part-way fails as the refusal, with its words, on both sides: a server's job fails, and
+     * its client throws what the job's error stands for.
+     */
+    @Test void aClipTheEngineRefusesFailsAsTheRefusal() throws Exception {
+        onDisk(VIDEO);
+        fornax.models();
+        fake.videoFailure = new IllegalArgumentException("the first frame doesn't decode");
+        var e = assertThrows(ExecutionException.class, () -> fornax.videoMaker(VIDEO)
+                .videoAsync(VideoRequest.of("a kiln").withFrames(9), p -> {}).get(30, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalArgumentException.class, e.getCause());
+        assertEquals("the first frame doesn't decode", e.getCause().getMessage());
     }
 
     /**

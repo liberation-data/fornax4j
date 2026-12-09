@@ -16,14 +16,15 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The catalogue's Qwen3-ASR sets are the files LlamaModel.Weights names, so fornax pull fetches what LlamaModel loads,
+ * The catalogue's Qwen3-ASR and LFM3-Audio transcription sets are the files LlamaModel.Weights names, so fornax pull fetches what LlamaModel loads,
  * and LlamaModel loads one by its alias with its mmproj. No native library needed.
  */
 class SpeechRecognitionCatalogTest {
     @TempDir Path dir;
 
-    @Test void eachQwen3AsrSetHasItsWeightsFiles() {
-        Map.of("qwen3-asr-0.6b", Weights.QWEN3_ASR_0_6B, "qwen3-asr-1.7b", Weights.QWEN3_ASR_1_7B).forEach((id, w) -> {
+    @Test void eachLlamaCppTranscriptionSetHasItsWeightsFiles() {
+        Map.of("qwen3-asr-0.6b", Weights.QWEN3_ASR_0_6B, "qwen3-asr-1.7b", Weights.QWEN3_ASR_1_7B,
+                "lfm3-audio-asr", Weights.LFM3_AUDIO).forEach((id, w) -> {
             ModelSet m = ModelCatalog.require(id);
             assertEquals(ModelSet.Kind.TRANSCRIPTION, m.kind(), id);
             assertEquals("llama.cpp", m.engine(), id);
@@ -31,6 +32,7 @@ class SpeechRecognitionCatalogTest {
             var mmproj = m.part("mmproj").orElseThrow().primary();
             assertEquals(List.of(w.repo, w.modelFile, w.repo, w.mmprojFile), List.of(gguf.repo(), gguf.file(), mmproj.repo(), mmproj.file()), id);
             assertTrue(w.audio(), id);
+            assertFalse(w.vision(), id);
         });
     }
 

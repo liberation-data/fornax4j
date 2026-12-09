@@ -46,6 +46,9 @@ final class Server {
                                            each a base64 WAV; at most 15 minutes)
               POST /v1/audio/songs         (a song from a style and lyrics by a catalogue song set, ACE-Step or
                                            YuE2, as a base64 WAV)
+              POST /v1/videos              (a clip with sound by a catalogue video set, LTX-2.5, as a job: poll
+                                           GET /v1/videos/ID, then GET /v1/videos/ID/content for its mp4; needs
+                                           ffmpeg, and about 45 GB of --budget-gb)
 
             The -m models are downloaded if need be, and loaded, before it starts; the first chat one answers
             requests that name no model. A request may also name a catalogue model already downloaded, which is
@@ -63,15 +66,17 @@ final class Server {
                                    FORNAX_KEYS_FILE, if set); with --api-key, either works
               --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
               --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
-                                   models and Qwen3-ASR (default: this machine's memory less the free-memory
-                                   floor, within what its GPU may hold; 24 where it can't be read)
+                                   models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
+                                   free-memory floor, within what its GPU may hold; 24 where it can't be read)
               --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                                    at most all of it)
               --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
                                    it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
                                    client quietly loads a large one (the -m models still load at start)
               --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
-                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else %s)
+                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else %s);
+                                   its videos folder keeps the video jobs' mp4s, a folder per server, deleted
+                                   when it stops (or at a later start, if it didn't stop cleanly)
               --idle-minutes N     unload a model unused this long (default 15; 0 = never)
               --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                                    jitllm's embedding models: at most 2048)
@@ -175,13 +180,18 @@ final class Server {
         if (keys != null && keys.isBlank()) throw new UsageException("--keys needs a file");
         // not given: worked out from this machine, as the server's own default is, and said at start
         Budget chosen = a.option("budget-gb", null) == null ? Budget.ofThisMachine() : null;
-        float budget = chosen != null ? chosen.bytes() / (float) (1L << 30) : a.floatOption("budget-gb", 24);
-        if (!(budget > 0)) throw new UsageException("--budget-gb must be more than 0");
-        float pinCap = a.floatOption("pin-cap-gb", budget / 2);
-        if (!(pinCap >= 0)) throw new UsageException("--pin-cap-gb must be 0 or more");
-        if (pinCap > budget)
-            throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + (chosen != null
-                    ? chosen.describe() : a.option("budget-gb", null)) + "): pinned models are kept within the budget");
+        if (chosen == null) {
+            float gb = a.floatOption("budget-gb", 24);
+            if (!(gb > 0) || (long) (gb * (1L << 30)) <= 0) throw new UsageException("--budget-gb must be more than 0");
+            chosen = Budget.set((long) (gb * (1L << 30)));
+        }
+        // in bytes, as the server holds them: a pin cap at the budget is never refused for a float's rounding
+        float pinCapGb = a.floatOption("pin-cap-gb", 0);
+        if (!(pinCapGb >= 0)) throw new UsageException("--pin-cap-gb must be 0 or more");
+        long pinCap = a.option("pin-cap-gb", null) == null ? chosen.bytes() / 2 : (long) (pinCapGb * (1L << 30));
+        if (pinCap > chosen.bytes())
+            throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + (chosen.source() == Budget.Source.SET
+                    ? a.option("budget-gb", null) : chosen.describe()) + "): pinned models are kept within the budget");
         var loading = loading(a);
         Path dataDir = dataDir(a, System::getenv);
         int idle = a.intOption("idle-minutes", 15);
@@ -199,8 +209,7 @@ final class Server {
         boolean terminal = Main.terminal();
 
         var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub)
-                .budget(chosen != null ? chosen : Budget.set((long) (budget * (1L << 30))))
-                .pinCapBytes((long) (pinCap * (1L << 30))).loading(loading).dataDir(dataDir)
+                .budget(chosen).pinCapBytes(pinCap).loading(loading).dataDir(dataDir)
                 .keysFile(keys == null ? null : Path.of(keys))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
@@ -212,7 +221,7 @@ final class Server {
             var set = ModelCatalog.byName(spec);
             if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
                 throw new Main.Failure(set.get().id() + " is " + set.get().kind().aNoun() + "; fornax server serves chat, "
-                        + "vision-language, embedding, reranker, image, speech, speech-to-text, stem-separation and song models");
+                        + "vision-language, embedding, reranker, image, speech, speech-to-text, stem-separation, song and video models");
             // else it would be downloaded first, and only then refused as the server warms it
             if (set.isPresent() && set.get().kind() == Kind.VISION && engine == FornaxServer.LanguageEngine.JITLLM)
                 throw new Main.Failure(set.get().id() + " is " + Kind.VISION.aNoun() + ", which --engine jitllm doesn't run; vision-language "

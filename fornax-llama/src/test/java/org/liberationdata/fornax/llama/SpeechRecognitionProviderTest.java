@@ -26,7 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** fornax-llama's Qwen3-ASR provider without a model or the native library: what it opens, refuses and sizes (#553). */
+/** fornax-llama's Qwen3-ASR and LFM3-Audio provider without a model or the native library: what it opens, refuses and sizes (#553). */
 class SpeechRecognitionProviderTest {
     @TempDir Path dir;
     final SharedState shared = new SharedState();
@@ -81,12 +81,13 @@ class SpeechRecognitionProviderTest {
         };
     }
 
-    /** Only the catalogue's Qwen3-ASR sets: Whisper's, and any model named by reference or path, are fornax-whisper's. */
+    /** Only the catalogue's llama.cpp transcription sets (Qwen3-ASR's, LFM3-Audio's): Whisper's, and any model named by reference or path, are fornax-whisper's. */
     @Test
-    void opensQwen3AsrAlone() throws Exception {
+    void opensTheLlamaCppSetsAlone() throws Exception {
         try (var p = provider(); var w = whisper()) {
             assertEquals(Set.of(Capability.TRANSCRIPTION), p.capabilities());
-            for (String id : List.of("qwen3-asr-0.6b", "qwen3-asr-1.7b", "transcription:qwen3-asr-0.6b"))
+            for (String id : List.of("qwen3-asr-0.6b", "qwen3-asr-1.7b", "transcription:qwen3-asr-0.6b", "lfm3-audio-asr",
+                    "transcription:lfm3-audio"))
                 assertEquals(Set.of(Capability.TRANSCRIPTION), p.open(id).as(Transcriber.class).capabilities(), id);
             assertNull(p.open("whisper-base.en"));
             assertNull(p.open("ggerganov/whisper.cpp:ggml-base.en.bin"));
@@ -124,12 +125,30 @@ class SpeechRecognitionProviderTest {
         try (var p = provider()) {
             Transcriber t = p.open("qwen3-asr-0.6b").as(Transcriber.class);
             var language = assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[16000], 16000, "de"));
-            assertEquals("qwen3-asr-0.6b detects the language itself and takes none: a language is for a Whisper model "
-                    + "(whisper-large-v3-turbo, whisper-base.en)", language.getMessage());
+            assertEquals("qwen3-asr-0.6b detects the language itself and takes none: a language is for "
+                    + "whisper-large-v3-turbo, whisper-base.en, lfm3-audio-asr", language.getMessage());
             assertEquals("samples can't be empty",
                     assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[0], 16000)).getMessage());
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[16000], 1000));
             assertEquals(List.of(), runtime.pool().entries(), "nothing loaded");
+        }
+    }
+
+    /** LFM3-Audio's prompt takes a language: not refused, it goes on to load the model (not downloaded here). */
+    @Test
+    void lfm3AudioTakesALanguage() throws Exception {
+        try (var p = provider()) {
+            Transcriber t = p.open("lfm3-audio-asr").as(Transcriber.class);
+            var e = assertThrows(RuntimeException.class, () -> t.transcribe(new float[16000], 16000, "de"));
+            assertFalse(String.valueOf(e.getMessage()).contains("takes none"), e.toString());
+            // a language it doesn't know is refused before anything loads; blank, "auto" and a region are not
+            var unknown = assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[16000], 16000, "Welsh"));
+            assertTrue(unknown.getMessage().contains("doesn't know the language Welsh"), unknown.getMessage());
+            assertEquals(List.of(), runtime.pool().entries(), "nothing loaded");
+            for (String ok : new String[] {"", " ", "auto", "en-US"}) {
+                var r = assertThrows(RuntimeException.class, () -> t.transcribe(new float[16000], 16000, ok));
+                assertFalse(r instanceof IllegalArgumentException, ok + ": " + r);
+            }
         }
     }
 

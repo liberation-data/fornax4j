@@ -12,7 +12,11 @@ public final class NotLoadedException extends IllegalStateException {
     private final String key;
     private final long sizeBytes;
 
-    NotLoadedException(String key, long sizeBytes) {
+    /**
+     * For the model by this pool key, whose load would take {@code sizeBytes}: thrown by the pool, and by a host that
+     * refuses a call before it waits its turn (Fornax4j Server's video jobs), so that both say it alike.
+     */
+    public NotLoadedException(String key, long sizeBytes) {
         super(key + " is not loaded; load it first (it needs " + NoRoomException.gb(sizeBytes) + ")");
         this.key = key;
         this.sizeBytes = sizeBytes;

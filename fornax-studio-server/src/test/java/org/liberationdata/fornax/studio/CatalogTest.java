@@ -266,15 +266,16 @@ class CatalogTest {
         assertTrue(catalog.chatModels().isEmpty());   // by its repo, though these files have no header to read
         var presets = catalog.transcriptionPresets();
         assertEquals(List.of("transcription:whisper-large-v3-turbo", "transcription:whisper-base.en", "transcription:qwen3-asr-0.6b",
-                "transcription:qwen3-asr-1.7b"), presets.stream().map(Catalog.Model::id).toList());   // the first is the default
-        assertEquals(List.of("whisper.cpp", "whisper.cpp", "llama.cpp", "llama.cpp"), presets.stream().map(Catalog.Model::engine).toList());
-        assertEquals(List.of(true, true, false, false), presets.stream().map(m -> m.defaults().get("words")).toList());
-        assertEquals(List.of(false, false, true, false), presets.stream().map(m -> m.defaults().get("fast")).toList());
+                "transcription:qwen3-asr-1.7b", "transcription:lfm3-audio"), presets.stream().map(Catalog.Model::id).toList());   // the first is the default
+        assertEquals(List.of("whisper.cpp", "whisper.cpp", "llama.cpp", "llama.cpp", "llama.cpp"), presets.stream().map(Catalog.Model::engine).toList());
+        assertEquals(List.of(true, true, false, false, false), presets.stream().map(m -> m.defaults().get("words")).toList());
+        assertEquals(List.of(false, false, true, false, false), presets.stream().map(m -> m.defaults().get("fast")).toList());
         assertTrue(presets.stream().allMatch(m -> m.kind() == Catalog.Kind.transcription));
         // each is the catalogue's set by its alias, so the studio's downloads find it
         for (var m : presets) {
             var set = org.liberationdata.fornax.hub.ModelCatalog.require(m.id());
             assertEquals(set.title(), m.name());
+            assertEquals(set.license(), m.license(), m.id());   // LFM3-Audio's shown before its download
             assertEquals(m.parts().stream().map(p -> p.role() + " " + p.repo() + "/" + p.file()).toList(),
                     set.parts().stream().map(p -> p.role() + " " + p.primary().repo() + "/" + p.primary().file()).toList(), m.id());
         }
@@ -290,6 +291,8 @@ class CatalogTest {
             String refs = org.liberationdata.fornax.hub.ModelCatalog.needsRefImage(set) ? "required"
                     : org.liberationdata.fornax.hub.ModelCatalog.takesRefImages(set) ? "optional" : null;
             assertEquals(refs, m.defaults().get("refImages"), m.id());
+            assertEquals(refs == null ? null : (long) org.liberationdata.fornax.hub.ModelCatalog.maxRefImages(set),
+                    m.defaults().get("maxRefImages"), m.id());
         }
     }
 

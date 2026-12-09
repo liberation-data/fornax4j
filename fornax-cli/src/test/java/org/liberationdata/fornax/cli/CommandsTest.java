@@ -285,7 +285,8 @@ class CommandsTest {
         assertEquals("Try it: fornax image flux2-klein \"a brick kiln at dusk\"", Pull.tryIt(ModelCatalog.require("flux2-klein")));
         assertTrue(Pull.tryIt(ModelCatalog.require("qwen-image-edit")).contains("--ref"));   // it refuses to run without one
         assertEquals("Try it: fornax song yue2 \"acoustic folk, warm male vocal\"", Pull.tryIt(ModelCatalog.require("yue2")));
-        assertTrue(Pull.tryIt(ModelCatalog.require("ltx-2.5-distilled")).contains("doesn't make video yet"));
+        assertTrue(Pull.tryIt(ModelCatalog.require("ltx-2.5-distilled"))
+                .startsWith("Try it: fornax server -m ltx-2.5-distilled --budget-gb 64, then POST /v1/videos"));   // #554
         assertEquals("Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.",
                 Pull.tryIt(ModelCatalog.require("grounding-dino-tiny")));
         assertTrue(Pull.tryIt(ModelCatalog.require("sam2.1-tiny")).contains("fornax-onnx"));
@@ -350,7 +351,8 @@ class CommandsTest {
         assertTrue(err.toString().contains("qwen3-asr-0.6b gives text only, with no word times: --words needs a Whisper model "
                 + "(whisper-large-v3-turbo, whisper-base.en)"), err.toString());
         assertEquals(2, run("transcribe", wav.toString(), "--model", "qwen3-asr-1.7b", "--language", "de"));
-        assertTrue(err.toString().contains("detects the language itself: --language is for a Whisper model"), err.toString());
+        assertTrue(err.toString().contains("detects the language itself: --language is for whisper-large-v3-turbo, "
+                + "whisper-base.en, lfm3-audio-asr"), err.toString());
         assertEquals(2, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b", "--vad"));
         assertTrue(err.toString().contains("qwen3-asr-0.6b hears each piece of the audio whole: --vad is for a Whisper model"),
                 err.toString());
@@ -359,7 +361,8 @@ class CommandsTest {
         assertEquals(2, run("transcribe", tmp.resolve("none.wav").toString(), "--model", "qwen3-asr-0.6b", "--words"));
         Path gguf = Files.writeString(tmp.resolve("Qwen3-ASR-0.6B-Q8_0.gguf"), "x");
         assertEquals(2, run("transcribe", wav.toString(), "--model", gguf.toString()));
-        assertTrue(err.toString().contains("isn't a whisper.cpp model; Qwen3-ASR loads by its alias (qwen3-asr-0.6b, qwen3-asr-1.7b)"),
+        assertTrue(err.toString().contains("isn't a whisper.cpp model; Qwen3-ASR and LFM3-Audio load by their aliases "
+                + "(qwen3-asr-0.6b, qwen3-asr-1.7b, lfm3-audio-asr)"),
                 err.toString());
         assertEquals(0, run("transcribe", "--help"));
         assertTrue(out.toString().contains("qwen3-asr-0.6b") && out.toString().contains("Whisper only"), out.toString());
@@ -376,6 +379,13 @@ class CommandsTest {
             assertTrue(err.toString().contains("of audio: too short to hear anything in"), err.toString());
             assertFalse(err.toString().contains("downloading") || err.toString().contains("loading"), err.toString());
         }
+        // LFM3-Audio takes --language: not refused, as Qwen3-ASR's is
+        Path wav = tmp.resolve("0.wav");
+        assertEquals(0, run("transcribe", wav.toString(), "--model", "lfm3-audio-asr", "--language", "de"), err.toString());
+        assertEquals("\n", out.toString());
+        // one it doesn't know is a usage error, before the model is fetched or loaded
+        assertEquals(2, run("transcribe", wav.toString(), "--model", "lfm3-audio-asr", "--language", "Welsh"));
+        assertTrue(err.toString().contains("lfm3-audio-asr: this model doesn't know the language Welsh"), err.toString());
     }
 
     @Test
@@ -385,6 +395,11 @@ class CommandsTest {
         assertFalse(Transcribe.textOnly("whisper-base.en"));
         assertFalse(Transcribe.textOnly("ggerganov/whisper.cpp:ggml-small.bin"));
         assertFalse(Transcribe.textOnly("qwen3-4b"));   // a chat model: refused as one, later
+        assertTrue(Transcribe.textOnly("lfm3-audio-asr"));
+        assertFalse(Transcribe.textOnly("lfm3-audio"), "its speech set");
+        // LFM3-Audio's prompt takes --language; Qwen3-ASR's doesn't
+        assertTrue(Transcribe.recogniser("transcription:lfm3-audio").takesLanguage());
+        assertFalse(Transcribe.recogniser("qwen3-asr-0.6b").takesLanguage());
         assertEquals("Try it: fornax transcribe --model qwen3-asr-0.6b speech.wav", Pull.tryIt(ModelCatalog.require("qwen3-asr-0.6b")));
     }
 
@@ -455,11 +470,9 @@ class CommandsTest {
         assertTrue(out.toString().contains("--shutdown-seconds N how long stopping"), out.toString());
         assertEquals(2, run("server", "-m"));
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
-        assertEquals(1, run("server", "-m", "ltx-2.5-distilled", "--port", "0"));   // refused before anything is downloaded
-        assertTrue(err.toString().contains("ltx-2.5-distilled is a video model; fornax server serves"), err.toString());
-        assertTrue(err.toString().contains("stem-separation and song models"), err.toString());
-        assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));
+        assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));   // refused before anything is downloaded
         assertTrue(err.toString().contains("sam2.1-tiny is a segmentation model; fornax server serves"), err.toString());
+        assertTrue(err.toString().contains("stem-separation, song and video models"), err.toString());
         assertEquals(1, run("server", "-m", "grounding-dino-tiny", "--port", "0"));
         assertTrue(err.toString().contains("grounding-dino-tiny is an object detector; fornax server serves"), err.toString());
         assertEquals(1, run("server", "--host", "no-such-host.invalid", "--port", "0"));
@@ -479,8 +492,8 @@ class CommandsTest {
             assertTrue(e.getMessage().startsWith("can't listen on 127.0.0.1:" + taken.getLocalPort()), e.getMessage());
         }
         e = assertThrows(Main.Failure.class, () -> Server.run(args(Set.of("model", "port"), "--model", "qwen3-4b", "--model",
-                "ltx-2.5-distilled", "--port", "0"), hub, System.out, System.err));
-        assertTrue(e.getMessage().contains("ltx-2.5-distilled is a video model"), e.getMessage());
+                "sam2.1-tiny", "--port", "0"), hub, System.out, System.err));
+        assertTrue(e.getMessage().contains("sam2.1-tiny is a segmentation model"), e.getMessage());
         // jitllm doesn't run vision models: one is refused before it is downloaded (here offline: a fetch would fail)
         Path sdk = Files.createDirectories(tmp.resolve("sdk"));
         Files.writeString(sdk.resolve("tornado-argfile"), "-server\n");

@@ -1,17 +1,25 @@
 package org.liberationdata.fornax.hub;
 
+import org.liberationdata.fornax.api.internal.Titles;
+
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Map;
 
 /**
- * What a GGUF's header says of a model, without loading it: the width of its embeddings and the longest context it was
- * trained for. Each is null where the header doesn't say, rather than guessed, and both are where the header is
- * damaged or cut short ({@link GgufHeader#contents} refuses it): what it lost could change what the rest means.
+ * What a GGUF's header says of a model, without loading it: the width of its embeddings, the longest context it was
+ * trained for, and its own name ({@code general.name}, "BGE M3"), trimmed, where it is one to show ({@link #name}). Each is null where the header doesn't say,
+ * rather than guessed, and all are where the header is damaged or cut short ({@link GgufHeader#contents} refuses it):
+ * what it lost could change what the rest means.
  */
-public record ModelFacts(Integer dimensions, Integer contextLength) {
+public record ModelFacts(Integer dimensions, Integer contextLength, String name) {
     /** Nothing known: a file that isn't here, isn't a GGUF, or whose header is damaged. */
-    public static final ModelFacts NONE = new ModelFacts(null, null);
+    public static final ModelFacts NONE = new ModelFacts(null, null, null);
+
+    /** A model whose file doesn't name it. */
+    public ModelFacts(Integer dimensions, Integer contextLength) {
+        this(dimensions, contextLength, null);
+    }
 
     /** The facts of the model in {@code gguf}; its dimensions only if it is loaded to embed. */
     public static ModelFacts of(Path gguf, boolean embeds) {
@@ -22,8 +30,15 @@ public record ModelFacts(Integer dimensions, Integer contextLength) {
             return NONE;   // missing, not a GGUF, or a header not read to its end
         }
         if (!(h.get("general.architecture") instanceof String arch)) return NONE;
-        return new ModelFacts(embeds ? dimensions(h, arch) : null, positive(h.get(arch + ".context_length")));
+        return new ModelFacts(embeds ? dimensions(h, arch) : null, positive(h.get(arch + ".context_length")),
+                name(h.get("general.name")));
     }
+
+    /**
+     * {@code general.name}, trimmed, if it is one to show people ({@link Titles#fit}); else none, so the model is shown
+     * by its id: the file is anyone's, and its name goes as it is to every client that lists models.
+     */
+    private static String name(Object v) { return v instanceof String s ? Titles.fit(s) : null; }
 
     /**
      * The width a model embeds to: {@code embedding_length_out} where the header gives one (EmbeddingGemma's 768 over

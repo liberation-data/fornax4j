@@ -27,8 +27,8 @@ import java.util.concurrent.FutureTask;
  * model (its {@code capabilities} say which: {@code image}, {@code image_edit}, or both); and each it serves for songs,
  * speech, transcription, stems or reranking as a model of that kind (#558). Studio runs chat, vision, image, song and
  * transcription models there (fornax-studio#143); the rest (speech, stems, rerank) it loads, unloads and pins there,
- * for the server's other clients (a Desk host's apps), and nothing runs on this computer instead. Video isn't served
- * yet (#554), so none is listed. Each is listed by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
+ * for the server's other clients (a Desk host's apps), and nothing runs on this computer instead. Video, which a server
+ * serves since #554, isn't listed yet: Studio makes clips on this computer alone. Each is listed by an id of its kind and its name: one of this computer's presets' own id where the server's model is one of them,
  * whatever the server's spelling of it ({@code chat:qwen3-4b}, {@code vision:qwen3-vl-4b}, {@code image:qwen-image-2512},
  * {@code song:acestep-turbo}, {@code transcription:whisper-base.en}, as this computer's are), else a catalogue set's id
  * or the server's name ({@code chat:org/name:Q4_K_M}, {@code embedding:qwen3-embedding-0.6b}, {@code speech:kokoro}),
@@ -105,7 +105,7 @@ final class ServerModels implements ModelListing {
     /**
      * The kinds of model the server's model {@code m} is listed as, by its capabilities: chat, and vision too for one
      * that also sees; embedding; image, for one that draws or edits (or both); song, speech, transcription, stems or
-     * rerank. None for one the server serves for nothing Studio lists: video (#554), or a model it can't run, which it
+     * rerank. None for one the server serves for nothing Studio lists: video (served since #554, not listed yet), or a model it can't run, which it
      * lists with no capabilities (a vision model where jitllm runs the language models, a reranker with no reranker).
      */
     static Set<Catalog.Kind> kinds(ModelInfo m) {
@@ -143,7 +143,10 @@ final class ServerModels implements ModelListing {
         return model(id.substring(prefix.length()), kind);
     }
 
-    /** The kinds of model Studio lists on a server, and loads there: every kind but video, which none serves yet (#554). */
+    /**
+     * The kinds of model Studio lists on a server, and loads there: every kind but video, which a server serves since
+     * #554 but Studio runs on this computer alone, until it makes clips there too.
+     */
     static final Set<Catalog.Kind> SERVER_KINDS = EnumSet.complementOf(EnumSet.of(Catalog.Kind.video));
 
     /**

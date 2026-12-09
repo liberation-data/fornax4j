@@ -26,6 +26,7 @@ import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.internal.ExifOrientation;
 import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.llama.Devices;
@@ -98,7 +99,7 @@ import java.util.regex.Pattern;
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
  * POST /api/image                  generates an image, from reference images too (status, progress, done | error); with a server, there (status, done | error)
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error); with a server, there
- * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, a 409 (no server serves video yet)
+ * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, a 409 (Studio doesn't make video there yet)
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
@@ -402,6 +403,7 @@ public final class StudioServer {
                     () -> System.exit(0));
         }
         server.start(StudioServer::gpuBackend, () -> server.devicesHere(Devices::list));
+        if (budget.source() == Budget.Source.DEFAULT) System.err.println("[fornax-studio] warning: " + budget.describe());
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
                 + ", " + budget.describe() + (stubs.isEmpty() ? "" : ", stubs " + stubs)
@@ -752,9 +754,10 @@ public final class StudioServer {
     /**
      * {"model", "prompt", "width", "height", "steps", "cfg", "seed", "image"}: the preset's defaults for those left out.
      * {@code image} is the reference images, as OpenAI's images-edit request has them beside its prompt: one data: URL, or
-     * a list of up to {@link #MAX_REF_IMAGES}. A model that edits a picture needs one, and one that takes none refuses them
-     * (the preset's "refImages" default says which). An empty string, alone or in the list, is none. Without a width and
-     * height, an edit is the first reference's size ({@link #refSide}). done: "url", "file", "width", "height", "steps",
+     * a list of up to the preset's "maxRefImages" ({@link #MAX_REF_IMAGES} without one). A model that edits a picture
+     * needs one, and one that takes none refuses them (the preset's "refImages" default says which). An empty string,
+     * alone or in the list, is none. Without a width and height, an edit is the first reference's size
+     * ({@link #refSide}). done: "url", "file", "width", "height", "steps",
      * "cfg", "seed", "seconds", "secondsPerStep", "refImages", "stub" and "ranOn" ("this computer" or the server's URL).
      *
      * <p>With a server the image is drawn there ({@link #imageOnServer}): by fornax-api's {@code ImageMaker}, or with
@@ -866,7 +869,10 @@ public final class StudioServer {
         return traits.contains(Capability.IMAGE) ? "optional" : "required";
     }
 
-    /** The most reference images an image request may send. */
+    /**
+     * The most reference images an image request may send to a model whose preset doesn't say ("maxRefImages"): a
+     * server's model with no preset here, which the server then holds to its own limit.
+     */
     static final int MAX_REF_IMAGES = 4;
     /** A reference image's longest side as the engine gets it: a larger one is scaled down, keeping its shape. */
     static final int REF_IMAGE_MAX_SIDE = 2048;
@@ -888,7 +894,11 @@ public final class StudioServer {
         if (given.isEmpty() && "required".equals(takes))
             throw new IllegalArgumentException(m.name() + " edits an image: add a reference image");
         if (!given.isEmpty() && "".equals(takes)) throw new IllegalArgumentException(m.name() + " takes no reference image");
-        if (given.size() > MAX_REF_IMAGES) throw new IllegalArgumentException("at most " + MAX_REF_IMAGES + " reference images");
+        // the set's own limit, as fornax server's /v1/images/edits refuses more (ImageGeneration.checkRefImages)
+        int most = (int) Json.num(m.defaults(), "maxRefImages", MAX_REF_IMAGES);
+        if (given.size() > most)
+            throw new IllegalArgumentException(m.name() + " takes at most " + most + " reference image"
+                    + (most == 1 ? "" : "s") + ", not " + given.size());
         List<BufferedImage> refs = new ArrayList<>();
         for (Object data : given) {
             BufferedImage img = data instanceof String s ? image(s) : null;
@@ -1284,8 +1294,9 @@ public final class StudioServer {
         if (language.isEmpty() || language.equalsIgnoreCase("auto")) language = null;
         if (words && !timed)
             throw new IllegalArgumentException(m.name() + " gives text only, with no word times: choose a Whisper model for them");
-        if (language != null && !timed)
-            throw new IllegalArgumentException(m.name() + " detects the language itself: a language is for a Whisper model");
+        if (language != null && !timed)   // LFM3-Audio's prompt takes one, in-process and in fornax transcribe, not here
+            throw new IllegalArgumentException(m.name() + (SpeechRecognition.Recogniser.of(ModelCatalog.byName(id).orElse(null))
+                    .takesLanguage() ? " takes no language here" : " detects the language itself") + ": a language is for a Whisper model");
         Audio audio = audio(Json.str(req, "audio", ""));
         req.remove("audio");   // not held while it is transcribed
         if (audio == null) throw new IllegalArgumentException("no audio");

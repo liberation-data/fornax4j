@@ -19,10 +19,8 @@ import static org.liberationdata.fornax.LinuxMemory.number;
 record AmdGpus(Path root) implements GpuReader {
     @Override public Optional<Memory.Room> room(SystemReader.Reading reading) {
         Memory.Room system = reading.machine(), limited = reading.limited();
-        List<Card> cards = new ArrayList<>();
-        for (var c : all()) cards.add(card(c));
-        // NVIDIA's driver needn't have a card in /sys (without nvidia-drm, as on a server). NVML isn't read yet.
-        if (Files.exists(root.resolve("proc/driver/nvidia")) || cards.isEmpty() || cards.contains(null)) return Optional.empty();
+        List<Card> cards = cards();
+        if (cards == null) return Optional.empty();
         if (cards.stream().allMatch(c -> c.kind == Kind.SHARING)) {   // its own small part of memory, and system memory up to the driver's limit
             long own = 0, ownTotal = 0, mapped = 0, mappedTotal = 0;
             for (Card c : cards) {
@@ -53,10 +51,8 @@ record AmdGpus(Path root) implements GpuReader {
      * counted: models go on the cards. Nothing beside a GPU whose memory or kind can't be read, or NVIDIA's.
      */
     @Override public Optional<MemoryReader.GpuShare> share(long installed, SystemReader system) {
-        List<Card> cards = new ArrayList<>();
-        for (var c : all()) cards.add(card(c));
-        if (Files.exists(root.resolve("proc/driver/nvidia")) || cards.isEmpty() || cards.contains(null)
-                || cards.stream().anyMatch(c -> c.kind == Kind.UNREAD)) return Optional.empty();
+        List<Card> cards = cards();
+        if (cards == null || cards.stream().anyMatch(c -> c.kind == Kind.UNREAD)) return Optional.empty();
         if (cards.stream().allMatch(c -> c.kind == Kind.SHARING)) {
             long own = 0, mapped = 0;
             for (Card c : cards) {
@@ -91,6 +87,17 @@ record AmdGpus(Path root) implements GpuReader {
                     number(dev.resolve("mem_info_vram_total")), number(dev.resolve("mem_info_gtt_used")), number(dev.resolve("mem_info_gtt_total"))));
         }
         return out;
+    }
+
+    /**
+     * Each GPU's memory, in order; null where there is no telling: no GPU listed, one whose counters can't be read, or
+     * NVIDIA's driver loaded, which needn't have a card in /sys (without nvidia-drm, as on a server). NVML isn't read yet.
+     */
+    private List<Card> cards() {
+        if (Files.exists(root.resolve("proc/driver/nvidia"))) return null;
+        List<Card> cards = new ArrayList<>();
+        for (var c : all()) cards.add(card(c));
+        return cards.isEmpty() || cards.contains(null) ? null : cards;
     }
 
     private enum Kind { CARD, SHARING, UNREAD }

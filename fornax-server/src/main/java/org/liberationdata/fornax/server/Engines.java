@@ -7,6 +7,9 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.Video;
+import org.liberationdata.fornax.api.VideoProgress;
+import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.internal.Songs;
@@ -160,8 +163,8 @@ interface Engines extends AutoCloseable {
     Transcript transcribe(String model, Audio audio, String language, String prompt);
 
     /**
-     * Whether the transcription model gives text alone, with no times, and detects the language itself (Qwen3-ASR,
-     * through llama.cpp), rather than Whisper's segments and words: found as {@link #transcribe} finds it, with nothing
+     * Whether the transcription model gives text alone, with no times (Qwen3-ASR and LFM3-Audio, through
+     * llama.cpp; the server takes no language for either), rather than Whisper's segments and words: found as {@link #transcribe} finds it, with nothing
      * downloaded or loaded, and refused as it refuses it.
      */
     boolean textOnly(String model);
@@ -183,6 +186,36 @@ interface Engines extends AutoCloseable {
      * request the song engine refuses is a 400 before the route waits its turn to sing.
      */
     void checkSong(String model, Songs.Request request);
+
+    /**
+     * A video request, checked ({@link #checkVideo}): the model's id as listed, the request with the seed it is made
+     * with (one picked where it named none), the clip's size as the set's recipe makes it (twice the draft's for
+     * two-stage), and how many stages the recipe has.
+     */
+    record VideoJob(String model, VideoRequest request, int width, int height, int stages) {}
+
+    /**
+     * Throws as {@link #video} would for the model's name and the request, with nothing downloaded or loaded, so that a
+     * clip refused is refused before it is queued: a name that names nothing here a 404; one of another kind, or a cfg
+     * scale the set doesn't take, a 400; no ffmpeg to write the mp4 a 400; and, where models load only when told to, a
+     * model neither loaded nor loading a 409 ({@link ApiError#notLoaded}). The request's own values are the route's to
+     * check first ({@code Requests.video}). None but {@link ProviderEngines} makes video.
+     */
+    default VideoJob checkVideo(String model, VideoRequest request) {
+        throw ApiError.badRequest("this server makes no video", "model");
+    }
+
+    /** Whether a clip can be made here: a provider that makes them, and an ffmpeg to write their mp4. */
+    default boolean makesVideo() { return false; }
+
+    /**
+     * The clip of a job {@link #checkVideo} gave, on the calling thread, {@code progress} told how far it has got.
+     * {@code stop} ends it between the engine's steps; it then waits for the model to be given back, so that the next
+     * clip finds it free, and throws a {@link java.util.concurrent.CancellationException}.
+     */
+    default Video video(VideoJob job, Consumer<VideoProgress> progress, Stopper stop) {
+        throw new IllegalStateException("this server makes no video");
+    }
 
     /** The models this server would serve: those it was started with, those loaded or loading, and what is downloaded. */
     List<Listed> models();
@@ -264,8 +297,8 @@ interface Engines extends AutoCloseable {
     String canonical(String model);
 
     /**
-     * The model a request for use (chat, embeddings, reranking, images, image edits, speech, transcription or stem
-     * separation) that names none gets, or null.
+     * The model a request for use (chat, embeddings, reranking, images, image edits, speech, transcription, stem
+     * separation or video) that names none gets, or null.
      */
     String defaultModel(Capability use);
 

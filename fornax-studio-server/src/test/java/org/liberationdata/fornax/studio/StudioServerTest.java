@@ -497,7 +497,12 @@ class StudioServerTest {
         String five = String.join(",", java.util.Collections.nCopies(5, "\"" + pngDataUrl(32, 32) + "\""));
         var many = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"image\": [" + five + "]}");
         assertEquals(400, many.statusCode());
-        assertTrue(many.body().contains("at most 4 reference images"), many.body());
+        assertTrue(many.body().contains("FLUX.2 [klein] base 4B takes at most 4 reference images, not 5"), many.body());
+        // each set's own limit, as fornax server holds it (ModelCatalog.maxRefImages): Qwen-Image-Edit takes 3
+        String four = String.join(",", java.util.Collections.nCopies(4, "\"" + pngDataUrl(32, 32) + "\""));
+        var edits = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": [" + four + "]}");
+        assertEquals(400, edits.statusCode());
+        assertTrue(edits.body().contains("Qwen-Image-Edit 2511 takes at most 3 reference images, not 4"), edits.body());
         var long_ = call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \""
                 + "a".repeat(Requests.MAX_IMAGE_PROMPT + 1) + "\"}");
         assertEquals(400, long_.statusCode());
@@ -1114,6 +1119,13 @@ class StudioServerTest {
         var language = call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio + ", \"language\": \"de\"}");
         assertEquals(400, language.statusCode());
         assertTrue(language.body().contains("detects the language itself"), language.body());
+        // LFM3-Audio's prompt can take a language, but Studio doesn't send one: the refusal says so
+        put(dir.resolve("hub"), LlamaModel.Weights.LFM3_AUDIO.repo, LlamaModel.Weights.LFM3_AUDIO.modelFile);
+        put(dir.resolve("hub"), LlamaModel.Weights.LFM3_AUDIO.repo, LlamaModel.Weights.LFM3_AUDIO.mmprojFile);
+        var lfm3 = call("POST", "/api/transcribe", "{\"model\": \"transcription:lfm3-audio\", " + audio + ", \"language\": \"de\"}");
+        assertEquals(400, lfm3.statusCode(), lfm3.body());
+        assertTrue(lfm3.body().contains("LFM3-Audio 2B (speech to text) takes no language here: a language is for a Whisper model"),
+                lfm3.body());
         assertEquals(false, model("transcription:qwen3-asr-0.6b").get("loaded"));   // refused before it loads
         var done = event(call("POST", "/api/transcribe", "{\"model\": \"transcription:qwen3-asr-0.6b\", " + audio
                 + ", \"language\": \"auto\", \"words\": false}").body(), "done");
@@ -1408,6 +1420,9 @@ class StudioServerTest {
         assertEquals(400, call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"x\", \"width\": 100}").statusCode());
         assertEquals(400, call("POST", "/api/song", "{\"model\": \"song:yue2-3b\", \"caption\": \" \"}").statusCode());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"frames\": 50}").statusCode());
+        var tooLong = call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"frames\": 321}");
+        assertEquals(400, tooLong.statusCode(), tooLong.body());   // fornax-api's cap, Studio's too (#554)
+        assertTrue(tooLong.body().contains("from 9 to 313"), tooLong.body());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"width\": 100}").statusCode());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\", \"image\": \"bm90IGFuIGltYWdl\"}").statusCode());
         assertEquals(400, call("POST", "/api/video", "{\"model\": \"video:ltx-2.5-dev\", \"prompt\": \"x\"}").statusCode());
@@ -1434,6 +1449,13 @@ class StudioServerTest {
             assertTrue(e.getMessage().contains("the kinds it takes are chat, image, song, video, vision, transcription"),
                     e.getMessage());
         }
+    }
+
+    /** Health says the pool's budget and where it came from (#247): this one's, set by its test. */
+    @Test
+    void healthSaysTheBudget() throws Exception {
+        assertEquals(Map.of("bytes", 1L << 30, "source", "set", "reason", "set"),
+                Json.object(call("GET", "/api/health", null).body()).get("budget"));
     }
 
     /** FORNAX_STUDIO_PARENT_PID: a pid above 0, or none when unset or blank; anything else refused in one line naming it. */

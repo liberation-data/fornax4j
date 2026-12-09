@@ -13,6 +13,7 @@ import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.NotLoadedException;
 import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Track;
+import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.net.URI;
@@ -41,6 +42,7 @@ class RemoteModelsTest extends ModelsContract {
             return f;
         };
         var engines = new ProviderEngines(settings, FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory), machine);
+        engines.ffmpeg(() -> "ffmpeg");   // the stand-in engine writes no mp4: an ffmpeg to say there is one
         server = FornaxServer.builder().port(0).engines(engines).apiKey(KEY).log(s -> {}).build().start();
         // the server loads the models it starts with, as fornax-api in-process doesn't: unloaded again, so that both
         // sides start alike, each such model served and not loaded, and nothing counted as loaded
@@ -55,10 +57,11 @@ class RemoteModelsTest extends ModelsContract {
      * On a server that loads models only when told to ({@code --load explicit}), a call of each kind on a model not
      * loaded is its 409 {@code model_not_loaded}: {@link NotLoadedException}, naming the model and what loading it takes
      * as the listing says it, and nothing is loaded for it. Chat, embeddings, transcription, images (drawn and awaited
-     * alike), speech, and the kinds the server's own routes run: reranking, image edits, songs and stems. (In-process,
-     * fornax-api loads a model on its first call.)
+     * alike), speech, and the kinds the server's own routes run: reranking, image edits, songs, stems and video, a
+     * video's before its job is queued. (In-process, fornax-api loads a model on its first call.)
      */
     @Test void eachKindIsRefusedForAModelNotLoadedWhereModelsLoadOnlyWhenTold() throws Exception {
+        onDisk(VIDEO);
         reopen(LocalRuntime.Loading.EXPLICIT);
         String reranker = reranker().toString(), separator = separator().toString(), embedder = embedder().toString();
         Image picture = Image.of(FornaxServerTest.picture("png", 64, 48));
@@ -77,7 +80,8 @@ class RemoteModelsTest extends ModelsContract {
                 new Call(EDIT, () -> fornax.imageEditor(EDIT).edit("make it blue", picture)),
                 new Call(SONG, () -> fornax.songMaker(SONG).song(SongRequest.of("lo-fi").withSeconds(1))),
                 new Call(separator, () -> fornax.stemSeparator(separator).separate(new Track(new float[1], new float[1], 44100))),
-                new Call(ASR, () -> fornax.transcriber(ASR).transcribe(new float[16000], 16000)));
+                new Call(ASR, () -> fornax.transcriber(ASR).transcribe(new float[16000], 16000)),
+                new Call(VIDEO, () -> fornax.videoMaker(VIDEO).video(VideoRequest.of("a kiln"))));
         var listed = listed();
         for (Call c : calls) {
             var e = assertThrows(NotLoadedException.class, c.call(), c.model());

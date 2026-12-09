@@ -9,6 +9,7 @@ import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
@@ -16,6 +17,7 @@ import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.JsonChat;
@@ -24,6 +26,7 @@ import org.liberationdata.fornax.internal.WarmListener;
 import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.llama.Devices;
+import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.server.Engines.EditJob;
 import org.liberationdata.fornax.server.Engines.ImageJob;
@@ -102,6 +105,9 @@ import java.util.function.Consumer;
  *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
  *   <li>{@code POST /v1/audio/songs}: a song from a prompt (its style) and lyrics, by a catalogue song set
  *       (ACE-Step, YuE2), as a base64 WAV ({@link #songs})</li>
+ *   <li>{@code POST /v1/videos}, {@code GET /v1/videos}, {@code GET} and {@code DELETE /v1/videos/{id}}, and
+ *       {@code GET /v1/videos/{id}/content}: a clip with sound by a catalogue video set (LTX-2.5), made as a job that
+ *       is polled, then fetched as an mp4, as OpenAI's videos API has it ({@link #createVideo}, {@link VideoJobs})</li>
  * </ul>
  *
  * A request may name the models given to {@link Builder#model}, which are downloaded and loaded at {@link #start}
@@ -189,6 +195,8 @@ public final class FornaxServer implements AutoCloseable {
     private final java.util.concurrent.Semaphore editing = new java.util.concurrent.Semaphore(1);
     /** Held while a song is made and sent: one at a time (see {@link #songs}). */
     private final java.util.concurrent.Semaphore singing = new java.util.concurrent.Semaphore(1);
+    /** The video jobs, made one at a time in the order asked, their clips kept for an hour ({@link #createVideo}). */
+    private final VideoJobs videos;
     /** The chat generations running, which {@link #close} stops. */
     private final Set<Stopper> generating = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object stopped = new Object();
@@ -223,6 +231,7 @@ public final class FornaxServer implements AutoCloseable {
             provided.runtime().savedPins(pins::saved, pins::context);
         this.requested = b.dataDir != null && engines instanceof ProviderEngines provided
                 ? new SavedRequested(b.dataDir, provided.runtime(), provided::startedWith, log) : null;
+        this.videos = new VideoJobs(engines, b.dataDir, b.clock, b.videoStorageBytes, log);
         this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
         // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
         this.executor = Executors.newCachedThreadPool(r -> {
@@ -277,6 +286,7 @@ public final class FornaxServer implements AutoCloseable {
      */
     public FornaxServer start() {
         try {
+            videos.start();   // the clips of earlier servers no longer running: their jobs went with them
             if (requested != null) requested.restore();   // first: a saved pin of one needs it served
             if (pins != null) pins.restore(engines);
             warm.run();
@@ -310,7 +320,9 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * Stops answering, waits a moment for requests in flight, stops the generations still running (chats, images,
-     * transcriptions, separations and songs; speech, which the engine decodes in one go, is waited for), and unloads every model.
+     * transcriptions, separations and songs; speech, which the engine decodes in one go, is waited for), stops the clip
+     * being made between its steps and drops the video jobs, those waiting with it, and their mp4s ({@link VideoJobs}),
+     * and unloads every model.
      */
     @Override public void close() { stop(null); }
 
@@ -334,6 +346,7 @@ public final class FornaxServer implements AutoCloseable {
         synchronized (stopped) { if (!started) { started = true; http.start(); } }
         http.stop(timeout == null ? 1 : Math.clamp(timeout.toSeconds(), 0, 1));   // stop() refuses a negative delay
         generating.forEach(Stopper::stop);   // else unloading waits for each to run to its end
+        videos.close();   // the clip being made too, and the clips kept
         executor.shutdownNow();
         try {
             if (timeout == null) {
@@ -398,11 +411,12 @@ public final class FornaxServer implements AutoCloseable {
         // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
         // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
         // devices: what models run on (deviceList)
+        // video: whether a clip can be made here, which takes ffmpeg as well as the route (POST /v1/videos)
         // budget: the model pool's, and where it came from (set, worked out from the machine, or the default)
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
                     "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
-                    "devices", deviceList(engines), "budget", budget.json())) : null;
+                    "devices", deviceList(engines), "video", engines.makesVideo(), "budget", budget.json())) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -419,7 +433,17 @@ public final class FornaxServer implements AutoCloseable {
             if (action != null) return ex -> manage(ex, rest.substring(0, rest.lastIndexOf('/')), action);
             return get ? ex -> model(ex, rest) : null;
         }
+        if (path.startsWith("/v1/videos/")) {
+            String rest = path.substring("/v1/videos/".length());
+            if (rest.endsWith("/content") && rest.indexOf('/') == rest.length() - "/content".length() && rest.length() > "/content".length())
+                return get ? ex -> videoContent(ex, rest.substring(0, rest.indexOf('/'))) : null;
+            if (!rest.isEmpty() && rest.indexOf('/') < 0) {
+                if (get) return ex -> json(ex, 200, videos.get(rest).json());
+                return method.equals("DELETE") ? ex -> deleteVideo(ex, rest) : null;
+            }
+        }
         return switch (path) {
+            case "/v1/videos" -> get ? this::listVideos : post ? this::createVideo : null;
             case "/v1/chat/completions" -> post ? this::chat : null;
             case "/v1/embeddings" -> post ? this::embeddings : null;
             case "/v1/rerank" -> post ? this::rerank : null;
@@ -498,13 +522,16 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * The methods a path takes, for a 405's {@code Allow}: a model's {@code /load} and {@code /unload} take POST, its
-     * {@code /pin} and {@code /download} POST and DELETE, beside the GET every path under {@code /v1/models} takes.
+     * {@code /pin} and {@code /download} POST and DELETE, beside the GET every path under {@code /v1/models} takes;
+     * {@code /v1/videos} GET and POST, a video GET and DELETE, and its {@code /content} GET.
      */
     static String allowed(String path) {
         if (path.startsWith("/v1/models/") && path.lastIndexOf('/') > "/v1/models/".length() - 1) {
             if (path.endsWith("/load") || path.endsWith("/unload")) return "GET, HEAD, POST";
             if (path.endsWith("/pin") || path.endsWith("/download")) return "GET, HEAD, POST, DELETE";
         }
+        if (path.equals("/v1/videos")) return "GET, HEAD, POST";
+        if (path.startsWith("/v1/videos/")) return path.endsWith("/content") ? "GET, HEAD" : "GET, HEAD, DELETE";
         return path.equals("/health") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST";
     }
 
@@ -782,16 +809,23 @@ public final class FornaxServer implements AutoCloseable {
      */
     static List<Long> queryNumbers(String rawQuery, String name) {
         List<Long> out = new ArrayList<>();
+        for (String value : query(rawQuery, name)) {
+            if (!value.matches("[0-9]{1,18}"))
+                throw ApiError.badRequest(name + " must be a whole number (1 or more)", name);
+            out.add(Long.parseLong(value));
+        }
+        return out;
+    }
+
+    /** Each value of the query's parameter {@code name}, in order, decoded and stripped; none for a query without it. */
+    static List<String> query(String rawQuery, String name) {
+        List<String> out = new ArrayList<>();
         if (rawQuery == null) return out;
         for (String pair : rawQuery.split("&")) {
             int eq = pair.indexOf('=');
             String key = java.net.URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq), StandardCharsets.UTF_8);
-            if (!key.equals(name)) continue;
-            String value = eq < 0 ? ""
-                    : java.net.URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8).strip();
-            if (!value.matches("[0-9]{1,18}"))
-                throw ApiError.badRequest(name + " must be a whole number (1 or more)", name);
-            out.add(Long.parseLong(value));
+            if (key.equals(name))
+                out.add(eq < 0 ? "" : java.net.URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8).strip());
         }
         return out;
     }
@@ -858,8 +892,10 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     private static Map<String, Object> modelJson(Engines.Listed m) {
+        // title: the model's own name, as its file gives it, else its id, so a client shows it without parsing ids
         Map<String, Object> out = new LinkedHashMap<>(Json.obj("id", m.id(), "object", "model", "created", 0,
-                "owned_by", "fornax", "kind", m.kind(), "loaded", m.loaded(), "state", stateJson(m.state()),
+                "owned_by", "fornax", "title", m.facts().name() != null ? m.facts().name() : m.id(), "kind", m.kind(),
+                "loaded", m.loaded(), "state", stateJson(m.state()),
                 "resident_bytes", m.residentBytes()));
         // Left out, not null, where not known: a model not wholly on disk, or one that can't be sized without a load
         if (m.sizeBytes() >= 0) out.put("size_bytes", m.sizeBytes());
@@ -1197,8 +1233,11 @@ public final class FornaxServer implements AutoCloseable {
             if (form.given(name) != null)
                 throw ApiError.badRequest(model + " gives text alone, with no times: timestamp_granularities needs " + whisper,
                         "timestamp_granularities");
-        if (form.given("language") != null)
-            throw ApiError.badRequest(model + " detects the language itself and takes none: language is for " + whisper, "language");
+        if (form.given("language") != null) {   // LFM3-Audio's prompt takes one, in-process and in fornax transcribe, not here
+            boolean takes = SpeechRecognition.Recogniser.of(ModelCatalog.byName(model).orElse(null)).takesLanguage();
+            throw ApiError.badRequest(model + (takes ? " takes no language on this server" : " detects the language itself and takes none")
+                    + ": language is for " + whisper, "language");
+        }
         if (form.given("prompt") != null)
             throw ApiError.badRequest(model + " takes no prompt: prompt is for " + whisper, "prompt");
     }
@@ -1303,6 +1342,120 @@ public final class FornaxServer implements AutoCloseable {
         long seed = body.get("seed") == null ? Requests.randomSongSeed()
                 : ChatRequest.whole(body.get("seed"), "seed", 0, MAX_SONG_SEED);
         return new Songs.Request(prompt, lyrics, seconds, seed, steps);
+    }
+
+    // ---- /v1/videos ----
+
+    /**
+     * Makes a clip, as a job ({@link VideoJobs}): {@code model}, a catalogue video set ({@code ltx-2.5-distilled},
+     * {@code ltx-2.5-dev}; no default but the first the server was started with); {@code prompt} (as an image's, at most
+     * {@link #MAX_IMAGE_PROMPT} characters); and, each optional, {@code size}, the draft's ({@code WIDTHxHEIGHT}, sides
+     * multiples of 16 from 128 to 1536, 672x448 by default; the distilled set's two-stage recipe makes a clip twice it),
+     * {@code frames} (8n + 1 from 9 to 313, 49 by default; width x height x frames at most 1536 x 1536 x 49),
+     * {@code fps} (1 to 60, 24 by default), {@code steps} and
+     * {@code cfg_scale} (the set's own by default), {@code seed} (random by default), {@code input_reference} (the first
+     * frame: a PNG, base64 or a {@code data:image/png;base64,} URL, checked as an image to edit is, and by its shape) and
+     * {@code audio} (true by default; false leaves the sound out of the mp4). Every value, the model (a 404, a 400,
+     * and, where models load only when told to, a 409 {@code model_not_loaded}) and ffmpeg (a 400) are checked before
+     * the job is queued; a full line, full storage or as many jobs kept as may be is a 429 with {@code Retry-After}. The
+     * reply is the job ({@link VideoJobs.Job#json}), queued or already in progress.
+     */
+    private void createVideo(HttpExchange ex) throws IOException {
+        Map<String, Object> body = Json.object(body(ex));
+        VideoRequest request = videoRequest(body);
+        String model = ChatRequest.model(body, engines.defaultModel(Capability.VIDEO));
+        json(ex, 200, videos.submit(engines.checkVideo(model, request)).json());
+    }
+
+    /**
+     * The video request, checked: each value past its bound a 400 on its own parameter, as fornax-api's client and
+     * in-process provider check it ({@link Requests#video}), before any model is looked up.
+     */
+    static VideoRequest videoRequest(Map<String, Object> body) {
+        String prompt = imagePrompt(body);
+        int w = VideoRequest.WIDTH, h = VideoRequest.HEIGHT;
+        Object size = body.get("size");
+        if (size != null) {
+            var wh = size instanceof String s ? SIZE.matcher(s) : null;
+            if (wh == null || !wh.matches()) throw ApiError.badRequest("size must be WIDTHxHEIGHT, such as 672x448", "size");
+            w = Integer.parseInt(wh.group(1));
+            h = Integer.parseInt(wh.group(2));
+            int width = w, height = h;
+            ProviderEngines.checkField("size", () -> Requests.videoSize(width, height));
+        }
+        int frames = body.get("frames") == null ? VideoRequest.FRAMES
+                : (int) ChatRequest.whole(body.get("frames"), "frames", 1, Integer.MAX_VALUE);
+        ProviderEngines.checkField("frames", () -> Requests.videoFrames(frames));
+        int width = w, height = h;   // a large size is a short clip: its frames are held whole before the mp4 is made
+        ProviderEngines.checkField("frames", () -> Requests.videoVolume(width, height, frames));
+        int fps = body.get("fps") == null ? VideoRequest.FPS
+                : (int) ChatRequest.whole(body.get("fps"), "fps", 1, Requests.MAX_VIDEO_FPS);
+        Integer steps = body.get("steps") == null ? null : (int) ChatRequest.whole(body.get("steps"), "steps", 1, MAX_STEPS);
+        Object cfg = body.get("cfg_scale");
+        if (cfg != null && !(cfg instanceof Number)) throw ApiError.badRequest("cfg_scale must be 0 or more", "cfg_scale");
+        if (cfg != null) ProviderEngines.checkField("cfg_scale", () -> Requests.cfgScale(((Number) cfg).doubleValue()));
+        Long seed = body.get("seed") == null ? null : ChatRequest.whole(body.get("seed"), "seed", 0);
+        Object audio = body.getOrDefault("audio", true);
+        if (!(audio instanceof Boolean sound)) throw ApiError.badRequest("audio must be true or false", "audio");
+        Image first = firstFrame(body.get("input_reference"));
+        VideoRequest r = new VideoRequest(prompt, w, h, frames, fps, steps, cfg == null ? null : ((Number) cfg).doubleValue(),
+                seed, first, sound);
+        // what is left to check is the first frame's: its bytes, pixels and shape
+        ProviderEngines.checkField(first == null ? null : "input_reference", () -> Requests.video(r));
+        return r;
+    }
+
+    /** The data: URL prefix a first frame may have. */
+    private static final String PNG_DATA_URL = "data:image/png;base64,";
+
+    /**
+     * {@code input_reference}: a PNG as base64, or as a {@code data:image/png;base64,} URL; null for none. Anything else
+     * is a 400 on it, its bytes and shape checked after ({@link Requests#video}).
+     */
+    static Image firstFrame(Object given) {
+        if (given == null) return null;
+        String refused = "input_reference must be a PNG, as base64 or a data:image/png;base64, URL";
+        if (!(given instanceof String s)) throw ApiError.badRequest(refused, "input_reference");
+        if (s.regionMatches(true, 0, "data:", 0, 5)) {
+            if (!s.regionMatches(true, 0, PNG_DATA_URL, 0, PNG_DATA_URL.length()))
+                throw ApiError.badRequest(refused, "input_reference");
+            s = s.substring(PNG_DATA_URL.length());
+        }
+        byte[] png;
+        try { png = Base64.getMimeDecoder().decode(s); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(refused + ": it isn't base64", "input_reference"); }
+        try { return Image.of(png); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(refused, "input_reference"); }
+    }
+
+    /** {@code GET /v1/videos}: every job, newest first, as OpenAI's list has them. */
+    private void listVideos(HttpExchange ex) throws IOException {
+        List<Object> data = new ArrayList<>();
+        for (var j : videos.list()) data.add(j.json());
+        json(ex, 200, Json.obj("object", "list", "data", data, "has_more", false));
+    }
+
+    /** {@code DELETE /v1/videos/{id}}: the job stopped, if it is being made, and deleted with its file. */
+    private void deleteVideo(HttpExchange ex, String id) throws IOException {
+        videos.delete(id);
+        json(ex, 200, Json.obj("id", id, "object", "video.deleted", "deleted", true));
+    }
+
+    /**
+     * {@code GET /v1/videos/{id}/content}: the completed job's mp4, as {@code video/mp4}; a 409 before it is completed,
+     * a 404 once deleted or expired. OpenAI's {@code variant} may be {@code video}, the only one made.
+     */
+    private void videoContent(HttpExchange ex, String id) throws IOException {
+        for (String v : query(ex.getRequestURI().getRawQuery(), "variant"))
+            if (!v.equals("video")) throw ApiError.badRequest("variant must be video: no thumbnail or spritesheet is made", "variant");
+        var content = videos.content(id);
+        try (InputStream in = content.in()) {
+            release(ex);
+            ex.getResponseHeaders().set("Content-Type", "video/mp4");
+            boolean head = ex.getRequestMethod().equals("HEAD");
+            ex.sendResponseHeaders(200, head ? -1 : content.bytes());
+            if (!head) try (OutputStream out = ex.getResponseBody()) { in.transferTo(out); }
+        }
     }
 
     /**
@@ -1443,6 +1596,7 @@ public final class FornaxServer implements AutoCloseable {
                 else if ("insufficient_memory".equals(e.code) || "model_not_loaded".equals(e.code))
                     ex.getResponseHeaders().set("x-should-retry", "false");
                 else if (e.status == 503) ex.getResponseHeaders().set("Retry-After", "1");
+                if (e.retryAfter != null) ex.getResponseHeaders().set("Retry-After", String.valueOf(e.retryAfter));
                 json(ex, e.status, e.body());
             }
         } catch (IOException ignored) { /* the client has gone */ }
@@ -1512,6 +1666,8 @@ public final class FornaxServer implements AutoCloseable {
         private Preloading preloading;
         private Engines engines;
         private java.util.function.LongSupplier nanos = System::nanoTime;
+        private java.time.InstantSource clock = java.time.InstantSource.system();
+        private long videoStorageBytes = VideoJobs.MAX_STORED_BYTES;
 
         private Builder() {}
 
@@ -1559,12 +1715,20 @@ public final class FornaxServer implements AutoCloseable {
          * are in the cache (one whose files are gone is dropped), so that a reranker or a stems model added by a client
          * stays listed and loadable without {@link #allowDownloads} ({@link SavedRequested}). Made when first saved to.
          * Null (the default) saves nothing: pins and those models last until the server stops. {@code fornax server}
-         * gives it one ({@code --data-dir}).
+         * gives it one ({@code --data-dir}). Its {@code videos} folder keeps the video jobs' mp4s, in a folder of this
+         * server's own, deleted on close ({@link VideoJobs}); without a data directory they are kept in a temporary
+         * directory, which on some systems is in memory (tmpfs), so give one where clips are made for real.
          */
         public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
 
         /** The clock the keys file's looks are timed by ({@link KeysFile}): for tests, which move it rather than sleep. */
         Builder nanos(java.util.function.LongSupplier nanos) { this.nanos = Objects.requireNonNull(nanos, "nanos"); return this; }
+
+        /** The clock video jobs expire by ({@link VideoJobs}): for tests, which move it rather than wait an hour. */
+        Builder clock(java.time.InstantSource clock) { this.clock = Objects.requireNonNull(clock, "clock"); return this; }
+
+        /** The most the kept clips may take ({@link VideoJobs}; 2 GB by default): for tests, which make small ones. */
+        Builder videoStorageBytes(long bytes) { this.videoStorageBytes = bytes; return this; }
 
         /**
          * An origin a web page may call from ({@code https://app.example}, or {@code http://localhost:5173}), which then

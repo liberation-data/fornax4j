@@ -402,21 +402,18 @@ class FornaxTest {
     }
 
     /**
-     * {@code videoMaker} for a model on a server: no server serves video yet, so it is refused before any request, as
-     * a trait run in-process with no engine here is, naming where it runs. Whatever the name, and whether or not the
-     * server has it: the server's answer couldn't make it a VideoMaker.
+     * {@code videoMaker} for a model on a server is asked of the server (#554), as any typed open is, and is a VideoMaker
+     * when the server lists the set with {@code video}; a per-model setting that runs it here is asked here instead.
      */
     @Test
-    void aVideoMakerOnAServerIsRefusedBeforeAnyRequest() {
+    void aVideoMakerOnAServerIsOpenedThere() {
         try (Fornax fornax = remote()) {
-            for (String id : List.of("ltx-2.5-distilled", "qwen3-4b", "nothing-by-this-name")) {
-                var e = assertThrows(IllegalStateException.class, () -> fornax.videoMaker(id), id);
-                assertEquals("VIDEO isn't served by a Fornax4j Server; run it in-process with org.fornax4j:fornax-sd (or "
-                        + "org.fornax4j:fornax, every engine) and fornax.model." + id + ".server=local", e.getMessage());
-            }
-            assertEquals(Set.of(), seen.keySet(), "nothing asked of the server");
+            assertNotNull(fornax.videoMaker("ltx-2.5-distilled"));
+            assertTrue(seen.containsKey("/v1/models/ltx-2.5-distilled"), seen.keySet().toString());
+            var e = assertThrows(UnsupportedCapabilityException.class, () -> fornax.videoMaker("qwen3-4b"));
+            assertEquals(Capability.VIDEO, e.asked());
         }
-        // a per-model setting that runs it here is asked here, not refused for the server
+        seen.clear();
         var config = FornaxConfig.builder().server(url, "k1").local("ltx-2.5-distilled").build();
         try (Fornax fornax = Fornax.open(config)) {
             var e = assertThrows(IllegalStateException.class, () -> fornax.videoMaker("ltx-2.5-distilled"));
@@ -426,28 +423,24 @@ class FornaxTest {
     }
 
     /**
-     * A server serves every trait with an interface but video, by the one rule both a typed open and the server's
-     * listing go by ({@code RemoteServer.serves}): each other typed open is asked of the server, and video alone is
-     * refused up front.
+     * A server serves every trait with an interface, by the one rule both a typed open and the server's listing go by
+     * ({@code RemoteServer.serves}): a trait added later that this client can't call there would be refused up front.
      */
     @Test
-    void aServerServesEveryTraitButVideo() {
+    void aServerServesEveryTraitWithAnInterface() {
         for (Capability c : Capability.values()) {
             if (c.api() == null) continue;
-            assertEquals(c != Capability.VIDEO, RemoteServer.serves(c.api()), c.toString());
+            assertTrue(RemoteServer.serves(c.api()), c.toString());
         }
     }
 
-    /**
-     * A server that lists a set with {@code video}, as one with #554's route will: this client makes video in-process
-     * alone, so the server's set, opened, is one without the trait, not cast to a VideoMaker its handle isn't.
-     */
+    /** A server's video set, listed with {@code video}, is opened with the trait, as a VideoMaker (#554). */
     @Test
-    void aServersVideoSetIsOpenedWithoutTheTrait() {
+    void aServersVideoSetIsOpenedWithTheTrait() {
         try (Fornax fornax = remote()) {
             Model m = fornax.open("ltx-2.5-distilled");
-            assertFalse(m.is(VideoMaker.class));
-            assertThrows(UnsupportedCapabilityException.class, () -> m.as(VideoMaker.class));
+            assertTrue(m.is(VideoMaker.class));
+            assertNotNull(m.as(VideoMaker.class));
         }
     }
 
@@ -507,7 +500,8 @@ class FornaxTest {
                 () -> m.transcribe(new float[16000], 16000),
                 () -> m.generate(ImageRequest.of("a kiln")),
                 () -> unwrap(m.generateAsync(ImageRequest.of("a kiln"))),
-                () -> m.speak("Hi"));
+                () -> m.speak("Hi"),
+                () -> m.video(VideoRequest.of("a kiln")));
     }
 
     /** A server with a password in its URL, as {@link #aRefusedKeyIsServerRefusedExceptionFromEveryCall} has one. */
@@ -677,7 +671,8 @@ class FornaxTest {
                 assertTrue(e.getMessage().startsWith("No engine here to run a model in-process: add org.fornax4j:fornax (every engine)"),
                         e.getMessage());
                 var c = assertThrows(IllegalStateException.class, () -> fornax.transcriber("whisper-base.en"));
-                assertTrue(c.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper"), c.getMessage());
+                assertTrue(c.getMessage().startsWith("No local provider for TRANSCRIPTION: add org.fornax4j:fornax-whisper for Whisper or "
+                        + "org.fornax4j:fornax-llama for Qwen3-ASR (or "), c.getMessage());
                 // the idle timeout is the engines' pool's: with none here it is that, not a timeout made up
                 assertTrue(fornax.reportsIdleTimeout("echo"));
                 var i = assertThrows(IllegalStateException.class, () -> fornax.idleTimeout("echo"));
@@ -871,7 +866,9 @@ class FornaxTest {
             Map<String, Executable> modules = new LinkedHashMap<>();
             modules.put("RERANK: add org.fornax4j:fornax-llama", () -> fornax.reranker("qwen3-reranker-0.6b"));
             modules.put("IMAGE_EDIT: add org.fornax4j:fornax-sd", () -> fornax.imageEditor("qwen-image-edit"));
-            modules.put("SONG: add org.fornax4j:fornax-acestep", () -> fornax.songMaker("ace-step-turbo"));
+            // songs and transcription are split by engine between two modules, so both are named (#580)
+            modules.put("SONG: add org.fornax4j:fornax-acestep for ACE-Step or org.fornax4j:fornax-yue2 for YuE2 (or ",
+                    () -> fornax.songMaker("ace-step-turbo"));
             modules.put("STEMS: add org.fornax4j:fornax-demucs", () -> fornax.stemSeparator("htdemucs"));
             modules.forEach((message, e) -> {
                 String m = assertThrows(IllegalStateException.class, e).getMessage();

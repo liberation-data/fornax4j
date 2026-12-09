@@ -335,7 +335,7 @@ class StubEngines implements Engines {
     }
 
     @Override public List<Listed> models() {
-        return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768), List.of("chat"), 2500, 2500,
+        return List.of(new Listed("qwen3-4b", "chat", State.LOADED, new ModelFacts(null, 32768, "Qwen3 4B"), List.of("chat"), 2500, 2500,
                         2300, false, 8192),
                 new Listed("flux2-klein", "image", kleinState, ModelFacts.NONE, List.of("image"), 0, -1, -1, false));
     }

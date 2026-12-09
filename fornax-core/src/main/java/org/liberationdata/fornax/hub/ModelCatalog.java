@@ -41,6 +41,13 @@ public final class ModelCatalog {
             + "that competes with LlamaParse or LlamaCloud";
 
     /**
+     * LFM3-Audio's license, the LFM Open License v1.0: terms modelled on Apache-2.0's, but (section 5) no commercial use
+     * by an organisation with US$10M or more in annual revenue.
+     */
+    public static final String LFM3_LICENSE = "LFM Open License v1.0 (not open source): no commercial use by an organisation "
+            + "with US$10M or more in annual revenue";
+
+    /**
      * Each repo at the commit its files are pinned to, so a pull is the same files every time: a repo that changes a file
      * later doesn't change the model. Bumping one: the new commit, and each file's sha256 at it (the Hub's file list,
      * {@code /api/models/<repo>/revision/<commit>?blobs=true}, gives both).
@@ -61,6 +68,7 @@ public final class ModelCatalog {
     private static final At KOKORO = new At("ggml-org/Kokoro-82M-GGUF", "ed4a98eab16351c7d803ff011e88267a5b036666");
     private static final At ZONOS3 = new At("ggml-org/ZONOS3-Mini-GGUF", "932e429e3c75b5eda8325bf9c21f6c3d2b3059e2");
     private static final At VOXCPM2 = new At("ggml-org/VoxCPM2-GGUF", "7ea3060b0878d56dc14325b24daadd18de7a943c");
+    private static final At LFM3_AUDIO = new At("LiquidAI/LFM3-Audio-2B-GGUF", "39670cb5c42e9c4bfe046519ba7ffbe47f9552ad");
     private static final At WHISPER_VAD = new At("ggml-org/whisper-vad", "9ffd54a1e1ee413ddf265af9913beaf518d1639b");
     private static final At WHISPER = new At("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1");
     private static final At QWEN3_ASR_0_6B = new At("ggml-org/Qwen3-ASR-0.6B-GGUF", "b98bf4381df3b400b929dcaff0dc83b6dafe221b");
@@ -109,6 +117,9 @@ public final class ModelCatalog {
     private static final Part QWEN_VL = Part.anyOf("llm",
             QWEN_IMAGE.file(QWEN_VL_FILE, "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4"),
             HUNYUAN_VIDEO.file(QWEN_VL_FILE, "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4"));
+    /** LFM3-Audio's model and its audio mmproj (in and out), which its speech and transcription sets share. */
+    private static final Part LFM3_GGUF = LFM3_AUDIO.part("gguf", "LFM3-Audio-2B-Q8_0.gguf", "d4e36902ba8f0ee7b333596030a59d650f88ac76660b4d9ba5ff77c3c2258fc0");
+    private static final Part LFM3_MMPROJ = LFM3_AUDIO.part("mmproj", "mmproj-LFM3-Audio-2B-F16.gguf", "bd0fce0670c96e405a753f996701dee6568bc6a1318a80091d74fb58f7510d79");
     private static final Part QWEN_IMAGE_VAE = QWEN_IMAGE.part("vae", "split_files/vae/qwen_image_vae.safetensors", "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f");
 
     /** What llama.cpp reads from a chat template. */
@@ -147,10 +158,12 @@ public final class ModelCatalog {
             Map.entry("kokoro", EnumSet.of(SPEECH)),
             Map.entry("zonos3-mini", EnumSet.of(SPEECH)),
             Map.entry("voxcpm2", EnumSet.of(SPEECH)),
+            Map.entry("lfm3-audio", EnumSet.of(SPEECH)),
             Map.entry("whisper-large-v3-turbo", EnumSet.of(TRANSCRIPTION, WORD_TIMES)),
             Map.entry("whisper-base.en", EnumSet.of(TRANSCRIPTION, WORD_TIMES)),
             Map.entry("qwen3-asr-0.6b", EnumSet.of(TRANSCRIPTION)),
             Map.entry("qwen3-asr-1.7b", EnumSet.of(TRANSCRIPTION)),
+            Map.entry("lfm3-audio-asr", EnumSet.of(TRANSCRIPTION)),
             Map.entry("flux2-klein", EnumSet.of(IMAGE, IMAGE_EDIT)),
             Map.entry("qwen-image", EnumSet.of(IMAGE)),
             Map.entry("qwen-image-edit", EnumSet.of(IMAGE_EDIT)),
@@ -245,14 +258,14 @@ public final class ModelCatalog {
 
     /**
      * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,
-     * transcriptions, and Fornax4j's own songs). Video, detection and segmentation have none, so the server neither lists nor loads them,
-     * and {@code fornax server} refuses one before downloading it; they run from Java. Nor has a voice activity
-     * detector, which a transcription uses rather than a request naming it.
+     * transcriptions, and Fornax4j's own songs and video jobs). Detection and segmentation have none, so the server
+     * neither lists nor loads them, and {@code fornax server} refuses one before downloading it; they run from Java. Nor
+     * has a voice activity detector, which a transcription uses rather than a request naming it.
      */
     public static boolean hasServerEndpoint(Kind kind) {
         return switch (kind) {
-            case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG -> true;
-            case VIDEO, DETECTION, SEGMENTATION, VAD -> false;
+            case CHAT, VISION, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO -> true;
+            case DETECTION, SEGMENTATION, VAD -> false;
         };
     }
 
@@ -389,6 +402,10 @@ public final class ModelCatalog {
         l.add(ModelSet.of("voxcpm2", Kind.SPEECH, "VoxCPM2 2B", "llama.cpp",
                 VOXCPM2.part("gguf", "VoxCPM2-Q8_0.gguf", "b09cd3afab454f23922632fd474aa0d5d667e128e8bf36e81e77ec7e71fac64b"),
                 VOXCPM2.part("mmproj", "mmproj-VoxCPM2-BF16.gguf", "2d0be367461d11e12a8544487491936a8f1d61d70d5313bb25dd50a4693be2ee")));
+        // LFM3-Audio 2B (TtsModel.Weights.LFM3_AUDIO): voices "female" (the default) and "male"; 24 kHz. The same files
+        // hear speech too, as lfm3-audio-asr. Not open source (LFM3_LICENSE)
+        l.add(ModelSet.of("lfm3-audio", Kind.SPEECH, "LFM3-Audio 2B", "llama.cpp", LFM3_GGUF, LFM3_MMPROJ)
+                .withLicense(LFM3_LICENSE));
 
         // speech to text (whisper.cpp): WhisperModel.Weights
         l.add(ModelSet.of("whisper-large-v3-turbo", Kind.TRANSCRIPTION, "Whisper large-v3-turbo (5-bit)", "whisper.cpp",
@@ -407,6 +424,11 @@ public final class ModelCatalog {
                 QWEN3_ASR_1_7B.part("gguf", "Qwen3-ASR-1.7B-Q8_0.gguf", "cd5f5ce9d7c9c03ff47d54d7f2726e63a39e61e3001640c5d08b6e4d3aed1e6d"),
                 QWEN3_ASR_1_7B.part("mmproj", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf", "24eaf9a96fa94fe36ed0c1de68d44cccdb3f2229ee614e5b1b5bab951bc37883"))
                 .withAliases("transcription:qwen3-asr-1.7b"));
+        // LlamaModel.Weights.LFM3_AUDIO: lfm3-audio's files, heard with LFM3's own prompt (SpeechRecognition.Recogniser),
+        // each piece after 0.5 s of silence. Text only; takes a language. Its id names the use, as lfm3-audio is the
+        // speech set's; Studio knows it as transcription:lfm3-audio
+        l.add(ModelSet.of("lfm3-audio-asr", Kind.TRANSCRIPTION, "LFM3-Audio 2B (speech to text)", "llama.cpp", LFM3_GGUF, LFM3_MMPROJ)
+                .withLicense(LFM3_LICENSE).withAliases("transcription:lfm3-audio"));
 
         // image (stable-diffusion.cpp)
         l.add(ModelSet.of("flux2-klein", Kind.IMAGE, "FLUX.2 [klein] base 4B", "stable-diffusion.cpp",

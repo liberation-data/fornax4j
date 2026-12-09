@@ -116,10 +116,12 @@ public final class CatalogPage {
             Map.entry("kokoro", "Fast, natural text to speech with built-in voices."),
             Map.entry("zonos3-mini", "Text to speech with 27 voices, British and Irish English among them."),
             Map.entry("voxcpm2", "Text to speech that designs a voice from a description."),
+            Map.entry("lfm3-audio", "LiquidAI's audio model speaking, in a female or a male voice. Read its license."),
             Map.entry("whisper-large-v3-turbo", "Speech to text in 99 languages, with a time for every word."),
             Map.entry("whisper-base.en", "Small, fast English speech to text."),
             Map.entry("qwen3-asr-0.6b", "Speech to text in 30 languages, about twice Whisper's speed."),
             Map.entry("qwen3-asr-1.7b", "Speech to text in 30 languages, the larger Qwen3-ASR."),
+            Map.entry("lfm3-audio-asr", "LiquidAI's audio model hearing: speech to text. Read its license."),
             Map.entry("flux2-klein", "Black Forest Labs' small FLUX.2: draws, and composes from a reference."),
             Map.entry("qwen-image", "Draws from a prompt, and is good at text in images."),
             Map.entry("qwen-image-edit", "Edits the image you give it, as a prompt says."),
@@ -154,16 +156,11 @@ public final class CatalogPage {
 
     /** The engine and module that run {@code m}; a new engine fails here until it is added, and its tile to the strip. */
     static Engine engine(ModelSet m) {
-        return switch (m.engine()) {
-            case "llama.cpp" -> new Engine("llama.cpp", "llama.cpp", m.kind() == Kind.SPEECH ? "fornax-tts" : "fornax-llama");
-            case "stable-diffusion.cpp" -> new Engine("stable-diffusion.cpp", "stable-diffusion.cpp", "fornax-sd");
-            case "acestep.cpp" -> new Engine("acestep.cpp", "acestep.cpp", "fornax-acestep");
-            case "yue2.cpp" -> new Engine("yue2.cpp", "yue2.cpp", "fornax-yue2");
-            case "whisper.cpp" -> new Engine("whisper.cpp", "whisper.cpp", "fornax-whisper");
-            case "onnxruntime" -> new Engine("onnxruntime", "ONNX Runtime", "fornax-onnx");
-            default -> throw new IllegalStateException(m.id() + " runs on " + m.engine()
-                    + ", which CatalogPage.engine doesn't know: add it, and its module's tile to website/src/lib/engines.ts");
-        };
+        String module = m.module();   // ModelSet's: the one place that names each engine's module
+        if (module == null)
+            throw new IllegalStateException(m.id() + " runs on " + m.engine() + ", which ModelSet.module doesn't know: add "
+                    + "it there, and its module's tile to website/src/lib/engines.ts");
+        return new Engine(m.engine(), "onnxruntime".equals(m.engine()) ? "ONNX Runtime" : m.engine(), module);
     }
 
     /** The memory estimate where none was measured: this many times the download. */

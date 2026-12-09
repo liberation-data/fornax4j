@@ -11,6 +11,7 @@ import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.ModelRefusedException;
+import org.liberationdata.fornax.NotLoadedException;
 import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ContextEstimate;
@@ -25,6 +26,10 @@ import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speaker;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.Transcriber;
+import org.liberationdata.fornax.api.Video;
+import org.liberationdata.fornax.api.VideoMaker;
+import org.liberationdata.fornax.api.VideoProgress;
+import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -48,6 +53,9 @@ import org.liberationdata.fornax.llama.LlamaProvider;
 import org.liberationdata.fornax.llama.SpeechRecognitionProvider;
 import org.liberationdata.fornax.sd.DiffusionProvider;
 import org.liberationdata.fornax.sd.ImageGeneration;
+import org.liberationdata.fornax.sd.Mp4;
+import org.liberationdata.fornax.sd.VideoGeneration;
+import org.liberationdata.fornax.sd.VideoProvider;
 import org.liberationdata.fornax.sd.internal.ImageEdits;
 import org.liberationdata.fornax.tts.TtsProvider;
 import org.liberationdata.fornax.whisper.Transcript;
@@ -63,7 +71,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -74,8 +86,8 @@ import java.util.stream.Stream;
  * each capability has one implementation: chat and embeddings run on fornax-llama's provider (or fornax-jitllm's, when
  * jitllm is the language engine), reranking on fornax-llama's (jitllm doesn't rerank), images and their edits, speech,
  * transcription and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs' (and Qwen3-ASR's
- * transcription on fornax-llama's), and songs on fornax-acestep's and fornax-yue2's (each its own engine's sets), all
- * made here over one
+ * transcription on fornax-llama's), songs on fornax-acestep's and fornax-yue2's (each its own engine's sets), and video
+ * on fornax-sd's {@link VideoProvider}, all made here over one
  * {@link LocalRuntime} with the server's settings. Nothing is loaded here: the providers load
  * their own models. What stays is the server's: each request's model looked up first (a name that names nothing is a
  * 404 before anything is downloaded), what the providers throw as HTTP errors, and the listing.
@@ -99,13 +111,14 @@ final class ProviderEngines implements Engines {
     static final String EMBEDDING = "qwen3-embedding-0.6b";
 
     /**
-     * The providers the server runs transcription, images, speech, stem separation and songs on, made from their factories
+     * The providers the server runs transcription, images, speech, stem separation, songs and video on, made from their factories
      * rather than found with {@link java.util.ServiceLoader}: the server depends on these engine modules, and a provider
      * found on the classpath besides would serve a route the server's own code doesn't.
      */
     static final List<LocalProvider.Factory> PROVIDERS = List.of(new WhisperProvider.Factory(),
             new SpeechRecognitionProvider.Factory(), new DiffusionProvider.Factory(), new TtsProvider.Factory(),
-            new DemucsProvider.Factory(), new AceStepProvider.Factory(), new Yue2Provider.Factory());
+            new DemucsProvider.Factory(), new AceStepProvider.Factory(), new Yue2Provider.Factory(),
+            new VideoProvider.Factory());
 
     /**
      * The language engine's provider, for chat and embeddings, then {@link #PROVIDERS}: fornax-llama's, or fornax-jitllm's
@@ -135,6 +148,10 @@ final class ProviderEngines implements Engines {
     private final Separations separations;
     /** The providers that make songs, each for its own engines' sets ({@link Songs#engines}): ACE-Step's and YuE2's. */
     private final List<Songs> songs;
+    /** The provider that makes video, as fornax-api's {@link VideoMaker}; null where none does (a test's providers). */
+    private final LocalProvider videoProvider;
+    /** The ffmpeg that writes a clip's mp4, looked for at each check ({@link Mp4#find}), as the provider looks: null for none. */
+    private volatile Supplier<String> ffmpeg = () -> Mp4.find(null);
     private final JsonChat chats, embedder;
     /** The provider that reranks, through {@link JsonChat#rerank}; null where none does (jitllm). */
     private final JsonChat reranker;
@@ -225,6 +242,8 @@ final class ProviderEngines implements Engines {
             if (!(imageProvider instanceof ImageEdits e))
                 throw new IllegalStateException("the image provider edits no images (ImageEdits)");
             this.edits = e;
+            this.videoProvider = providers.stream().filter(p -> p.capabilities().contains(Capability.VIDEO)).findFirst()
+                    .orElse(null);
         } catch (RuntimeException e) {   // nobody else could close what was made: the runtime's pool has a reaper thread
             RuntimeException c = state.closeAfter(made);
             if (c != null) e.addSuppressed(c);
@@ -590,6 +609,102 @@ final class ProviderEngines implements Engines {
         return e;
     }
 
+    // ---- video ----
+
+    /** Where the ffmpeg is looked for at each check: for tests, which run with a stand-in engine and no ffmpeg, or none. */
+    void ffmpeg(Supplier<String> find) { this.ffmpeg = Objects.requireNonNull(find, "find"); }
+
+    @Override public boolean makesVideo() { return videoProvider != null && ffmpeg.get() != null; }
+
+    /**
+     * The model found as {@link #video} finds it, with nothing downloaded or loaded ({@link #find}), then the set's recipe
+     * ({@link VideoGeneration#check}: the distilled set takes a cfg scale of 1 alone, a 400 on {@code cfg_scale}), then
+     * an ffmpeg (a 400, {@code ffmpeg_not_found}), and, where models load only when told to, the set loaded or loading
+     * (a 409, {@link ApiError#notLoaded}, with what loading it takes as the listing says it); then the seed, picked where
+     * the request named none, and the clip's size by the recipe ({@link VideoGeneration#clipSide}).
+     */
+    @Override public VideoJob checkVideo(String model, VideoRequest request) {
+        Found f = find(model, Capability.VIDEO, false);
+        if (f.set() == null)
+            throw ApiError.badRequest(f.id() + " isn't a catalogue video set, which alone make video", "model");
+        VideoGeneration.Defaults d = VideoGeneration.defaults(f.set());
+        double cfg = request.cfgScale() != null ? request.cfgScale() : d.cfg();
+        checkField("cfg_scale", () -> VideoGeneration.check(f.set().title(), d.twoStage(), d.cfgFixed(), d.twoStage(), cfg));
+        if (videoProvider == null) throw ApiError.badRequest("no engine of this server makes video", "model");
+        if (ffmpeg.get() == null)
+            throw new ApiError(400, "invalid_request_error", "this server can't make video: a clip's mp4 is written by "
+                    + "ffmpeg, and none was found where the server runs. Install ffmpeg there, on the server's PATH",
+                    null, "ffmpeg_not_found");
+        String key = LocalModels.key(Capability.VIDEO, f.id());
+        ModelPool.Entry e = pooled().get(key);
+        if (runtime.settings().loading() == LocalRuntime.Loading.EXPLICIT && (e == null || !e.loaded() && !e.loading()))
+            throw ApiError.notLoaded(new NotLoadedException(key, runtime.sizes(f.id(), Capability.VIDEO).sizeBytes()));
+        VideoRequest r = request.withSeed(request.seed() != null ? request.seed() : ImageGeneration.randomSeed());
+        return new VideoJob(f.id(), r, VideoGeneration.clipSide(r.width(), d.twoStage()),
+                VideoGeneration.clipSide(r.height(), d.twoStage()), d.twoStage() ? 2 : 1);
+    }
+
+    /**
+     * fornax-sd's {@link VideoMaker}, its async clip waited for here: the set found and leased as every route's model
+     * is ({@link #find}), so that one unloaded meanwhile where models load only when told to fails with a 409's
+     * {@code model_not_loaded}, and one that doesn't fit with {@code insufficient_memory}. {@code progress} is told first
+     * whether the set loads, then what the provider tells. A stop cancels the provider's future, which stops the engine
+     * between its steps; this then waits for the set to be given back ({@link #givenBack}), so that the next clip doesn't
+     * load beside one still finishing its step.
+     */
+    @Override public Video video(VideoJob job, Consumer<VideoProgress> progress, Stopper stop) {
+        if (videoProvider == null) throw new IllegalStateException("no engine of this server makes video");
+        Found f = find(job.model(), Capability.VIDEO, true);
+        // stopped while the set was found (a download, which a stop doesn't reach): not loaded for a clip no one waits for.
+        // Every early exit added before the set is opened must check stop.requested() as this does: a stop before
+        // stop.during isn't heard, and VideoJobs keeps nothing of a job deleted only when its clip ends in a
+        // CancellationException with a stop requested.
+        if (stop.requested()) throw new CancellationException("stopped before the clip began");
+        String key = LocalModels.key(Capability.VIDEO, f.id());
+        ModelPool.Entry e = pooled().get(key);
+        progress.accept(new VideoProgress(e != null && e.loaded() ? VideoProgress.Phase.GENERATING
+                : VideoProgress.Phase.LOADING, 0, 0, 0, 1, job.stages(), 0));
+        CompletableFuture<Video> run;
+        try { run = opened(videoProvider, f.id(), VideoMaker.class).videoAsync(job.request(), progress); }
+        catch (RuntimeException x) { throw provided(x, null); }
+        try {
+            return stop.during(() -> run.cancel(true), () -> {
+                try { return run.get(); }
+                catch (InterruptedException x) {
+                    Thread.currentThread().interrupt();
+                    run.cancel(true);
+                    throw new CancellationException("interrupted while the clip was made");
+                } catch (ExecutionException x) {
+                    if (x.getCause() instanceof RuntimeException r) throw provided(r, null);
+                    if (x.getCause() instanceof Error err) throw err;
+                    throw new IllegalStateException(x.getCause());
+                }
+            });
+        } finally {
+            if (run.isCancelled()) givenBack(key);
+        }
+    }
+
+    /** How long a clip stopped between steps may take to give its set back: an LTX step at a large size takes minutes. */
+    static final Duration GIVEN_BACK = Duration.ofMinutes(10);
+
+    /**
+     * Waits until the pool's model by this key is neither in use nor loading (or gone), for at most {@link #GIVEN_BACK}:
+     * a call cancelled returns its future at once, while its engine runs on to the end of its step.
+     */
+    private void givenBack(String key) {
+        long until = System.nanoTime() + GIVEN_BACK.toNanos();
+        while (System.nanoTime() < until) {
+            ModelPool.Entry e = pooled().get(key);
+            if (e == null || !e.inUse() && !e.loading()) return;
+            try { Thread.sleep(20); }
+            catch (InterruptedException x) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
     // ---- models ----
 
     /** ggml's devices, read where {@code fornax.isolation} says engines run ({@link Devices#list}). */
@@ -832,7 +947,8 @@ final class ProviderEngines implements Engines {
 
     /**
      * The first model the server was started with for that use, else Fornax's usual one (none for chat, images, image
-     * edits, reranking, stem separation or songs: no reranker, stems or song model is downloaded by default). An image
+     * edits, reranking, stem separation, songs or video: no reranker, stems, song or video model is downloaded by
+     * default). An image
      * set is the default for what it does: drawing unless it needs an image to edit, editing if it takes one.
      */
     @Override public String defaultModel(Capability use) {

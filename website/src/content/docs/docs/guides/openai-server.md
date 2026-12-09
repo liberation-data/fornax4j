@@ -56,9 +56,13 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 | `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
+| `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
 
-Each model in `GET /v1/models` has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `stems`, `song`). A reranker is
+Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
+its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
+changes, else its `id` (also for a name with a control or format character, such as a right-to-left override, or longer than 256 characters). A
+request still names a model by its `id`. Each has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `stems`, `song`, `video`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `max_context_length`, the
@@ -66,7 +70,7 @@ longest context it was trained for, and, for an embedding model, `dimensions`, t
 `context_length` is the context the model has here (below):
 
 ```json
-{"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "kind": "embedding",
+{"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "title": "Qwen3 Embedding 0.6b", "kind": "embedding",
  "loaded": false, "state": {"status": "not_loaded"}, "resident_bytes": 0, "size_bytes": 639153184,
  "disk_bytes": 639153184, "pinned": false, "dimensions": 1024, "context_length": 8192, "max_context_length": 32768,
  "capabilities": ["embedding"]}
@@ -130,11 +134,12 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"idle_minutes": 15, "devices": [...], "budget": {...}}`: `load` is
+"idle_minutes": 15, "devices": [...], "video": true, "budget": {...}}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
-[context size](#context-size) and the estimate route answers, and `idle_minutes` how long a model stays loaded unused
-before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle).
+[context size](#context-size) and the estimate route answers, `idle_minutes` how long a model stays loaded unused
+before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle), and
+`video` whether it makes [video](#video) (fornax-sd's engine is in it and ffmpeg is installed).
 `budget` is the [model budget](/docs/guides/model-pool/#the-default-budget) and where it came from: `bytes`, `source`
 (`set` by `--budget-gb`, `machine` when worked out from this machine, or `default`, 24 GB, where its memory can't be
 read) and `reason`, the figures it came from, as the server's first lines say it too:
@@ -347,7 +352,7 @@ languages), and `language` and `prompt`. `response_format` is `json` (the defaul
 (`english`), as OpenAI gives it. A `language` whisper doesn't know is a 400 naming `language`, and audio too long to
 resample to whisper's 16 kHz a 400 naming `file`, as fornax-api's in-process transcriber refuses them.
 
-`qwen3-asr-0.6b` and `qwen3-asr-1.7b` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
+`qwen3-asr-0.6b`, `qwen3-asr-1.7b` and `lfm3-audio-asr` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
 faster, but with no times, and the language detected but not said. They are listed with `kind: transcription` and
 `capabilities: ["transcription"]`, where Whisper's sets list `["transcription", "word_times"]`, and load, pin and count against the memory budget as any model does (their GGUF,
 their audio mmproj and an 8192-token KV cache). For them `json` and `text` are as Whisper's, and `verbose_json` is
@@ -481,6 +486,92 @@ no commercial use of them or of what they make.
 A request for a song model that isn't loaded loads it, or is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
 any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a song model too.
+
+### Video
+
+`POST /v1/videos` makes a clip, with sound, with one of the catalogue's [video sets](/docs/guides/video/), LTX-2.5
+(`ltx-2.5-distilled`, `ltx-2.5-dev`). A clip takes minutes, longer than a request should be held open, so it is a job,
+as OpenAI's own videos API has it: the POST answers at once with the job, which the client polls by its id until it is
+`completed`, and then fetches its mp4.
+
+```bash
+fornax pull ltx-2.5-distilled
+fornax server -m ltx-2.5-distilled --budget-gb 64
+curl http://127.0.0.1:54154/v1/videos -H 'Content-Type: application/json' \
+  -d '{"model": "ltx-2.5-distilled", "prompt": "a potter at a wheel, clay rising, warm light", "seed": 42}'
+curl http://127.0.0.1:54154/v1/videos/video_3f2a...      # until "status" is "completed"
+curl -o clip.mp4 http://127.0.0.1:54154/v1/videos/video_3f2a.../content
+```
+
+The job, from the POST and from `GET /v1/videos/{id}`:
+
+```json
+{"id": "video_3f2a9c0d41e7b5a86c1d0e2f", "object": "video", "model": "ltx-2.5-distilled",
+ "status": "in_progress", "progress": 37, "phase": "generating", "step": 3, "steps": 8, "stage": 1, "stages": 2,
+ "queue_position": 0, "created_at": 1796774400, "completed_at": null, "expires_at": null,
+ "size": "1344x896", "draft_size": "672x448", "frames": 49, "fps": 24, "seconds": 2.0416666666666665, "seed": 42,
+ "audio": true, "error": null}
+```
+
+- `status` is `queued`, `in_progress`, `completed` or `failed`. While queued, `queue_position` is its place in the line,
+  from 1 (next); else 0.
+- While in progress, `phase` is `loading` (the set downloading where the server may, loading, or waiting for a load
+  another request started), `generating` or `encoding` (the mp4 being written), else `null`; `step` of `steps` counts
+  within the `stage`, of
+  `stages` (the distilled set's two-stage recipe drafts in stage 1 and refines in stage 2; dev has one); `progress` is
+  the share of all the steps done, 0 to 100.
+- `size` is the clip's: the distilled set refines its draft at twice its size, so its clip is twice `draft_size`, the
+  size asked for (each side rounded to a multiple of 32 first, halves up). `seconds` is `frames` / `fps`, and `seed` the
+  one it is made with, picked where none was asked for, so that the same request with it makes the same clip.
+- `created_at`, `completed_at` and `expires_at` are Unix seconds. A job is kept an hour after it is completed or
+  failed, then deleted with its mp4.
+- `error`, once failed, has the `code` and `message` the request would have been refused with: `model_not_loaded`,
+  `insufficient_memory`, `model_failed`, `invalid_request` (a first frame that doesn't decode) or `server_error`.
+
+The request's fields:
+
+- `model` is a catalogue video set, by its name: one the server was started with (`-m`), a downloaded one, or any with
+  `--allow-downloads`. A request that names none gets the first video set the server was started with.
+- `prompt` (required), at most 4000 characters, as an image's.
+- `size` is the draft's, `WIDTHxHEIGHT`, each side a multiple of 16 from 128 to 1536; 672x448 by default.
+- `frames` is 8n + 1 (LTX's own rule) from 9 to 313, the longest clip Fornax4j has rendered, 49 by default; and
+  width × height × frames is at most 1536 × 1536 × 49, since every frame is held whole before the mp4 is made, so a
+  large size is a short clip (672x448 reaches 313 frames). `fps` is 1 to 60, 24 by default.
+- `steps` and `cfg_scale` are the set's own by default (the distilled recipe's sigmas and a cfg of 1, which is all it
+  takes; dev's 20 steps at 3).
+- `seed` is 0 or more; random by default, and said in the job.
+- `input_reference` is the first frame, a PNG, as base64 or a `data:image/png;base64,` URL, checked as an image to edit
+  is (at most 50 MB and 16 megapixels); it is cropped about its centre to the clip's shape.
+- `audio` is `true` by default; `false` leaves the sound out of the mp4.
+
+Everything is checked before the job is queued, each value past its bound a 400 naming it; the model (a 404 for one
+that names nothing, a 400 for one of another kind, a 409 `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit)); and ffmpeg, which writes the mp4: without it on the
+`PATH` (or where Homebrew puts it), a clip is a 400 with the code `ffmpeg_not_found`, and `GET /health` says `"video": false`,
+so that a client can hide video before anyone asks.
+
+`GET /v1/videos` lists every job, newest first (`{"object": "list", "data": [...], "has_more": false}`).
+`GET /v1/videos/{id}/content` is the completed clip, `video/mp4` (a 409 `video_not_ready` before then; OpenAI's
+`variant` may be `video`, the only one made). `DELETE /v1/videos/{id}` deletes the job and its mp4, and stops one being
+made between the engine's steps; the next clip starts once its set is free. A client that hangs up doesn't stop its
+job: it is made, and kept for the hour. A deleted or expired job is a 404 (`video_not_found`). Every key sees every job.
+
+One clip is made at a time, in the order asked; 4 more may wait their turn, and a fifth is a 429 (`video_queue_full`,
+with `Retry-After: 60`). The clips kept take at most 2 GB: past that a new one is a 429 (`video_storage_full`) whose
+`Retry-After` is when the first kept one expires; deleting one makes room. So, too, past 100 jobs kept (queued, in
+progress, completed or failed: one that failed at once has no mp4, yet is kept its hour), a new one is a 429
+(`video_jobs_full`) whose `Retry-After` is when the first done expires. Jobs live in memory and go when the server
+stops. Their mp4s are kept in a folder of the server's own in `--data-dir`'s `videos` folder, locked while it runs and
+deleted when it stops, so servers sharing a data directory (the default one is shared) keep their own clips; a server
+that didn't stop cleanly leaves its folder, which the next server to start deletes. An embedded server without a data
+directory keeps its clips in a temporary directory, which on some systems is in memory (tmpfs): set a data directory
+for real use.
+
+A set is about 40 GB of weights, and a clip at the default size takes about 45 GB in all, more than the server's
+default `--budget-gb` of 24: start a server that makes video with `--budget-gb` raised to fit it beside what else it
+serves. A request for a set that isn't loaded loads it, as for any model; `/v1/models/{id}/load`, `/pin` and `/unload`
+take a video set too (a pin also needs `--pin-cap-gb`, half the budget by default, raised to fit it). fornax-api's `VideoMaker` for a model on a server makes its clip through these routes
+([video guide](/docs/guides/video/)).
 
 ## Models
 
@@ -701,7 +792,7 @@ the model as `GET /v1/models` lists it, downloading; a model on disk already is 
 `--allow-downloads` isn't needed: the route is an explicit, keyed action, not a request quietly fetching the model it
 names, and a model downloaded so is served after, as an `-m` model is, and after a restart too while its files are on
 disk, if the server has a data directory ([below the pins](#load-unload-and-pin)). A catalogue model no
-route here serves (a video model), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
+route here serves (a detection or segmentation model), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
 `404` (`model_not_found`), before anything is downloaded.
 
 While it runs, the listing says how far it has got, so one poll of `GET /v1/models` shows every download:
@@ -748,7 +839,7 @@ names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-mode
 (an image model's diffusion model, VAE and text encoder; ACE-Step with its LM) is one download by its id: every part
 not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
 sets of every kind the server serves from its Get models (chat, vision, image, song, speech and transcription,
-Qwen3-ASR's among them; not video), and gets them through this route, with its progress, cancel and refusals as
+Qwen3-ASR's among them; not video yet, which Studio makes on its own computer), and gets them through this route, with its progress, cancel and refusals as
 for a chat model; it gets an embedding model the server knows by name (`bge-m3`, `qwen3-embedding-0.6b`) by that
 name too.
 
@@ -762,7 +853,8 @@ By default (`--load on-request`) a request that names a model on disk but not lo
 to make room. A host that shares the machine with other work (a desktop app) can start the server with
 `--load explicit` (`.loading(LocalRuntime.Loading.EXPLICIT)`) so that no client quietly loads a 20 GB model: only
 `POST /v1/models/{id}/load` and `/pin` load one then, and the `-m` models still load at start. A request for a model
-that isn't loaded, of any kind (chat, embeddings, reranking, images, image edits, speech, transcription, stems, songs), is a `409` and loads nothing:
+that isn't loaded, of any kind (chat, embeddings, reranking, images, image edits, speech, transcription, stems, songs,
+video), is a `409` and loads nothing:
 
 ```json
 {"error": {"message": "qwen3-4b is not loaded; load it first (it needs 2.5 GB). This server loads a model only when told to: POST /v1/models/{id}/load or /pin",
@@ -823,8 +915,8 @@ fornax server [-m MODEL]... [options]
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
   --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
-                       models and Qwen3-ASR (default: this machine's memory less the free-memory
-                       floor, within what its GPU may hold; 24 where it can't be read)
+                       models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
+                       free-memory floor, within what its GPU may hold; 24 where it can't be read)
   --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
                        at most all of it)
   --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
@@ -832,7 +924,9 @@ fornax server [-m MODEL]... [options]
                        client quietly loads a large one (the -m models still load at start)
   --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
                        to come back at the next start (default FORNAX_DATA_DIR, if set, else
-                       $XDG_DATA_HOME/fornax/server or ~/.local/share/fornax/server)
+                       $XDG_DATA_HOME/fornax/server or ~/.local/share/fornax/server); its videos
+                       folder keeps the video jobs' mp4s, a folder per server, deleted
+                       when it stops (or at a later start, if it didn't stop cleanly)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)
@@ -936,6 +1030,9 @@ for the body):
   wait with just their bytes
 - songs: 600 seconds, 100 steps, 8192 characters of lyrics, 2048 characters of prompt; one song is made and sent at a
   time
+- video: sides of 128 to 1536, 313 frames (and width × height × frames at most 1536 × 1536 × 49), 60 fps, 100 steps, a prompt of 4000 characters, a first frame as an image edit's; one
+  clip is made at a time and 4 more may wait (a fifth is a 429); the clips kept take at most 2 GB, and at most 100 jobs
+  are kept, for an hour each
 
 A request's body is read whole before it waits for its model, and kept until it is answered. So that many at once
 can't fill the heap, the bodies held at once are limited to 256 MB in all (`maxBufferedBytes`, at least

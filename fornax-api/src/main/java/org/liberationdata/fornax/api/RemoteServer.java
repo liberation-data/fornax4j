@@ -29,12 +29,17 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -50,7 +55,8 @@ import java.util.function.UnaryOperator;
  * from a streamed chat, an error event with that code too) {@link ContextFullException}, any other 400 or 404
  * {@link IllegalArgumentException}, a 409 {@code insufficient_memory} {@link NoRoomException}, a 409
  * {@code model_not_loaded} {@link NotLoadedException} and a 409 {@code context_mismatch}
- * {@link ContextMismatchException}, a 401 or 403 {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
+ * {@link ContextMismatchException}, a 429 {@link ServerBusyException} (with its {@code Retry-After}), a 401 or 403
+ * {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
  * or an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is
  * the in-process one, and an error event of type {@code invalid_request_error} {@link IllegalArgumentException}. Any
  * other error of the server's (another status, a 404 {@code download_route_off}, another error event) is
@@ -64,7 +70,10 @@ import java.util.function.UnaryOperator;
  * ({@link #takesContextSizes}), else it is {@link UnsupportedByServerException} with nothing sent. Once the
  * {@link Fornax} is closed, its models' calls, and calls it cut off, are a plain {@link IllegalStateException}.
  * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process. An async
- * image, edit or song isn't (their routes have no stream), so cancelling it hangs up but leaves the server at work.
+ * image, edit or song isn't (their routes have no stream), so cancelling it hangs up but leaves the server at work. A
+ * video is a job on the server ({@code POST /v1/videos}), polled until it is done: cancelling it deletes the job, which
+ * stops the server's work; so does fetching its clip, which frees the job's place and storage there at once rather than
+ * an hour later, and so does {@link #close} for a job still followed.
  */
 final class RemoteServer {
 
@@ -114,6 +123,30 @@ final class RemoteServer {
      */
     static final int DOWNLOAD_POLL_RETRIES = 4;
 
+    /** How often a video job is asked after ({@code GET /v1/videos/{id}}): a clip takes minutes. */
+    static final Duration VIDEO_POLL = Duration.ofSeconds(1);
+
+    /** The most of a video job's reply read: a job is a few hundred bytes of JSON. */
+    static final int MAX_VIDEO_JOB_BYTES = 64 << 10;
+
+    /**
+     * The largest clip taken from a server, in bytes: 1 GiB, far more than an H.264 clip of LTX's lengths takes, so that
+     * a server (or something at its address) can't make this client hold more.
+     */
+    static final long MAX_VIDEO_BYTES = 1L << 30;
+
+    /** The most of an error's body read where a reply is read bounded: an error is a few hundred bytes. */
+    private static final int MAX_ERROR_BYTES = 64 << 10;
+
+    /**
+     * How long a video job's {@code DELETE} may take: it is sent for a job no one waits for any more, so it mustn't hold
+     * anything up. {@link #close} waits at most this long for all of its own together.
+     */
+    static final Duration VIDEO_DELETE_TIMEOUT = Duration.ofSeconds(2);
+
+    /** The error code of a video job deleted, or expired, on the server: its {@code GET} a 404. */
+    private static final String VIDEO_NOT_FOUND = "video_not_found";
+
     private final URI base;   // ends in /v1
     /** {@link #base} as messages show it: never its user info, query or fragment ({@link FornaxConfig#shown}). */
     private final String shown;
@@ -127,6 +160,13 @@ final class RemoteServer {
      */
     private volatile Map<String, Object> health;
     private volatile boolean closed;
+    /** How often a video job is asked after: {@link #VIDEO_POLL}, or a test's. */
+    private volatile Duration videoPoll = VIDEO_POLL;
+    /**
+     * The video jobs posted and not yet let go of ({@link #letGo}): followed, or being deleted. {@link #close} deletes
+     * those left, so that a client closed mid-clip doesn't leave the server making it.
+     */
+    private final Set<String> videoJobs = ConcurrentHashMap.newKeySet();
 
     RemoteServer(URI server, String apiKey) {
         String s = server.toString().replaceAll("/+$", "");
@@ -138,9 +178,22 @@ final class RemoteServer {
 
     URI base() { return base; }
 
-    /** For {@link Fornax#close}: its models refuse calls from now on, and calls under way are cut off. */
+    /** How often a video job is asked after: for tests, which don't wait a second a poll. */
+    void videoPoll(Duration every) { this.videoPoll = Objects.requireNonNull(every, "every"); }
+
+    /**
+     * For {@link Fornax#close}: its models refuse calls from now on, the video jobs it still follows are deleted on the
+     * server (best effort, waited for at most {@link #VIDEO_DELETE_TIMEOUT}), and calls under way are cut off.
+     */
     void close() {
+        if (closed) return;
         closed = true;
+        CompletableFuture<?>[] deletes = videoJobs.stream()
+                .map(id -> http.sendAsync(videoDelete(id), HttpResponse.BodyHandlers.discarding()))
+                .toArray(CompletableFuture<?>[]::new);
+        try { CompletableFuture.allOf(deletes).get(VIDEO_DELETE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        catch (ExecutionException | TimeoutException e) { /* gone or unreachable: the server expires it in an hour */ }
         http.shutdownNow();
     }
 
@@ -424,7 +477,8 @@ final class RemoteServer {
      * A model as the server lists it, or null for something that isn't one (no id): its traits, its state
      * ({@code state.status}, else the older {@code loaded}), its {@code resident_bytes}, {@code size_bytes} and
      * {@code disk_bytes}, whether it is {@code pinned}, why its last download failed ({@code state.error}), and its
-     * {@code context_length} and {@code max_context_length}. What a server doesn't say is the not-loaded model's: an older
+     * {@code context_length} and {@code max_context_length}, its {@code kind} and its {@code title} (its id, from a
+     * server from before titles were listed). What a server doesn't say is the not-loaded model's: an older
      * server, without the model routes, holds nothing it can say; a size it leaves out (a model not wholly on disk, or a
      * server from before sizes were listed) is -1, not known.
      */
@@ -440,7 +494,8 @@ final class RemoteServer {
         return new ModelInfo(id, traits(m), state, bytes(m.get("resident_bytes")), size(m.get("size_bytes")),
                 size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), downloadError(m, id),
                 tokens(m.get("context_length")), tokens(m.get("max_context_length")),
-                m.get("kind") instanceof String kind && !kind.isBlank() ? kind : null);
+                m.get("kind") instanceof String kind && !kind.isBlank() ? kind : null,
+                m.get("title") instanceof String title ? title : null);
     }
 
     /** A count of tokens the server gave, or -1, not known, for none (or for something that isn't one). */
@@ -456,8 +511,8 @@ final class RemoteServer {
 
     /**
      * Whether a model on a Fornax4j Server can be called as {@code api}: whether {@link RemoteModel} implements it.
-     * The one rule {@link #traits} and {@code Fornax}'s typed opens go by; video isn't served yet, and runs in-process
-     * alone.
+     * The one rule {@link #traits} and {@code Fornax}'s typed opens go by, so that a trait a server lists that this
+     * client can't call there (none now) is refused as a missing trait rather than cast.
      */
     static boolean serves(Class<?> api) { return api.isAssignableFrom(RemoteModel.class); }
 
@@ -496,6 +551,43 @@ final class RemoteServer {
 
     /** The reply's JSON, or the exception its error status stands for. */
     private Object json(HttpRequest req) { return reply(send(req)); }
+
+    /**
+     * The reply's bytes for a 2xx, at most {@code max} of them ({@code what} is what was asked for), else the exception
+     * its status stands for, its body read up to {@link #MAX_ERROR_BYTES}: a reply that says, or turns out, larger is the
+     * server's fault, refused before more of it is read.
+     */
+    private byte[] bounded(HttpRequest req, long max, String what) {
+        checkOpen();
+        HttpResponse<InputStream> res;
+        try { res = http.send(req, HttpResponse.BodyHandlers.ofInputStream()); }
+        catch (IOException e) { throw unreachable(e); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("interrupted while waiting for " + shown);
+        }
+        try (InputStream in = res.body()) {
+            boolean ok = res.statusCode() / 100 == 2;
+            if (ok && res.headers().firstValueAsLong("Content-Length").orElse(-1) > max) throw tooLarge(what, max);
+            byte[] b = in.readNBytes((int) Math.min((ok ? max : MAX_ERROR_BYTES) + 1, Integer.MAX_VALUE - 8));
+            if (!ok) reply(res.statusCode(), new String(b, StandardCharsets.UTF_8), res.headers().firstValue("Retry-After").orElse(null));
+            if (b.length > max) throw tooLarge(what, max);
+            return b;
+        } catch (IOException e) { throw unreachable(e); }
+    }
+
+    /** A video job's reply, read bounded ({@link #MAX_VIDEO_JOB_BYTES}): a job, or the server's fault. */
+    private Map<String, Object> videoJob(HttpRequest req) {
+        String what = "a video job";
+        Map<String, Object> job = object(reply(200, new String(bounded(req, MAX_VIDEO_JOB_BYTES, what), StandardCharsets.UTF_8)), what);
+        if (!(job.get("id") instanceof String id) || id.isEmpty() || !(job.get("status") instanceof String)) throw notA(what);
+        return job;
+    }
+
+    private UnexpectedReplyException tooLarge(String what, long max) {
+        return new UnexpectedReplyException(shown, "answered with " + what + " of more than " + max
+                + " bytes, more than this client takes");
+    }
 
     /** The reply, whatever its status. */
     private HttpResponse<String> send(HttpRequest req) {
@@ -669,10 +761,18 @@ final class RemoteServer {
         return new ServerUnreachableException(shown, e);
     }
 
-    private Object reply(HttpResponse<String> res) { return reply(res.statusCode(), res.body()); }
+    private Object reply(HttpResponse<String> res) {
+        return reply(res.statusCode(), res.body(), res.headers().firstValue("Retry-After").orElse(null));
+    }
 
-    /** A reply's JSON for a 2xx status, else the exception its status and error body stand for. */
-    private Object reply(int status, String body) {
+    /** {@link #reply(int, String, String)}, of a reply whose {@code Retry-After} isn't read. */
+    private Object reply(int status, String body) { return reply(status, body, null); }
+
+    /**
+     * A reply's JSON for a 2xx status, else the exception its status and error body stand for; a 429's with its
+     * {@code Retry-After} ({@code retryAfter}, the header, or null), where it is a number of seconds.
+     */
+    private Object reply(int status, String body, String retryAfter) {
         if (status / 100 == 2) {
             try { return Json.parse(body); }
             catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "answered with something that isn't JSON: " + e.getMessage()); }
@@ -706,10 +806,19 @@ final class RemoteServer {
         if (status == 502 && DownloadFailures.HUB_ACCESS_DENIED.equals(code))
             throw new HubAccessDeniedException(shown + ": " + message, reply.get("id") instanceof String id ? id : null);
         if (status == 404 && DOWNLOAD_ROUTE_OFF.equals(code)) throw new ServerFailedException(shown, status, DOWNLOAD_ROUTE_OFF, said);
+        if (status == ServerBusyException.STATUS)
+            throw new ServerBusyException(shown, code instanceof String c ? c : null, said, seconds(retryAfter));
+        if (status == 404 && VIDEO_NOT_FOUND.equals(code)) throw new CancellationException(message);
         if (status == 400 || status == 404) throw new IllegalArgumentException(message);
         // the status alone: the server's words for a refusal are its own, and a proxy's page may be anything
         if (status == 401 || status == 403) throw new ServerRefusedException(shown, status);
         throw new ServerFailedException(shown, status, code instanceof String c ? c : null, said);
+    }
+
+    /** A {@code Retry-After} of whole seconds (at most a day) as a duration; null for none, or for an HTTP date. */
+    private static Duration seconds(String retryAfter) {
+        if (retryAfter == null || !retryAfter.strip().matches("[0-9]{1,5}")) return null;
+        return Duration.ofSeconds(Math.min(Long.parseLong(retryAfter.strip()), 86_400));
     }
 
     /**
@@ -737,7 +846,7 @@ final class RemoteServer {
     // ---- the capabilities ----
 
     final class RemoteModel implements Chat, Embedder, Reranker, Transcriber, ImageMaker, ImageEditor, Speaker, SongMaker,
-            StemSeparator {
+            StemSeparator, VideoMaker {
         private final String id;
         private final Set<Capability> traits;
 
@@ -1019,6 +1128,197 @@ final class RemoteServer {
                 throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + e.getMessage());
             }
         }
+
+        /** {@link #videoAsync}, waited for: interrupted, it deletes the job, as a cancel does. */
+        @Override public Video video(VideoRequest request) {
+            CompletableFuture<Video> clip = videoAsync(request, p -> {});
+            try { return clip.get(); }
+            catch (InterruptedException e) {
+                clip.cancel(true);
+                Thread.currentThread().interrupt();
+                throw new CancellationException("interrupted while waiting for " + shown);
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof RuntimeException r) throw r;
+                if (e.getCause() instanceof Error err) throw err;
+                throw new IllegalStateException(e.getCause());
+            }
+        }
+
+        /**
+         * A job on the server ({@code POST /v1/videos}), checked first as in-process ({@link Requests#video}), so that a
+         * request either side refuses never reaches the server; the server's refusals of it (its model, ffmpeg, a full
+         * line: {@link ServerBusyException}) are thrown here, before a future is made. Then the job is asked after every
+         * {@link #VIDEO_POLL} on a virtual thread ({@link #follow}), {@code progress} told what it says, until it is
+         * completed, when its mp4 is fetched ({@code GET /v1/videos/{id}/content}), or failed. Cancelling the future, a
+         * {@code progress} that throws, or a poll or fetch that fails deletes the job ({@code DELETE /v1/videos/{id}}),
+         * which stops the server's work. Once its mp4 is fetched the job is deleted too: this client has its clip, and
+         * the server's job slot and storage are freed now rather than when the job expires, an hour later. A job the
+         * server failed, or deleted, is left as it is.
+         */
+        @Override public CompletableFuture<Video> videoAsync(VideoRequest request, Consumer<VideoProgress> progress) {
+            need(Capability.VIDEO);
+            Objects.requireNonNull(progress, "progress");
+            Map<String, Object> job = videoJob(post("videos", videoBody(Requests.video(request))));
+            String jobId = (String) job.get("id");
+            videoJobs.add(jobId);
+            var out = new CompletableFuture<Video>();
+            var ended = new AtomicBoolean();   // the server ended the job itself: completed (and fetched), failed, or deleted
+            out.whenComplete((v, e) -> {
+                if (e == null) return;   // its clip fetched: follow lets go of it
+                if (ended.get()) videoJobs.remove(jobId);
+                else Thread.ofVirtual().name("fornax-video-delete").start(() -> letGo(jobId));
+            });
+            Thread.ofVirtual().name("fornax-video-" + jobId).start(() -> follow(jobId, job, progress, out, ended));
+            return out;
+        }
+
+        /** The request as {@code /v1/videos} takes it: what is left out the server chooses, as in-process. */
+        private Map<String, Object> videoBody(VideoRequest r) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", id);
+            body.put("prompt", r.prompt());
+            body.put("size", r.width() + "x" + r.height());
+            body.put("frames", r.frames());
+            body.put("fps", r.fps());
+            if (r.steps() != null) body.put("steps", r.steps());
+            if (r.cfgScale() != null) body.put("cfg_scale", r.cfgScale());
+            if (r.seed() != null) body.put("seed", r.seed());
+            if (r.image() != null) body.put("input_reference", Base64.getEncoder().encodeToString(r.image().png()));
+            body.put("audio", r.audio());
+            return body;
+        }
+    }
+
+    /**
+     * Asks after a video job until it is done, failed or gone, or the future is done otherwise (cancelled, or failed by
+     * {@code progress}): {@code progress} told each change of what it says ({@link #videoProgress}), the clip fetched
+     * once it is completed ({@link #clip}), and its failure thrown as the route's error would be ({@link #videoFailure}).
+     */
+    private void follow(String id, Map<String, Object> job, Consumer<VideoProgress> progress, CompletableFuture<Video> out,
+                        AtomicBoolean ended) {
+        try {
+            VideoProgress told = null;
+            while (!out.isDone()) {
+                switch (String.valueOf(job.get("status"))) {
+                    case "completed" -> {
+                        Video clip = clip(id, job);   // a fetch that fails deletes the job, as a poll that fails does
+                        ended.set(true);
+                        out.complete(clip);
+                        letGo(id);   // fetched: the server needn't keep it its hour
+                        return;
+                    }
+                    case "failed" -> {
+                        ended.set(true);
+                        out.completeExceptionally(videoFailure(job));
+                        return;
+                    }
+                    case "queued", "in_progress" -> {
+                        VideoProgress p = videoProgress(job);
+                        if (!p.equals(told)) progress.accept(told = p);
+                    }
+                    default -> throw notA("a video job");
+                }
+                Thread.sleep(videoPoll);
+                try { job = videoJob(get("videos/" + pathSegment(id))); }
+                catch (CancellationException gone) {   // deleted on the server, by another client, or expired
+                    ended.set(true);
+                    throw gone;
+                }
+            }
+        } catch (InterruptedException e) {
+            out.completeExceptionally(new CancellationException("interrupted while following " + id));
+        } catch (RuntimeException | Error e) {
+            out.completeExceptionally(e);
+        }
+    }
+
+    /**
+     * {@code DELETE /v1/videos/{id}}, for a job no one waits for, then forgets it: whatever it answers, there is no one
+     * to tell.
+     */
+    private void letGo(String id) {
+        try { send(videoDelete(id)); }
+        catch (RuntimeException e) { /* gone, closed, or unreachable: the server expires it in an hour */ }
+        finally { videoJobs.remove(id); }
+    }
+
+    /** A video job's {@code DELETE}, bounded by {@link #VIDEO_DELETE_TIMEOUT}. */
+    private HttpRequest videoDelete(String id) {
+        return request("videos/" + pathSegment(id)).timeout(VIDEO_DELETE_TIMEOUT).DELETE().build();
+    }
+
+    /** {@code id} as one path segment, encoded whole. */
+    private static String pathSegment(String id) { return URLEncoder.encode(id, StandardCharsets.UTF_8).replace("+", "%20"); }
+
+    /**
+     * What a job queued or in progress says, as {@link VideoProgress}: queued, its {@code queue_position}; in progress,
+     * its {@code phase} ({@code loading}, {@code generating} or {@code encoding}), its {@code step} and {@code steps},
+     * {@code stage} and {@code stages}, and its {@code progress} as the fraction done. A number missing or out of range
+     * is 0 (and a stage 1).
+     */
+    private static VideoProgress videoProgress(Map<String, Object> job) {
+        int stages = Math.max(1, count(job.get("stages"))), stage = Math.clamp(count(job.get("stage")), 1, stages);
+        if ("queued".equals(job.get("status"))) {
+            int place = count(job.get("queue_position"));
+            return new VideoProgress(VideoProgress.Phase.QUEUED, place > 0 ? place : -1, 0, 0, 1, stages, 0);
+        }
+        double done = job.get("progress") instanceof Number n ? Math.clamp(n.doubleValue() / 100, 0, 1) : 0;
+        return switch (String.valueOf(job.get("phase"))) {
+            case "loading" -> new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, stages, 0);
+            case "encoding" -> new VideoProgress(VideoProgress.Phase.ENCODING, 0, count(job.get("steps")),
+                    count(job.get("steps")), stage, stages, 1);
+            default -> new VideoProgress(VideoProgress.Phase.GENERATING, 0, count(job.get("step")),
+                    count(job.get("steps")), stage, stages, done);
+        };
+    }
+
+    /** A count a job gave, or 0 for none (or for one that isn't a count). */
+    private static int count(Object n) {
+        return n instanceof Number c && c.longValue() >= 0 && c.longValue() <= Integer.MAX_VALUE ? c.intValue() : 0;
+    }
+
+    /**
+     * A completed job's clip: its mp4 ({@code GET /v1/videos/{id}/content}, at most {@link #MAX_VIDEO_BYTES}, and an
+     * mp4 by its {@code ftyp} box), with what the job says of it: its {@code size} (the clip's), {@code frames},
+     * {@code fps}, {@code seconds}, {@code seed} and {@code audio}. A job without them, or an mp4 that isn't one, is the
+     * server's fault.
+     */
+    private Video clip(String id, Map<String, Object> job) {
+        String what = "a video job";
+        var wh = job.get("size") instanceof String s ? s.split("x", -1) : new String[0];
+        if (wh.length != 2 || !wh[0].matches("[0-9]{1,5}") || !wh[1].matches("[0-9]{1,5}")
+                || !(job.get("frames") instanceof Number frames) || !(job.get("fps") instanceof Number fps)
+                || !(job.get("seconds") instanceof Number seconds) || !(job.get("seed") instanceof Number seed)
+                || !(job.get("audio") instanceof Boolean audio)) throw notA(what);
+        byte[] mp4 = bounded(get("videos/" + pathSegment(id) + "/content"), MAX_VIDEO_BYTES, "a video");
+        if (mp4.length < 12 || !new String(mp4, 4, 4, StandardCharsets.ISO_8859_1).equals("ftyp"))
+            throw notA("an mp4");
+        try {
+            return new Video(mp4, Integer.parseInt(wh[0]), Integer.parseInt(wh[1]), count(frames), count(fps),
+                    seconds.doubleValue(), seed.longValue(), audio);
+        } catch (IllegalArgumentException e) { throw notA(what); }
+    }
+
+    /**
+     * A failed job's {@code error}, as the route's own error would be thrown: {@code model_not_loaded} (a model
+     * unloaded while it waited, where models load only when told to) {@link NotLoadedException},
+     * {@code insufficient_memory} {@link NoRoomException}, {@code model_failed} {@link ModelFailedException},
+     * {@code invalid_request} (a first frame that doesn't decode, say) {@link IllegalArgumentException}, and any other
+     * {@link ServerFailedException}, with the status 500 the server's own failure has.
+     */
+    private RuntimeException videoFailure(Map<String, Object> job) {
+        Map<String, Object> error = Json.map(job.get("error"));
+        String code = error != null && error.get("code") instanceof String c ? c : null;
+        String said = error != null && error.get("message") instanceof String m ? m : null;
+        String message = said != null ? said : "the clip failed on " + shown;
+        String model = job.get("model") instanceof String m ? m : null;
+        return switch (code == null ? "" : code) {
+            case MODEL_NOT_LOADED -> new NotLoadedException(message, model, 0);
+            case INSUFFICIENT_MEMORY -> new NoRoomException(message, model, 0, 0, List.of());
+            case MODEL_FAILED -> new ModelFailedException(message);
+            case "invalid_request" -> new IllegalArgumentException(message);
+            default -> new ServerFailedException(shown, 500, code, said);
+        };
     }
 
     /**

@@ -148,7 +148,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.3.8</version>
+            <version>0.3.9</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -176,7 +176,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.8"))
+    implementation(platform("org.fornax4j:fornax-bom:0.3.9"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -307,7 +307,7 @@ Loaded with an mmproj GGUF, a `LlamaModel` is a vision language model, through l
 and `llama-server --mmproj` run them): `Message.user(text, images...)` with `Image.of(BufferedImage)`,
 `Image.read(Path)` or `Image.decode(bytes)`; `chat`, `chatJson` and `extract` (a reply constrained to a JSON schema)
 all take images. An mmproj with an audio encoder takes `Audio` the same way (`Message.user(text, audio...)`), which
-runs speech recognition models such as Qwen3-ASR, and lets Gemma 4 E4B, which takes images and audio both, answer
+runs speech recognition models such as Qwen3-ASR and LFM3-Audio, and lets Gemma 4 E4B, which takes images and audio both, answer
 questions about a recording. `LlamaModel.Weights` names the models Fornax has been tried with.
 
 Loaded in `Mode.EMBED` or `Mode.RERANK`, a `LlamaModel` is an embedding model or a reranker, through llama.cpp's
@@ -380,10 +380,10 @@ The aliases are Fornax's model catalogue (`ModelCatalog`), with their sizes and 
 page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b`, `qwen3-coder-30b`, `hy-mt3-1.8b`,
 `hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b`, `gpt-oss-120b`, `qwen3-vl-4b`, `paddleocr-vl`,
 `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`,
-`qwen3.8-27b`, `inkling-2-mini`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
-`qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`,
-`ernie-image-turbo`, `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`,
-`ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`, `sam2.1-small` and `silero-vad`.
+`qwen3.8-27b`, `inkling-2-mini`, `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio`, `whisper-large-v3-turbo`,
+`whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr`, `flux2-klein`, `qwen-image`, `qwen-image-edit`,
+`z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`,
+`ltx-2.5-distilled`, `ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`, `sam2.1-small` and `silero-vad`.
 
 <!-- /catalogue:aliases -->
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
@@ -452,13 +452,13 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.8, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.3.9, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.3.8` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
+`-Pfornax.cli.nativesVersion=0.3.9` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
 at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
@@ -501,9 +501,10 @@ It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `respo
 images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/rerank` (a reranker GGUF's scores, best
 first), `POST /v1/images/generations` (base64 PNGs), `POST /v1/images/edits` (PNG or JPEG images edited as a prompt
 says, by Qwen-Image-Edit or FLUX.2 [klein]),
-`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file; Whisper, or Qwen3-ASR as text alone), `POST /v1/audio/stems` (a WAV file
+`POST /v1/audio/speech` (WAV), `POST /v1/audio/transcriptions` (a WAV file; Whisper, or Qwen3-ASR or LFM3-Audio as text alone), `POST /v1/audio/stems` (a WAV file
 split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV) and `POST /v1/audio/songs` (a song from a
-style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), and loads, unloads and pins models on
+style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), `POST /v1/videos` (an LTX-2.5 clip
+with sound as a job, polled at `GET /v1/videos/{id}`, its mp4 at `/content`; needs ffmpeg), and loads, unloads and pins models on
 disk for a host that manages memory (`POST /v1/models/{id}/load`, `/unload`, `/pin`, `DELETE /v1/models/{id}/pin`;
 a load or pin may ask for a chat model's `context_length`, and `GET /v1/models/{id}/estimate?context_length=N` says
 what each size would take first, as a load and as a pin; pins are saved in `--data-dir`, with their sizes, and outlast a restart), and downloads one to its cache when a client asks
@@ -580,7 +581,7 @@ models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): eac
 and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`
 (fornax-studio#102), and each it serves for images (drawing or editing), songs, speech, transcription, stems or
 reranking as `image:`, `song:`, `speech:`, `transcription:`, `stems:` or `rerank:<name>`
-([#558](https://github.com/liberation-data/fornax4j/issues/558); video isn't served yet), where `<name>` is the id of
+([#558](https://github.com/liberation-data/fornax4j/issues/558); not video, which Studio makes on its own computer), where `<name>` is the id of
 Studio's preset or the catalogue's set it serves (`qwen3-4b`, `qwen3-vl-4b`, `qwen-image-2512`, `whisper-base.en`,
 whatever its spelling) and else the server's own name; `"server"` is set and `cacheRoot` null. Studio runs chat,
 vision, image, song and transcription models there (fornax-studio#143: `/api/image`, `/api/song` and `/api/transcribe`
@@ -624,8 +625,8 @@ whatever `FORNAX_LOCAL` says: a model the server doesn't serve is refused, namin
 its JSON schema is the first vision model the server serves, downloaded here or not (with no server, the first one
 downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
-(provided, or set in Settings, usable or not), what has no remote path yet (video, which no server serves, and
-setting the Hugging Face token) isn't supported: its route
+(provided, or set in Settings, usable or not), what has no remote path yet (video, which a server serves now but Studio doesn't send there
+yet, and setting the Hugging Face token) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
 before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
 through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`

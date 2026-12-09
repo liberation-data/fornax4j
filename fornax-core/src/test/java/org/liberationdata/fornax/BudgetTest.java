@@ -99,8 +99,31 @@ class BudgetTest {
         Files.createDirectories(root.resolve("proc/driver/nvidia"));
         card(0, 1, 8 * GB, 8 * GB);
         assertEquals(112 * GB, Budget.of(linux(128 * GB)).bytes());
+        Files.delete(root.resolve("proc/driver/nvidia"));
+        card(0, 1, 0, 8 * GB);   // a card that says it has none: no share to hold the budget to
+        assertEquals(new Budget(112 * GB, Budget.Source.MACHINE, "this machine's 128 GB less the 16 GB floor (the GPU's memory can't be read)"),
+                Budget.of(linux(128 * GB)));
         assertEquals(24 * GB, Budget.of(new MemoryReader(new MadeUp.Ram(new Memory.Room(32 * GB, 32 * GB), Memory.Trust.FIRM),
                 GpuReader.UNKNOWN)).bytes());
+    }
+
+    /** A GPU whose kind or counters can't be read: no telling what it may hold, so the machine's memory less the floor. */
+    @Test void aGpuWhoseKindOrCountersCantBeRead() throws IOException {
+        card(0, 1, 8 * GB, 8 * GB);
+        card(1, 9, 8 * GB, 8 * GB);   // a metrics format amdgpu doesn't have yet
+        assertEquals(112 * GB, Budget.of(linux(128 * GB)).bytes());
+        Files.delete(root.resolve("sys/class/drm/card1/device/gpu_metrics"));
+        assertEquals(112 * GB, Budget.of(linux(128 * GB)).bytes());
+        card(1, 1, 8 * GB, 8 * GB);
+        Files.delete(root.resolve("sys/class/drm/card1/device/mem_info_vram_used"));
+        assertEquals(112 * GB, Budget.of(linux(128 * GB)).bytes());
+    }
+
+    /** Metal's share is two thirds at 36 GB and under, and a wired limit past the memory is held to it. */
+    @Test void aMacsShareAtThirtySixGbAndALimitPastItsMemory() {
+        assertEquals(36 * GB / 3 * 2, Budget.of(mac(36 * GB, null)).bytes());
+        assertEquals(java.util.Optional.of(new MemoryReader.GpuShare(16 * GB, true, "the GPU's wired-memory limit")),
+                mac(16 * GB, 65_536L).gpuShare());
     }
 
     @Test void aMachineThatCantBeReadHasTheStatedDefault() {

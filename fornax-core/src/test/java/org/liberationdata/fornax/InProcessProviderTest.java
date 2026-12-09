@@ -287,6 +287,25 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A model is listed titled by its GGUF's own name ({@code general.name}), as a server's /v1/models titles it; one
+     * whose file names it not by its id.
+     */
+    @Test
+    void aModelIsTitledByItsFilesOwnName() throws Exception {
+        String named = Files.write(dir.resolve("named.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "general.name", "Qwen3 Local")).toString();
+        String plain = chatGguf("plain.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            p.open(named).as(Chat.class).chat(List.of(Message.user("hi")));
+            p.open(plain).as(Chat.class).chat(List.of(Message.user("hi")));
+            assertEquals(Map.of(named, "Qwen3 Local", plain, plain),
+                    p.models().stream().collect(java.util.stream.Collectors.toMap(ModelInfo::id, ModelInfo::title)));
+            assertEquals("Qwen3 Local", p.manage(named, LocalProvider.Action.PIN).title(),
+                    "a model route's answer titles it as the listing does, as a server's does");
+        }
+    }
+
     /** A model loaded by its path is listed with its template's traits too, as a downloaded catalogue model is. */
     @Test
     void aLoadedModelListsWhatItsTemplateCanDo() throws Exception {
