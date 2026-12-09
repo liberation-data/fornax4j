@@ -57,7 +57,8 @@ final class ChatJson {
 
     /**
      * An OpenAI chat completions request's messages and sampling, as fornax-server passes it on; what jitllm can't do
-     * is refused. {@code min_p} and {@code top_k} are ignored: jitllm samples with temperature and top-p only. Of
+     * is refused, {@code frequency_penalty} and {@code presence_penalty} other than 0 and a {@code logit_bias} among it.
+     * {@code min_p} and {@code top_k} are ignored: jitllm samples with temperature and top-p only. Of
      * {@code chat_template_kwargs} only {@code enable_thinking} is read (the request's own {@code enable_thinking}
      * wins); its other variables are ignored. {@code reasoning_effort} "none" or "minimal" turns thinking off when
      * neither gives {@code enable_thinking}, for an OpenAI client that can't send it; its other values are ignored. Without
@@ -75,6 +76,12 @@ final class ChatJson {
             throw badRequest("tools aren't supported by the jitllm engine");
         if (req.get("response_format") instanceof Map<?, ?> rf && !"text".equals(rf.get("type")))
             throw badRequest("response_format " + rf.get("type") + " isn't supported by the jitllm engine");
+        // jitllm samples with temperature and top-p alone: a reply made without these would pass for one made with them
+        for (String penalty : List.of("frequency_penalty", "presence_penalty"))
+            if (req.get(penalty) instanceof Number n && n.doubleValue() != 0)
+                throw badRequest(penalty + " isn't supported by the jitllm engine");
+        if (req.get("logit_bias") instanceof Map<?, ?> bias && !bias.isEmpty())
+            throw badRequest("logit_bias isn't supported by the jitllm engine");
         if (!(req.get("messages") instanceof List<?> list)) throw badRequest("messages must be an array");
         List<Message> messages = new ArrayList<>(list.size());
         for (Object o : list) {

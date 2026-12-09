@@ -190,6 +190,11 @@ has none). A request takes:
 - `response_format`: `json_schema` (the reply is constrained to the schema) or `json_object`. An object in a schema,
   here or in a tool's parameters, can have at most 256 optional properties (a 400 says so), as llama.cpp's grammar can't take more
 - `temperature`, `top_p`, `seed`, `max_tokens` (or `max_completion_tokens`), and `top_k` and `min_p` beyond OpenAI's
+- `frequency_penalty` and `presence_penalty` (-2 to 2), counted over the last 64 tokens generated, as llama-server
+  counts them; and `logit_bias`, an object from token ids (the model's tokenizer's) to a bias from -100 to 100 added to
+  that token's logit. A key that isn't a whole number, or a bias out of range, is a 400 on `logit_bias` before the
+  model loads; a token id the model hasn't got is a 400 too, once it is loaded (llama-server drops it), rather than a
+  reply made without it. jitllm refuses all three (a 400)
 - `stop`: a string or a list; the reply ends before the first one, and the model stops there
 - `stream: true`: server-sent events in OpenAI's chunk format, ending with `data: [DONE]`;
   `stream_options: {"include_usage": true}` adds the token counts in a last chunk
@@ -208,9 +213,9 @@ next call's (some clients, LangChain4j's among them, refuse calls whose pieces a
 language engine, or tools in the generic format, the thinking and the calls come whole after the content, each call
 in one delta. A tool call's `id` is unique to it, for the `tool` message that answers it.
 `n` must be 1. A request that asks for what the server doesn't do yet is a 400 naming the parameter, rather than a
-reply made without it: `logprobs: true` or `top_logprobs`, a `frequency_penalty` or `presence_penalty` other than 0, a
-`logit_bias` other than `{}`, and audio out (`modalities` other than `["text"]`, or `audio`; speech is
-[`/v1/audio/speech`](#speech-and-transcription)). Their values that ask for nothing (`false`, 0, `{}`) pass, as OpenAI's SDKs may send them.
+reply made without it: `logprobs: true` or `top_logprobs`, and audio out (`modalities` other than `["text"]`, or
+`audio`; speech is [`/v1/audio/speech`](#speech-and-transcription)). Their values that ask for nothing (`false`, 0,
+`["text"]`) pass, as OpenAI's SDKs may send them.
 
 A request that loads its model says so first, in comments, before any data: `: fornax loading` as the load begins
 and `: fornax loaded 3.214` (the seconds it took) once it is done. OpenAI's clients skip comments, as server-sent events

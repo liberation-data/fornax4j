@@ -1638,7 +1638,7 @@ public final class FornaxServer implements AutoCloseable {
         LLAMA_CPP,
         /**
          * jitllm (fornax-jitllm), a Java engine on the GPU through TornadoVM: chat, streaming and embeddings. A request
-         * with tools, a JSON schema or images is refused (400); vision models are llama.cpp's; one request at a time
+         * with tools, a JSON schema, images, penalties or a logit_bias is refused (400); vision models are llama.cpp's; one request at a time
          * per model; {@code min_p} and {@code top_k} are ignored (it samples with temperature and top-p). Needs a
          * TornadoVM SDK ({@code TORNADOVM_HOME}).
          */

@@ -37,8 +37,9 @@ native or GPU memory (see [Native memory isn't garbage-collected](/docs/guides/m
 `chat(ChatRequest, onDelta)` streams the reply: each piece goes to the callback as it is generated, the model's
 reasoning apart from its answer (`piece.reasoning()`), and the whole `Reply` comes back at the end. The answer's
 pieces, joined, are `reply.text()`, and the reasoning's `reply.reasoning()`. A `ChatRequest` carries the conversation and
-what you set beyond it: thinking on or off, `temperature`, `topP`, `minP`, `maxTokens` and `seed`; anything left out is
-the model's own.
+what you set beyond it: thinking on or off, `temperature`, `topP`, `minP`, `maxTokens` and `seed`, and OpenAI's
+`frequencyPenalty`, `presencePenalty` (-2 to 2) and `logitBias` (token id to a bias from -100 to 100; a token id the
+model hasn't got is refused when it is asked, an `IllegalArgumentException`); anything left out is the model's own.
 
 <!-- snippet: FornaxApi#stream -->
 ```java

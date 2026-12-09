@@ -180,9 +180,7 @@ class ChatRequestTest {
     /** What the engine doesn't do yet is refused, naming the parameter, not ignored; what asks for nothing passes (#393). */
     @Test void parametersNotDoneYetAreRefusedNotIgnored() {
         for (String[] bad : new String[][] {{"\"logprobs\": true", "logprobs"}, {"\"logprobs\": 1", "logprobs"},
-                {"\"top_logprobs\": 5", "top_logprobs"}, {"\"frequency_penalty\": 0.5", "frequency_penalty"},
-                {"\"presence_penalty\": -1", "presence_penalty"}, {"\"frequency_penalty\": \"high\"", "frequency_penalty"},
-                {"\"logit_bias\": {\"50256\": -100}", "logit_bias"}, {"\"logit_bias\": []", "logit_bias"},
+                {"\"top_logprobs\": 5", "top_logprobs"},
                 {"\"modalities\": [\"text\", \"audio\"]", "modalities"}, {"\"audio\": {\"voice\": \"alloy\"}", "audio"}}) {
             ApiError e = assertThrows(ApiError.class, () -> of("{" + MSG + ", " + bad[0] + "}"), bad[0]);
             assertEquals(400, e.status, bad[0]);
@@ -190,6 +188,43 @@ class ChatRequestTest {
         }
         for (String fine : List.of("\"logprobs\": false", "\"logprobs\": null", "\"top_logprobs\": 0", "\"frequency_penalty\": 0",
                 "\"presence_penalty\": 0.0", "\"logit_bias\": {}", "\"modalities\": [\"text\"]", "\"audio\": null", "\"user\": \"u1\""))
+            assertDoesNotThrow(() -> of("{" + MSG + ", " + fine + "}"), fine);
+    }
+
+    /** OpenAI's penalties and logit_bias reach the engine's sampler as given (#666); none, or {}, sends nothing. */
+    @Test void penaltiesAndLogitBiasReachTheEngine() {
+        Object e = engine("{" + MSG + ", \"frequency_penalty\": 0.5, \"presence_penalty\": -2, \"logit_bias\": {\"15\": -100, \"9454\": 2.5}}");
+        assertEquals(0.5, get(e, "frequency_penalty"));
+        assertEquals(-2L, get(e, "presence_penalty"));
+        assertEquals(-100L, get(e, "logit_bias", "15"));
+        assertEquals(2.5, get(e, "logit_bias", "9454"));
+        Object none = engine("{" + MSG + ", \"logit_bias\": {}}");
+        for (String key : List.of("frequency_penalty", "presence_penalty", "logit_bias")) assertNull(get(none, key), key);
+        assertNull(get(engine("{" + MSG + ", \"logit_bias\": null}"), "logit_bias"));
+    }
+
+    /** Out of OpenAI's ranges, or not a token id, is a 400 naming the parameter, before any model is asked (#666). */
+    @Test void penaltiesAndLogitBiasOutOfRangeAreRefused() {
+        for (String[] bad : new String[][] {
+                {"\"frequency_penalty\": 2.01", "frequency_penalty", "frequency_penalty must be a number from -2 to 2"},
+                {"\"frequency_penalty\": \"high\"", "frequency_penalty", "frequency_penalty must be a number from -2 to 2"},
+                {"\"presence_penalty\": -3", "presence_penalty", "presence_penalty must be a number from -2 to 2"},
+                {"\"logit_bias\": []", "logit_bias", "logit_bias must be an object from token ids to biases"},
+                {"\"logit_bias\": 5", "logit_bias", "logit_bias must be an object from token ids to biases"},
+                {"\"logit_bias\": {\"hello\": 5}", "logit_bias", "logit_bias's keys must be token ids (whole numbers, 0 or more), not hello"},
+                {"\"logit_bias\": {\"-1\": 5}", "logit_bias", "logit_bias's keys must be token ids (whole numbers, 0 or more), not -1"},
+                {"\"logit_bias\": {\"1.5\": 5}", "logit_bias", "logit_bias's keys must be token ids (whole numbers, 0 or more), not 1.5"},
+                {"\"logit_bias\": {\"2147483648\": 5}", "logit_bias", "logit_bias's keys must be token ids (whole numbers, 0 or more), not 2147483648"},
+                {"\"logit_bias\": {\"15\": 101}", "logit_bias", "logit_bias's values must be numbers from -100 to 100"},
+                {"\"logit_bias\": {\"15\": -100.5}", "logit_bias", "logit_bias's values must be numbers from -100 to 100"},
+                {"\"logit_bias\": {\"15\": false}", "logit_bias", "logit_bias's values must be numbers from -100 to 100"},
+                {"\"logit_bias\": {\"15\": \"5\"}", "logit_bias", "logit_bias's values must be numbers from -100 to 100"}}) {
+            ApiError e = assertThrows(ApiError.class, () -> of("{" + MSG + ", " + bad[0] + "}"), bad[0]);
+            assertEquals(400, e.status, bad[0]);
+            assertEquals(bad[1], e.param, bad[0]);
+            assertEquals(bad[2], e.getMessage(), bad[0]);
+        }
+        for (String fine : List.of("\"frequency_penalty\": -2", "\"presence_penalty\": 2", "\"logit_bias\": {\"0\": -100, \"2147483647\": 100}"))
             assertDoesNotThrow(() -> of("{" + MSG + ", " + fine + "}"), fine);
     }
 

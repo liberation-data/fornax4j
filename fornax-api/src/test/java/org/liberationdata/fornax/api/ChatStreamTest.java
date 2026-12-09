@@ -198,6 +198,30 @@ class ChatStreamTest {
         assertEquals(false, kept.parallelToolCalls());
     }
 
+    /**
+     * The penalties and logit biases go to a server as OpenAI's fields and in-process as the server gives the engine
+     * them: the biases an object by token id, in order (#666). The other withs keep them.
+     */
+    @Test
+    void penaltiesAndLogitBiasGoAsTheServerTakesThem() {
+        ChatRequest r = ChatRequest.of(ASK).withFrequencyPenalty(0.5).withPresencePenalty(-1)
+                .withLogitBias(Map.of(9454, -100.0, 15, 2.5));
+        Map<String, Object> body = Requests.chatCompletion("m", r);
+        assertEquals(List.of("model", "messages", "stream", "stream_options", "frequency_penalty", "presence_penalty", "logit_bias"),
+                List.copyOf(body.keySet()));
+        assertEquals("{\"15\":2.5,\"9454\":-100.0}", Json.write(body.get("logit_bias")));
+        assertEquals(0.5, body.get("frequency_penalty"));
+        assertEquals(-1.0, body.get("presence_penalty"));
+        Map<String, Object> engine = Requests.engineChat(r);
+        for (String key : List.of("frequency_penalty", "presence_penalty", "logit_bias")) assertEquals(body.get(key), engine.get(key), key);
+        ChatRequest kept = r.withTemperature(0.2).withMessages(ASK).withTools(List.of(WEATHER));
+        assertEquals(0.5, kept.frequencyPenalty());
+        assertEquals(-1.0, kept.presencePenalty());
+        assertEquals(Map.of(9454, -100.0, 15, 2.5), kept.logitBias());
+        assertEquals(Map.of(), ChatRequest.of(ASK).logitBias(), "none, not null");
+        assertFalse(Requests.engineChat(ChatRequest.of(ASK).withLogitBias(Map.of())).containsKey("logit_bias"), "empty sends nothing");
+    }
+
     @Test
     void leavesWhatIsntAskedForToTheModel() {
         Map<String, Object> body = Requests.chatCompletion("m", ChatRequest.of(ASK));
@@ -235,6 +259,12 @@ class ChatStreamTest {
         assertDoesNotThrow(() -> Requests.chat(ok.withMessages(List.of(Message.user("look", List.of(half))))));
         assertRefused("the images can have at most 67 megapixels in all; scale them down",
                 ok.withMessages(List.of(Message.user("look", List.of(half)), Message.user("and", List.of(half)))));
+        assertRefused("frequency_penalty must be a number from -2 to 2", ok.withFrequencyPenalty(2.5));
+        assertRefused("presence_penalty must be a number from -2 to 2", ok.withPresencePenalty(Double.NaN));
+        assertRefused("logit_bias's values must be numbers from -100 to 100", ok.withLogitBias(Map.of(15, 100.5)));
+        assertRefused("logit_bias's values must be numbers from -100 to 100", ok.withLogitBias(Map.of(15, Double.NEGATIVE_INFINITY)));
+        assertRefused("logit_bias's keys must be token ids (whole numbers, 0 or more), not -1", ok.withLogitBias(Map.of(-1, 1.0)));
+        assertDoesNotThrow(() -> Requests.chat(ok.withFrequencyPenalty(-2).withPresencePenalty(2).withLogitBias(Map.of(0, -100.0, 1, 100.0))));
         assertSame(ok, Requests.chat(ok));
         assertDoesNotThrow(() -> Requests.chat(ok.withTemperature(0).withTopP(1).withMinP(0).withMaxTokens(1)));
         assertTrue(Requests.hasImages(ok.withMessages(List.of(Message.user("look", List.of(Image.of(FornaxTest.png(1, 1))))))));
