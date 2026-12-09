@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.llama;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.EngineFailure;
@@ -47,6 +48,23 @@ class LlamaProviderTest {
 
     @AfterEach
     void closeShared() { shared.close(); }
+
+    /**
+     * What fornax.allowCpu was before the test. A listing reads templates and KV cache sizes through the engine library
+     * where it's built, which needs no GPU, and CI's runners have none: refused by Fornax's GPU check, the library's
+     * classes would fail to initialise for the rest of this JVM, and every later test that loads it (GgufHeaderIT's
+     * among them) would fail with them.
+     */
+    private String allowCpu;
+
+    @BeforeEach
+    void allowCpu() { allowCpu = System.setProperty("fornax.allowCpu", "true"); }
+
+    @AfterEach
+    void restoreAllowCpu() {
+        if (allowCpu == null) System.clearProperty("fornax.allowCpu");
+        else System.setProperty("fornax.allowCpu", allowCpu);
+    }
 
     LlamaProvider provider() {
         runtime();
