@@ -426,8 +426,9 @@ public final class Fornax implements AutoCloseable {
     }
 
     /**
-     * What to add when no engine here runs a model in-process: the trait's own module, for an app that carries only
-     * what it uses, or org.fornax4j:fornax, which brings every engine.
+     * What to add when no engine here runs a model in-process: the trait's own module (both, for a trait two modules
+     * split by engine: {@link #otherModule}), for an app that carries only what it uses, or org.fornax4j:fornax, which
+     * brings every engine.
      */
     static IllegalStateException noProvider(Capability c) {
         if (c == null)
