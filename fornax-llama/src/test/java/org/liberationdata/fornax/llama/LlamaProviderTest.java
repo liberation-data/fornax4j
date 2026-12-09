@@ -622,6 +622,23 @@ class LlamaProviderTest {
     }
 
     /**
+     * A catalogue model that never thinks is sent {@code "thinks": false}, so a grammar of its request has no thinking
+     * block to run free in (#618); one that thinks, and one outside the catalogue, which may think with no switch in its
+     * template, are sent as they are. chat(messages) sends it too.
+     */
+    @Test void aModelThatNeverThinksIsSentThatItDoesnt() throws Exception {
+        String request = LlamaProvider.request(ChatRequest.of(List.of(Message.user("Weather in Oslo?")))
+                .withResponseSchema("{\"type\":\"object\"}"));
+        assertEquals(false, Json.get(Json.parse(LlamaProvider.thinking("qwen3-4b", request)), "thinks"));
+        assertEquals("Weather in Oslo?", Json.get(Json.parse(LlamaProvider.thinking("qwen3-4b", request)), "messages", 0, "content"));
+        assertEquals(request, LlamaProvider.thinking("qwen3-0.6b", request), "a model that thinks");
+        assertEquals(request, LlamaProvider.thinking("/models/someones.gguf", request), "outside the catalogue");
+        try (var p = provider(STAND_IN)) {
+            assertEquals(false, Json.get(Json.parse(p.withHistory("qwen3-4b", request)), "thinks"));
+        }
+    }
+
+    /**
      * A generic reply cut off before its call or answer is complete fails in-process with an IllegalArgumentException
      * that says so, as a server's 400 does, rather than giving the JSON written so far as the answer.
      */

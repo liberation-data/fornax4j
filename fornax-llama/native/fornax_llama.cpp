@@ -522,6 +522,10 @@ common_chat_templates_inputs chat_inputs(const common_json & req) {
     if (req.contains("reasoning_effort") && req.at("reasoning_effort").is_string())
         in.chat_template_kwargs["reasoning_effort"] = req.at("reasoning_effort").dump();
     in.reasoning_format    = COMMON_REASONING_FORMAT_DEEPSEEK;  // thinking goes to reasoning_content
+    // A model that never thinks has no reasoning to read, and a grammar of the request's (a schema, tools) no thinking
+    // block before its answer, whose text runs free: one with a block there, blocked from the token it wants, opens it
+    // instead and never closes it (#618)
+    if (!req.value("thinks", true)) in.reasoning_format = COMMON_REASONING_FORMAT_NONE;
     if (req.contains("json_schema") && !req.at("json_schema").is_null()) in.json_schema = req.at("json_schema").dump();
     return in;
 }
