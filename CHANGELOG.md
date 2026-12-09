@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.3.11 (2026-12-10)
+
+A request's own working memory now counts in the model budget, and the budget respects a container's memory limit.
+Fornax4j Server takes OpenAI's sampling penalties, `logit_bias` and `logprobs`; fornax-api says which transcription
+models take a language. The catalogue has embedding sets, and Studio's backend tells more about each model.
+
+### Behaviour changes
+
+- The default model budget now counts a container's memory limit, or any other on the process, such as a systemd scope's
+  `MemoryMax` (cgroup v2's `memory.max`). A Fornax4j Server or Studio in a 16 GB container on a 64 GB host works its
+  budget out from 16 GB, less a 4 GB floor, where it used to take the host's 64 GB less 16 GB. The pool's free-memory
+  floor scales with the limit too. What a graphics card or an APU maps isn't charged to a container, so their share is
+  still read from the host. `MemoryReader.allowed()` gives the memory the budget is worked out from, and the budget's
+  reason says "this process's 16 GB memory limit" ([#644](https://github.com/liberation-data/fornax4j/issues/644)).
+- A request's own memory now counts in the model budget while it runs, beside its model's: stem separation's (the song's
+  copy for the engine and each stem twice, about 2.7 GB for 15 minutes into four stereo stems) and Whisper
+  transcription's (about 1.2 GB for an hour of 48 kHz audio), through the server's routes and fornax-api's
+  `StemSeparator` and `Transcriber` alike. Idle models are unloaded to make room, as for a load (none where models load
+  only when told to), and one that doesn't fit is a `NoRoomException`, on a Fornax4j Server a 409 `insufficient_memory`,
+  with its model left loaded; a load refused while requests hold memory says how much they hold. `ModelPool.hold(what,
+  bytes)` does the same for a pool's own users ([#460](https://github.com/liberation-data/fornax4j/issues/460)).
+- Fornax4j Server's `/v1/chat/completions` refuses audio out (`modalities` other than `["text"]`, or `audio`) with a
+  400 naming the parameter, rather than replying without it. Values that ask for nothing (`false`, 0, `{}`, `["text"]`)
+  pass, as OpenAI's SDKs may send them, here and for this release's sampling and logprobs parameters
+  ([#393](https://github.com/liberation-data/fornax4j/issues/393)).
+
+### Fornax4j Server
+
+- OpenAI's `frequency_penalty`, `presence_penalty` (-2 to 2) and `logit_bias` (token id to -100..100) reach llama.cpp's
+  sampler, on a Fornax4j Server's `/v1/chat/completions`, where they were a 400, and in-process, through fornax-api's
+  `ChatRequest.withFrequencyPenalty`, `withPresencePenalty` and `withLogitBias`. The penalties count the last 64 tokens
+  generated, as llama-server's do. A value out of range, or a key that isn't a whole number, is a 400 naming the
+  parameter (an `IllegalArgumentException` in-process), and so is a token id the model hasn't got, once it is loaded,
+  where llama-server drops it. jitllm, which samples with temperature and top-p alone, refuses them
+  ([#666](https://github.com/liberation-data/fornax4j/issues/666)).
+- OpenAI's `logprobs: true` and `top_logprobs` (0 to 20) on a Fornax4j Server's `/v1/chat/completions`, where they were
+  a 400: each token of the content with its log-probability and its likeliest alternatives', in
+  `choices[].logprobs.content`, streamed with each chunk of content too. The probabilities are the model's own, before
+  the sampler's temperature, truncation, penalties and biases, as OpenAI's and llama-server's; the reasoning's and tool
+  calls' tokens aren't listed. `top_logprobs` above 0 without `logprobs: true`, or out of range, is a 400; 0 without it
+  asks for nothing, and passes. jitllm refuses `logprobs: true`
+  ([#667](https://github.com/liberation-data/fornax4j/issues/667)).
+
+### fornax-api (preview)
+
+- A transcription model says whether it takes a language
+  ([#691](https://github.com/liberation-data/fornax4j/issues/691)): fornax-api's `Capability.LANGUAGE`, listed as
+  `"language"` in a Fornax4j Server's `GET /v1/models` `capabilities`, beside `transcription`, for Whisper's sets, any
+  whisper.cpp file and `lfm3-audio-asr`, and not for Qwen3-ASR's, which detect the language themselves and refuse one.
+  `Fornax.models(Capability.LANGUAGE)` finds them in-process or on a server alike, and Fornax4j Studio's `GET
+  /api/models` and `GET /api/catalogue` carry it in their `capabilities`, so a client that sends a language by habit can
+  leave it out for a model that takes none, before the call. A server from before it lists it for no model, so its
+  absence means "no, or not known". Which languages a model knows isn't listed: one it doesn't know is still refused.
+
+### Models and engines
+
+- The catalogue has embedding sets: `qwen3-embedding-0.6b` and `bge-m3`, of a new kind, `ModelSet.Kind.EMBEDDING`, each
+  pinned to its commit and SHA-256 (Qwen3 Embedding's is now pinned too: a copy downloaded before from its repo's main
+  is still found where it is the same file). `fornax pull bge-m3` and `fornax list` take them like any alias, `new
+  LlamaModel("bge-m3", Mode.EMBED)` loads one by its alias, a server's download route and `GET /v1/models` list them as
+  before, and Fornax4j Studio's Get models offers them for a Fornax4j Server, not for its own computer.
+  `LocalRuntime.EMBEDDINGS` is read from the sets ([#671](https://github.com/liberation-data/fornax4j/issues/671)).
+
+### Fornax4j Studio's backend
+
+- Studio transcribes with LFM3-Audio in a chosen language: its preset lists the 18 languages its prompt can name (a
+  `languages` default), and `/api/transcribe` takes one by code or name, here or with a Fornax4j Server (which takes it
+  since #608), refusing one it doesn't know before the model loads or the server is asked.
+  `SpeechRecognition.Recogniser.languages()` gives them
+  ([#660](https://github.com/liberation-data/fornax4j/issues/660)).
+- Fornax4j Studio's own Whisper transcription holds its audio's copies against Studio's model budget while it runs, as a
+  server's does ([#460](https://github.com/liberation-data/fornax4j/issues/460),
+  [#670](https://github.com/liberation-data/fornax4j/issues/670)).
+- Fornax4j Studio's backend says what a model is beyond its files, for the Models window's detail (fornax-studio#191):
+  `GET /api/models/about?id=` gives its Hugging Face description (its card's first paragraph of prose, read from the Hub
+  at the first ask or when its download completes, and kept in Studio's home so it shows offline), the person's own
+  notes on it, and how it has been used (uses, last used, and for chat and vision a moving average of tokens per second
+  and seconds to the first token). `POST /api/models/notes` saves the notes, up to 10,000 characters, in the home's
+  `settings.json`; usage is kept in its `usage.json`. Both are Studio's own with a Fornax4j Server too. A
+  `settings.json` or `usage.json` that is there but can't be read is never saved over, so the notes, the budget and the
+  counts in it aren't lost ([#678](https://github.com/liberation-data/fornax4j/issues/678)).
+- Fornax4j Studio's server names it "Fornax4j Studio" in what a user sees: its refusals of a caller that isn't the
+  Studio, the token a download sends ("The token from Fornax4j Studio was sent"), and its core-dump setting's label.
+
+### Fixes
+
+- An image, video or upscaling model whose GPU computation failed part-way is now closed and loaded again, as text and
+  audio models are. The failed call throws a `ModelFailedException`, and so does every later call on that model, with
+  nothing more sent to the GPU, until the pool closes it; the next request loads it afresh. Before, stable-diffusion.cpp
+  went on with a model the GPU might still have been using. A lost device still asks for a restart
+  ([#592](https://github.com/liberation-data/fornax4j/issues/592)).
+- Fornax4j Server: deleting a video job while its set downloads now stops the download, and the next queued clip starts
+  at once. It no longer waits for a download nobody needs. What was downloaded is kept for the set's next pull, and a
+  pull of the same set by another caller carries on.
+- `fornax pull <repo>` without a terminal suggests the repo's Q4_K_M file however its name is cased
+  (`qwen2.5-1.5b-instruct-q4_k_m.gguf`), not the first file listed.
+
 ## 0.3.10 (2026-12-10)
 
 The default model budget is now worked out from the machine instead of a fixed 24 GB, so a large GPU or shared-memory
