@@ -98,8 +98,20 @@ class RemoteModelsTest extends ModelsContract {
      */
     @Test void aLanguageForQwen3AsrIsRefusedSayingWhy() {
         var e = assertThrows(IllegalArgumentException.class, () -> fornax.transcriber(ASR).transcribe(new float[16000], 16000, "de"));
-        assertTrue(e.getMessage().contains(ASR + " detects the language itself and takes none: language is for a Whisper model"),
-                e.getMessage());
+        assertTrue(e.getMessage().contains(ASR + " detects the language itself and takes none: language is for "
+                + "whisper-large-v3-turbo, whisper-base.en, lfm3-audio-asr"), e.getMessage());
+        assertEquals(List.of(), fake.heard);
+    }
+
+    /**
+     * A language LFM3-Audio's prompt doesn't know is the route's 400 on {@code language} (#608), naming the model and
+     * those it knows, as its in-process handle refuses one. Nothing is sent to the model.
+     */
+    @Test void aLanguageLfm3AudioDoesNotKnowIsRefusedSayingWhy() throws Exception {
+        onDisk("lfm3-audio-asr");
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> fornax.transcriber("lfm3-audio-asr").transcribe(new float[16000], 16000, "xx"));
+        assertTrue(e.getMessage().contains("lfm3-audio-asr doesn't know the language xx: it knows "), e.getMessage());
         assertEquals(List.of(), fake.heard);
     }
 

@@ -1327,8 +1327,8 @@ class ProviderEnginesTest {
             }
 
             /**
-             * A Qwen3-ASR set's "Hi.", in the language asked for (null if none), as fornax-llama's handle is called: what
-             * it was given in {@link #heard}. Any other model's is its {@link #transcript} as fornax-whisper's handle
+             * A Qwen3-ASR or LFM3-Audio set's "Hi.", with no language, as fornax-llama's handle gives it (the model
+             * doesn't say what it heard): what it was given in {@link #heard}, the language asked for included. Any other model's is its {@link #transcript} as fornax-whisper's handle
              * gives it, words and all ({@link Transcripts#transcription}).
              */
             @Override public org.liberationdata.fornax.api.Transcription transcribe(float[] samples, int sampleRate,
@@ -1338,7 +1338,7 @@ class ProviderEnginesTest {
                     return Transcripts.transcription(transcript(id(), Audio.ofMono(samples, sampleRate), language, null));
                 return call(id(), Capability.TRANSCRIPTION, (Engine e) -> {
                     heard.add(id() + "|" + samples.length + "|" + sampleRate + "|" + language);
-                    return run(e, new org.liberationdata.fornax.api.Transcription("Hi.", language));
+                    return run(e, new org.liberationdata.fornax.api.Transcription("Hi.", null));
                 });
             }
 

@@ -467,6 +467,20 @@ abstract class ModelsContract {
     }
 
     /**
+     * LFM3-Audio's set takes a language through fornax-api's {@code Transcriber} (#608): in-process its handle is given
+     * it, and on a server its route passes the same one to the same handle; the transcript is text alone, with no
+     * language, as the model doesn't say what it heard.
+     */
+    @Test void lfm3AudioTakesALanguage() throws Exception {
+        onDisk("lfm3-audio-asr");
+        var t = fornax.transcriber("lfm3-audio-asr").transcribe(new float[16000], 16000, "de");
+        assertEquals("Hi.", t.text());
+        assertNull(t.language());
+        assertEquals(List.of(), t.words());
+        assertEquals(List.of("lfm3-audio-asr|16000|16000|de"), fake.heard);
+    }
+
+    /**
      * A Whisper model's transcription carries each word with its start and end, the same in-process as from a server
      * (#579): in-process its provider's transcript is put into fornax-api's terms, and on a server its route sends the
      * same words in verbose_json, which the client reads back, the word without the space whisper puts before it and

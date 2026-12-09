@@ -2742,7 +2742,8 @@ class ModelRoutesTest {
                 "response_format ", ASR + " gives text alone, with no times: response_format vtt needs " + whisper,
                 "timestamp_granularities", ASR + " gives text alone, with no times: timestamp_granularities needs " + whisper,
                 "timestamp_granularities ", ASR + " gives text alone, with no times: timestamp_granularities needs " + whisper,
-                "language", ASR + " detects the language itself and takes none: language is for " + whisper,
+                "language", ASR + " detects the language itself and takes none: language is for "
+                        + "whisper-large-v3-turbo, whisper-base.en, lfm3-audio-asr",
                 "prompt", ASR + " takes no prompt: prompt is for " + whisper);
         for (var q : refused.entrySet()) {
             List<FornaxServerTest.FormPart> fields = new java.util.ArrayList<>(List.of(FornaxServerTest.FormPart.field("model", ASR)));
@@ -2752,13 +2753,13 @@ class ModelRoutesTest {
             assertEquals(q.getKey().strip(), get(json(r), "error", "param"), r.body());
             assertTrue(((String) get(json(r), "error", "message")).startsWith(why.get(q.getKey())), r.body());
         }
-        // LFM3-Audio's prompt can take a language, but not here: the refusal says so, rather than that it takes none
-        var lfm3 = transcribe(List.of(FornaxServerTest.FormPart.field("model", "lfm3-audio-asr"),
-                FornaxServerTest.FormPart.field("language", "de")));
-        assertEquals(400, lfm3.statusCode(), lfm3.body());
-        assertEquals("language", get(json(lfm3), "error", "param"), lfm3.body());
-        assertTrue(((String) get(json(lfm3), "error", "message")).startsWith("lfm3-audio-asr takes no language on this server: "
-                + "language is for " + whisper), lfm3.body());
+        // LFM3-Audio's prompt takes a language (#608), but only one it knows: another is refused before anything loads
+        var unknown = transcribe(List.of(FornaxServerTest.FormPart.field("model", "lfm3-audio-asr"),
+                FornaxServerTest.FormPart.field("language", "xx")));
+        assertEquals(400, unknown.statusCode(), unknown.body());
+        assertEquals("language", get(json(unknown), "error", "param"), unknown.body());
+        assertTrue(((String) get(json(unknown), "error", "message")).startsWith("lfm3-audio-asr doesn't know the language xx: it knows "),
+                unknown.body());
         assertEquals(List.of(), fake.heard, "nothing transcribed");
         assertEquals(List.of(), fake.loaded, "nothing loaded");
 
@@ -2768,6 +2769,38 @@ class ModelRoutesTest {
                 FornaxServerTest.FormPart.field("language", "en"), FornaxServerTest.FormPart.field("prompt", "Fornax"),
                 FornaxServerTest.FormPart.field("timestamp_granularities[]", "word")));
         assertEquals(200, w.statusCode(), w.body());
+    }
+
+    /**
+     * LFM3-Audio's prompt names the language spoken (#608): the route passes a {@code language} through to it, a code or
+     * a name, and "auto" as none, as in-process and {@code fornax transcribe --language} do; Qwen3-ASR's is still refused
+     * (above).
+     */
+    @Test void lfm3AudioTakesALanguage() throws Exception {
+        onDisk("lfm3-audio-asr");
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(), false);
+        for (String language : List.of("de", "German", "auto")) {
+            var r = transcribe(List.of(FornaxServerTest.FormPart.field("model", "lfm3-audio-asr"),
+                    FornaxServerTest.FormPart.field("language", language)));
+            assertEquals(200, r.statusCode(), language + ": " + r.body());
+            assertEquals("Hi.", get(json(r), "text"), r.body());
+        }
+        assertEquals(3, fake.heard.size(), fake.heard.toString());
+        assertTrue(fake.heard.get(0).startsWith("lfm3-audio-asr|") && fake.heard.get(0).endsWith("|de"), fake.heard.toString());
+        assertTrue(fake.heard.get(1).endsWith("|German"), fake.heard.toString());
+        // a blank one is none, as for Whisper; verbose_json's language is null, as the model doesn't say what it heard
+        var blank = transcribe(List.of(FornaxServerTest.FormPart.field("model", "lfm3-audio-asr"),
+                FornaxServerTest.FormPart.field("language", " "), FornaxServerTest.FormPart.field("response_format", "verbose_json")));
+        assertEquals(200, blank.statusCode(), blank.body());
+        assertTrue(((Map<?, ?>) json(blank)).containsKey("language"), blank.body());
+        assertNull(get(json(blank), "language"), blank.body());
+        assertTrue(fake.heard.get(3).endsWith("|null"), fake.heard.toString());
+        // a NUL never reaches the prompt: a 400 on language, nothing heard
+        var nul = transcribe(List.of(FornaxServerTest.FormPart.field("model", "lfm3-audio-asr"),
+                FornaxServerTest.FormPart.field("language", "de\u0000")));
+        assertEquals(400, nul.statusCode(), nul.body());
+        assertEquals("language", get(json(nul), "error", "param"), nul.body());
+        assertEquals(4, fake.heard.size(), fake.heard.toString());
     }
 
     /**

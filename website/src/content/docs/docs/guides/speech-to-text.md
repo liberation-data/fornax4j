@@ -402,7 +402,7 @@ fornax transcribe talk.wav --model lfm3-audio-asr --language en # text only: --w
 
 Fornax4j Studio's backend transcribes with the same five models and the same limits (`POST /api/transcribe`, a WAV in):
 Whisper large-v3-turbo by default, with each word's times when asked, Whisper base.en, and Qwen3-ASR 0.6B, marked as
-the fast one, 1.7B or LFM3-Audio, for text alone (and without a language), long audio cut at pauses as above
+the fast one, 1.7B or LFM3-Audio, for text alone (and without a language: Studio asks for none), long audio cut at pauses as above
 ([Fornax4j Studio](/docs/getting-started/#fornax4j-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
 WAV in base64 (8 minutes of 48 kHz stereo); 16 kHz mono is what the models hear. A longer one is refused (413). Its
 `done` event's `cutShort` is true when a piece of Qwen3-ASR's transcript may be cut short, where `fornax transcribe`
@@ -416,7 +416,8 @@ and refuses `srt`, `vtt`, `timestamp_granularities`, `language` and `prompt` wit
 `Fornax.open().transcriber("qwen3-asr-0.6b")` transcribes with it in-process (fornax-llama on the classpath) or on a
 server alike: a `Transcription` whose `language` is null and whose `words` are empty, and a language asked for is
 refused. `lfm3-audio-asr` answers alike, but takes a language in-process (`transcriber("lfm3-audio-asr")`) and with
-`fornax transcribe --language`; the server's route still refuses `language` for it, as for Qwen3-ASR. A Whisper model's `Transcription` has each word in `words()`, a `Transcription.Word` with its `text`, `start`
+`fornax transcribe --language`, and on a server, whose route passes `language` through to its prompt (one it
+doesn't know is a 400 naming `language`). A Whisper model's `Transcription` has each word in `words()`, a `Transcription.Word` with its `text`, `start`
 and `end` in seconds: in-process the words `WhisperModel` gives, on a server those of its `verbose_json`, so the two
 are the same.
 
