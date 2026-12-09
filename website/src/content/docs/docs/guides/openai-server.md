@@ -364,8 +364,11 @@ OpenAI's shape without its optional `segments` and `words`, which a model with n
 ```
 
 What needs times or what they don't take is a 400 naming why, before the audio is decoded: `response_format` `srt` or
-`vtt`, `timestamp_granularities`, `language` (they detect it themselves, as `fornax transcribe --language` is refused
-for them) and `prompt`.
+`vtt`, `timestamp_granularities`, `language` for the Qwen3-ASR sets (they detect it themselves, as
+`fornax transcribe --language` is refused for them) and `prompt`. `lfm3-audio-asr` takes a `language`: its prompt names
+the language spoken, a code (`de`) or a name (`German`) it knows, or `auto` for none, as in-process and
+`fornax transcribe --language`; one it doesn't know is a 400 naming `language`, before anything loads. Its
+`verbose_json` still says `language: null`: the model doesn't say what it heard.
 
 ### Stems
 

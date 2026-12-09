@@ -1220,9 +1220,10 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * What a model that gives text alone ({@link Engines#textOnly}: Qwen3-ASR) can't answer, as a 400 naming why, before
      * the audio is decoded: subtitles ({@code srt}, {@code vtt}) and {@code timestamp_granularities}, which need times;
-     * a {@code language}, which it detects itself and takes none of (as {@code fornax transcribe --language} is refused
-     * for it); and a {@code prompt}, which it takes none of. Its {@code json}, {@code text} and {@code verbose_json}
-     * (the text, with no segments or words) are answered.
+     * a {@code language}, where it detects it itself and takes none (Qwen3-ASR, as {@code fornax transcribe --language}
+     * is refused for it), or one its prompt doesn't know (LFM3-Audio's takes a code or a name it knows: "de",
+     * "German"), refused before anything loads; and a {@code prompt}, which it takes none of. Its {@code json},
+     * {@code text} and {@code verbose_json} (the text, with no segments or words) are answered.
      */
     private static void refuseTimes(String model, String format, AudioForm form) {
         String whisper = "a Whisper model (" + LocalModels.transcriptionIds(false) + ")";
@@ -1233,10 +1234,16 @@ public final class FornaxServer implements AutoCloseable {
             if (form.given(name) != null)
                 throw ApiError.badRequest(model + " gives text alone, with no times: timestamp_granularities needs " + whisper,
                         "timestamp_granularities");
-        if (form.given("language") != null) {   // LFM3-Audio's prompt takes one, in-process and in fornax transcribe, not here
-            boolean takes = SpeechRecognition.Recogniser.of(ModelCatalog.byName(model).orElse(null)).takesLanguage();
-            throw ApiError.badRequest(model + (takes ? " takes no language on this server" : " detects the language itself and takes none")
-                    + ": language is for " + whisper, "language");
+        if (form.given("language") != null) {   // LFM3-Audio's prompt takes one, as in-process and fornax transcribe
+            var recogniser = SpeechRecognition.Recogniser.of(ModelCatalog.byName(model).orElse(null));
+            if (!recogniser.takesLanguage())
+                throw ApiError.badRequest(model + " detects the language itself and takes none: language is for " + whisper,
+                        "language");
+            try {
+                recogniser.spoken(form.given("language"));
+            } catch (IllegalArgumentException e) {   // "this model doesn't know the language xx: it knows ...", as model's
+                throw ApiError.badRequest(String.valueOf(e.getMessage()).replaceFirst("^this model", model), "language");
+            }
         }
         if (form.given("prompt") != null)
             throw ApiError.badRequest(model + " takes no prompt: prompt is for " + whisper, "prompt");
