@@ -164,6 +164,39 @@ class VideoJobsTest {
     }
 
     /**
+     * A job deleted while its engine is still finding its set (a download, #605) is gone at once, keeps nothing, and the
+     * maker goes on to the next job without waiting for the download: the stop reaches the engine through the job's
+     * {@link Stopper}, and the job's clip ending in a stopped cancellation isn't a failure.
+     */
+    @Test void aJobDeletedWhileItsEngineFindsItsSetVanishesAndTheNextStartsAtOnce() throws Exception {
+        var finding = new CountDownLatch(1);
+        var reached = new CountDownLatch(1);
+        var download = new CountDownLatch(1);
+        var engines = new StubEngines() {
+            @Override public Video video(VideoJob job, Consumer<VideoProgress> progress, Stopper stop) {
+                if (job.request().seed() != 1) return clip(job);
+                finding.countDown();
+                stop.during(() -> { reached.countDown(); download.countDown(); }, () -> {
+                    try { download.await(30, TimeUnit.SECONDS); }   // the download: only a stop ends it
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                    return null;
+                });
+                throw new java.util.concurrent.CancellationException("stopped while its set was found");
+            }
+        };
+        try (var jobs = new VideoJobs(engines, null, InstantSource.system(), 1L << 20, m -> {})) {
+            var first = jobs.submit(plan(1));
+            var second = jobs.submit(plan(2));
+            assertTrue(finding.await(30, TimeUnit.SECONDS));
+            assertEquals("loading", first.json().get("phase"));
+            jobs.delete(first.id);
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "the delete reached the engine");
+            await(second, "completed");
+            assertEquals(1, jobs.list().size(), "the deleted job keeps nothing, and didn't fail");
+        }
+    }
+
+    /**
      * The line is the jobs in the order asked: one clip made at a time, the rest each told its place, made oldest first
      * once the one before is done; one deleted while it waits is never made.
      */

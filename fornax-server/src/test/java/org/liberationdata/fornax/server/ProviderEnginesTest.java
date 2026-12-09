@@ -53,6 +53,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -1409,6 +1410,47 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * A clip whose job is deleted while its set downloads stops the download, and its maker goes on at once to the next
+     * clip, not when the download ends (#605). The download is held where the Hub tells of each file it checks, on the
+     * downloading thread, as a slow one holds it; FornaxHubTest has an interrupt stopping a real transfer, keeping its part.
+     */
+    @Test void aClipStoppedWhileItsSetDownloadsStopsTheDownloadAndTheNextClipStartsAtOnce() throws Exception {
+        downloaded("ltx-2.5-distilled");
+        var downloading = new CountDownLatch(1);
+        var held = new CountDownLatch(1);   // never counted down: only an interrupt lets the download go
+        PullListener slow = p -> {
+            downloading.countDown();
+            try { held.await(); }
+            catch (InterruptedException x) { Thread.currentThread().interrupt(); throw new CancellationException("interrupted"); }
+        };
+        FornaxHub online = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .endpoint(java.net.URI.create("http://127.0.0.1:9")).offline(false).build();   // never reached: held first
+        try (var e = faked(online, List.of(), s -> {}, true, slow)) {
+            e.ffmpeg(() -> "ffmpeg");
+            var job = e.checkVideo("ltx-2.5-dev", VideoRequest.of("a kiln").withFrames(9).withSeed(1));
+            var stop = new Stopper();
+            var thrown = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            var interruptedAfter = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var next = new java.util.concurrent.atomic.AtomicReference<Video>();
+            var nextJob = e.checkVideo("ltx-2.5-distilled", VideoRequest.of("a kiln").withFrames(9).withSeed(1));
+            Thread maker = Thread.ofPlatform().daemon().start(() -> {
+                try { e.video(job, p -> {}, stop); }
+                catch (Throwable x) { thrown.set(x); }
+                interruptedAfter.set(Thread.currentThread().isInterrupted());
+                next.set(e.video(nextJob, p -> {}, new Stopper()));   // the next clip, its set on disk, on the same thread
+            });
+            try { assertTrue(downloading.await(30, TimeUnit.SECONDS), "the set's download began"); }
+            finally { stop.stop(); }   // also when it didn't: the maker never waits on for ever
+            maker.join(30_000);
+            assertFalse(maker.isAlive(), "the maker went on without the download ending");
+            assertInstanceOf(CancellationException.class, thrown.get());
+            assertFalse(interruptedAfter.get(), "the stop's interrupt isn't left for the next clip");
+            assertNotNull(next.get(), "the next clip was made");
+            assertEquals(1, fake.videoAsked.get(), "the stopped clip's set wasn't asked of the provider");
+        }
+    }
+
     /** The provider the engines made, once they are made. */
     volatile Fake fake;
 
@@ -1426,12 +1468,18 @@ class ProviderEnginesTest {
 
     /** {@link #faked(List, Consumer)}, letting requests name any model (downloaded on first use) when allowDownloads. */
     ProviderEngines faked(List<String> models, Consumer<String> log, boolean allowDownloads) throws Exception {
+        return faked(hub(), models, log, allowDownloads, PullListener.NONE);
+    }
+
+    /** {@link #faked(List, Consumer, boolean)} over {@code hub}, its downloads told to {@code pulls}. */
+    ProviderEngines faked(FornaxHub hub, List<String> models, Consumer<String> log, boolean allowDownloads,
+            PullListener pulls) throws Exception {
         downloaded("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en");
         gguf("e5-embed.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
         gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L);
         models = java.util.stream.Stream.concat(models.stream(), java.util.stream.Stream.of(embedding(), reranker())).toList();
         LocalProvider.Factory factory = (config, shared) -> fake = new Fake(shared);
-        return new ProviderEngines(settings(hub(), models, 0, 1, PullListener.NONE, log, allowDownloads),
+        return new ProviderEngines(settings(hub, models, 0, 1, pulls, log, allowDownloads),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
     }
 

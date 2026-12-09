@@ -556,7 +556,8 @@ so that a client can hide video before anyone asks.
 `GET /v1/videos` lists every job, newest first (`{"object": "list", "data": [...], "has_more": false}`).
 `GET /v1/videos/{id}/content` is the completed clip, `video/mp4` (a 409 `video_not_ready` before then; OpenAI's
 `variant` may be `video`, the only one made). `DELETE /v1/videos/{id}` deletes the job and its mp4, and stops one being
-made between the engine's steps; the next clip starts once its set is free. A client that hangs up doesn't stop its
+made between the engine's steps, or while its set downloads (what was downloaded is kept for the set's next pull);
+the next clip starts once its set is free. A client that hangs up doesn't stop its
 job: it is made, and kept for the hour. A deleted or expired job is a 404 (`video_not_found`). Every key sees every job.
 
 One clip is made at a time, in the order asked; 4 more may wait their turn, and a fifth is a 429 (`video_queue_full`,
