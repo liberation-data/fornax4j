@@ -168,6 +168,9 @@ final class Pulls implements ModelDownloads {
         return s != null ? s : hub.resolve(reference(name));
     }
 
+    /** The hub with its own token: what the files view lists and deletes with ({@link CachedFiles}). */
+    FornaxHub hub() { return hubs.apply(null); }
+
     /** The Hub's address ({@code HF_ENDPOINT}, or huggingface.co), or null when it isn't usable. */
     URI endpoint() { return endpoint; }
 

@@ -338,6 +338,125 @@ class PullsTest {
         assertEquals("PRESENT", entry("tiny").get("state"));
     }
 
+    // ---- the files view (#749) ----
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> filesListed() throws Exception {
+        var r = call("GET", "/api/models/files", null);
+        assertEquals(200, r.statusCode(), r.body());
+        return Json.object(r.body());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> listOf(Map<String, Object> listing, String key) {
+        return (List<Map<String, Object>>) (List<?>) Json.list(listing, key);
+    }
+
+    private HttpResponse<String> delete(String body) throws Exception { return call("POST", "/api/models/files/delete", body); }
+
+    @Test void filesListsWhatIsCachedWithSizesAndNothingPartialWhenComplete() throws Exception {
+        assertTrue(call("POST", "/api/models/pull", "{\"id\": \"tiny\"}").body().contains("event: done"));
+        var listing = filesListed();
+        assertEquals(false, listing.get("onServer"));
+        var files = listOf(listing, "files");
+        assertEquals(List.of("dit.gguf", "vae.gguf"), files.stream().map(f -> f.get("file")).toList());
+        assertEquals(300_000L, ((Number) files.get(0).get("size")).longValue());
+        assertEquals("o/tiny", files.get(0).get("repo"));
+        assertTrue(listOf(listing, "partials").isEmpty());
+    }
+
+    @Test void anUnreadableGgufIsListedWithWhy() throws Exception {
+        ModelFiles.put(dir.resolve("hub"), "o/broken", "broken.gguf", ModelFiles.unreadable(64));
+        ModelFiles.put(dir.resolve("hub"), "o/fine", "fine-Q4_K_M.gguf", ModelFiles.chat());
+        var files = listOf(filesListed(), "files");
+        var broken = files.stream().filter(f -> f.get("repo").equals("o/broken")).findFirst().orElseThrow();
+        assertEquals("unreadable", broken.get("state"));
+        assertTrue(String.valueOf(broken.get("reason")).contains("GGUF header"), broken.toString());
+        var fine = files.stream().filter(f -> f.get("repo").equals("o/fine")).findFirst().orElseThrow();
+        assertEquals("ready", fine.get("state"));
+        assertNull(fine.get("reason"));
+    }
+
+    @Test void aDownloadUnderWayIsAPartialThatCantBeDeletedUntilCancelledThenDiscarded() throws Exception {
+        chunk = 10_000;
+        hold = new CountDownLatch(1);
+        List<String> events = new CopyOnWriteArrayList<>();
+        var done = pullStreaming("{\"id\": \"tiny\"}", events);
+        await(() -> events.stream().anyMatch(e -> e.startsWith("progress ") && e.contains("DOWNLOADING")));
+        var partial = listOf(filesListed(), "partials").getFirst();
+        assertEquals(true, partial.get("downloading"));
+        assertEquals("tiny", partial.get("resume"), "a set's file resumes the set");
+        String body = "{\"repo\": \"o/tiny\", \"etag\": \"" + partial.get("etag") + "\"}";
+        var busy = delete(body);
+        assertEquals(409, busy.statusCode(), busy.body());
+        assertEquals("DOWNLOADING", Json.object(busy.body()).get("code"));
+        call("POST", "/api/models/pull/cancel", "{\"id\": \"tiny\"}");
+        done.get(20, TimeUnit.SECONDS);
+        var kept = listOf(filesListed(), "partials");
+        assertEquals(1, kept.size(), "cancelling keeps the partial");
+        assertEquals(false, kept.getFirst().get("downloading"));
+        var discarded = delete(body);
+        assertEquals(200, discarded.statusCode(), discarded.body());
+        assertEquals(1, ((Number) Json.object(discarded.body()).get("removed")).intValue());
+        assertTrue(listOf(filesListed(), "partials").isEmpty());
+        assertEquals(404, delete(body).statusCode(), "nothing left to discard");
+    }
+
+    @Test void deletingAFileFreesItsBytesAndTheSetIsPartialAgain() throws Exception {
+        assertTrue(call("POST", "/api/models/pull", "{\"id\": \"tiny\"}").body().contains("event: done"));
+        var r = delete("{\"repo\": \"o/tiny\", \"file\": \"vae.gguf\"}");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(100_000L, ((Number) Json.object(r.body()).get("bytesFreed")).longValue());
+        assertEquals(List.of("dit.gguf"), listOf(filesListed(), "files").stream().map(f -> f.get("file")).toList());
+        assertEquals("PARTIAL", entry("tiny").get("state"));
+        assertEquals(404, delete("{\"repo\": \"o/tiny\", \"file\": \"vae.gguf\"}").statusCode());
+    }
+
+    @Test void aLoadedModelsFileIsntDeleted() throws Exception {
+        ModelFiles.put(dir.resolve("hub"), "o/fine", "fine-Q4_K_M.gguf", ModelFiles.chat());
+        String id = "{\"id\": \"chat:o/fine/fine-Q4_K_M.gguf\"}", file = "{\"repo\": \"o/fine\", \"file\": \"fine-Q4_K_M.gguf\"}";
+        var load = call("POST", "/api/models/load", id);
+        assertEquals(200, load.statusCode(), load.body());
+        var r = delete(file);
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("IN_USE", Json.object(r.body()).get("code"));
+        // the same file on a case-insensitive disk (macOS, Windows)
+        assertEquals(409, delete("{\"repo\": \"o/FINE\", \"file\": \"FINE-q4_k_m.gguf\"}").statusCode());
+        assertEquals(200, call("POST", "/api/models/unload", id).statusCode());
+        assertEquals(200, delete(file).statusCode());
+    }
+
+    @Test void aLoadedSplitModelsOtherShardIsntDeletedEither() throws Exception {
+        ModelFiles.put(dir.resolve("hub"), "o/big", "q4/Big-00001-of-00002.gguf", ModelFiles.chat(5));
+        ModelFiles.put(dir.resolve("hub"), "o/big", "q4/Big-00002-of-00002.gguf", bytes(7, 4));
+        String id = "{\"id\": \"chat:o/big/q4/Big-00001-of-00002.gguf\"}";
+        var load = call("POST", "/api/models/load", id);
+        assertEquals(200, load.statusCode(), load.body());
+        var r = delete("{\"repo\": \"o/big\", \"file\": \"q4/Big-00002-of-00002.gguf\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        assertEquals("IN_USE", Json.object(r.body()).get("code"));
+    }
+
+    @Test void aDeleteNeedsARepoAndOneOfFileOrEtag() throws Exception {
+        for (String body : List.of("{}", "{\"repo\": \"o/tiny\"}", "{\"file\": \"dit.gguf\"}",
+                "{\"repo\": \"o/tiny\", \"file\": \"dit.gguf\", \"etag\": \"abc\"}",
+                "{\"repo\": \"../x\", \"file\": \"dit.gguf\"}", "{\"repo\": \"o/tiny\", \"file\": \"../../x\"}", "{\"repo\": \"../x\", \"etag\": \"abc\"}",
+                "{\"repo\": \"o/tiny\", \"file\": [\"dit.gguf\"]}", "{\"repo\": \"o/tiny\", \"etag\": 123}",
+                "{\"repo\": {\"o\": \"tiny\"}, \"file\": \"dit.gguf\"}")) {
+            assertEquals(400, delete(body).statusCode(), body);
+        }
+    }
+
+    @Test void aFileNoSetUsesResumesByItsReference() {
+        var files = new CachedFiles(new Catalog(dir.resolve("hub")), pulls::hub, SETS, java.util.Set::of);
+        assertEquals("tiny", files.resumeId("o/tiny", "vae.gguf"));
+        assertEquals("o/other:sub/model-Q4_K_M.gguf", files.resumeId("o/other", "sub/model-Q4_K_M.gguf"));
+        // an embedding set isn't got on this computer (Pulls.offered): a pull of its id is refused, so its file resumes by reference
+        var embedder = ModelSet.of("emb", Kind.EMBEDDING, "Emb", "llama.cpp", Part.of("model", "o/emb", "emb.gguf"));
+        var withEmbedder = new CachedFiles(new Catalog(dir.resolve("hub")), pulls::hub, List.of(embedder), java.util.Set::of);
+        assertEquals("o/emb:emb.gguf", withEmbedder.resumeId("o/emb", "emb.gguf"));
+    }
+
     @Test void aSecondRequestWatchesTheDownloadUnderWay() throws Exception {
         chunk = 10_000;
         hold = new CountDownLatch(1);

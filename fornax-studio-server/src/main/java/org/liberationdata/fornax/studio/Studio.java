@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -119,6 +120,21 @@ final class Studio implements AutoCloseable, ModelListing {
     Catalog.Model silent(Catalog.Model m) {
         if (m.path("audio_vae") == null) return m;
         return variants.computeIfAbsent(m.id() + "+silent", id -> m.without("audio_vae", "+silent", " (no audio)"));
+    }
+
+    /**
+     * The files of the models the pool holds, loaded or loading, by repo and path: the files view doesn't delete these
+     * ({@link CachedFiles#delete}).
+     */
+    Set<CachedFiles.RepoFile> filesInUse() {
+        Set<CachedFiles.RepoFile> out = new HashSet<>();
+        for (var e : pool.entries()) {
+            if (!e.loaded() && !e.loading() && !e.inUse()) continue;   // unloaded: its slot stays, its files are free
+            Catalog.Model m = variants.get(e.key());
+            if (m == null) m = catalog.find(e.key()).orElse(null);
+            if (m != null) m.parts().forEach(p -> out.add(new CachedFiles.RepoFile(p.repo(), p.file())));
+        }
+        return out;
     }
 
     /** Whether using the model now would load it first (so a request can say it is loading). */

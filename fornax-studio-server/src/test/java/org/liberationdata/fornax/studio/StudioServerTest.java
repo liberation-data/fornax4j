@@ -1135,6 +1135,11 @@ class StudioServerTest {
         assertEquals(true, silent.get("loaded"));
         assertFalse(((List<?>) silent.get("parts")).stream().anyMatch(p -> ((Map<?, ?>) p).get("role").equals("audio_vae")));
         assertEquals(false, model("video:ltx-2.5-distilled").get("loaded"));
+        // the variant's files are in use as the model's own are (#749)
+        var part = (Map<?, ?>) ((List<?>) silent.get("parts")).getFirst();
+        var held = call("POST", "/api/models/files/delete", Json.write(Map.of("repo", part.get("repo"), "file", part.get("file"))));
+        assertEquals(409, held.statusCode(), held.body());
+        assertEquals("IN_USE", Json.object(held.body()).get("code"));
         assertEquals(true, Json.object(call("POST", "/api/models/unload", "{\"id\": \"video:ltx-2.5-distilled+silent\"}").body()).get("unloaded"));
     }
 

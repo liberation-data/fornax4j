@@ -28,6 +28,7 @@ import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.HubToken;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.Removal;
 import org.liberationdata.fornax.internal.ExifOrientation;
 import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.llama.Devices;
@@ -112,6 +113,8 @@ import java.util.regex.Pattern;
  * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
  * POST /api/models/pull  {id, token?}   downloads it (id: a set's, or a Hugging Face reference, org/name[@revision][:TAG]) (start, progress, done | cancelled | error), or watches its download
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
+ * GET  /api/models/files    this computer's cache ({@link CachedFiles}): {onServer, files: [{repo, file, size, state (ready or unreadable), reason}], partials: [{repo, file, etag, bytesSoFar, size, downloading, resume (the id a pull resumes it with)}]}; with a server, onServer true and nothing listed
+ * POST /api/models/files/delete {repo, file} | {repo, etag}  deletes a cached file, or discards an interrupted download: {bytesFreed, removed}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a loaded model's file, 404 when nothing was there, 400 with a server or for a bad repo or path
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
  * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
@@ -182,6 +185,8 @@ public final class StudioServer {
     private final HttpServer http;
     private final String ffmpeg;
     private final Pulls pulls;
+    /** The model files in this computer's cache, for the files view ({@link CachedFiles}). */
+    private final CachedFiles files;
     /** What the Hub says of a model named by reference, before it is got (fornax-studio#87); a test sets one offline. */
     Lookups lookups;
     /** Getting models with a server: to its disk ({@link #downloads}). */
@@ -251,6 +256,7 @@ public final class StudioServer {
         this.serverDownloads = new ServerDownloads(placement, pulls.sets());
         this.serverModels = new ServerModels(placement, studio, serverDownloads);
         this.lookups = new Lookups(pulls.endpoint());
+        this.files = new CachedFiles(studio.catalog(), pulls::hub, pulls.sets(), studio::filesInUse);
         // the app's token alone until main's: a test's server never sends the Hub's own (HF_TOKEN, hf's token file)
         this.about = new ModelAbout(null, pulls.endpoint(), () -> pulls.tokenOr(null), Clock.systemUTC(), System.err);
         pulls.onPulled(set -> about.pulled(set));   // the about in force when the download completes
@@ -330,6 +336,10 @@ public final class StudioServer {
             json(ex, 200, Json.obj("tokenSet", pulls.hasToken()));
         });
         route("/api/models/pull/cancel", "POST", Feature.PULL, ex -> json(ex, 200, Json.obj("cancelled", downloads().cancel(Json.str(body(ex), "id", null)))));
+        route("/api/models/files", "GET", ex -> json(ex, 200, placement.onServer()
+                ? Json.obj("onServer", true, "files", List.of(), "partials", List.of()) : files.list()));
+        // not Feature.PULL: that is the server's downloading, and these are this computer's files (400 with a server)
+        route("/api/models/files/delete", "POST", this::deleteFile);
         route("/api/placement", "GET", ex -> json(ex, 200, placement.status()));
         route("/api/settings/memory", "GET", ex -> json(ex, 200, memory.status(System.err)));
         route("/api/settings/memory/budget", "POST", ex -> {
@@ -1643,6 +1653,33 @@ public final class StudioServer {
     /** A token the Hub refused for a repo that needs none, as the page is told it: no terms to accept, the token to change. */
     private static Map<String, Object> tokenRefused(String id, Lookups.TokenRefused e) {
         return Json.obj("id", id, "reason", Lookups.TOKEN_REFUSED, "message", e.getMessage(), "error", e.getMessage());
+    }
+
+    /**
+     * {@code {repo, file}} deletes a cached file, {@code {repo, etag}} discards an interrupted download: {bytesFreed,
+     * removed (how many files went)}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a file a loaded
+     * model uses, 404 when there was nothing to delete, 400 with a server or for a repo or path that isn't one.
+     */
+    private void deleteFile(HttpExchange ex) throws IOException {
+        if (placement.onServer()) throw new IllegalArgumentException("with a server, its model files are on the server");
+        var b = body(ex);
+        // strings only: Json.str would make ["x.gguf"] or 123 a name, and look for (or delete) a file by it
+        String repo = b.get("repo") instanceof String r ? r : null, file = b.get("file") instanceof String f ? f : null,
+                etag = b.get("etag") instanceof String e ? e : null;
+        if (repo == null || (file == null) == (etag == null) || b.get("file") != null && file == null
+                || b.get("etag") != null && etag == null)
+            throw new IllegalArgumentException("repo, and either file or etag, are required, as strings");
+        Removal r;
+        try { r = file != null ? files.delete(repo, file) : files.discard(repo, etag); }
+        catch (CachedFiles.InUse e) { error(ex, 409, Json.obj("error", e.getMessage(), "code", "IN_USE")); return; }
+        if (r.downloading()) {
+            error(ex, 409, Json.obj("error", "it is downloading: cancel the download first", "code", "DOWNLOADING"));
+        } else if (r.removed().isEmpty()) {
+            error(ex, 404, Json.obj("error", file != null ? "no " + file + " of " + repo + " in the cache"
+                    : "no interrupted download " + etag + " of " + repo));
+        } else {
+            json(ex, 200, Json.obj("bytesFreed", r.bytesFreed(), "removed", r.removed().size()));
+        }
     }
 
     /**
