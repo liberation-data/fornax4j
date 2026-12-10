@@ -15,6 +15,7 @@ import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -166,13 +167,23 @@ class ListeningPropertyTest {
     /** A reading the decoder was asked for: {@code [from, to)} at 16 kHz, and the audio the stream kept then. */
     record Read(long from, long to, long buffered) {}
 
-    /** Gives the script's words a reading covers, clipped at its edges, timed from its start. */
+    /**
+     * Gives the script's words a reading covers, clipped at its edges, timed from its start. With {@code edges}, a word
+     * running past the reading's end is heard as a real model may hear it there: clipped, or as another word (its id
+     * with a {@code p}, the same in every reading that cuts it off), chosen by the seed for each word.
+     */
     static final class ScriptDecoder implements Listening.Decoder {
         final List<Word> words;
         final List<Read> reads = new CopyOnWriteArrayList<>();
+        final boolean edges;
+        final long seed;
         volatile Listening stream;
 
-        ScriptDecoder(List<Word> words) { this.words = words; }
+        ScriptDecoder(List<Word> words, boolean edges, long seed) {
+            this.words = words;
+            this.edges = edges;
+            this.seed = seed;
+        }
 
         @Override public WindowDecoder.Decoded decode(float[] pcm, String prompt, String language) {
             long from = stream.windowStart(), to = from + pcm.length;
@@ -180,7 +191,8 @@ class ListeningPropertyTest {
             List<Transcription.Word> out = new ArrayList<>();
             for (Word w : words)
                 if (w.end() > from && w.start() < to)
-                    out.add(new Transcription.Word("w" + w.id(), (Math.max(w.start(), from) - from) / (double) RATE,
+                    out.add(new Transcription.Word((edges && w.end() > to && new Random(seed * 7919 + w.id()).nextBoolean()
+                            ? "p" : "w") + w.id(), (Math.max(w.start(), from) - from) / (double) RATE,
                             (Math.min(w.end(), to) - from) / (double) RATE, 0.9));
             return new WindowDecoder.Decoded(out, "en");
         }
@@ -191,11 +203,26 @@ class ListeningPropertyTest {
     /** What a script made the stream do. */
     record Run(Script script, List<ListenEvent> events, List<Read> reads, List<Integer> finished, long keptAfter) {}
 
-    static Run run(Script script) throws Exception {
-        var decoder = new ScriptDecoder(script.words());
+    /**
+     * With {@code edges}, words cut off at a reading's end are heard as {@link ScriptDecoder} says, and the audio is fed
+     * in real time, the worker catching up between pieces, so that Partials are read, and agreed on, as speech goes on.
+     */
+    static Run run(Script script, boolean edges) throws Exception {
+        var decoder = new ScriptDecoder(script.words(), edges, script.seed());
         List<ListenEvent> events = new CopyOnWriteArrayList<>();
         var options = ListenOptions.of(script.rate()).withEndpointingMs(script.endpointingMs()).withInterim(script.interim());
-        var s = new Listening("fornax-listen-property-" + script.seed(), decoder, new ListeningTest.FakeVad(), options,
+        var fake = new ListeningTest.FakeVad();
+        AtomicLong heard = new AtomicLong();   // the frames the detector has heard
+        SpeechProbabilities vad = new SpeechProbabilities() {
+            @Override public int frameSamples() { return fake.frameSamples(); }
+            @Override public float[] probs(float[] frames) {
+                float[] p = fake.probs(frames);
+                heard.addAndGet(p.length);
+                return p;
+            }
+            @Override public void close() { fake.close(); }
+        };
+        var s = new Listening("fornax-listen-property-" + script.seed(), decoder, vad, options,
                 events::add, () -> {}, Listening.WINDOW_SECONDS, 600);
         decoder.stream = s;
         s.start();
@@ -207,7 +234,13 @@ class ListeningPropertyTest {
             int at = 0;
             for (long f : script.finishes()) {
                 int to = (int) Math.min(script.audio().length, f * per);
-                for (; at < to; at += script.chunk()) s.feed(Arrays.copyOfRange(script.audio(), at, Math.min(to, at + script.chunk())));
+                for (; at < to; at += script.chunk()) {
+                    int end = Math.min(to, at + script.chunk());
+                    s.feed(Arrays.copyOfRange(script.audio(), at, end));
+                    // in real time, as a live source feeds it: the worker catches up between pieces, so reads Partials
+                    if (edges) ListeningTest.await(() -> (heard.get() + 2) * FS >= end / per || !events.isEmpty()
+                            && events.getLast() instanceof ListenEvent.Failed, "the detector to catch up");
+                }
                 at = to;
                 int n = futures.size();
                 futures.add(s.finish().whenComplete((v, x) -> finished.add(n)));
@@ -279,6 +312,7 @@ class ListeningPropertyTest {
                 if (w.start() < lastWordEnd - 1e-9) wrong.add("(d) " + w + " before " + lastWordEnd);
                 if (w.start() < f.start() - 1e-9 || w.end() > f.end() + 1e-9) wrong.add("(d) " + w + " outside its Final " + f);
                 lastWordEnd = w.end();
+                if (w.text().startsWith("p")) wrong.add("(c) " + w + ", cut off at a reading's end, in Final " + i);
                 said.merge(Integer.parseInt(w.text().substring(1)), 1, Integer::sum);
             }
         }
@@ -297,8 +331,10 @@ class ListeningPropertyTest {
 
     static String span(Read r) { return String.format("[%.3f, %.3f)", r.from() / (double) RATE, r.to() / (double) RATE); }
 
-    static void assertHolds(Script script) throws Exception {
-        List<String> wrong = check(run(script));
+    static void assertHolds(Script script) throws Exception { assertHolds(script, false); }
+
+    static void assertHolds(Script script, boolean edges) throws Exception {
+        List<String> wrong = check(run(script, edges));
         assertEquals(List.of(), wrong, script.toString());
     }
 
@@ -306,18 +342,39 @@ class ListeningPropertyTest {
 
     /** Every invariant, over many random scripts. */
     @Test
-    void randomScriptsKeepEveryInvariant() throws Exception {
+    void randomScriptsKeepEveryInvariant() throws Exception { assertRandomScriptsHold(false); }
+
+    static void assertRandomScriptsHold(boolean edges) throws Exception {
         List<String> failed = new ArrayList<>();
         for (long seed = FIRST; seed < FIRST + SCRIPTS; seed++) {
             Script script = random(seed);
-            List<String> wrong = check(run(script));
+            List<String> wrong = check(run(script, edges));
             if (!wrong.isEmpty()) failed.add(script + "\n    " + String.join("\n    ", wrong.subList(0, Math.min(5, wrong.size()))));
         }
         assertEquals(0, failed.size(), failed.size() + " of " + SCRIPTS + " scripts broke an invariant:\n"
                 + String.join("\n", failed.subList(0, Math.min(8, failed.size()))));
     }
 
+    /**
+     * (c) with a word running past a reading's end heard as a model may hear it there, clipped or as another word, the
+     * same in two readings in a row: no word is settled cut off, so none is split or said twice across Finals.
+     */
+    @Test
+    void wordsCutOffAtAReadingsEndAreNeverSplitAcrossFinals() throws Exception { assertRandomScriptsHold(true); }
+
     // ---- what the random scripts found, each made small ----
+
+    /**
+     * (Seed 22, with words cut off at a reading's end.) Words of 600 ms, read in real time every 400 ms, so each runs
+     * past the end of two readings in a row, heard the same, cut off, in both: none is committed so, and the window cut
+     * at 30 s neither settles a word cut off nor cuts inside one.
+     */
+    @Test
+    void aWordCutOffAlikeInTwoReadingsIsntSettledCutOff() throws Exception {
+        var b = new Builder();
+        while (b.length < 31 * RATE) b.word(ms(600)).silence(ms(100));
+        assertHolds(b.silence(RATE).finish().build(22, RATE, null, true, 320), true);
+    }
 
     /**
      * (Seed 30.) A finish() just after the last word, before the detector calls the speech over, and speech again a

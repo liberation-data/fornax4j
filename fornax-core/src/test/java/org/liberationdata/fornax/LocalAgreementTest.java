@@ -65,6 +65,17 @@ class LocalAgreementTest {
         assertEquals("Hello, world.", text(a.committed()));
     }
 
+    /** A word ending past {@code clearBy} may be cut off at the reading's end: it, and those after, wait. */
+    @Test
+    void aWordThatMayBeCutOffIsntCommitted() {
+        var a = new LocalAgreement();
+        a.hypothesis(words("the cat sa"), 2 / 3.0);
+        a.hypothesis(words("the cat sa"), 2 / 3.0);
+        assertEquals("the cat", text(a.committed()), "sa ends at 1 s, past 2/3");
+        a.hypothesis(words("the cat sat on"), 2 / 3.0 + 1);
+        assertEquals("the cat", text(a.committed()), "sat isn't sa");
+    }
+
     /** The guess: committed words, then the latest's after them. */
     @Test
     void theGuessIsTheCommittedWordsThenTheLatestsAfterThem() {

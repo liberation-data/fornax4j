@@ -24,10 +24,18 @@ final class LocalAgreement {
      * Takes the latest guess, committing the words it and the one before agree on after those committed: each guess's
      * words after the last committed one ({@link #after}), compared from the first.
      */
-    void hypothesis(List<Transcription.Word> words) {
+    void hypothesis(List<Transcription.Word> words) { hypothesis(words, Double.POSITIVE_INFINITY); }
+
+    /**
+     * As {@link #hypothesis(List)}, committing no word of the latest guess that ends after {@code clearBy}: one near
+     * the end of a reading may be cut off there, its end clipped or its text another word's, as alike in two readings
+     * in a row as the word heard whole.
+     */
+    void hypothesis(List<Transcription.Word> words, double clearBy) {
         if (previous != null) {
             List<Transcription.Word> before = after(previous), latest = after(words);
-            for (int i = 0; i < before.size() && i < latest.size() && same(before.get(i), latest.get(i)); i++)
+            for (int i = 0; i < before.size() && i < latest.size() && same(before.get(i), latest.get(i))
+                    && latest.get(i).end() <= clearBy; i++)
                 committed.add(latest.get(i));
         }
         previous = List.copyOf(words);

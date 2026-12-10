@@ -374,7 +374,7 @@ final class Listening implements TranscriptionStream {
         if (!options.interim() || !open || !speech || now < nextPartial) return;
         Heard h = heard(now);
         if (h == null) return;   // no speech in the window yet, since a cut or a finish()
-        agreement.hypothesis(h.decoded.words());
+        agreement.hypothesis(h.decoded.words(), seconds(h.to - h.from - STEP));   // as a cut, none that may be cut off
         delivery.event(new ListenEvent.Partial(text(agreement.guess(h.decoded.words())), seconds(h.from), seconds(h.to)));
         nextPartial = now + STEP;
     }
