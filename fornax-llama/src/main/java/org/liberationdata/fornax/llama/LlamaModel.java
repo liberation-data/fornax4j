@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -751,17 +752,19 @@ public final class LlamaModel implements FailableModel {
     public static int defaultContext(Mode mode) { return mode == Mode.CHAT ? 8192 : 2048; }
 
     /**
-     * The largest context a pooled (EMBED or RERANK) model is given: contextSize, but no more than a BERT model's own
-     * {@code bert.context_length}. BERT learnt one position embedding for each token up to that length (often 512),
-     * and has none for a token past it, so a longer text is refused as too long, as any text longer than the context
-     * is. Other architectures place tokens by rotation or bias, with no such table, so theirs is left as asked. 0 or
-     * less (the model's own) is kept.
+     * The largest context a pooled (EMBED or RERANK) model is given: contextSize, but no more than the positions a
+     * model with a learnt position table has ({@link GgufHeader#learntPositions}), as BERT's
+     * {@code bert.context_length} (often 512). Such a model learnt one position embedding for each token up to that
+     * length and has none past it, so a longer text is refused as too long, as any text longer than the context is.
+     * llama.cpp pools any architecture whose GGUF sets a pooling type, so the rule goes by architecture, not by BERT
+     * alone. Other architectures place tokens by rotation or bias, with no such table, so theirs is left as asked. 0
+     * or less (the model's own, its trained length) is kept, and so is the size asked for a file whose header can't be
+     * read.
      */
     static int pooledContext(String ggufPath, int contextSize) {
-        Map<String, Object> h = GgufHeader.read(Path.of(ggufPath));
-        if (contextSize <= 0 || !"bert".equals(h.get("general.architecture"))
-                || !(h.get("bert.context_length") instanceof Number n) || n.longValue() <= 0) return contextSize;
-        return (int) Math.min(contextSize, n.longValue());
+        if (contextSize <= 0) return contextSize;
+        OptionalInt positions = GgufHeader.learntPositions(GgufHeader.read(Path.of(ggufPath)));
+        return positions.isPresent() ? Math.min(contextSize, positions.getAsInt()) : contextSize;
     }
 
     /**

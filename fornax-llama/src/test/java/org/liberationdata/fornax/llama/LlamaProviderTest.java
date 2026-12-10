@@ -464,7 +464,9 @@ class LlamaProviderTest {
 
     /**
      * A BERT model's pooled context goes no further than its own {@code bert.context_length}, the positions it has
-     * embeddings for; a smaller one, the model's own (0), another architecture's and an unreadable file's are as
+     * embeddings for, at the default context and past it alike; so does that of any other architecture with a learnt
+     * position table (GPT-2's, StarCoder's), which llama.cpp pools too when its GGUF sets a pooling type. A smaller
+     * one, the model's own (0), a header without a length, a rotary architecture's and an unreadable file's are as
      * asked.
      */
     @Test
@@ -473,6 +475,15 @@ class LlamaProviderTest {
         assertEquals(512, LlamaModel.pooledContext(bert, 2048));
         assertEquals(256, LlamaModel.pooledContext(bert, 256));
         assertEquals(0, LlamaModel.pooledContext(bert, 0));
+        assertEquals(512, LlamaModel.pooledContext(bert, LlamaModel.defaultContext(LlamaModel.Mode.EMBED)));
+        assertEquals(512, LlamaModel.pooledContext(bert, Integer.MAX_VALUE));
+        String gpt2 = gguf("gpt2.gguf", "general.architecture", "gpt2", "gpt2.context_length", 1024L,
+                "gpt2.pooling_type", 1L);
+        assertEquals(1024, LlamaModel.pooledContext(gpt2, 8192));
+        String starcoder = gguf("starcoder.gguf", "general.architecture", "starcoder", "starcoder.context_length", 8192L);
+        assertEquals(8192, LlamaModel.pooledContext(starcoder, 32768));
+        String noLength = gguf("bert-no-length.gguf", "general.architecture", "bert");
+        assertEquals(2048, LlamaModel.pooledContext(noLength, 2048));
         String nomic = gguf("nomic.gguf", "general.architecture", "nomic-bert", "nomic-bert.context_length", 2048L);
         assertEquals(8192, LlamaModel.pooledContext(nomic, 8192));
         assertEquals(2048, LlamaModel.pooledContext(dir.resolve("absent.gguf").toString(), 2048));
