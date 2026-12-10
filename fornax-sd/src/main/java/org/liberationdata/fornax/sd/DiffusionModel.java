@@ -140,7 +140,8 @@ public final class DiffusionModel implements FailableModel {
      *
      * <p>The engine applies a LoRA to the diffusion model, the text encoder or both, whichever it has tensors for.
      * How it is applied (merged into the weights, or at run time) is the context option {@code lora_apply_mode}:
-     * {@code auto} (the default), {@code immediately} or {@code at_runtime}.
+     * {@code auto} (the default), {@code merge} or {@code forward} (named {@code immediately} and {@code at_runtime}
+     * before sd.cpp's #2559, which still accepts them).
      */
     public record Lora(Path file, float weight) {
         public Lora {

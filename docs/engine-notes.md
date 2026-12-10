@@ -140,7 +140,8 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   `ggml-backend.cpp: pre-allocated tensor ... cannot run the operation (CPY)`, then SIGABRT. sd-cli does the same.
   leejet/stable-diffusion.cpp#2431 (Fornax's patch 0002 until the pin passed it, #315) makes `auto` apply LoRAs at
   run time for F8_E5M2 weights, and for F8_E4M3 weights wherever the backend can't copy F32 back to E4M3 (Vulkan,
-  Metal); CPU and CUDA keep the immediate merge. Patch 0009 refuses an explicit `immediately` there with an error.
+  Metal); CPU and CUDA keep the immediate merge. Patch 0009 refuses an explicit `merge` (`immediately` before
+  sd.cpp's #2559) there with an error.
 - **Qwen-Image-Edit 2511 needs `zero_cond_t`.** The engine enables it when the weights contain an
   `__index_timestep_zero__` tensor (Comfy-Org's bf16 file does). Files without it need
   `model_args = "qwen_image_zero_cond_t=true"`, or edits degrade badly, again with no error.

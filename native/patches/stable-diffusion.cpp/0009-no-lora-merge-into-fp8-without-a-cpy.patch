@@ -1,14 +1,15 @@
-stable-diffusion.cpp: refuse lora_apply_mode=immediately where the backend can't write the weights back.
+stable-diffusion.cpp: refuse lora_apply_mode=merge where the backend can't write the weights back.
 
-"immediately" merges a LoRA into the weights whatever their type, and the write-back is a CPY from F32. Vulkan has none
+"merge" ("immediately" before sd.cpp's #2559) merges a LoRA into the weights whatever their type, and the write-back is a CPY from F32. Vulkan has none
 to fp8, so ggml's scheduler aborted the process ("pre-allocated tensor ... that cannot run the operation"): FLUX.2
-[klein] fp8 with any LoRA. Upstream's #2431 (formerly Fornax's patch 0002) makes "auto" choose at_runtime there; a caller who asks
-for "immediately" is now refused, as for weights split by row.
+[klein] fp8 with any LoRA. Upstream's #2431 (formerly Fornax's patch 0002) makes "auto" choose forward there; a caller who asks
+for "merge" is now refused, as for weights split by row.
 
 diff --git a/src/dgl/models/model_runtime.cpp b/src/dgl/models/model_runtime.cpp
+index 2dcee9f..9c2d2dd 100644
 --- a/src/dgl/models/model_runtime.cpp
 +++ b/src/dgl/models/model_runtime.cpp
-@@ -405,6 +405,34 @@
+@@ -407,6 +407,34 @@ namespace sd::dgl::models {
          return true;
      }
  
@@ -43,12 +44,12 @@ diff --git a/src/dgl/models/model_runtime.cpp b/src/dgl/models/model_runtime.cpp
      void ModelRuntime::configure_weight_loading() {
          model_.model_weights->prepare_file_io();
          if (!model_.has_loras())
-@@ -414,7 +442,7 @@
-         const bool row_split = mode != LORA_APPLY_AT_RUNTIME && split_active(SDSplitMode::ROW);
-         if (mode == LORA_APPLY_IMMEDIATELY) {
-             const auto& tensors     = loader.get_tensor_storage_map();
--            apply_lora_immediately_ = !row_split &&
-+            apply_lora_immediately_ = !row_split && can_merge_loras(loader, backend_manager, module) &&
-                                       std::none_of(tensors.begin(), tensors.end(), [](const auto& entry) {
-                                           return entry.second.w4_convrot_kind != 0;
-                                       });
+@@ -416,7 +444,7 @@ namespace sd::dgl::models {
+         const bool row_split = mode != LORA_APPLY_FORWARD && split_active(SDSplitMode::ROW);
+         if (mode == LORA_APPLY_MERGE) {
+             const auto& tensors = loader.get_tensor_storage_map();
+-            merge_lora_weights_ = !row_split &&
++            merge_lora_weights_ = !row_split && can_merge_loras(loader, backend_manager, module) &&
+                                   std::none_of(tensors.begin(), tensors.end(), [](const auto& entry) {
+                                       return entry.second.w4_convrot_kind != 0;
+                                   });
