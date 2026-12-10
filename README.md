@@ -702,7 +702,9 @@ whose architecture llama.cpp doesn't run (`422`, `reason` `NOT_GGUF` or `ARCHITE
 llama.cpp that `native/engines.properties` pins), a GGUF whose header says it is an encoder for another model (`422`,
 `reason` `ENCODER`: a text encoder that image and video models use, `t5encoder`, or a `clip` encoder, not a model to
 run on its own; so is a repo, or a tag, of several GGUFs that are all encoders, by the header of the first of them,
-unread for a repo whose card gives a model's architecture), and a tag that matches several models (`400`, naming them). The card
+unread for a repo whose card gives a model's architecture), and a tag that matches several models (`400`, naming them).
+Under `HF_HUB_OFFLINE` it asks the Hub nothing and answers `503` (`reason` `OFFLINE`), as `/api/models/plan` does for a
+model not on disk ([#682](https://github.com/liberation-data/fornax4j/issues/682)). The card
 is read without the token. `/api/models/plan` and `/api/models/pull` take the same reference, here or on a server, and
 `/api/catalogue`'s `following` lists the references being downloaded, so a page that opens again watches them.
 

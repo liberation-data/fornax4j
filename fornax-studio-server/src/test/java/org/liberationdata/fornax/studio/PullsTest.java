@@ -400,6 +400,21 @@ class PullsTest {
         assertNotNull(error.get("error"));
     }
 
+    /** Under HF_HUB_OFFLINE a plan of a model not on disk is a 503 (reason OFFLINE), as a lookup is: no gateway failed. */
+    @Test void anOfflinePlanOfAModelNotOnDiskIs503() throws Exception {
+        URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
+        var offline = new StudioServer(studio, 0, null, new Pulls(SETS, token -> FornaxHub.builder().cacheRoot(dir.resolve("hub"))
+                .modelFolders(ModelFolders.none()).endpoint(endpoint).token(token).offline(true).catalogue(SETS).build(), endpoint));
+        offline.start();
+        try {
+            var r = call(offline.port(), "POST", "/api/models/plan", "{\"id\": \"tiny\"}");
+            assertEquals(503, r.statusCode(), r.body());
+            assertEquals("OFFLINE", Json.object(r.body()).get("reason"), r.body());
+        } finally {
+            offline.stop();
+        }
+    }
+
     @Test void aPullThatCantReachTheHubSaysSo() throws Exception {
         hub.stop(0);
         var error = event(call("POST", "/api/models/pull", "{\"id\": \"tiny\"}").body(), "error");

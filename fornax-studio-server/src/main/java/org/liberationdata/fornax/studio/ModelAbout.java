@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -51,7 +50,7 @@ final class ModelAbout {
      * @param err      where what is kept softly (a file that can't be read or written, a card read after a pull) is warned about
      */
     ModelAbout(Path home, URI endpoint, Supplier<String> token, Clock clock, PrintStream err) {
-        this(home, endpoint, offline(), token, clock, err);
+        this(home, endpoint, HubOffline.fromEnvironment(), token, clock, err);
     }
 
     /** {@code offline} in place of {@code HF_HUB_OFFLINE}'s: whether the Hub may not be asked for a card. */
@@ -60,12 +59,6 @@ final class ModelAbout {
         this.cards = new ModelCards(endpoint, offline, token, home == null ? null : home.resolve(ModelCards.FILE), clock, err);
         this.usage = new ModelUsage(home == null ? null : home.resolve(ModelUsage.FILE), clock, err);
         this.err = err;
-    }
-
-    /** Whether {@code HF_HUB_OFFLINE} is set, read as {@code FornaxHub} reads it, so a card is read only when a download could be. */
-    private static boolean offline() {
-        String v = System.getenv("HF_HUB_OFFLINE");
-        return v != null && Set.of("1", "true", "yes", "on").contains(v.trim().toLowerCase(Locale.ROOT));
     }
 
     /**

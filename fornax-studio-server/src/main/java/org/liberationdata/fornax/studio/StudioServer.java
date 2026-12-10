@@ -108,8 +108,8 @@ import java.util.regex.Pattern;
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
- * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 502 for another answer from the Hub
- * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
+ * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
+ * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
  * POST /api/models/pull  {id, token?}   downloads it (id: a set's, or a Hugging Face reference, org/name[@revision][:TAG]) (start, progress, done | cancelled | error), or watches its download
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
@@ -181,8 +181,8 @@ public final class StudioServer {
     private final HttpServer http;
     private final String ffmpeg;
     private final Pulls pulls;
-    /** What the Hub says of a model named by reference, before it is got (fornax-studio#87). */
-    private final Lookups lookups;
+    /** What the Hub says of a model named by reference, before it is got (fornax-studio#87); a test sets one offline. */
+    Lookups lookups;
     /** Getting models with a server: to its disk ({@link #downloads}). */
     private final ServerDownloads serverDownloads;
     /** The server's models, listed and run with a server ({@link #models}). */
@@ -296,7 +296,11 @@ public final class StudioServer {
             catch (HubException e) {   // the Hub's answer (a gated repo, say) is the page's to show, not the server's failure
                 Lookups.TokenRefused refused = lookups.tokenRefused(e, pulls.tokenSent(token));
                 if (refused != null) json(ex, 403, tokenRefused(downloads().id(id), refused));
-                else json(ex, e.reason() == HubException.Reason.ACCESS_DENIED ? 403 : 502, hubFailure(downloads().id(id), e));
+                else json(ex, switch (e.reason()) {
+                    case ACCESS_DENIED -> 403;
+                    case OFFLINE -> 503;   // HF_HUB_OFFLINE: the Hub wasn't asked, so no gateway failed
+                    default -> 502;
+                }, hubFailure(downloads().id(id), e));
             }
         });
         route("/api/models/lookup", "POST", Feature.PULL, ex -> {
@@ -308,6 +312,7 @@ public final class StudioServer {
                 int status = switch (e.reason()) {
                     case ACCESS_DENIED -> 403;
                     case NOT_FOUND -> 404;
+                    case OFFLINE -> 503;
                     default -> 502;
                 };
                 json(ex, status, hubFailure(Lookups.reference(name).toString(), e));

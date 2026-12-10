@@ -9,6 +9,7 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.RepoIndex;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -581,6 +582,32 @@ class LookupsTest {
         assertNull(new Lookups(endpoint).tokenRefused(new HubException(HubException.Reason.NOT_FOUND, "acme/tiny-GGUF",
                 "acme/tiny-GGUF: not found"), Lookups.TokenFrom.STUDIO), "not a refusal");
         assertEquals(List.of(), apiAuth, "none of them reads the card");
+    }
+
+    /** Under HF_HUB_OFFLINE a lookup is refused as a download of what isn't on disk is, and nothing goes to the Hub. */
+    @Test void offlineALookupIsRefusedAndTheHubIsntAsked() {
+        URI endpoint = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
+        var offline = new Lookups(endpoint, true, (e, token) -> { throw new AssertionError("the Hub's file list was asked for"); });
+        var e = assertThrows(HubException.class, () -> offline.lookup("acme/tiny-GGUF", TOKEN));
+        assertEquals(HubException.Reason.OFFLINE, e.reason());
+        assertEquals("acme/tiny-GGUF", e.repo());
+        assertTrue(e.getMessage().contains("HF_HUB_OFFLINE is set"), e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> offline.lookup("not a reference", null), "a bad name is still a 400");
+        var denied = new HubException(HubException.Reason.ACCESS_DENIED, "acme/tiny-GGUF", "acme/tiny-GGUF: access denied");
+        assertNull(offline.tokenRefused(denied, Lookups.TokenFrom.STUDIO), "the card isn't read offline");
+        assertEquals(List.of(), apiAuth, "nothing went to the Hub");
+    }
+
+    /** The route says an offline refusal as the Hub's own OFFLINE is said: 503, not a gateway's failure. */
+    @Test void offlineTheRouteAnswers503WithReasonOffline() throws Exception {
+        server.lookups = new Lookups(URI.create("http://127.0.0.1:" + hub.getAddress().getPort()), true, RepoIndex::new);
+        var r = lookup("acme/tiny-GGUF:Q4_K_M");
+        assertEquals(503, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertEquals("OFFLINE", b.get("reason"));
+        assertEquals("acme/tiny-GGUF:Q4_K_M", b.get("id"));
+        assertTrue(((String) b.get("error")).contains("HF_HUB_OFFLINE is set"), b.toString());
+        assertEquals(List.of(), apiAuth, "nothing went to the Hub");
     }
 
     @Test void aRepoWithoutAGgufIsRefused() throws Exception {
