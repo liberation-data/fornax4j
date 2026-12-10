@@ -324,7 +324,8 @@ final class Studio implements AutoCloseable, ModelListing {
         Map<String, ModelPool.Entry> entries = new java.util.HashMap<>();
         for (var e : pool.entries()) entries.put(e.key(), e);
         List<Object> models = new ArrayList<>();
-        List<Catalog.Model> all = new ArrayList<>(catalog.models());
+        List<Catalog.Unreadable> unreadable = new ArrayList<>();
+        List<Catalog.Model> all = catalog.models(unreadable);   // one scan for both lists
         // A variant is listed while the pool holds it, so it can be seen, and unloaded, as any other model.
         for (var v : variants.values()) if (entries.containsKey(v.id()) && entries.get(v.id()).loaded()) all.add(v);
         for (Catalog.Model m : all) {
@@ -345,6 +346,8 @@ final class Studio implements AutoCloseable, ModelListing {
         var status = memory();
         status.put("cacheRoot", catalog.root().toString());
         status.put("models", models);
+        status.put("unreadable", unreadable.stream().map(u -> Json.obj("repo", u.repo(), "file", u.file(),
+                "path", u.path().toString(), "reason", u.reason())).toList());
         return status;
     }
 

@@ -10,7 +10,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.EnumSet;
@@ -97,6 +96,7 @@ class ServerModelsTest {
         var s = status();
         assertEquals(remote.url(), s.get("server"));
         assertNull(s.get("cacheRoot"), "nothing is listed from this computer's cache");
+        assertEquals(List.of(), s.get("unreadable"), "nor its files that aren't models");
         assertTrue(s.containsKey("budgetBytes") && s.containsKey("gpu"), "this computer's memory, as Memory shows it: " + s);
         List<Object> ids = Json.list(s, "models").stream().map(o -> ((Map<String, Object>) o).get("id")).toList();
         assertEquals(List.of("chat:" + DOWNLOADING, "chat:" + FAILED, "chat:" + SERVER_ONLY, "chat:qwen3-0.6b",
@@ -200,10 +200,7 @@ class ServerModelsTest {
 
     /** A model of this computer's catalogue, by its id, runs on the server by the server's name for it, as before #90. */
     @Test void aModelOfThisComputersCatalogueStillRunsOnTheServer() throws Exception {
-        Path p = dir.resolve("hub").resolve("models--Qwen--Qwen3-0.6B-GGUF").resolve("snapshots")
-                .resolve(CatalogTest.pinned("Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", "abc")).resolve("Qwen3-0.6B-Q8_0.gguf");
-        Files.createDirectories(p.getParent());
-        Files.write(p, new byte[100]);
+        ModelFiles.put(dir.resolve("hub"), "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
         assertTrue(chat("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf").contains("event: done"));
         assertEquals("Qwen3-0.6B", remote.chats.getLast().get("model"));
     }

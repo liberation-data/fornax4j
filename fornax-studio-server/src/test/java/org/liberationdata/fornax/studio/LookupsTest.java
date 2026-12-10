@@ -886,6 +886,10 @@ class LookupsTest {
 
     @Test void theReferencePinnedToTheCommitTheLookupShowedIsGot() throws Exception {
         String pinned = "acme/tiny-GGUF@" + COMMIT + ":Q4_K_M";
+        // a chat model's GGUF, of the size the other tests' made-up bytes have: Studio lists it as chat by its header (#715)
+        var files = new java.util.HashMap<>(repos.get("acme/tiny-GGUF"));
+        files.put("tiny-Q4_K_M.gguf", ModelFiles.chat(40_000 - ModelFiles.chat().length));
+        repos.put("acme/tiny-GGUF", files);
         var b = Json.object(lookup(pinned).body());
         assertEquals(pinned, b.get("id"));
         assertEquals(COMMIT, b.get("commit"));

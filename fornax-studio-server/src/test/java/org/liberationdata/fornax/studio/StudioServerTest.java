@@ -43,7 +43,7 @@ class StudioServerTest {
 
     @BeforeEach void start() throws Exception {
         Path cache = dir.resolve("hub");
-        put(cache, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf");
+        ModelFiles.put(cache, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
         put(cache, "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
         put(cache, "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
         put(cache, "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
@@ -79,11 +79,8 @@ class StudioServerTest {
         studio.close();
     }
 
-    private static void put(Path cache, String repo, String file) throws Exception {
-        Path p = cache.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(CatalogTest.pinned(repo, file, "abc")).resolve(file);
-        Files.createDirectories(p.getParent());
-        Files.write(p, new byte[100]);
-    }
+    /** A file whose content isn't read: a preset's, which Studio finds by its name. */
+    private static void put(Path cache, String repo, String file) throws Exception { ModelFiles.put(cache, repo, file, new byte[100]); }
 
     private HttpResponse<String> call(String method, String path, String body) throws Exception {
         var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(20));
@@ -276,6 +273,26 @@ class StudioServerTest {
     }
 
     /**
+     * A {@code .gguf} in the cache whose header can't be read isn't listed as a model, so no picker offers it: the list
+     * says it is unreadable, and why, for the Models window to show (#715). A file fixed since is a model again.
+     */
+    @Test void aGgufThatCantBeReadIsListedAsUnreadableWithWhyNotAsAModel() throws Exception {
+        Path blob = ModelFiles.put(dir.resolve("hub"), "acme/Blob-GGUF", "Blob-Q4_K_M.gguf", ModelFiles.unreadable(100));
+        var status = Json.object(call("GET", "/api/models", null).body());
+        assertTrue(Json.list(status, "models").stream().noneMatch(m -> Json.get(m, "id").toString().contains("Blob")), status.toString());
+        assertEquals(List.of(Map.of("repo", "acme/Blob-GGUF", "file", "Blob-Q4_K_M.gguf", "path", blob.toString(),
+                "reason", "its GGUF header can't be read: Blob-Q4_K_M.gguf isn't a GGUF")), status.get("unreadable"));
+        String chat = call("POST", "/api/chat", "{\"model\": \"chat:acme/Blob-GGUF/Blob-Q4_K_M.gguf\","
+                + " \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}").body();
+        assertTrue(chat.contains("no model chat:acme/Blob-GGUF/Blob-Q4_K_M.gguf"), chat);
+
+        Files.write(blob, ModelFiles.chat(1));   // another size: read again
+        status = Json.object(call("GET", "/api/models", null).body());
+        assertEquals(List.of(), status.get("unreadable"));
+        assertTrue(Json.list(status, "models").stream().anyMatch(m -> Json.get(m, "id").equals("chat:acme/Blob-GGUF/Blob-Q4_K_M.gguf")), status.toString());
+    }
+
+    /**
      * Each model says what it can do, as a Fornax4j Server's {@code /v1/models} would (fornax4j#540): a catalogue chat
      * model what the catalogue declares, {@code tools} among it, though its chat is a stub; a preset its set's; and Get
      * models each set's declaration, the website's Tools segment's data.
@@ -316,7 +333,7 @@ class StudioServerTest {
      * ({@code LlamaModel.templateTraits}, a stand-in here): tools through the generic format, for one without a format.
      */
     @Test void aChatModelOutsideTheCatalogueSaysWhatItsTemplateCanDo() throws Exception {
-        put(dir.resolve("hub"), "acme/Plain-GGUF", "Plain-Q4.gguf");
+        ModelFiles.put(dir.resolve("hub"), "acme/Plain-GGUF", "Plain-Q4.gguf", ModelFiles.chat());
         try (var s = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("out2"),
                 (gguf, tokens) -> 0L, gguf -> gguf.toString().endsWith("Plain-Q4.gguf")
                         ? Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS) : Set.of())) {

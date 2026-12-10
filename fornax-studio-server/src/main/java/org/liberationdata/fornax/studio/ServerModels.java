@@ -60,6 +60,7 @@ final class ServerModels implements ModelListing {
     @Override public Map<String, Object> status() {
         var status = studio.memory();   // nothing runs here with a server: this computer's memory, as Memory shows it
         status.put("cacheRoot", null);
+        status.put("unreadable", List.of());   // files in this computer's cache, which a server's listing doesn't scan
         status.put("server", placement.server());
         List<ModelInfo> served;
         try { served = placement.served(Placement.checkTimeout); }

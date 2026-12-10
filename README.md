@@ -577,7 +577,10 @@ and a `problem`), and chat, the tool-calling demo and Inspect are then an error 
 was; any other marker stops the backend. `GET /api/placement` says where models run, and never the key. Chat, the
 tool-calling demo and Inspect run a model on the server when it serves it (by the catalogue's name, such as `qwen3-4b`
 or `qwen3-vl-4b`, or the Hugging Face reference the server was started with); each reply says where it ran (`ranOn`),
-and a load on the server streams the same status as a load here. With a server, `GET /api/models` lists the server's
+and a load on the server streams the same status as a load here. Here, `GET /api/models` lists a GGUF outside the
+presets as a chat model only when its header says it is one; a `.gguf` whose header can't be read (not a GGUF, or cut
+short or damaged) is no model, and is listed under `unreadable` with its `repo`, `file`, `path` and `reason` (empty
+with a server; [#715](https://github.com/liberation-data/fornax4j/issues/715)). With a server, `GET /api/models` lists the server's
 models (its `GET /v1/models`), not this computer's cache (fornax-studio#90): each it serves for chat as `chat:<name>`,
 and each that also sees, as `vision:<name>` too, and each it serves for embeddings as `embedding:<name>`
 (fornax-studio#102), and each it serves for images (drawing or editing), songs, speech, transcription, stems or
