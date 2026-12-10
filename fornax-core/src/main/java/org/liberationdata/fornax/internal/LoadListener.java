@@ -1,5 +1,7 @@
 package org.liberationdata.fornax.internal;
 
+import org.liberationdata.fornax.api.CallTiming;
+
 import java.time.Duration;
 import java.util.function.Consumer;
 
@@ -32,6 +34,23 @@ public interface LoadListener {
 
     /** The model has loaded, in {@code took}, and the call runs on it next. */
     void loaded(Duration took);
+
+    /**
+     * Where the call's time went, once its work has returned: told once, on the call's thread, and not for a call that
+     * failed. Nothing by default.
+     */
+    default void timed(CallTiming timing) {}
+
+    /** Told only {@link #timed}: for a call that streams nothing but reports its timing. */
+    static LoadListener timing(Consumer<CallTiming> timed) {
+        return new LoadListener() {
+            @Override public void loading() {}
+
+            @Override public void loaded(Duration took) {}
+
+            @Override public void timed(CallTiming timing) { timed.accept(timing); }
+        };
+    }
 
     /** One of the two methods' lambdas: what a caller has, as a stream's two callbacks. */
     static LoadListener of(Runnable loading, Consumer<Duration> loaded) {

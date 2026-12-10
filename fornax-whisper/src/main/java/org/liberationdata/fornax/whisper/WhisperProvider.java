@@ -3,6 +3,8 @@ package org.liberationdata.fornax.whisper;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.CallTiming;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Model;
@@ -61,16 +63,16 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
      * language and prompt as the route checked them: whisper refuses a language it doesn't know.
      */
     @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
-        return transcribed(model, audio, options(language, prompt));
+        return transcribed(model, audio, options(language, prompt), LoadListener.NONE);
     }
 
     /**
      * The model's transcript of {@code audio}, for the route and fornax-api's {@link Transcriber} alike: holding what it
      * takes beside the model against the budget meanwhile ({@link Transcripts#workingBytes}), an hour's about 1.2 GB.
      */
-    private Transcript transcribed(String model, Audio audio, WhisperModel.Options options) {
+    private Transcript transcribed(String model, Audio audio, WhisperModel.Options options, LoadListener loads) {
         // its own memory held against the budget too (#460)
-        return call(model, Capability.TRANSCRIPTION, (WhisperModel m) -> holding(model, Capability.TRANSCRIPTION,
+        return call(model, Capability.TRANSCRIPTION, loads, (WhisperModel m) -> holding(model, Capability.TRANSCRIPTION,
                 Transcripts.transcribing(audio), Transcripts.workingBytes(audio), () -> m.transcribe(audio, options)));
     }
 
@@ -88,7 +90,9 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
             Requests.audio(samples, sampleRate);
             var options = WhisperModel.Options.DEFAULT.withLanguage(Requests.language(language));
             Audio audio = Audio.ofMono(samples, sampleRate);
-            return Transcripts.transcription(transcribed(id(), audio, options));
+            CallTiming[] timing = {null};
+            Transcript t = transcribed(id(), audio, options, LoadListener.timing(x -> timing[0] = x));
+            return Transcripts.transcription(t).withTiming(timing[0]);
         }
     }
 }

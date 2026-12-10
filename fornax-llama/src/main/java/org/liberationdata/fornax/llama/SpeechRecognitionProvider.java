@@ -4,6 +4,8 @@ import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.api.CallTiming;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Model;
@@ -98,8 +100,11 @@ public final class SpeechRecognitionProvider extends InProcessProvider {
             spoken = recogniser.spoken(spoken);   // an unknown one is refused here, before the model is loaded
             Audio audio = Audio.ofMono(samples, sampleRate);
             String name = spoken;
-            return call(id(), Capability.TRANSCRIPTION, (LlamaModel m) -> new Transcription(
-                    SpeechRecognition.transcribe(m, recogniser, audio, name, pieces(id())).text(), null));
+            CallTiming[] timing = {null};
+            Transcription heard = call(id(), Capability.TRANSCRIPTION, LoadListener.timing(t -> timing[0] = t),
+                    (LlamaModel m) -> new Transcription(
+                            SpeechRecognition.transcribe(m, recogniser, audio, name, pieces(id())).text(), null));
+            return heard.withTiming(timing[0]);
         }
     }
 

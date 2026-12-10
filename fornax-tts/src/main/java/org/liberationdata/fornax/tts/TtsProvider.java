@@ -2,6 +2,8 @@ package org.liberationdata.fornax.tts;
 
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.CallTiming;
+import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Model;
@@ -58,10 +60,12 @@ public final class TtsProvider extends InProcessProvider {
             Requests.voice(voice);
             Requests.speed(speed);
             String name = ModelCatalog.require(id()).id();   // a refusal names it as a server does, whatever its case
-            return call(id(), Capability.SPEECH, (TtsModel m) -> {
+            CallTiming[] timing = {null};
+            Speech speech = call(id(), Capability.SPEECH, LoadListener.timing(t -> timing[0] = t), (TtsModel m) -> {
                 String v = Requests.voice(name, m.voices(), voice);
                 return Wav.speech(SpeechGeneration.speak(m, text, v, speed).wav());
             });
+            return speech.withTiming(timing[0]);
         }
     }
 }

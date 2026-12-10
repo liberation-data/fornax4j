@@ -1,6 +1,7 @@
 package org.liberationdata.fornax;
 
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.CallTiming;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
@@ -491,12 +492,18 @@ public abstract class InProcessProvider implements LocalProvider {
      * {@link #call(String, Capability, Function)}, telling {@code loads} when the call loads its model: for a call
      * that streams to a caller who waits, so that it can say why nothing comes yet, and time the generation apart from
      * the load. An exception {@code loads} throws fails the call as a load that failed would; one from
-     * {@link LoadListener#loaded} gives the model back first, loaded, for the next call.
+     * {@link LoadListener#loaded} gives the model back first, loaded, for the next call. Once {@code work} returns,
+     * {@code loads} is told where the call's time went ({@link LoadListener#timed}): its wait for the model is the time
+     * taken to lease it, less this call's own load; a download before it is in neither.
      */
     protected final <M extends AutoCloseable, R> R call(String id, Capability use, LoadListener loads,
             Function<? super M, ? extends R> work) {
+        long began = System.nanoTime();
         checkOpen();
         ModelPool.Lease<AutoCloseable> leased;
+        long[] took = {0};
+        LoadListener counted = counting(loads, took);
+        long leasing, leasedAt;
         // as the runtime's loading allows: a model not loaded is refused, not downloaded or loaded, when it loads none
         try {
             ModelSet set = ModelCatalog.byName(id).orElse(null);
@@ -507,9 +514,11 @@ public abstract class InProcessProvider implements LocalProvider {
                 throw new IllegalArgumentException(set == null ? id + " isn't a catalogue set, and " + mine
                         + " runs only those here" : set.id() + " runs on " + set.engine() + ", not on " + mine);
             Found found = runtime.forCall(id, use);
+            leasing = System.nanoTime();
             // its host keeps it pinned: its load is a pin
-            if (runtime.pinsOnCall(found)) pin(found, runtime.context(found, 0), false, loads);
-            leased = lease(found, runtime.callAdmission(), loads);
+            if (runtime.pinsOnCall(found)) pin(found, runtime.context(found, 0), false, counted);
+            leased = lease(found, runtime.callAdmission(), counted);
+            leasedAt = System.nanoTime();
         }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
             if (closed || runtime.closed()) throw closed(e);
@@ -525,6 +534,10 @@ public abstract class InProcessProvider implements LocalProvider {
                 checkOpen();   // closed while it loaded: close() stopped only what was running then
                 R r = work.apply(model);
                 checkOpen();   // stopped by close(): what it gave back is cut short
+                long done = System.nanoTime();
+                // the load is timed inside the lease, so the wait is never negative
+                long waited = Math.max(0, leasedAt - leasing - took[0]);
+                loads.timed(new CallTiming(Duration.ofNanos(waited), Duration.ofNanos(took[0]), Duration.ofNanos(done - began)));
                 return r;
             } catch (RuntimeException e) {
                 if (closed) throw closed(e);
@@ -561,6 +574,22 @@ public abstract class InProcessProvider implements LocalProvider {
             });
         } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
         return out;
+    }
+
+    /** {@code loads}, adding each load it is told of to {@code took[0]}, in nanoseconds. */
+    private static LoadListener counting(LoadListener loads, long[] took) {
+        return new LoadListener() {
+            @Override public void waiting() { loads.waiting(); }
+
+            @Override public void loading() { loads.loading(); }
+
+            @Override public void loaded(Duration d) {
+                took[0] += d.toNanos();
+                loads.loaded(d);
+            }
+
+            @Override public void timed(CallTiming timing) { loads.timed(timing); }
+        };
     }
 
     /**

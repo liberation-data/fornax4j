@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.api.CallTiming;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.ChatDelta;
@@ -812,6 +813,51 @@ class InProcessProviderTest {
             assertEquals(List.of(new ChatDelta("again", false)), deltas);
             assertEquals(Duration.ZERO, warm.load());
             assertEquals(1, p.loaded.size());
+        }
+    }
+
+    /** A call that loads its model times the load apart; one on the loaded model has none; a failed one is told nothing. */
+    @Test
+    void aCallsTimingKeepsItsLoadApartFromTheModelsOwnTime() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            p.onLoad = () -> sleep(60);
+            String path = chatGguf("model.gguf").toString();
+            List<CallTiming> timings = new CopyOnWriteArrayList<>();
+            p.call(path, Capability.CHAT, LoadListener.timing(timings::add), (Engine e) -> { sleep(20); return null; });
+            CallTiming cold = timings.getFirst();
+            assertTrue(cold.loaded().compareTo(Duration.ofMillis(60)) >= 0, cold.toString());
+            assertTrue(cold.waited().compareTo(Duration.ofMillis(60)) < 0, "a load isn't a wait: " + cold);
+            assertTrue(cold.ran().compareTo(Duration.ofMillis(20)) >= 0, cold.toString());
+
+            p.call(path, Capability.CHAT, LoadListener.timing(timings::add), (Engine e) -> null);
+            assertEquals(Duration.ZERO, timings.get(1).loaded(), "loaded already");
+
+            assertThrows(IllegalStateException.class, () -> p.call(path, Capability.CHAT, LoadListener.timing(timings::add),
+                    (Engine e) -> { throw new IllegalStateException("failed"); }));
+            assertEquals(2, timings.size(), "a failed call has no timing");
+        }
+    }
+
+    /** A call that waits its turn for a model in use counts the wait apart from the model's own time, with no load. */
+    @Test
+    void aCallQueuedForABusyModelCountsTheWait() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String path = chatGguf("model.gguf").toString();
+            p.call(path, Capability.CHAT, (Engine e) -> null);   // loaded
+            var inside = new java.util.concurrent.CountDownLatch(1);
+            Thread busy = Thread.ofVirtual().start(() -> p.call(path, Capability.CHAT, (Engine e) -> {
+                inside.countDown();
+                sleep(150);
+                return null;
+            }));
+            assertTrue(inside.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            List<CallTiming> timings = new CopyOnWriteArrayList<>();
+            p.call(path, Capability.CHAT, LoadListener.timing(timings::add), (Engine e) -> null);
+            busy.join();
+            CallTiming queued = timings.getFirst();
+            assertTrue(queued.waited().compareTo(Duration.ofMillis(100)) >= 0, "waited its turn: " + queued);
+            assertEquals(Duration.ZERO, queued.loaded());
+            assertTrue(queued.ran().compareTo(Duration.ofMillis(100)) < 0, "the wait isn't the model's: " + queued);
         }
     }
 
