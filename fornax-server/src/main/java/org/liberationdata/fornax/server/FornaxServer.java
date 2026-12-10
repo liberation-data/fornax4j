@@ -1938,8 +1938,9 @@ public final class FornaxServer implements AutoCloseable {
          * requests that name none; the first stems model, stem separation's). A reference or path is loaded for stem
          * separation when its GGUF header is stems.cpp's, for reranking when its header's pooling type is rank, for
          * embeddings when it says it is an embedding model, and for chat when the type says otherwise; with no pooling
-         * type, for embeddings when its name says "embed", else for chat (and before it is downloaded, with no header to
-         * read, for stem separation when its name says "demucs", for reranking when it says "rerank").
+         * type, for embeddings when its name says "embed", else for chat, but for an embedding or reranking model's
+         * encoder (BERT and the like), which pools nothing then and is refused (#748); and before it is downloaded, with
+         * no header to read, for stem separation when its name says "demucs", for reranking when it says "rerank".
          */
         public Builder model(String model) { models.add(Objects.requireNonNull(model, "model").strip()); return this; }
 

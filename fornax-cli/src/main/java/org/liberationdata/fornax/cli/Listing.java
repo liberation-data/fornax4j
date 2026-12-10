@@ -50,13 +50,15 @@ final class Listing {
      * What a GGUF in the cache is, by its header and a speech projector beside it ({@link ModelKinds#beside}), as
      * {@link LocalModels} decides it: {@value #CHAT} for a language model fornax chat runs; the server's endpoint for
      * an embedding model, a reranker or a stems.cpp model; an image, video, speech or speech-recognition model's file,
-     * which only its catalogue set runs; an encoder that other models use; else unknown, saying why, never chat.
+     * which only its catalogue set runs; an encoder that other models use, or an embedding model's that pools nothing;
+     * else unknown, saying why, never chat.
      */
     static String what(String ref, Path gguf) {
         Map<String, Object> h = ModelKinds.beside(GgufHeader.read(gguf), gguf);
         if (h.isEmpty()) return "unknown: no GGUF header to read";
         String arch = GgufHeader.architecture(h).orElse("no architecture");
         if (GgufHeader.encoderOnly(h).isPresent()) return "an encoder that other models use (" + arch + ")";
+        if (GgufHeader.unpooled(h).isPresent()) return LocalModels.unpooled(arch);
         var use = ModelKinds.use(h);
         if (use.isEmpty()) return "unknown: its header doesn't say (" + arch + ", no tokenizer)";
         return switch (LocalModels.use(ref, h)) {

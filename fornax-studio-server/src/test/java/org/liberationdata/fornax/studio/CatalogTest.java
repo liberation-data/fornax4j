@@ -101,6 +101,9 @@ class CatalogTest {
                 GgufHeaderTest.gguf("general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"));
         for (String arch : GgufHeader.ENCODER_ARCHITECTURES)
             bytes("some/" + arch + "-GGUF", "a", arch + "-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", arch));
+        // an embedding model's encoder with no pooling type (an older MiniLM conversion), whose name doesn't say "embed" (#748)
+        bytes("someone/all-MiniLM-L6-v2-GGUF", "a", "all-MiniLM-L6-v2-Q8_0.gguf",
+                GgufHeaderTest.gguf("general.architecture", "bert", "tokenizer.ggml.model", "bert"));
         assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"),
                 new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
     }

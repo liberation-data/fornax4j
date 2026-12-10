@@ -944,7 +944,10 @@ reranker (its pooling type is rank, as Qwen3-Reranker's is), for embeddings when
 pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat only when it is a
 language model llama.cpp's chat path loads: its header has a tokenizer (`tokenizer.ggml.model`), and its architecture
 is none of those known to be something else. A language model's header without a pooling type leaves it to the name:
-one with "embed" in it is loaded for embeddings, any other for chat. Only a header says a GGUF is a reranker, as
+one with "embed" in it is loaded for embeddings, any other for chat. An embedding or reranking model's encoder (`bert`,
+`nomic-bert`, `jina-bert-v2`, `modern-bert` and the like) without one, as older conversions of MiniLM and BGE are, is
+neither: llama.cpp pools nothing with it, so it is refused, saying so, and isn't listed; a conversion that sets its
+pooling type runs. Only a header says a GGUF is a reranker, as
 llama.cpp reranks by it alone; the name (its file or repository name, with "rerank" in it) says so only until a
 reference is downloaded, as a name with "demucs" in it says a GGUF is for stem separation, and a reference not yet
 downloaded is taken for chat by its name until its header is here to read.

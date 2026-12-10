@@ -128,8 +128,8 @@ class LocalModelsTest {
 
     /**
      * A path's file name says "rerank", not the folder it is in, and only with no header to read: a chat GGUF kept in
-     * a folder named for reranking, or named for one with no rank pooling in its header, is still for chat, and found
-     * for it.
+     * a folder named for reranking is still for chat, and found for it. A BERT GGUF named for one with no pooling type
+     * in its header is no reranker, as llama.cpp couldn't rerank with it, and no chat model either: refused (#748).
      */
     @Test void aFolderNamedRerankDoesntMakeAChatModelAReranker() throws Exception {
         Files.createDirectories(dir.resolve("rerank-tests"));
@@ -138,8 +138,9 @@ class LocalModelsTest {
         var m = models(false, chat, named);
         assertEquals(Capability.CHAT, m.use(chat));
         assertEquals("CHAT:" + chat, m.find(chat, Capability.CHAT, false).key());
-        assertEquals(Capability.CHAT, m.use(named), "a header without rank pooling: llama.cpp couldn't rerank it, whatever its name");
-        assertEquals("CHAT:" + named, m.find(named, Capability.CHAT, false).key());
+        assertNotEquals(Capability.RERANK, m.use(named), "a header without rank pooling: llama.cpp couldn't rerank it, whatever its name");
+        for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK))
+            assertTrue(badRequest(() -> m.find(named, use, false)).startsWith(named + " is " + LocalModels.unpooled("bert")), use.name());
         assertEquals(Capability.RERANK, LocalModels.use(dir.resolve("rerank-tests/absent-reranker.gguf").toString(), Optional.empty()),
                 "with no header to read, its own file name still says so");
     }

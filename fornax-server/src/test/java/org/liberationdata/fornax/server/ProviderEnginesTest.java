@@ -120,7 +120,9 @@ class ProviderEnginesTest {
             assertEquals("rerank", listedKind(e, reranker), "a reranker is neither an embedding model, whatever its name, nor chat");
             assertEquals(List.of("rerank"), e.models().stream().filter(m -> m.id().equals(reranker)).findFirst().orElseThrow().capabilities());
             assertEquals("chat", listedKind(e, chat));
-            assertEquals("embedding", listedKind(e, silent), "no pooling type: the name decides, as before");
+            // an encoder with no pooling type pools nothing, so llama.cpp neither embeds nor chats with it: not listed
+            // (#748), whatever its name says
+            assertTrue(e.models().stream().noneMatch(m -> m.id().equals(silent)), "no pooling type: nothing runs it");
         }
     }
 

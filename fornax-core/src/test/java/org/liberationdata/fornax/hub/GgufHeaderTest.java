@@ -117,6 +117,23 @@ public class GgufHeaderTest {
         assertFalse(GgufHeader.reranker(dir.resolve("missing.gguf")));
     }
 
+    /**
+     * A text encoder that pools, with no pooling type in its header (an older conversion's BERT, MiniLM or BGE) or
+     * none, is unpooled, for each such architecture llama.cpp has (#748); with one that embeds or reranks it isn't, nor
+     * is a decoder or an encoder for another model, with or without one.
+     */
+    @Test void anEncoderThatPoolsNothingIsUnpooled() {
+        for (String arch : GgufHeader.POOLING_ARCHITECTURES) {
+            assertEquals(Optional.of(arch), GgufHeader.unpooled(Map.of("general.architecture", arch, "tokenizer.ggml.model", "bert")), arch);
+            assertEquals(Optional.of(arch), GgufHeader.unpooled(Map.of("general.architecture", arch, arch + ".pooling_type", 0L)), arch + ", none");
+            assertEquals(Optional.empty(), GgufHeader.unpooled(Map.of("general.architecture", arch, arch + ".pooling_type", 1L)), arch + ", mean");
+            assertEquals(Optional.empty(), GgufHeader.unpooled(Map.of("general.architecture", arch, arch + ".pooling_type", 4L)), arch + ", rank");
+        }
+        assertEquals(Optional.empty(), GgufHeader.unpooled(Map.of("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")));
+        assertEquals(Optional.empty(), GgufHeader.unpooled(Map.of("general.architecture", "t5encoder")));
+        assertEquals(Optional.empty(), GgufHeader.unpooled(Map.of()));
+    }
+
     /** The pooling type by llama.h's name for it, of the header's own architecture; none for one it hasn't, or doesn't name. */
     @Test void thePoolingTypeIsNamedAsLlamaHNamesIt() {
         String[] names = {"none", "mean", "cls", "last", "rank"};

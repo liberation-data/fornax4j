@@ -233,6 +233,25 @@ public final class GgufHeader {
     public static final Set<String> ENCODER_ARCHITECTURES = Set.of("t5encoder", "clip");
 
     /**
+     * llama.cpp's text-encoder architectures that pool a text into one vector, embedding models and rerankers, which
+     * have no decoder, so none chats: BERT's (the sentence-transformers models, BGE, MiniLM), Nomic's, Jina's,
+     * ModernBERT, NeoBERT and EuroBERT. Their headers say which they are by their pooling types ({@link #embedding},
+     * {@link #reranker}); an older conversion that sets none is {@link #unpooled}.
+     */
+    public static final Set<String> POOLING_ARCHITECTURES = Set.of("bert", "modern-bert", "nomic-bert", "nomic-bert-moe",
+            "neo-bert", "jina-bert-v2", "jina-bert-v3", "eurobert");
+
+    /**
+     * The architecture of a text encoder that pools ({@link #POOLING_ARCHITECTURES}) whose header sets no pooling type
+     * that embeds or reranks: none at all, as older conversions (#748), or {@code none}. llama.cpp then pools nothing,
+     * so it neither embeds nor reranks, and with no decoder it doesn't chat. Empty for any other header.
+     */
+    public static Optional<String> unpooled(Map<String, Object> h) {
+        return h.get("general.architecture") instanceof String arch && POOLING_ARCHITECTURES.contains(arch)
+                && !reranker(h) && !embedding(h).orElse(false) ? Optional.of(arch) : Optional.empty();
+    }
+
+    /**
      * The architecture of a GGUF that is an encoder for another model to use, not a model of its own, by its header's
      * {@code general.architecture}: {@code t5encoder} (a text encoder that image and video models use, such as
      * UMT5-XXL) or {@code clip} (a projector, or an image model's text encoder). Empty for any other header, or a file

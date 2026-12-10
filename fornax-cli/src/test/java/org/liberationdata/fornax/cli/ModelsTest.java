@@ -2,6 +2,7 @@ package org.liberationdata.fornax.cli;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelFolders;
@@ -254,6 +255,8 @@ class ModelsTest {
         files.put("someone/Flux-GGUF:flux1-dev-Q8_0.gguf", new Object[]{"general.architecture", "flux"});
         files.put("someone/TTS-GGUF:tts-Q8_0.gguf", new Object[]{"general.architecture", "qwen3tts", "tokenizer.ggml.model", "gpt2"});
         files.put("someone/Odd-GGUF:odd-Q8_0.gguf", new Object[]{"general.architecture", "qwen3"});
+        // an older MiniLM conversion: a BERT encoder with no pooling type, which pools nothing (#748)
+        files.put("someone/MiniLM-GGUF:all-MiniLM-L6-v2-Q8_0.gguf", new Object[]{"general.architecture", "bert", "tokenizer.ggml.model", "bert"});
         // a TTS and a speech-recognition model on chat architectures, told by the projector beside each (#736)
         files.put("someone/Orpheus-GGUF:orpheus-Q8_0.gguf", new Object[]{"general.architecture", "llama", "tokenizer.ggml.model", "llama"});
         files.put("someone/Orpheus-GGUF:mmproj-orpheus-F16.gguf", new Object[]{"clip.has_gen_audio_encoder", true});
@@ -277,6 +280,7 @@ class ModelsTest {
         assertEquals("an image or video model's weights (flux): only its catalogue set runs it", said.get("someone/Flux-GGUF:flux1-dev-Q8_0.gguf"));
         assertEquals("a text-to-speech model (qwen3tts): only its catalogue set runs it", said.get("someone/TTS-GGUF:tts-Q8_0.gguf"));
         assertEquals("unknown: its header doesn't say (qwen3, no tokenizer)", said.get("someone/Odd-GGUF:odd-Q8_0.gguf"));
+        assertEquals(LocalModels.unpooled("bert"), said.get("someone/MiniLM-GGUF:all-MiniLM-L6-v2-Q8_0.gguf"));
         assertEquals("a text-to-speech model (llama): only its catalogue set runs it", said.get("someone/Orpheus-GGUF:orpheus-Q8_0.gguf"));
         assertEquals("a speech-recognition model (qwen3): only its catalogue set runs it", said.get("someone/Asr-GGUF:asr-Q8_0.gguf"));
         assertEquals("chat", said.get("someone/Chat-GGUF:c-Q8_0.gguf"));
@@ -284,7 +288,7 @@ class ModelsTest {
         assertTrue(s.lines().anyMatch(l -> l.contains("someone/LTX-Video-GGUF:ltx-Q8_0.gguf") && l.endsWith("only its catalogue set runs it")), s);
         var ps = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
         for (String spec : List.of("someone/LTX-Video-GGUF:ltx-Q8_0.gguf", "someone/Flux-GGUF:flux1-dev-Q8_0.gguf",
-                "someone/TTS-GGUF:tts-Q8_0.gguf", "someone/Odd-GGUF:odd-Q8_0.gguf", "someone/Orpheus-GGUF:orpheus-Q8_0.gguf",
+                "someone/TTS-GGUF:tts-Q8_0.gguf", "someone/Odd-GGUF:odd-Q8_0.gguf", "someone/MiniLM-GGUF:all-MiniLM-L6-v2-Q8_0.gguf", "someone/Orpheus-GGUF:orpheus-Q8_0.gguf",
                 "someone/Asr-GGUF:asr-Q8_0.gguf")) {
             var refused = assertThrows(Main.Failure.class, () -> Models.fetch(spec, CHAT, "chat", true, hub, ps, false), spec);
             assertTrue(refused.getMessage().startsWith(spec + " is "), refused.getMessage());
