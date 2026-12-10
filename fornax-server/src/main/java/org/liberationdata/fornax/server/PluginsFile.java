@@ -33,7 +33,8 @@ import java.util.regex.Pattern;
  * plugin.echo.greeting = hello
  * </pre>
  *
- * Nothing else is taken: an unknown line is refused, rather than a misspelt setting ignored.
+ * Nothing else is taken: an unknown line is refused, rather than a misspelt setting ignored, and so is a line given
+ * twice, rather than the first dropped.
  */
 final class PluginsFile {
     /** A plugin's name: what {@code ServerPlugin.name()} must be. */
@@ -59,11 +60,18 @@ final class PluginsFile {
      * @throws IllegalArgumentException for a file that can't be read, or a line that isn't right, saying which
      */
     static List<Entry> read(Path file) {
-        Properties p = new Properties();
+        List<String> twice = new ArrayList<>();
+        Properties p = new Properties() {   // a line given twice: the first would be dropped unsaid
+            @Override public synchronized Object put(Object key, Object value) {
+                if (containsKey(key)) twice.add((String) key);
+                return super.put(key, value);
+            }
+        };
         try (Reader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) { p.load(r); }
         catch (IOException | IllegalArgumentException e) {
             throw new IllegalArgumentException("plugins file " + file + " can't be read: " + e.getMessage(), e);
         }
+        if (!twice.isEmpty()) throw bad(file, twice.getFirst(), "is given twice");
         Path folder = file.toAbsolutePath().getParent();
         Map<String, Map<String, String>> plugins = new TreeMap<>();
         Path dir = folder;

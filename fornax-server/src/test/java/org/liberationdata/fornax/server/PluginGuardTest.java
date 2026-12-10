@@ -100,6 +100,7 @@ class PluginGuardTest {
     @Test void aListenerOnPortZeroIsCheckedAgainstThePortItGot() {
         var unknown = new HostedPlugin.Checks(true, Set.of(), null, () -> -1);
         assertEquals(403, unknown.admitOrigin("GET", HOST, null).refusal().status(), "no port yet: nothing is let in");
+        assertEquals(403, unknown.admitOrigin("GET", "127.0.0.1:-1", null).refusal().status(), "not even its sentinel");
         assertTrue(new HostedPlugin.Checks(true, Set.of(), null, () -> PORT).admitOrigin("GET", HOST, null).admitted());
     }
 

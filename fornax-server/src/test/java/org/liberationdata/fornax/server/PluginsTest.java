@@ -303,7 +303,8 @@ class PluginsTest {
                 List.of("plugin.echo.jar = x.jar", "plugin.echo.sha256 = abc"), "must be 64 hex digits",
                 List.of("plugin.echo.jar = x.jar", pin, "plugin.echo.listen = 127.0.0.1"), "must be HOST:PORT",
                 List.of("plugin.echo.jar = x.jar", pin, "plugin.echo.listen = 127.0.0.1:70000"), "a port from 0 to 65535",
-                List.of("dir = "), "dir needs a folder");
+                List.of("dir = "), "dir needs a folder",
+                List.of("plugin.echo.jar = x.jar", pin, "plugin.echo.sha256 = " + "b".repeat(64)), "plugin.echo.sha256 is given twice");
         for (var e : bad.entrySet()) {
             Path f = PluginJars.file(dir, e.getKey());
             var thrown = assertThrows(IllegalArgumentException.class, () -> PluginsFile.read(f), e.getKey().toString());

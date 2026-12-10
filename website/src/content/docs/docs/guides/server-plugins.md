@@ -24,8 +24,9 @@ A plugin is code in the server's JVM. The JDK has had no in-process sandbox sinc
   naming the plugin and the jar. The jar is copied to a folder of the server's own as it is hashed, and loaded from
   that copy, so the bytes checked are the bytes that run.
 - **Each plugin has a class loader of its own that sees only the JDK and fornax-api**: none of the server's classes,
-  the engines', or another plugin's. A jar that packs fornax-api's classes in, or whose manifest's `Class-Path` names
-  more jars (which no pin would cover), is refused.
+  the engines', or another plugin's, so its libraries and theirs never clash. That keeps them apart, not out: like any
+  code in the JVM, a plugin can still reach the server's objects by reflection. A jar that packs fornax-api's classes
+  in, or whose manifest's `Class-Path` names more jars (which no pin would cover), is refused.
 - **A plugin's own listener binds to loopback** unless its operator sets another address, and the server refuses to
   start with one set to any other address unless the server has an API key (`--api-key` or `--keys`), which the
   plugin's [guard](#its-own-listener) then requires.
@@ -157,7 +158,7 @@ plugin.models-list.greeting = hello
 ```
 
 It is a Java properties file, so a backslash escapes: write a Windows path with `/` (or `\\`). A line the server
-doesn't take is refused, rather than a misspelt one ignored. A jar in `dir` that the file doesn't list isn't loaded.
+doesn't take is refused, rather than a misspelt one ignored, and so is a line given twice. A jar in `dir` that the file doesn't list isn't loaded.
 An app that starts the server itself gives the file to `FornaxServer.builder().plugins(path)`. Updating a plugin is
 replacing its jar and its pin, then restarting the server.
 

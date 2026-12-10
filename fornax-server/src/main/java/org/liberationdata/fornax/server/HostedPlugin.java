@@ -89,6 +89,8 @@ final class HostedPlugin implements PluginContext {
 
         private Admission check(Guard guard, String method, String host, String origin, String authorization) {
             Objects.requireNonNull(method, "method");
+            int listening = port.getAsInt();
+            if (listening < 1) host = null;   // no port known: no Host has it, "localhost:-1" included
             Headers h = new Headers();
             if (host != null) h.add("Host", host);
             if (origin != null) h.add("Origin", origin);
@@ -96,7 +98,7 @@ final class HostedPlugin implements PluginContext {
             boolean preflight = method.equals("OPTIONS") && origin != null;
             Headers cors = new Headers();
             guard.cors(h, cors, preflight);
-            ApiError refused = guard.check(h, port.getAsInt(), preflight).refusal();
+            ApiError refused = guard.check(h, listening, preflight).refusal();
             Map<String, String> headers = new LinkedHashMap<>();
             cors.forEach((k, v) -> headers.put(headerCase(k), String.join(", ", v)));
             return new Admission(refused == null ? null : new Admission.Refusal(refused.status,

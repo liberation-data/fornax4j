@@ -26,11 +26,14 @@ public final class Hosting {
     private Hosting() {}
 
     /**
-     * Called by {@link Fornax} alone, as its class loads.
+     * Called by {@link Fornax} alone, as its class loads: from anywhere else (a plugin's code, run before anything has
+     * loaded Fornax), it throws, or that code would be handed every plugin's providers.
      *
-     * @throws IllegalStateException if given already
+     * @throws IllegalStateException if given already, or not called by {@link Fornax}
      */
     public static synchronized void install(Access access) {
+        if (StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass() != Fornax.class)
+            throw new IllegalStateException("only Fornax gives its hosting access");
         if (Hosting.access != null) throw new IllegalStateException("Fornax's hosting access is given already");
         Hosting.access = Objects.requireNonNull(access, "access");
     }
