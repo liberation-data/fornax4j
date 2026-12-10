@@ -472,21 +472,21 @@ class LlamaProviderTest {
     @Test
     void aBertModelsPooledContextStopsAtItsOwn() throws Exception {
         String bert = gguf("bert.gguf", "general.architecture", "bert", "bert.context_length", 512L);
-        assertEquals(512, LlamaModel.pooledContext(bert, 2048));
-        assertEquals(256, LlamaModel.pooledContext(bert, 256));
-        assertEquals(0, LlamaModel.pooledContext(bert, 0));
-        assertEquals(512, LlamaModel.pooledContext(bert, LlamaModel.defaultContext(LlamaModel.Mode.EMBED)));
-        assertEquals(512, LlamaModel.pooledContext(bert, Integer.MAX_VALUE));
+        assertEquals(512, LlamaModel.positionsContext(bert, 2048));
+        assertEquals(256, LlamaModel.positionsContext(bert, 256));
+        assertEquals(0, LlamaModel.positionsContext(bert, 0));
+        assertEquals(512, LlamaModel.positionsContext(bert, LlamaModel.defaultContext(LlamaModel.Mode.EMBED)));
+        assertEquals(512, LlamaModel.positionsContext(bert, Integer.MAX_VALUE));
         String gpt2 = gguf("gpt2.gguf", "general.architecture", "gpt2", "gpt2.context_length", 1024L,
                 "gpt2.pooling_type", 1L);
-        assertEquals(1024, LlamaModel.pooledContext(gpt2, 8192));
+        assertEquals(1024, LlamaModel.positionsContext(gpt2, 8192));
         String starcoder = gguf("starcoder.gguf", "general.architecture", "starcoder", "starcoder.context_length", 8192L);
-        assertEquals(8192, LlamaModel.pooledContext(starcoder, 32768));
+        assertEquals(8192, LlamaModel.positionsContext(starcoder, 32768));
         String noLength = gguf("bert-no-length.gguf", "general.architecture", "bert");
-        assertEquals(2048, LlamaModel.pooledContext(noLength, 2048));
+        assertEquals(2048, LlamaModel.positionsContext(noLength, 2048));
         String nomic = gguf("nomic.gguf", "general.architecture", "nomic-bert", "nomic-bert.context_length", 2048L);
-        assertEquals(8192, LlamaModel.pooledContext(nomic, 8192));
-        assertEquals(2048, LlamaModel.pooledContext(dir.resolve("absent.gguf").toString(), 2048));
+        assertEquals(8192, LlamaModel.positionsContext(nomic, 8192));
+        assertEquals(2048, LlamaModel.positionsContext(dir.resolve("absent.gguf").toString(), 2048));
     }
 
     /**

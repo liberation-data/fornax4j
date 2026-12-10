@@ -753,16 +753,15 @@ public final class LlamaModel implements FailableModel {
     public static int defaultContext(Mode mode) { return mode == Mode.CHAT ? 8192 : 2048; }
 
     /**
-     * The largest context a pooled (EMBED or RERANK) model is given: contextSize, but no more than the positions a
-     * model with a learnt position table has ({@link GgufHeader#learntPositions}), as BERT's
-     * {@code bert.context_length} (often 512). Such a model learnt one position embedding for each token up to that
-     * length and has none past it, so a longer text is refused as too long, as any text longer than the context is.
-     * llama.cpp pools any architecture whose GGUF sets a pooling type, so the rule goes by architecture, not by BERT
-     * alone. Other architectures place tokens by rotation or bias, with no such table, so theirs is left as asked. 0
-     * or less (the model's own, its trained length) is kept, and so is the size asked for a file whose header can't be
-     * read.
+     * The largest context a model is given, in any mode: contextSize, but no more than the positions a model with a
+     * learnt position table has ({@link GgufHeader#learntPositions}), as BERT's {@code bert.context_length} (often 512)
+     * or GPT-2's {@code gpt2.context_length} (1024). Such a model learnt one position embedding for each token up to
+     * that length and has none past it, so a longer text is refused as too long, as any text longer than the context
+     * is, and a chat ends with "length" there. Other architectures place tokens by rotation or bias, with no such
+     * table, so theirs is left as asked. 0 or less (the model's own, its trained length) is kept, and so is the size
+     * asked for a file whose header can't be read. For a model with slots, it is each slot's context.
      */
-    static int pooledContext(String ggufPath, int contextSize) {
+    static int positionsContext(String ggufPath, int contextSize) {
         if (contextSize <= 0) return contextSize;
         OptionalInt positions = GgufHeader.learntPositions(GgufHeader.read(Path.of(ggufPath)));
         return positions.isPresent() ? Math.min(contextSize, positions.getAsInt()) : contextSize;
@@ -859,7 +858,8 @@ public final class LlamaModel implements FailableModel {
         try {
         if (slots > 1) {
             try (Arena a = Arena.ofConfined()) {
-                handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize, slots);
+                handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
+                        positionsContext(ggufPath, contextSize), slots);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_batched: " + error());
             } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
             vision = takesAudio = false;
@@ -881,12 +881,14 @@ public final class LlamaModel implements FailableModel {
         try (Arena a = Arena.ofConfined()) {
             if (mode != Mode.CHAT) {
                 handle = (MemorySegment) N.CREATE_POOLED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
-                        pooledContext(ggufPath, contextSize), mode == Mode.RERANK ? 1 : 0);
+                        positionsContext(ggufPath, contextSize), mode == Mode.RERANK ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_pooled: " + error());
             } else {
                 handle = mmprojPath == null
-                        ? (MemorySegment) N.CREATE.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize)
-                        : (MemorySegment) N.CREATE_MM.invokeExact(NativeLibrary.cString(a, ggufPath), NativeLibrary.cString(a, mmprojPath), gpuLayers, contextSize);
+                        ? (MemorySegment) N.CREATE.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
+                                positionsContext(ggufPath, contextSize))
+                        : (MemorySegment) N.CREATE_MM.invokeExact(NativeLibrary.cString(a, ggufPath), NativeLibrary.cString(a, mmprojPath), gpuLayers,
+                                positionsContext(ggufPath, contextSize));
                 if (handle.equals(MemorySegment.NULL))
                     throw new IllegalStateException((mmprojPath == null ? "fornax_llama_create: " : "fornax_llama_create_mm: ") + error());
             }
