@@ -136,7 +136,7 @@ As the server stops, it calls each plugin's `stop`, all at once, before the mode
 seconds at most (less when `--shutdown-seconds` gives less): a plugin still stopping then is interrupted, named in the
 log, and left. A plugin still in `start` as the server stops is waited for in the same time, and stopped if its
 `start` returns; past that its `start` is interrupted. Its `Fornax` is closed after, so nothing it left running can
-load a model as the pool closes.
+open, list or load a model through it as the pool closes; a model it opened before is cut off as the engines close.
 
 ## Installing a plugin
 

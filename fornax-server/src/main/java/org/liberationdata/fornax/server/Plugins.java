@@ -352,8 +352,8 @@ final class Plugins implements AutoCloseable {
      * Stops each plugin started and not stopped, all at once, each on a thread of its own, waiting {@code timeout} at
      * most for them all: one still stopping then is interrupted, named in the log, and left. One still starting is
      * waited for in the same time, and stopped if its start returns; past the time its start is interrupted. No plugin
-     * starts after this begins. Then each one's {@code Fornax} is ended, so that what it left running can't load or use
-     * a model as the pool closes.
+     * starts after this begins. Then each one's {@code Fornax} is ended, so that what it left running can't open, list
+     * or load a model through it as the pool closes; a model it opened before is cut off as the engines close.
      *
      * @return the names of those not stopped in time
      */

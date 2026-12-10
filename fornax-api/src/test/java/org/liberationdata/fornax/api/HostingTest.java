@@ -23,7 +23,9 @@ class HostingTest {
         assertEquals(before, FakeProvider.closed.get());
         assertEquals(List.of("echo"), fornax.models().stream().map(ModelInfo::id).toList(), "still open");
 
+        Chat opened = fornax.chat("echo");
         Hosting.end(fornax);
+        assertEquals("hi", opened.chat(List.of(Message.user("hi"))).text(), "opened before: the host cuts it off");
         var e = assertThrows(IllegalStateException.class, fornax::models);
         assertEquals("this Fornax is closed", e.getMessage());
         assertEquals(before, FakeProvider.closed.get(), "ending it leaves the providers to the host");
