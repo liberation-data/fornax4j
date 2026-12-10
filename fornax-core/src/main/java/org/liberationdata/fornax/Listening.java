@@ -33,15 +33,18 @@ import java.util.function.Consumer;
  *
  * <p><b>When it reads.</b> While speech goes on: 160 ms after it starts, then every 400 ms of new audio, each time from
  * the utterance's start to now, giving a Partial. A model that falls behind skips the readings it missed: the next
- * takes all the new audio at once. When speech stops, the utterance up to 200 ms after it is read once, ahead of time,
- * so that the Final is ready the moment the silence reaches the endpointing time; speech that starts again first
- * throws that reading away. A window that fills (30 s of speech without such a pause) is cut at the end of its last
- * settled word, and the rest goes on in the next.
+ * takes all the new audio at once. When speech stops, the utterance up to 200 ms after it (less, if a sound comes
+ * sooner) is read once, ahead of time, so that the Final is ready the moment the silence reaches the endpointing time;
+ * speech that starts again first throws that reading away. A window that fills (30 s of speech without such a pause)
+ * is cut at the end of its last settled word, and the rest goes on in the next, from the next word's lead-in if a
+ * silence comes first. Every path reads by one rule ({@link #heard}): a reading never starts more than the lead-in
+ * before speech, never runs past its tail, and audio with no speech in it isn't read at all.
  *
  * <p><b>Flushing.</b> {@link #finish()} is a marker in the audio, taken in its turn: the utterance so far is settled
  * there, up to the last sample fed (less the resampler's millisecond or two of lag at another rate, which goes with
  * the audio after), and the stream goes on. Speech still going on at the marker goes on as a new utterance from it;
- * the next utterance never reaches back, by its lead-in, into audio already settled.
+ * the next utterance never reaches back, by its lead-in, into audio already settled. In a silence, the last two
+ * frames aren't settled, as the detector may yet hear speech start in them.
  *
  * <p><b>Threads.</b> {@link #feed} only queues the audio. A worker thread of its own (8 MB of stack, as a model's
  * thread has, since engines recurse deeply in native code) resamples, detects and decodes; {@link EventDelivery}'s
@@ -125,6 +128,8 @@ final class Listening implements TranscriptionStream {
     private long settledTo;
     /** Where the last speech ended, and where to read it ahead of its endpoint. */
     private long readAheadAt;
+    /** The end of the last frame the detector heard as speech, during speech: a reading must reach past it. */
+    private long voicedTo;
     private long nextPartial;
     /** The utterance read ahead of its endpoint, while no speech has started since; null otherwise. */
     private Heard ahead;
@@ -295,8 +300,11 @@ final class Listening implements TranscriptionStream {
                     throw new IllegalStateException("the voice detector gave " + p.length + " probabilities for "
                             + whole / fs + " frames");
                 for (float probability : p) {
+                    if (!endpointing.speech() && probability >= Endpointing.ON)   // the tail stops short of the next
+                        readAheadAt = Math.min(readAheadAt, now - fs);           // sound, which may start a frame early
                     now += fs;
                     for (Endpointing.Change c : endpointing.frame(probability)) change(c);
+                    if (endpointing.speech() && probability >= Endpointing.OFF) voicedTo = now;
                     afterFrame();
                 }
             }
@@ -310,9 +318,9 @@ final class Listening implements TranscriptionStream {
                 delivery.event(new ListenEvent.SpeechStarted(seconds(c.at())));
                 speech = true;
                 ahead = null;   // the speaker went on: what was read ahead is cut short
-                if (!open) {
+                if (!open || !voiced(windowStart)) {   // a window with no speech in it yet starts at this one's lead-in
+                    windowStart = Math.max(open ? windowStart : Math.max(bufferStart, settledTo), c.at() - LEAD_IN);
                     open = true;
-                    windowStart = Math.max(Math.max(bufferStart, settledTo), c.at() - LEAD_IN);
                     trim(windowStart);
                     agreement.reset();
                 }
@@ -326,7 +334,8 @@ final class Listening implements TranscriptionStream {
             }
             case ENDPOINT -> {
                 if (!open) return;
-                Heard h = ahead != null ? ahead : read(windowStart, Math.min(readAheadAt, now));
+                Heard h = heard(now);
+                if (h == null) h = nothing(windowStart);   // a turn whose words are settled already ends with none
                 settle(h, h.decoded.words(), h.to, true);
                 open = false;
                 ahead = null;
@@ -336,33 +345,35 @@ final class Listening implements TranscriptionStream {
 
     /**
      * After each frame: a full window is cut, and the end of speech is read ahead of its endpoint. A window that fills
-     * after the speech has ended is settled whole, up to its tail, so the silence after it is never read: with no
-     * endpointing the utterance is closed; with it, the utterance goes on, empty, to the endpoint that ends the turn.
+     * after the speech has ended is settled whole, up to its tail ({@link #heard}), so the silence after it is never
+     * read: with no endpointing the utterance is closed; with it, the utterance goes on, empty, to the endpoint that
+     * ends the turn, unless speech starts again first, which starts the window afresh at its lead-in.
      */
     private void afterFrame() {
         if (!open) return;
         if (now - windowStart >= window - STEP) {
             if (speech) cut();
             else {
-                Heard h = ahead != null ? ahead : read(windowStart, Math.min(readAheadAt, now));
-                settle(h, h.decoded.words(), h.to, false);
+                Heard h = heard(now);
+                if (h != null) settle(h, h.decoded.words(), h.to, false);
                 ahead = null;
                 if (options.endpointingMs() == null) open = false;
                 else {   // its endpoint, still to come, ends the turn with what follows: none of the speech
-                    windowStart = h.to;
+                    windowStart = Math.max(windowStart, Math.min(readAheadAt, now));
                     trim(windowStart);
                     agreement.reset();
                 }
             }
         }
         else if (!speech && ahead == null && options.endpointingMs() != null && now >= readAheadAt)
-            ahead = read(windowStart, readAheadAt);
+            ahead = heard(now);   // the speech up to its tail; nothing, if the window has none
     }
 
     /** Once the worker has caught up with the audio: a Partial, if one is due. */
     private void partial() {
         if (!options.interim() || !open || !speech || now < nextPartial) return;
-        Heard h = read(windowStart, now);
+        Heard h = heard(now);
+        if (h == null) return;   // no speech in the window yet, since a cut or a finish()
         agreement.hypothesis(h.decoded.words());
         delivery.event(new ListenEvent.Partial(text(agreement.guess(h.decoded.words())), seconds(h.from), seconds(h.to)));
         nextPartial = now + STEP;
@@ -370,22 +381,29 @@ final class Listening implements TranscriptionStream {
 
     /**
      * A full window: settled up to the end of its last committed word, else of the last word read now that ends clear
-     * of the window's end (a word that runs into it may be cut off), else all of it; the rest is read again in the
-     * next window, which starts there.
+     * of the window's end (a word that runs into it may be cut off), else of none of them, so long as that moves the
+     * window on by {@link #MIN_CUT}; else all of it. The rest is read again in the next window, which starts there, or
+     * after a silence at the lead-in of the first word after it, so it never starts with more silence than speech has.
      */
     private void cut() {
-        Heard h = read(windowStart, now);
+        Heard h = heard(now);   // never nothing: a full window of speech
         List<Transcription.Word> committed = agreement.committed(), heard = h.decoded.words();
         List<Transcription.Word> words = heard;
         long cutAt = now;
         int clear = heard.size();
         while (clear > 0 && windowStart + samples(heard.get(clear - 1).end()) > now - STEP) clear--;
-        if (!committed.isEmpty() && samples(committed.getLast().end()) >= MIN_CUT) {
-            words = committed;
-            cutAt = windowStart + samples(committed.getLast().end());
-        } else if (clear > 0 && samples(heard.get(clear - 1).end()) >= MIN_CUT) {
-            words = heard.subList(0, clear);
-            cutAt = windowStart + samples(heard.get(clear - 1).end());
+        for (List<Transcription.Word> settled : List.of(committed, heard.subList(0, clear), List.<Transcription.Word>of())) {
+            long at = settled.isEmpty() ? 0 : samples(settled.getLast().end());
+            for (Transcription.Word w : heard)   // the first word after them, by its middle, as agreement goes on
+                if (samples((w.start() + w.end()) / 2) > at) {
+                    at = Math.max(at, samples(w.start()) - LEAD_IN);
+                    break;
+                }
+            if (at >= MIN_CUT) {
+                words = settled;
+                cutAt = windowStart + at;
+                break;
+            }
         }
         cutAt = Math.min(cutAt, now);
         settle(h, words, cutAt, false);
@@ -397,17 +415,19 @@ final class Listening implements TranscriptionStream {
     }
 
     /**
-     * A {@link #finish()}: the utterance so far is settled up to the last sample taken in, and {@code done} completes
-     * once that Final is given (at once, after the events before it, when there is none). Speech going on at the
+     * A {@link #finish()}: the utterance so far is settled up to the last sample taken in (in a silence, up to its last
+     * two frames, in which speech may yet start), and {@code done} completes once that Final is given (at once, after
+     * the events before it, when there is none: no speech since the last, or no words in it). Speech going on at the
      * marker goes on as a new utterance from there.
      */
     private void flush(CompletableFuture<Void> done) {
         if (open) {
             long end = bufferEnd();
-            // after the speech has ended, only up to its tail: the silence since is never read
-            Heard h = speech ? read(windowStart, end) : ahead != null ? ahead : read(windowStart, Math.min(readAheadAt, end));
-            if (h.to > h.from) settle(h, h.decoded.words(), h.to, false);   // nothing since the last: no Final
-            settledTo = Math.max(settledTo, end);   // past what was read ahead: the silence after it too
+            Heard h = heard(end);
+            if (h != null) settle(h, h.decoded.words(), h.to, false);   // no speech since the last: no Final
+            // past what was read ahead: the silence after it too, all but the frames in which the detector may yet
+            // hear speech start
+            settledTo = Math.max(settledTo, speech ? end : Math.min(end, now - (long) Endpointing.START_FRAMES * vad.frameSamples()));
             agreement.reset();
             ahead = null;
             open = speech;
@@ -430,19 +450,36 @@ final class Listening implements TranscriptionStream {
     private record Heard(WindowDecoder.Decoded decoded, long from, long to) {}
 
     /**
-     * The decoder's reading of the audio from {@code from} to {@code to}, with the prompt and language as they are now.
+     * The one rule for what a reading may cover, whichever path reads (a Partial, a cut, the read ahead, an endpoint, a
+     * window full after speech, a finish()): from {@link #windowStart}, which never reaches before the speech's
+     * lead-in nor into audio settled already, to {@code upTo} while speech goes on, or once it has ended to no further
+     * than its tail ({@link #readAheadAt}), so the silence after speech is never read. A span with less than a frame
+     * the detector heard as speech in it is nothing: null, not read at all, and so no Final. A span the reading ahead
+     * covers exactly is that reading, not read again.
      *
+     * @param upTo the end of the audio the caller would settle or show: {@link #now}, or at a finish() all taken in
      * @throws CancellationException once the stream is closed or has failed
      */
-    private Heard read(long from, long to) {
+    private Heard heard(long upTo) {
+        long from = windowStart, to = speech ? upTo : Math.min(upTo, readAheadAt);
+        if (to - from < vad.frameSamples() || !voiced(from)) return null;
+        if (ahead != null && ahead.from == from && ahead.to == to) return ahead;
         synchronized (lock) { if (!going()) throw new CancellationException("the transcription stream was stopped"); }
-        to = Math.max(to, from);   // speech that ended before a cut: the window after it has none of it
-        if (to - from < vad.frameSamples()) return new Heard(new WindowDecoder.Decoded(List.of(), null), from, to);
         float[] pcm = Arrays.copyOfRange(buffer, (int) (from - bufferStart), (int) (to - bufferStart));
         return new Heard(decoder.decode(pcm, prompt(), language), from, to);
     }
 
-    /** Gives a Final of {@code words} of a reading, up to {@code end}, and keeps its text and language for later readings. */
+    /** Whether the audio after {@code from} has a frame of speech in it, as the detector heard it. */
+    private boolean voiced(long from) { return voicedTo - from >= vad.frameSamples(); }
+
+    /** A reading of nothing, at {@code at}: for an endpoint whose turn has no words left to settle. */
+    private static Heard nothing(long at) { return new Heard(new WindowDecoder.Decoded(List.of(), null), at, at); }
+
+    /**
+     * Gives a Final of {@code words} of a reading, up to {@code end}, and keeps its text and language for later
+     * readings. A Final with no words is given only where it ends a turn: elsewhere, a reading with none settles its
+     * audio without one.
+     */
     private void settle(Heard h, List<Transcription.Word> words, long end, boolean endOfSpeech) {
         double base = seconds(h.from);
         List<Transcription.Word> timed = new ArrayList<>(words.size());
@@ -450,7 +487,8 @@ final class Listening implements TranscriptionStream {
             timed.add(new Transcription.Word(w.text(), base + w.start(), base + w.end(), w.probability()));
         String text = text(words);
         String heardIn = h.decoded.language() != null ? h.decoded.language() : language;
-        delivery.event(new ListenEvent.Final(new Transcription(text, heardIn, timed), base, seconds(end), endOfSpeech));
+        if (endOfSpeech || !text.isEmpty())
+            delivery.event(new ListenEvent.Final(new Transcription(text, heardIn, timed), base, seconds(end), endOfSpeech));
         if (!text.isEmpty()) {
             String all = said.isEmpty() ? text : said + " " + text;
             if (all.length() > CONTEXT_CHARS) {   // its last characters, from a word's start
@@ -486,6 +524,9 @@ final class Listening implements TranscriptionStream {
 
     /** The audio it keeps now, in samples at 16 kHz: for tests, that it stays within its window. */
     long bufferedSamples() { return buffered; }
+
+    /** Where the reading under way starts, in samples at 16 kHz: for tests, called by the decoder on the worker. */
+    long windowStart() { return windowStart; }
 
     private void append(float[] pcm, int from, int to) {
         int n = to - from;

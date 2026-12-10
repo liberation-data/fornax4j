@@ -39,8 +39,9 @@ public sealed interface ListenEvent {
     /**
      * What was said from {@code start} to {@code end}, settled: its words timed from the start of the stream, as
      * {@link #start} and {@link #end} are. Every Final is given, unless the caller falls so far behind that the stream
-     * fails ({@link Failed}). Its text is empty for speech that had no words in it (a cough), and at the end of a turn
-     * whose words a window cut settled already.
+     * fails ({@link Failed}). Only a Final that ends a turn ({@code endOfSpeech}) may have empty text: for a turn whose
+     * speech had no words in it (a cough), or whose words a window cut or a finish() settled already. Elsewhere, audio
+     * with no words in it gives no Final.
      *
      * @param endOfSpeech true where the speaker stopped for {@link ListenOptions#endpointingMs}: their turn is over.
      *                    False where it was cut for the model's window, in a long stretch of speech, or settled by
