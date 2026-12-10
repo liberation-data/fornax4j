@@ -4,7 +4,11 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.Speech;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -58,6 +62,18 @@ class TtsModelIT {
         assertFalse(chunks.isEmpty());
         assertEquals(a.left().length, chunks.stream().mapToInt(c -> c.left().length).sum());
         assertTrue(rms(a.left()) > 0.01);
+    }
+
+    /** Through fornax-api, the speech says where its call's time went: its first call loads the model, the next doesn't. */
+    @Test
+    void fornaxApisSpeechIsTimed() {
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            Speech cold = fornax.speaker("kokoro").speak("Hello.");
+            assertTrue(cold.timing().loaded().isPositive(), "loaded by its call: " + cold.timing());
+            assertTrue(cold.timing().ran().isPositive(), cold.timing().toString());
+            Speech warm = fornax.speaker("kokoro").speak("Hello.");
+            assertEquals(Duration.ZERO, warm.timing().loaded(), "loaded already: " + warm.timing());
+        }
     }
 
     /** The alias brings its mmproj; a reference to the model needs a reference (or path) to the mmproj too. */

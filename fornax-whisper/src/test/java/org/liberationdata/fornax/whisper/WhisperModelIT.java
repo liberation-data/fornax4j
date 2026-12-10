@@ -79,6 +79,7 @@ class WhisperModelIT {
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
             var t = fornax.transcriber("whisper-base.en").transcribe(audio.mono(), audio.sampleRate());
             assertFalse(t.words().isEmpty(), t.text());
+            assertTrue(t.timing().loaded().isPositive(), "its first call loads the model: " + t.timing());
             assertEquals(own.stream().map(Transcription.Word::text).toList(),
                     t.words().stream().map(Transcription.Word::text).toList());
             for (int i = 0; i < own.size(); i++) {

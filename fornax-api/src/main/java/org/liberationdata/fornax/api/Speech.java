@@ -10,12 +10,20 @@ import java.util.Objects;
  * Fornax4j Server sends carries it: in-process speech goes through that WAV too, and is rounded to it once resampled, so
  * the two sides hand back speech the same way. (A model may still vary from run to run: Kokoro's waveform does, though
  * not its length.)
+ *
+ * @param timing where the call's time went, in-process; null from a Fornax4j Server, and for speech made otherwise
  */
-public record Speech(float[] samples, int sampleRate) {
+public record Speech(float[] samples, int sampleRate, CallTiming timing) {
     public Speech {
         Objects.requireNonNull(samples, "samples");
         if (sampleRate <= 0) throw new IllegalArgumentException("sampleRate must be positive, not " + sampleRate);
     }
+
+    /** Speech with no timing: read from a WAV, or from a server. */
+    public Speech(float[] samples, int sampleRate) { this(samples, sampleRate, null); }
+
+    /** The same speech, with where its call's time went. */
+    public Speech withTiming(CallTiming timing) { return new Speech(samples, sampleRate, timing); }
 
     /** How long it lasts. */
     public double seconds() { return samples.length / (double) sampleRate; }

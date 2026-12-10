@@ -1468,6 +1468,7 @@ class FornaxTest {
             Speech s = fornax.speaker("kokoro").speak("Hello there.", "alloy", 1.5f);
             assertArrayEquals(new float[] {0, 16384 / 32768f, -32767 / 32768f}, s.samples());   // as 16 bits, read back
             assertEquals(24000, s.sampleRate());
+            assertNull(s.timing(), "a server doesn't report where its time went");
             assertEquals(Map.of("model", "kokoro", "input", "Hello there.", "voice", "alloy", "speed", 1.5, "response_format", "wav"),
                     Json.parse(seen.get("/v1/audio/speech")));
             fornax.speaker("kokoro").speak("Hi");

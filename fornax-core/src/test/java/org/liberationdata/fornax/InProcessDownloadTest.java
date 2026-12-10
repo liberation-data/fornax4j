@@ -242,6 +242,25 @@ class InProcessDownloadTest {
         }
     }
 
+    /**
+     * A call that downloads its model first doesn't count the download as the model's own time ({@code ran()}): its
+     * timing starts once the model is on disk.
+     */
+    @Test void aCallsDownloadIsntTheModelsOwnTime() throws Exception {
+        fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(200_000), true);
+        fake.pauseMillis = 20;   // 13 pieces of 16 KB: about a quarter of a second
+        shared.get(LocalRuntime.class, () -> new LocalRuntime(InProcessProviderTest.settings(hub().build(), true)));
+        try (var p = new Echo(shared, hub().build())) {
+            var timing = new org.liberationdata.fornax.internal.LoadListener.Timing();
+            long began = System.nanoTime();
+            p.call(REF, org.liberationdata.fornax.api.Capability.CHAT, timing, (InProcessProviderTest.Engine e) -> null);
+            Duration call = Duration.ofNanos(System.nanoTime() - began);
+            assertTrue(call.compareTo(Duration.ofMillis(200)) >= 0, "downloaded: " + call);
+            assertTrue(timing.get().ran().compareTo(Duration.ofMillis(100)) < 0, "the download isn't the model's: "
+                    + timing.get());
+        }
+    }
+
     @Test void aDownloadsIdIsItsSetsWithoutTheHub() {
         try (var p = provider(hub().offline(true).build())) {
             LocalRuntime runtime = shared.get(LocalRuntime.class, () -> { throw new AssertionError("made already"); });
