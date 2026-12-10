@@ -38,6 +38,11 @@ import java.util.function.Consumer;
  * throws that reading away. A window that fills (30 s of speech without such a pause) is cut at the end of its last
  * settled word, and the rest goes on in the next.
  *
+ * <p><b>Flushing.</b> {@link #finish()} is a marker in the audio, taken in its turn: the utterance so far is settled
+ * there, up to the last sample fed (less the resampler's millisecond or two of lag at another rate, which goes with
+ * the audio after), and the stream goes on. Speech still going on at the marker goes on as a new utterance from it;
+ * the next utterance never reaches back, by its lead-in, into audio already settled.
+ *
  * <p><b>Threads.</b> {@link #feed} only queues the audio. A worker thread of its own (8 MB of stack, as a model's
  * thread has, since engines recurse deeply in native code) resamples, detects and decodes; {@link EventDelivery}'s
  * thread runs the callback. The audio queued and the window together are held to the memory the stream holds ({@link
@@ -87,13 +92,18 @@ final class Listening implements TranscriptionStream {
     private final long capacity;
     private final Thread worker;
     private final EventDelivery delivery;
-    private final CompletableFuture<Void> finished = new CompletableFuture<>();
 
     private final Object lock = new Object();
-    private final ArrayDeque<float[]> inbound = new ArrayDeque<>();   // guarded by lock
-    private long inboundFrames;                                       // guarded by lock
-    private boolean closed, finishing;                                // guarded by lock
+    /** Audio ({@code float[]}) and flushes ({@link Flush}), in the order the caller gave them: guarded by lock. */
+    private final ArrayDeque<Object> inbound = new ArrayDeque<>();
+    private long inboundFrames;                                       // guarded by lock: the audio's
+    /** The flushes asked for whose futures haven't completed: guarded by lock. */
+    private final List<CompletableFuture<Void>> flushes = new ArrayList<>();
+    private boolean closed;                                           // guarded by lock
     private Throwable failure;                                        // guarded by lock
+
+    /** A {@link #finish()} in the audio: its future completes once what came before it is settled and given. */
+    private record Flush(CompletableFuture<Void> done) {}
     /** The worker's buffer, in samples at 16 kHz: counted against {@link #capacity} with the audio queued. */
     private volatile long buffered;
 
@@ -111,6 +121,8 @@ final class Listening implements TranscriptionStream {
     private boolean open;
     private long windowStart;
     private boolean speech;
+    /** The end of the audio settled so far: an utterance's lead-in never reaches back before it. */
+    private long settledTo;
     /** Where the last speech ended, and where to read it ahead of its endpoint. */
     private long readAheadAt;
     private long nextPartial;
@@ -123,8 +135,7 @@ final class Listening implements TranscriptionStream {
 
     /**
      * @param name     the threads' name: the worker's, and with {@code -events} the callback's
-     * @param onClosed run once the stream is done with the model, closed or failed or finished: to give back what it
-     *                 holds
+     * @param onClosed run once the stream is done with the model, closed or failed: to give back what it holds
      */
     Listening(String name, Decoder decoder, SpeechProbabilities vad, ListenOptions options, Consumer<ListenEvent> onEvent,
               Runnable onClosed) {
@@ -163,7 +174,6 @@ final class Listening implements TranscriptionStream {
         synchronized (lock) {
             if (closed) throw new IllegalStateException("this transcription stream is closed");
             if (failure != null) return;   // its Failed says why already
-            if (finishing) throw new IllegalStateException("finish() was called: this transcription stream takes no more audio");
             inbound.addLast(copy);
             inboundFrames += copy.length;
             if (inboundFrames + buffered * options.sampleRate() / RATE > capacity)
@@ -175,44 +185,52 @@ final class Listening implements TranscriptionStream {
     }
 
     @Override public CompletableFuture<Void> finish() {
+        CompletableFuture<Void> done = new CompletableFuture<>();
         synchronized (lock) {
             if (closed) throw new IllegalStateException("this transcription stream is closed");
-            if (!finishing) {
-                finishing = true;
-                lock.notifyAll();
-            }
+            if (failure != null) return CompletableFuture.failedFuture(failure);
+            flushes.add(done);
+            inbound.addLast(new Flush(done));
+            lock.notifyAll();
         }
-        return finished.copy();
+        return done.copy();
     }
 
     @Override public void close() {
+        List<CompletableFuture<Void>> waiting;
         synchronized (lock) {
             closed = true;
             inbound.clear();
             inboundFrames = 0;
+            waiting = List.copyOf(flushes);
+            flushes.clear();
             lock.notifyAll();
         }
         decoder.stop();
         delivery.close();
-        finished.completeExceptionally(new CancellationException("the transcription stream was closed"));
+        for (var f : waiting) f.completeExceptionally(new CancellationException("the transcription stream was closed"));
         if (Thread.currentThread() != worker && !delivery.isDeliveryThread()) ModelThread.joinUninterruptibly(worker);
     }
 
     /**
      * Ends the stream with {@code error}, as its last event, unless it is closed or failed already: the audio queued
-     * is dropped, a decode under way stopped, and {@link #finish()}'s future fails once the Failed is given.
+     * is dropped, a decode under way stopped, and the futures of {@link #finish()}es not yet done fail once the Failed
+     * is given.
      */
     private void fail(Throwable error) {
+        List<CompletableFuture<Void>> waiting;
         synchronized (lock) {
             if (closed || failure != null) return;
             failure = error;
             inbound.clear();
             inboundFrames = 0;
+            waiting = List.copyOf(flushes);
+            flushes.clear();
             lock.notifyAll();
         }
         decoder.stop();
         delivery.event(new ListenEvent.Failed(error));
-        delivery.then(() -> finished.completeExceptionally(error));
+        delivery.then(() -> waiting.forEach(f -> f.completeExceptionally(error)));
         delivery.end();
     }
 
@@ -221,22 +239,22 @@ final class Listening implements TranscriptionStream {
     private void work() {
         try {
             while (true) {
-                float[] chunk;
+                Object next;
                 boolean caughtUp;
                 synchronized (lock) {
-                    while (inbound.isEmpty() && !finishing && going()) {
+                    while (inbound.isEmpty() && going()) {
                         try { lock.wait(); } catch (InterruptedException ignored) {}
                     }
                     if (!going()) return;
-                    chunk = inbound.pollFirst();
-                    if (chunk != null) inboundFrames -= chunk.length;
+                    next = inbound.pollFirst();
+                    if (next instanceof float[] chunk) inboundFrames -= chunk.length;
                     caughtUp = inbound.isEmpty();
                 }
-                if (chunk == null) {   // finishing, with everything fed taken in
-                    finishUp();
-                    return;
+                if (next instanceof Flush f) {
+                    flush(f.done());
+                    continue;
                 }
-                take(resampler.feed(chunk));
+                take(resampler.feed((float[]) next));
                 if (caughtUp) partial();
             }
         } catch (Throwable t) {
@@ -280,7 +298,7 @@ final class Listening implements TranscriptionStream {
                 ahead = null;   // the speaker went on: what was read ahead is cut short
                 if (!open) {
                     open = true;
-                    windowStart = Math.max(bufferStart, c.at() - LEAD_IN);
+                    windowStart = Math.max(Math.max(bufferStart, settledTo), c.at() - LEAD_IN);
                     trim(windowStart);
                     agreement.reset();
                 }
@@ -315,7 +333,7 @@ final class Listening implements TranscriptionStream {
         if (!options.interim() || !open || !speech || now < nextPartial) return;
         Heard h = read(windowStart, now);
         agreement.hypothesis(h.decoded.words());
-        delivery.event(new ListenEvent.Partial(text(agreement.guess(h.decoded.words())), seconds(windowStart), seconds(now)));
+        delivery.event(new ListenEvent.Partial(text(agreement.guess(h.decoded.words())), seconds(h.from), seconds(h.to)));
         nextPartial = now + STEP;
     }
 
@@ -347,23 +365,31 @@ final class Listening implements TranscriptionStream {
         nextPartial = now;
     }
 
-    /** The audio has ended: what is left of the utterance is settled, then the caller's future completes. */
-    private void finishUp() {
-        take(resampler.flush());
+    /**
+     * A {@link #finish()}: the utterance so far is settled up to the last sample taken in, and {@code done} completes
+     * once that Final is given (at once, after the events before it, when there is none). Speech going on at the
+     * marker goes on as a new utterance from there.
+     */
+    private void flush(CompletableFuture<Void> done) {
         if (open) {
             long end = bufferEnd();
             Heard h = !speech && ahead != null ? ahead : read(windowStart, end);
             settle(h, h.decoded.words(), h.to, false);
-            open = false;
+            settledTo = Math.max(settledTo, end);   // past what was read ahead: the silence after it too
+            agreement.reset();
+            ahead = null;
+            open = speech;
+            if (open) {
+                windowStart = end;
+                trim(Math.min(windowStart, now));   // the detector hasn't heard past now
+                nextPartial = now + FIRST_STEP;
+            }
         }
-        // failed meanwhile by the callback, on a Final given before this step: the failure, not a completion
+        // failed meanwhile by the callback, on a Final given before this step: fail() fails it instead
         delivery.then(() -> {
-            Throwable failed;
-            synchronized (lock) { failed = failure; }
-            if (failed != null) finished.completeExceptionally(failed);
-            else finished.complete(null);
+            synchronized (lock) { if (!flushes.remove(done)) return; }
+            done.complete(null);
         });
-        delivery.end();
     }
 
     // ---- reading and settling ----
@@ -403,6 +429,7 @@ final class Listening implements TranscriptionStream {
             said = all;
         }
         if (language == null && heardIn != null && end - h.from >= LANGUAGE_SAMPLES) language = heardIn;
+        settledTo = Math.max(settledTo, end);
     }
 
     /** The prompt for a reading: the text said so far, then the vocabulary, as whisper weighs the last most. */

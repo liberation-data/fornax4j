@@ -18,14 +18,17 @@ public interface TranscriptionStream extends AutoCloseable {
      * the failure arrives, and the {@link ListenEvent.Failed} says why already.
      *
      * @throws IllegalArgumentException for no samples, or a sample that is NaN or infinite
-     * @throws IllegalStateException    after {@link #finish()} or {@link #close()}: the caller's own doing
+     * @throws IllegalStateException    after {@link #close()}: the caller's own doing
      */
     void feed(float[] samples);
 
     /**
-     * Ends the audio: speech not yet settled is written down, as a {@link ListenEvent.Final} that isn't
-     * {@code endOfSpeech}, and the future completes once the callback has returned from the last event. Nothing more
-     * is fed or told after it; the stream still wants {@link #close()}. Called again, it gives the same result.
+     * Settles what has been fed so far: speech not yet settled is written down now, as a {@link ListenEvent.Final}
+     * that isn't {@code endOfSpeech}, rather than at the speaker's next pause, and the future completes once the
+     * callback has returned from it (or, with nothing to settle, from the events before it). The stream goes on: audio
+     * fed afterwards is heard as before, speech still going on at this point as a new piece from it. Each call is a
+     * flush of its own, taken in its place among the audio, so calls in a row complete in order; one with nothing new
+     * since the last gives no Final. To end a stream, finish it, wait, then {@link #close()} it.
      *
      * <p>The future fails with the stream's failure, as its {@link ListenEvent.Failed} carries it; and with a
      * {@link java.util.concurrent.CancellationException} if the stream is closed first. Cancelling it changes nothing.

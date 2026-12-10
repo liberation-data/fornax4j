@@ -237,7 +237,9 @@ class ListeningTest {
                 assertTrue((words(0, 9) + " ").contains(p.text().isEmpty() ? "" : p.text() + " "), p.text());
             }
         }
-        await(() -> done.getCount() == 0, "the stream to give back what it holds once finished");
+        assertEquals(1, done.getCount(), "finished, it goes on: it still holds what it holds");
+        s.close();
+        assertEquals(0, done.getCount(), "closed: given back");
         assertTrue(vad.closed);
     }
 
@@ -291,20 +293,56 @@ class ListeningTest {
 
     // ---- finishing ----
 
-    /** finish() settles speech still going on, as a Final that isn't an end of speech, and completes after it. */
+    /**
+     * finish() settles what has been fed, as a Final that isn't an end of speech, completes once it is given, and the
+     * stream goes on: audio fed after it is heard as before, timed from the stream's start, and its own finish()
+     * settles it. One with nothing new since gives no Final, and finishes in a row complete in order.
+     */
     @Test
-    void finishSettlesWhatIsLeftThenCompletes() throws Exception {
+    void finishSettlesWhatIsFedAndTheStreamGoesOn() throws Exception {
         var s = open(ListenOptions.of(RATE));
-        feed(s, new Script().silence(0.3).words(0, 5).samples, CHUNK);
-        var finished = s.finish();
-        assertSame(null, finished.get(20, TimeUnit.SECONDS));
+        // a pause after each piece, shorter than the endpointing: only finish() settles them
+        feed(s, new Script().silence(0.3).words(0, 3).silence(0.3).samples, CHUNK);
+        assertNull(s.finish().get(20, TimeUnit.SECONDS));
         ListenEvent last = events.all.getLast();
         assertInstanceOf(ListenEvent.Final.class, last, "the Final given before the future completed");
-        assertEquals(words(0, 5), ((ListenEvent.Final) last).transcription().text());
-        assertFalse(((ListenEvent.Final) last).endOfSpeech());
-        assertNull(s.finish().get(20, TimeUnit.SECONDS), "called again: the same result");
-        var e = assertThrows(IllegalStateException.class, () -> s.feed(new float[CHUNK]));
-        assertTrue(e.getMessage().contains("finish()"), e.getMessage());
+        var first = (ListenEvent.Final) last;
+        assertEquals(words(0, 3), first.transcription().text());
+        assertFalse(first.endOfSpeech());
+        assertEquals(0.3, first.transcription().words().getFirst().start(), 1e-9);
+
+        feed(s, new Script().silence(0.5).words(3, 5).silence(0.3).samples, CHUNK);   // from 1.8 s
+        assertNull(s.finish().get(20, TimeUnit.SECONDS));
+        List<ListenEvent.Final> f = events.finals();
+        assertEquals(2, f.size(), events.all.toString());
+        var second = f.get(1);
+        assertEquals(words(3, 5), second.transcription().text(), "nothing of the first piece again");
+        assertFalse(second.endOfSpeech());
+        assertEquals(2.3, second.transcription().words().getFirst().start(), 1e-9, "from the stream's start");
+        assertEquals(3.0, second.transcription().words().getLast().end(), 1e-9);
+        assertTrue(second.start() >= first.end(), first.end() + " then " + second.start());
+
+        var again = s.finish();
+        var andAgain = s.finish();
+        assertNull(andAgain.get(20, TimeUnit.SECONDS));
+        assertTrue(again.isDone(), "in order: the first of them done before the second");
+        assertNull(again.get());
+        assertEquals(2, events.finals().size(), "nothing new: no Final");
+    }
+
+    /** finish() during speech settles it there, and the rest of the speech goes on as the next piece. */
+    @Test
+    void finishDuringSpeechSettlesItThereAndGoesOn() throws Exception {
+        var s = open(ListenOptions.of(RATE));
+        feed(s, new Script().words(0, 3).samples, CHUNK);   // ends 100 ms after the third word: still speech
+        s.finish().get(20, TimeUnit.SECONDS);
+        feed(s, new Script().words(3, 6).silence(1).samples, CHUNK);
+        s.finish().get(20, TimeUnit.SECONDS);
+        List<ListenEvent.Final> f = events.finals();
+        assertEquals(List.of(words(0, 3), words(3, 6)), f.stream().map(x -> x.transcription().text()).toList());
+        assertFalse(f.get(0).endOfSpeech());
+        assertTrue(f.get(1).endOfSpeech(), "the second piece ends at its pause");
+        assertEquals(1.2, f.get(1).transcription().words().getFirst().start(), 1e-9);
     }
 
     /** With no speech, finish completes after what was given, with no Final; the decoder never ran. */

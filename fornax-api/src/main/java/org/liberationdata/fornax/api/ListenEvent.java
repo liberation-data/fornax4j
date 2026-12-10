@@ -42,7 +42,7 @@ public sealed interface ListenEvent {
      * speech that had no words in it (a cough).
      *
      * @param endOfSpeech true where the speaker stopped for {@link ListenOptions#endpointingMs}: their turn is over.
-     *                    False where it was cut for the model's window, in a long stretch of speech, or by
+     *                    False where it was cut for the model's window, in a long stretch of speech, or settled by
      *                    {@link TranscriptionStream#finish()}
      * @throws IllegalArgumentException for a time that is negative or not finite, or an end before the start
      */
@@ -66,7 +66,8 @@ public sealed interface ListenEvent {
     /**
      * The stream failed, and this is its last event: the model failed ({@link ModelFailedException}), the
      * transcription fell too far behind the audio to keep it, or the caller's own callback threw ({@code error} is what
-     * it threw). Audio fed afterwards is ignored, and {@link TranscriptionStream#finish()} fails with {@code error}.
+     * it threw). Audio fed afterwards is ignored, and {@link TranscriptionStream#finish()}'s futures fail with
+     * {@code error}, those asked for before and after alike.
      */
     record Failed(Throwable error) implements ListenEvent {
         public Failed { Objects.requireNonNull(error, "error"); }

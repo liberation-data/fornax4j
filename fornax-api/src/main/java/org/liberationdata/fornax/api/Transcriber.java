@@ -40,7 +40,7 @@ public interface Transcriber extends Model {
      * speech goes on, the model reads it again every 400 ms or so, and {@link ListenEvent.Partial}s say its best guess
      * ({@link ListenOptions#interim}). A {@link ListenEvent.Final} settles a piece: when the speaker has been silent for
      * {@link ListenOptions#endpointingMs} ({@code endOfSpeech}); when 30 s of speech fill the model's window, cut at the
-     * end of a word; and at {@link TranscriptionStream#finish()}. Its words are timed in seconds from the start of the
+     * end of a word; and at each {@link TranscriptionStream#finish()}, which settles what has been fed so far. Its words are timed in seconds from the start of the
      * stream, as every event is, counted in the audio fed rather than the clock.
      *
      * <p><b>The callback.</b> Events arrive in order, one at a time, on a thread of the stream's own, never the
@@ -48,8 +48,9 @@ public interface Transcriber extends Model {
      * latest, while every Final is given, however far behind it is. An exception it throws fails the stream with it,
      * as a {@link ListenEvent.Failed}.
      *
-     * <p><b>Ending it.</b> {@link TranscriptionStream#finish()} settles what is left and completes once the callback
-     * has taken the last event; {@link TranscriptionStream#close()} drops it, and frees the stream. A
+     * <p><b>Ending it.</b> {@link TranscriptionStream#finish()} settles what has been fed and completes once the
+     * callback has taken its Final, and the stream goes on; {@link TranscriptionStream#close()} drops what is under
+     * way, and frees the stream. To end one with everything written down, finish it, then close it. A
      * {@link ListenEvent.Failed} (the model failing, or the transcription falling too far behind the audio) is the
      * last event; the stream still wants closing. Closing the {@link Fornax} closes its streams.
      *
