@@ -267,6 +267,8 @@ final class ProviderEngines implements Engines {
     /** The runtime its providers share: one pool, one budget, one {@link LocalModels}. */
     LocalRuntime runtime() { return runtime; }
 
+    @Override public List<LocalProvider> providers() { return providers; }
+
     /**
      * Loads (downloading first if need be) each model the server was started with, for what {@link LocalModels#use}
      * says it is: {@link LocalRuntime#warm}, through the provider for that use, which logs each "loaded ... in ...s". A

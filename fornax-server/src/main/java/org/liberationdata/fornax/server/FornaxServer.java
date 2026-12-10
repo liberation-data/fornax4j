@@ -176,6 +176,14 @@ public final class FornaxServer implements AutoCloseable {
     private final Duration idleTimeout;
     private final Budget budget;
     private final Guard guard;
+    /** The keys a request must carry one of, read as each is checked; null for none. Its plugins check them too. */
+    private final java.util.function.Supplier<KeySet> keys;
+    /** The origins a web page may call from ({@link Builder#corsOrigin}): its plugins' listeners take them too. */
+    private final Set<String> origins;
+    /** Its plugins ({@link Builder#plugins}), started after its models load and stopped before they unload. */
+    private final Plugins plugins;
+    /** How long stopping waits for the plugins, at most ({@link Plugins#STOP_TIMEOUT}). */
+    private final Duration pluginStopTimeout;
     private final Consumer<String> log;
     private final long maxBody;
     /** The request bodies held at once, in KB: past it, a request is answered 503 rather than buffered too. */
@@ -206,6 +214,9 @@ public final class FornaxServer implements AutoCloseable {
     private final Set<Stopper> generating = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object stopped = new Object();
     private boolean running, started;
+    /** Held through a close, so a second, on another thread, waits for the first, and doesn't close a second time. */
+    private final Object closing = new Object();
+    private boolean closed, unloaded;   // guarded by closing
 
     private FornaxServer(Builder b) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
@@ -214,38 +225,48 @@ public final class FornaxServer implements AutoCloseable {
         this.downloadRoute = b.downloadRoute;
         this.pins = b.dataDir == null ? null : new SavedPins(b.dataDir, log);
         // a bad keys file: before the port is taken
-        this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys(b.apiKey, b.keysFile, log, b.nanos));
-        this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
-        if (b.maxBufferedBytes < b.maxBodyBytes)
-            throw new IllegalArgumentException("maxBufferedBytes (" + b.maxBufferedBytes + ") must be at least maxBodyBytes ("
-                    + b.maxBodyBytes + "), or a body that large could never be taken");
-        this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
-        this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
-        // said at start, as /health says it: a budget not set is worked out from this machine
-        this.budget = b.budget();
-        log.accept((budget.source() == Budget.Source.DEFAULT ? "warning: " : "") + budget.describe());
-        this.engines = b.engines != null ? b.engines : new ProviderEngines(b.settings(), b.languageEngine);
-        // the pool's own, which a test's engines set apart from the builder's
-        this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
-        // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
-        this.warm = engines instanceof ProviderEngines provided
-                ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
-        // a request's load of a model saved as pinned is a pin, wherever the request comes in (InProcessProvider.call)
-        // and with the context it was pinned with, if any: the size the pin is honoured with
-        if (pins != null && engines instanceof ProviderEngines provided)
-            provided.runtime().savedPins(pins::saved, pins::context);
-        this.requested = b.dataDir != null && engines instanceof ProviderEngines provided
-                ? new SavedRequested(b.dataDir, provided.runtime(), provided::startedWith, log) : null;
-        this.videos = new VideoJobs(engines, b.dataDir, b.clock, b.videoStorageBytes, log);
-        this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
-        // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
-        this.executor = Executors.newCachedThreadPool(r -> {
-            Thread t = new Thread(r, "fornax-server-http");
-            t.setDaemon(true);
-            return t;
-        });
-        http.setExecutor(executor);
-        http.createContext("/", this::handle);
+        this.keys = keys(b.apiKey, b.keysFile, log, b.nanos);
+        this.origins = Set.copyOf(b.cors);
+        this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys);
+        this.pluginStopTimeout = b.pluginStopTimeout;
+        // a plugin refused (its jar not the one pinned): before the port is taken and the model pool made
+        this.plugins = b.pluginsFile == null ? Plugins.none() : Plugins.load(PluginsFile.read(b.pluginsFile), keys != null, log);
+        try {
+            this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
+            if (b.maxBufferedBytes < b.maxBodyBytes)
+                throw new IllegalArgumentException("maxBufferedBytes (" + b.maxBufferedBytes + ") must be at least maxBodyBytes ("
+                        + b.maxBodyBytes + "), or a body that large could never be taken");
+            this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
+            this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
+            // said at start, as /health says it: a budget not set is worked out from this machine
+            this.budget = b.budget();
+            log.accept((budget.source() == Budget.Source.DEFAULT ? "warning: " : "") + budget.describe());
+            this.engines = b.engines != null ? b.engines : new ProviderEngines(b.settings(), b.languageEngine);
+            // the pool's own, which a test's engines set apart from the builder's
+            this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
+            // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
+            this.warm = engines instanceof ProviderEngines provided
+                    ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
+            // a request's load of a model saved as pinned is a pin, wherever the request comes in (InProcessProvider.call)
+            // and with the context it was pinned with, if any: the size the pin is honoured with
+            if (pins != null && engines instanceof ProviderEngines provided)
+                provided.runtime().savedPins(pins::saved, pins::context);
+            this.requested = b.dataDir != null && engines instanceof ProviderEngines provided
+                    ? new SavedRequested(b.dataDir, provided.runtime(), provided::startedWith, log) : null;
+            this.videos = new VideoJobs(engines, b.dataDir, b.clock, b.videoStorageBytes, log);
+            this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
+            // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
+            this.executor = Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "fornax-server-http");
+                t.setDaemon(true);
+                return t;
+            });
+            http.setExecutor(executor);
+            http.createContext("/", this::handle);
+        } catch (IOException | RuntimeException | Error e) {   // the plugins' jars' copies, else left behind
+            plugins.close();
+            throw e;
+        }
     }
 
     public static Builder builder() { return new Builder(); }
@@ -266,6 +287,9 @@ public final class FornaxServer implements AutoCloseable {
     /** What it runs requests on: for tests, to see the runtime a server made from its Builder. */
     Engines engines() { return engines; }
 
+    /** Its plugins: for tests. */
+    Plugins plugins() { return plugins; }
+
     /** Told which of the models given to {@link Builder#model} {@link #start} loads next: {@link Builder#preloading}. */
     @FunctionalInterface
     public interface Preloading {
@@ -285,9 +309,11 @@ public final class FornaxServer implements AutoCloseable {
      * The pins first: they are absolute, so they win the memory budget, and a model given to start with that doesn't fit
      * beside them fails the start, its message naming the pinned models that hold the memory; as does one saved as
      * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
-     * Returns this.
+     * Then it starts its plugins ({@link Builder#plugins}), in the order of their names. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
+     * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
+     *                               the plugins started before it stopped)
      */
     public FornaxServer start() {
         try {
@@ -296,6 +322,8 @@ public final class FornaxServer implements AutoCloseable {
             if (pins != null) pins.restore(engines);
             warm.run();
             if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
+            // once the models it starts with are loaded, before requests come; one that fails stops the start
+            plugins.start(new Plugins.Host(engines.providers(), origins, keys, log));
         }
         catch (ApiError e) { close(); throw new IllegalStateException(e.getMessage(), e); }
         catch (RuntimeException | Error e) { close(); throw e; }
@@ -324,7 +352,8 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     /**
-     * Stops answering, waits a moment for requests in flight, stops the generations still running (chats, images,
+     * Stops answering, waits a moment for requests in flight, stops its plugins (10 seconds at most), stops the
+     * generations still running (chats, images,
      * transcriptions, separations and songs; speech, which the engine decodes in one go, is waited for), stops the clip
      * being made between its steps and drops the video jobs, those waiting with it, and their mp4s ({@link VideoJobs}),
      * and unloads every model.
@@ -338,18 +367,35 @@ public final class FornaxServer implements AutoCloseable {
      * loading or in use is named in the log, and left: the process's end frees its memory. The models it couldn't
      * unload in time are unloaded later, should their loads or calls end.
      *
+     * A second close, on another thread, waits for the first, past its own {@code timeout}, and returns what it did.
+     *
      * @return whether every model was unloaded in time
      */
     public boolean close(Duration timeout) { return stop(Objects.requireNonNull(timeout, "timeout")); }
 
-    /** {@link #close(Duration)}, or with a null {@code timeout}, {@link #close()}. */
+    /** {@link #close(Duration)}, or with a null {@code timeout}, {@link #close()}: once. */
     private boolean stop(Duration timeout) {
+        synchronized (closing) {   // a start whose plugin saw the close closes too: it waits here for this one
+            if (closed) return unloaded;
+            closed = true;
+            return unloaded = stopOnce(timeout);
+        }
+    }
+
+    private boolean stopOnce(Duration timeout) {
         long t0 = System.nanoTime();
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
         synchronized (stopped) { if (!started) { started = true; http.start(); } }
         http.stop(timeout == null ? 1 : Math.clamp(timeout.toSeconds(), 0, 1));   // stop() refuses a negative delay
+        // before the models unload, as their calls may be on them; within their own deadline, and the shutdown's
+        Duration pluginTime = pluginStopTimeout;
+        if (timeout != null) {
+            Duration left = timeout.minusNanos(System.nanoTime() - t0);
+            if (left.compareTo(pluginTime) < 0) pluginTime = left.isNegative() ? Duration.ZERO : left;
+        }
+        plugins.stop(pluginTime);
         generating.forEach(Stopper::stop);   // else unloading waits for each to run to its end
         videos.close();   // the clip being made too, and the clips kept
         executor.shutdownNow();
@@ -363,6 +409,7 @@ public final class FornaxServer implements AutoCloseable {
             for (ModelPool.Entry e : stuck) log.accept(stuckWords(e, timeout.isNegative() ? Duration.ZERO : timeout));
             return stuck.isEmpty();
         } finally {   // await() returns whatever the engines' close threw, or a caller waiting on it would wait for ever
+            plugins.close();
             synchronized (stopped) { running = false; stopped.notifyAll(); }
         }
     }
@@ -418,10 +465,12 @@ public final class FornaxServer implements AutoCloseable {
         // devices: what models run on (deviceList)
         // video: whether a clip can be made here, which takes ffmpeg as well as the route (POST /v1/videos)
         // budget: the model pool's, and where it came from (set, worked out from the machine, or the default)
+        // plugins: each one's name, version and the URL of its own listener (null for none)
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
                     "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
-                    "devices", deviceList(engines), "video", engines.makesVideo(), "budget", budget.json())) : null;
+                    "devices", deviceList(engines), "video", engines.makesVideo(), "budget", budget.json(),
+                    "plugins", plugins.list())) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -1711,6 +1760,8 @@ public final class FornaxServer implements AutoCloseable {
         private java.util.function.LongSupplier nanos = System::nanoTime;
         private java.time.InstantSource clock = java.time.InstantSource.system();
         private long videoStorageBytes = VideoJobs.MAX_STORED_BYTES;
+        private java.nio.file.Path pluginsFile;
+        private Duration pluginStopTimeout = Plugins.STOP_TIMEOUT;
 
         private Builder() {}
 
@@ -1763,6 +1814,19 @@ public final class FornaxServer implements AutoCloseable {
          * directory, which on some systems is in memory (tmpfs), so give one where clips are made for real.
          */
         public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
+
+        /**
+         * The plugins file: which plugins to load ({@link org.liberationdata.fornax.api.plugin.ServerPlugin}), each
+         * by name with its jar and the jar's pinned SHA-256, where its own listener binds, and its own settings
+         * ({@link PluginsFile}); null (the default) loads none. {@link #build} reads it and loads each jar, failing,
+         * naming the plugin and its jar, for one that isn't the jar pinned, packs fornax-api, or is set to listen on an
+         * address other than loopback while the server has no API key; {@link FornaxServer#start} starts them once
+         * its models have loaded, and closing stops them before the models unload. {@code /health} lists them.
+         */
+        public Builder plugins(java.nio.file.Path file) { this.pluginsFile = file; return this; }
+
+        /** How long stopping waits for the plugins (default 10 seconds): for tests, which wait less. */
+        Builder pluginStopTimeout(Duration timeout) { this.pluginStopTimeout = Objects.requireNonNull(timeout); return this; }
 
         /** The clock the keys file's looks are timed by ({@link KeysFile}): for tests, which move it rather than sleep. */
         Builder nanos(java.util.function.LongSupplier nanos) { this.nanos = Objects.requireNonNull(nanos, "nanos"); return this; }

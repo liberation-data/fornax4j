@@ -1,0 +1,178 @@
+---
+title: Server plugins
+description: Run your own code inside a Fornax4j Server's process, sharing its loaded models and memory budget, from a jar the operator pins by its SHA-256.
+---
+
+:::caution[Alpha]
+Fornax4j is alpha. Please don't use it in production without talking to us first: [Liberation Data](https://liberation-data.com).
+:::
+
+A plugin is code that a [Fornax4j Server](/docs/guides/openai-server/) runs inside its own process. It uses the
+models the server has loaded, and its calls count against the server's one memory budget, so nothing is loaded twice
+and two processes never compete for the GPU. A plugin typically serves a protocol or an endpoint the server doesn't
+have, on a listener of its own (one that needs WebSockets, say, which the JDK's HTTP server lacks), without forking the
+server.
+
+## The security model
+
+A plugin is code in the server's JVM. The JDK has had no in-process sandbox since the SecurityManager was removed, so
+**a plugin is trusted the moment it loads**. The protection is in what gets loaded:
+
+- **Nothing loads by default.** A server loads plugins only from the plugins file its operator gives it
+  (`--plugins FILE`). Fornax4j never downloads code.
+- **Each jar is pinned by its SHA-256** in that file. A jar that isn't the one pinned stops the server from starting,
+  naming the plugin and the jar. The jar is copied to a folder of the server's own as it is hashed, and loaded from
+  that copy, so the bytes checked are the bytes that run.
+- **Each plugin has a class loader of its own that sees only the JDK and fornax-api**: none of the server's classes,
+  the engines', or another plugin's, so its libraries and theirs never clash. That keeps them apart, not out: like any
+  code in the JVM, a plugin can still reach the server's objects by reflection. A jar that packs fornax-api's classes
+  in, or whose manifest's `Class-Path` names more jars (which no pin would cover), is refused.
+- **A plugin's own listener binds to loopback** unless its operator sets another address, and the server refuses to
+  start with one set to any other address unless the server has an API key (`--api-key` or `--keys`), which the
+  plugin's [guard](#its-own-listener) then requires.
+- **Its memory goes through the server's model pool**, so one plugin can't overcommit the GPU. The `Fornax` it is
+  given is the API surface it uses, not a security boundary.
+
+Untrusted extensions belong out of process: a later option, not this one.
+
+## Writing a plugin
+
+A plugin is one jar holding one implementation of `org.liberationdata.fornax.api.plugin.ServerPlugin`, built against
+`org.fornax4j:fornax-api` without packing it in (Gradle's `compileOnly`, Maven's `provided` scope), and named in the
+jar's `META-INF/services/org.liberationdata.fornax.api.plugin.ServerPlugin`. Anything else it uses, it packs into its
+one jar. This one lists the server's models on a listener of its own:
+
+<!-- snippet: ModelsPlugin#plugin -->
+```java
+import com.sun.net.httpserver.HttpServer;
+import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.plugin.Admission;
+import org.liberationdata.fornax.api.plugin.PluginContext;
+import org.liberationdata.fornax.api.plugin.ServerPlugin;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+
+/** Lists the server's models on a listener of its own: GET / answers with their names, one a line. */
+public class ModelsPlugin implements ServerPlugin {
+    private HttpServer http;
+
+    @Override public String name() { return "models-list"; }
+
+    @Override public void start(PluginContext ctx) throws Exception {
+        http = HttpServer.create(ctx.listenAddress(), 0);
+        http.createContext("/", ex -> {
+            var h = ex.getRequestHeaders();
+            // the server's own checks: Host, Origin and CORS, and its API key
+            Admission a = ctx.guard().admit(ex.getRequestMethod(), h.getFirst("Host"), h.getFirst("Origin"),
+                    h.getFirst("Authorization"));
+            a.headers().forEach(ex.getResponseHeaders()::set);
+            if (!a.admitted() || a.preflight()) {
+                ex.sendResponseHeaders(a.admitted() ? 204 : a.refusal().status(), -1);
+                ex.close();
+                return;
+            }
+            // the server's own models, in-process: nothing loads twice
+            byte[] body = String.join("\n", ctx.fornax().models().stream().map(ModelInfo::id).toList())
+                    .getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, body.length);
+            try (var out = ex.getResponseBody()) { out.write(body); }
+        });
+        http.start();
+        ctx.log().log(System.Logger.Level.INFO, "listing models at {0}", url());
+    }
+
+    @Override public URI url() {
+        return URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/");
+    }
+
+    @Override public void stop() { http.stop(1); }
+}
+```
+
+`name()` is from 1 to 64 lower-case letters, digits and hyphens; the plugins file lists the plugin by it. `version()`
+is its jar manifest's `Implementation-Version` unless it says otherwise. `url()` is where its listener serves, once
+started (`null`, the default, for a plugin with none).
+
+### What a plugin is given
+
+`start(PluginContext ctx)` gives it:
+
+| | |
+|---|---|
+| `ctx.fornax()` | the server's models, in-process: a `Fornax` over the server's own engines and model pool, the same objects `Fornax.open()` gives (`transcriber(id)`, `speaker(id)`, `chat(id)`, `models()` and the rest). A model the server has loaded is used as it is, and what a plugin's calls load and hold counts against the server's budget, as a request's does. The server owns it: `close()` does nothing, and it is closed once the plugin has stopped |
+| `ctx.config()` | the plugin's own settings from the plugins file, read-only |
+| `ctx.log()` | a `System.Logger` named for the plugin (`org.liberationdata.fornax.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`) |
+| `ctx.auth()` | the server's API keys: `accepts(key)` checks one, hashed and compared in constant time, against the keys as they are now (a key added or revoked in the keys file is seen within a second); `required()` says whether the server takes keys at all |
+| `ctx.listenAddress()` | where its own listener is to bind: the plugins file's `listen`, else `127.0.0.1:0` (loopback, any free port) |
+| `ctx.guard()` | the server's own request checks, for its listener (below) |
+
+### Its own listener
+
+`ctx.guard()` holds a plugin's listener to the rules the server's own routes are held to ([who may call
+it](/docs/guides/openai-server/#who-may-call-it)), by the same code. Give it each header's value as the request has it,
+or `null` when it hasn't the header:
+
+- `admit(method, host, origin, authorization)` is the whole check: the `Host` (on loopback, a loopback name or address
+  and the listener's port, which refuses DNS rebinding), the `Origin` (a web page only from an origin allowed with
+  `--cors`), a CORS preflight (an `OPTIONS` with an `Origin`, which carries no credentials and is answered), and, when
+  the server has keys, `Authorization: Bearer <key>` for one of them.
+- `admitOrigin(method, host, origin)` is the same without the key: for a plugin whose callers send their credential
+  another way (a query parameter, a first message), which it then checks with `ctx.auth().accepts(key)`. It is a
+  method of its own so that skipping the key is always a visible choice, never a `null` header that happens to skip it.
+
+Each gives an `Admission`: `refusal()`, `null` when the request may go on, else its `status` (401, 403 or 503), `code`
+and `message`, generic, never repeating what was sent; `headers()`, the CORS headers to add, on a refusal too, so that
+the page that sent it can read why; and `preflight()`, a preflight to answer with 204 and those headers. When the
+listener's port is 0, the `Host` is checked against the port of the plugin's `url()`.
+
+### Start and stop
+
+The server calls `start` once its models given to start with (`-m`) have loaded, before it answers requests, in the
+order of the plugins' names. A plugin whose `start` throws stops the server from starting, naming the plugin: those
+started before it are stopped again. Long-running work belongs on the plugin's own threads.
+
+As the server stops, it calls each plugin's `stop`, all at once, before the models are unloaded, and waits for them 10
+seconds at most (less when `--shutdown-seconds` gives less): a plugin still stopping then is interrupted, named in the
+log, and left. A plugin still in `start` as the server stops is waited for in the same time, and stopped if its
+`start` returns; past that its `start` is interrupted. Its `Fornax` is closed after, so nothing it left running can
+open, list or load a model through it as the pool closes; a model it opened before is cut off as the engines close.
+
+## Installing a plugin
+
+The operator lists each plugin, with its jar's SHA-256, in a plugins file, and starts the server with it:
+
+```sh
+sha256sum models-list-1.0.jar      # 3f5a...  models-list-1.0.jar
+fornax server -m qwen3-4b --plugins /etc/fornax/plugins.properties
+```
+
+```properties
+# where the jars are (default: this file's folder); relative to this file's folder
+dir = /opt/fornax/plugins
+# a plugin, by its name: its jar (in dir, or a path) and the jar's SHA-256, both required
+plugin.models-list.jar = models-list-1.0.jar
+plugin.models-list.sha256 = 3f5a...
+# where its own listener binds (default 127.0.0.1:0); an address past loopback needs the server's API key
+plugin.models-list.listen = 127.0.0.1:8095
+# anything else under plugin.NAME. is the plugin's own setting, in ctx.config() without the prefix
+plugin.models-list.greeting = hello
+```
+
+It is a Java properties file, so a backslash escapes: write a Windows path with `/` (or `\\`). A line the server
+doesn't take is refused, rather than a misspelt one ignored, and so is a line given twice. A jar in `dir` that the file doesn't list isn't loaded.
+An app that starts the server itself gives the file to `FornaxServer.builder().plugins(path)`. Updating a plugin is
+replacing its jar and its pin, then restarting the server.
+
+The plugins file says what code runs in the server, so keep it, and the folder of jars, writable only by the server's
+operator.
+
+`GET /health` lists the plugins running: `"plugins": [{"name": "models-list", "version": "1.0", "url":
+"http://127.0.0.1:8095/"}]`, and the server's log says each one as it starts.
+
+## Not yet
+
+- **Routes on the server's own listener.** A plugin serves on a listener of its own for now.
+- **Fornax4j Studio's server** doesn't load plugins yet: it has a model pool of its own, which a plugin's `Fornax`
+  would need to run on.
+- **Out-of-process plugins**, for code that isn't trusted.

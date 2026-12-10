@@ -1,0 +1,49 @@
+package org.liberationdata.fornax.api.plugin;
+
+import org.liberationdata.fornax.api.Fornax;
+
+import java.net.InetSocketAddress;
+import java.util.Map;
+
+/** What a {@link ServerPlugin} is given of the server that runs it, in {@link ServerPlugin#start}. */
+public interface PluginContext {
+
+    /**
+     * The server's models, in-process: a {@link Fornax} over the server's own engines and model pool, the same
+     * objects {@code Fornax.open()} gives ({@code transcriber(id)}, {@code speaker(id)}, {@code chat(id)},
+     * {@code models()} and the rest), so a model the server has loaded is used as it is, and what a plugin's calls
+     * load and hold counts against the server's one memory budget. The server owns it: {@code close()} does nothing,
+     * and it is closed once the plugin has stopped.
+     */
+    Fornax fornax();
+
+    /**
+     * The plugin's own settings: the plugins file's {@code plugin.NAME.KEY} lines other than the ones the server reads
+     * ({@code jar}, {@code sha256} and {@code listen}), by {@code KEY}. Read-only; empty for none.
+     */
+    Map<String, String> config();
+
+    /**
+     * A logger named for the plugin, whose lines at INFO and above go to the server's log, prefixed with its name, each
+     * on one line: line breaks and other control characters in them are written escaped.
+     */
+    System.Logger log();
+
+    /** The server's API keys, for a plugin that checks a credential of its own. */
+    PluginAuth auth();
+
+    /**
+     * Where the plugin's own listener is to bind: the plugins file's {@code plugin.NAME.listen}, else
+     * {@code 127.0.0.1:0} (loopback, any free port). The server refuses to start with a plugin set to an address other
+     * than loopback unless it has an API key ({@code --api-key} or {@code --keys}), which {@link #guard} then requires.
+     */
+    InetSocketAddress listenAddress();
+
+    /**
+     * The server's own request checks, for the plugin's listener: its {@code Host} check (when
+     * {@link #listenAddress} is loopback, with its port, or {@link ServerPlugin#url}'s when that is 0), its
+     * {@code --cors} origins, and its keys, read as each request is checked. The same rules the server's own routes
+     * are held to, never a copy.
+     */
+    PluginGuard guard();
+}
