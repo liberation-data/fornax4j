@@ -161,12 +161,14 @@ class JitLlmProviderTest {
      */
     @Test void refusesNomicBertAsABertModel() throws Exception {
         try (var p = provider(1)) {
-            Path nomic = Files.write(dir.resolve("nomic.gguf"),
-                    GgufHeaderTest.gguf("general.architecture", "nomic-bert", "nomic-bert.pooling_type", 1L));
-            var refused = assertThrows(ModelRefusedException.class, () -> p.check(
-                    LocalRuntime.in(shared).models().find(nomic.toString(), Capability.EMBEDDING, false), false));
-            assertEquals(nomic + " is a BERT model, which this server's language engine (jitllm) doesn't run; "
-                    + "the llama.cpp engine does", refused.getMessage());
+            for (String arch : org.liberationdata.fornax.hub.GgufHeader.POOLING_ARCHITECTURES) {
+                Path gguf = Files.write(dir.resolve(arch + ".gguf"),
+                        GgufHeaderTest.gguf("general.architecture", arch, arch + ".pooling_type", 1L));
+                var refused = assertThrows(ModelRefusedException.class, () -> p.check(
+                        LocalRuntime.in(shared).models().find(gguf.toString(), Capability.EMBEDDING, false), false), arch);
+                assertEquals(gguf + " is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                        + "the llama.cpp engine does", refused.getMessage(), arch);
+            }
         }
     }
 
