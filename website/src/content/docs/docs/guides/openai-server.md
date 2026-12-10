@@ -223,9 +223,11 @@ vocabulary, before temperature, `top_p`, `top_k`, `min_p`, the penalties and `lo
 llama-server's are: the chosen token may be less likely than an alternative when the reply is sampled. Only the
 content's tokens are listed, not the reasoning's or a tool call's (OpenAI has nowhere for them). `bytes` are the token's
 own; a token holding part of a character (an emoji is often several tokens) has a `token` without the bytes it doesn't
-finish, and U+FFFD for those an earlier token began, as llama-server's, so join the `bytes` for the exact text. A token
-a `stop` sequence cut goes with what it cut. jitllm refuses `logprobs: true` (a 400), and so does a model whose template
-has no tool-call format, with tools: they go through Fornax4j's generic format, whose tokens are JSON around the answer.
+finish, and U+FFFD for those an earlier token began, as llama-server's, so join the `bytes` for the exact text, unless a
+token's bytes aren't UTF-8: the content has U+FFFD for those, and leaves out (with its tokens) a character it ends
+inside of. A token a `stop` sequence cut goes with what it cut. jitllm refuses `logprobs: true` (a 400), and so does a
+model whose template has no tool-call format, with tools: they go through Fornax4j's generic format, whose tokens are
+JSON around the answer.
 
 `n` must be 1. A request that asks for what the server doesn't do yet is a 400 naming the parameter, rather than a
 reply made without it: audio out (`modalities` other than `["text"]`, or `audio`; speech is
