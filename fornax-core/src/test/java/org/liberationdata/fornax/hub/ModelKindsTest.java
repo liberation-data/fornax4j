@@ -166,6 +166,22 @@ class ModelKindsTest {
         Path chat = Files.write(below.resolve("chat-Q8_0.gguf"), LLAMA);
         Files.delete(own.resolve("llama-Q4_K_M.gguf"));
         assertNull(ModelKinds.beside(GgufHeader.read(chat), chat).get(ModelKinds.PROJECTOR), "not the folder above");
+
+        // a folder of one's own named snapshots is no Hugging Face snapshot: the folders beside it are no revisions
+        Path mine = Files.createDirectories(dir.resolve("mine/snapshots/a")), other = Files.createDirectories(dir.resolve("mine/snapshots/b"));
+        Path llama = Files.write(mine.resolve("llama-Q8_0.gguf"), LLAMA);
+        Files.write(other.resolve("mmproj-orpheus-F16.gguf"), VOICE);
+        assertNull(ModelKinds.beside(GgufHeader.read(llama), llama).get(ModelKinds.PROJECTOR), "another folder's projector");
+    }
+
+    /** A header already speech by its card's tags is left as it is, a projector beside it or not. */
+    @Test void aHeaderSpeechByItsTagsIsLeftAsItIs() throws Exception {
+        Path tagged = put("someone/soprano-GGUF", "soprano-F32.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3",
+                "tokenizer.ggml.model", "gpt2", GgufHeader.TAGS, new String[]{"text-to-speech"}));
+        put("someone/soprano-GGUF", "mmproj-soprano-F16.gguf", VOICE);
+        var h = GgufHeader.read(tagged);
+        assertSame(h, ModelKinds.beside(h, tagged));
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.use(h));
     }
 
     /**

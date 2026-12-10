@@ -256,12 +256,14 @@ public final class ModelKinds {
     }
 
     /**
-     * The root of the Hugging Face snapshot a file is in ({@code .../snapshots/<revision>}), by its path as given, not
-     * its link's target (a blob); null for a file in no snapshot.
+     * The root of the Hugging Face snapshot a file is in ({@code .../models--org--name/snapshots/<revision>}), by its
+     * path as given, not its link's target (a blob); null for a file in no snapshot. A folder of one's own that happens
+     * to be named {@code snapshots} isn't one, or the folders beside it would be taken for the repo's other revisions.
      */
     static Path snapshotRoot(Path file) {
-        for (Path p = file.getParent(); p != null && p.getParent() != null; p = p.getParent())
-            if (String.valueOf(p.getParent().getFileName()).equals("snapshots")) return p;
+        for (Path p = file.getParent(); p != null && p.getParent() != null && p.getParent().getParent() != null; p = p.getParent())
+            if (String.valueOf(p.getParent().getFileName()).equals("snapshots")
+                    && String.valueOf(p.getParent().getParent().getFileName()).startsWith("models--")) return p;
         return null;
     }
 
