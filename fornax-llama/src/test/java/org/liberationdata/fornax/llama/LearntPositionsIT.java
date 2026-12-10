@@ -23,6 +23,7 @@ class LearntPositionsIT {
     void aPromptPastAChatModelsPositionsIsRefusedAndTheModelGoesOn() {
         assumeTrue(Files.exists(GPT2), "GPT-2 isn't downloaded: hf download QuantFactory/gpt2-GGUF gpt2.Q8_0.gguf");
         try (var model = new LlamaModel(GPT2.toString())) {
+            assertEquals(1024, model.contextNow());
             assertThrows(RuntimeException.class, () -> model.complete("hello ".repeat(1100), FOUR, s -> {}));
             assertEquals(4, model.complete("hello ".repeat(900), FOUR, s -> {}).generatedTokens(),
                     "and the model still answers a prompt that fits");
@@ -36,6 +37,25 @@ class LearntPositionsIT {
             var r = model.complete("hello ".repeat(1000), FOUR.withMaxTokens(200), s -> {});
             // the last token is sampled, not decoded, so it takes no position
             assertTrue(r.generatedTokens() < 200 && r.promptTokens() + r.generatedTokens() - 1 <= 1024, r.toString());
+        }
+    }
+
+    @Test
+    void eachSlotOfAChatModelHasItsPositionsAtMost() {
+        assumeTrue(Files.exists(GPT2), "GPT-2 isn't downloaded: hf download QuantFactory/gpt2-GGUF gpt2.Q8_0.gguf");
+        try (var model = new LlamaModel(GPT2.toString(), -1, 8192, 2)) {
+            assertEquals(1024, model.contextNow());
+            assertThrows(RuntimeException.class, () -> model.complete("hello ".repeat(1100), FOUR, s -> {}));
+            assertEquals(4, model.complete("hello ".repeat(900), FOUR, s -> {}).generatedTokens());
+        }
+    }
+
+    @Test
+    void anIsolatedChatModelHasItsPositionsAtMost() {
+        assumeTrue(Files.exists(GPT2), "GPT-2 isn't downloaded: hf download QuantFactory/gpt2-GGUF gpt2.Q8_0.gguf");
+        try (var model = LlamaModel.isolated(GPT2.toString(), null, -1, 8192)) {
+            assertThrows(RuntimeException.class, () -> model.complete("hello ".repeat(1100), FOUR, s -> {}));
+            assertEquals(4, model.complete("hello ".repeat(900), FOUR, s -> {}).generatedTokens());
         }
     }
 }
