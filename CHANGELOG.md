@@ -60,6 +60,10 @@ stable-diffusion.cpp is at its master.
 
 ### Fixes
 
+- Chat `logprobs`: a token whose bytes aren't UTF-8 (U+FFFD in the content), and the tokens after it, are listed
+  rather than ending the list early, and a Fornax4j Server's stop sequences and fornax-api's streamed deltas line
+  them up with the content by the same rule; a reply whose last content ends before the tokens listed so far no
+  longer fails ([#688](https://github.com/liberation-data/fornax4j/issues/688)).
 - After `fornax pull`, the `Try it:` line names a command that runs what was pulled. One GGUF from a repo suggested
   `fornax chat` whatever it was, a video, image or embedding model's included: now it gets the hint of the catalogue
   set that uses the file, of any kind, and otherwise what the file's header says it is (chat for a language model, one
