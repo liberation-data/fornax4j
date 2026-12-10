@@ -9,6 +9,7 @@ import org.liberationdata.fornax.api.ContextEstimate;
 import org.liberationdata.fornax.api.ContextLengthException;
 import org.liberationdata.fornax.api.ContextMismatchException;
 import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.Voice;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
@@ -304,6 +305,16 @@ public final class LocalRuntime implements AutoCloseable {
          * embedding models).
          */
         default int contextLength(Found f, int contextSize) { return contextSize; }
+
+        /**
+         * A speech model's own voices, as its files say them without loading it: what {@link LocalRuntime#voices}
+         * lists. None by default, for a model that isn't a speech model, or whose voices aren't known until it is
+         * loaded. Listings call it for every model on disk, so it must be cheap once worked out (cached by file) and
+         * start no engine.
+         *
+         * @throws RuntimeException as the provider's reading fails: a file gone, a header it can't read
+         */
+        default List<Voice> voices(Found f) { return List.of(); }
     }
 
     /**
@@ -780,7 +791,7 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public ModelInfo info(String id, Capability use, Set<Capability> traits) {
         return info(id, use, traits, entry(LocalModels.key(use, id)), sizes(id, use), contexts(id, use),
-                facts(id, use).name());
+                facts(id, use).name(), voices(id, use));
     }
 
     /**
@@ -807,21 +818,30 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public static ModelInfo info(String id, Capability use, Set<Capability> traits, ModelPool.Entry e, Sizes sizes,
             Contexts contexts, String title) {
-        return info(id, traits, e, sizes, contexts, LocalModels.kind(id, use), title);
+        return info(id, use, traits, e, sizes, contexts, title, List.of());
+    }
+
+    /**
+     * {@link #info(String, Capability, Set, ModelPool.Entry, Sizes, Contexts, String)}, with a speech model's
+     * {@link #voices}.
+     */
+    public static ModelInfo info(String id, Capability use, Set<Capability> traits, ModelPool.Entry e, Sizes sizes,
+            Contexts contexts, String title, List<Voice> voices) {
+        return info(id, traits, e, sizes, contexts, LocalModels.kind(id, use), title, voices);
     }
 
     private static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e, Sizes sizes, Contexts contexts,
             String kind) {
-        return info(id, traits, e, sizes, contexts, kind, null);
+        return info(id, traits, e, sizes, contexts, kind, null, List.of());
     }
 
     private static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e, Sizes sizes, Contexts contexts,
-            String kind, String title) {
+            String kind, String title, List<Voice> voices) {
         ModelInfo.State state = e == null ? ModelInfo.State.NOT_LOADED : e.loaded() ? ModelInfo.State.LOADED
                 : e.loading() ? ModelInfo.State.LOADING : ModelInfo.State.NOT_LOADED;
         return new ModelInfo(id, traits, state, state == ModelInfo.State.NOT_LOADED ? 0 : e.sizeBytes(),
                 sizes.sizeBytes(), sizes.diskBytes(), e != null && e.pinned(), null, contexts.contextLength(),
-                contexts.maxContextLength(), kind, title);
+                contexts.maxContextLength(), kind, title, voices);
     }
 
     /** Logs "loaded ... in ...s" once a load it is told of is done, as {@link #warm} logs each. */
@@ -912,6 +932,23 @@ public final class LocalRuntime implements AutoCloseable {
                     : new Sizes(leases(f.id(), use).sizeBytes(f, contextNow(f)), LocalModels.diskBytes(f));
         } catch (RuntimeException | LinkageError e) {   // LinkageError: the engine's library, for a header, isn't here
             return Sizes.UNKNOWN;
+        }
+    }
+
+    /**
+     * A speech model's own voices, as its provider reads them from its files without loading it
+     * ({@link Leases#voices}): what a listing gives, in-process and from a Fornax4j Server. As for {@link #sizes}, only
+     * for a model wholly on disk, found as a load finds it, that a provider here runs; nothing is downloaded or loaded.
+     * Empty for any other, and for one whose files can't be read (a file gone since it was found, a damaged header):
+     * a listing leaves out what it can't say rather than fail or guess.
+     */
+    public List<Voice> voices(String id, Capability use) {
+        if (!leases.containsKey(use)) return List.of();
+        try {
+            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            return f == null ? List.of() : List.copyOf(leases(f.id(), use).voices(f));
+        } catch (RuntimeException | LinkageError e) {   // as sizes: what can't be read is not known
+            return List.of();
         }
     }
 

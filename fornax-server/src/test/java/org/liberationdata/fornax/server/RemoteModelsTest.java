@@ -22,6 +22,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -52,6 +53,26 @@ class RemoteModelsTest extends ModelsContract {
     }
 
     @Override LocalModels.Wording wording() { return ProviderEngines.WORDING; }
+
+    /**
+     * The server's listing says a speech model's voices as {@code "voices": [{"id", "language", "gender"}]}, leaving out
+     * a language or gender the model doesn't say rather than giving it as null; and leaves out {@code voices} for a
+     * model of none known.
+     */
+    @Test void theListingsVoicesLeaveOutWhatTheModelDoesntSay() throws Exception {
+        fake.voices = f -> f.use() == org.liberationdata.fornax.api.Capability.SPEECH ? PACK : List.of();
+        var http = java.net.http.HttpClient.newHttpClient();
+        var reply = http.send(java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models"))
+                .header("Authorization", "Bearer " + KEY).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, reply.statusCode(), reply.body());
+        java.util.Map<String, java.util.Map<String, Object>> byId = new java.util.HashMap<>();
+        for (Object m : Json.list(Json.object(reply.body()).get("data"))) byId.put((String) Json.map(m).get("id"), Json.map(m));
+        assertEquals(List.of(java.util.Map.of("id", "af_heart", "language", "en-US", "gender", "female"),
+                java.util.Map.of("id", "bm_george", "language", "en-GB", "gender", "male"),
+                java.util.Map.of("id", "Savannah"), java.util.Map.of("id", "x_only_language", "language", "en-US")),
+                byId.get(SPEECH).get("voices"));
+        assertFalse(byId.get(CHAT).containsKey("voices"), "none known: left out");
+    }
 
     /**
      * On a server that loads models only when told to ({@code --load explicit}), a call of each kind on a model not

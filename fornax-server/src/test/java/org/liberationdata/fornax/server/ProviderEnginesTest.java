@@ -1132,6 +1132,10 @@ class ProviderEnginesTest {
         final List<String> contexts = new CopyOnWriteArrayList<>();
         /** What a GGUF's template can do, standing in for llama.cpp's reading of it: none unless a test says. */
         volatile java.util.function.Function<Path, Set<Capability>> template = gguf -> Set.of();
+        /** A speech model's voices, standing in for those its files say: none unless a test says. */
+        volatile java.util.function.Function<Found, List<org.liberationdata.fornax.api.Voice>> voices = f -> List.of();
+
+        @Override protected List<org.liberationdata.fornax.api.Voice> voices(Found f) { return voices.apply(f); }
 
         /** What it runs unless a test says: every use a route here runs. */
         static final Set<Capability> CAPABILITIES = Set.copyOf(EnumSet.of(Capability.CHAT, Capability.EMBEDDING,

@@ -30,6 +30,7 @@ import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.Video;
 import org.liberationdata.fornax.api.VideoProgress;
 import org.liberationdata.fornax.api.VideoRequest;
+import org.liberationdata.fornax.api.Voice;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
@@ -772,6 +773,39 @@ abstract class ModelsContract {
                 false, null, -1, -1, "speech"), speech);
         assertEquals(Set.of(Capability.SPEECH), speech.capabilities());
         assertEquals(Set.of(Capability.IMAGE, Capability.IMAGE_EDIT), image.capabilities(), "flux2-klein edits too");
+    }
+
+    /** A voice pack as a speech model's files might say it: some voices with a language and gender, some without. */
+    static final List<Voice> PACK = List.of(new Voice("af_heart", "en-US", "female"), new Voice("bm_george", "en-GB", "male"),
+            new Voice("Savannah", null, null), new Voice("x_only_language", "en-US", null));
+
+    /**
+     * The listing gives a speech model's voices, as its provider reads them from its files without loading it, in their
+     * order, with a language or a gender only where the model says it: the same in-process and from a server, through
+     * its listing's {@code voices}. None for a model that has none known. A model route's answer gives them as the
+     * listing does.
+     */
+    @Test void theListingSaysASpeechModelsVoices() {
+        listed();   // in-process, the providers are made on first use
+        fake.voices = f -> f.use() == Capability.SPEECH ? PACK : List.of();
+        Map<String, ModelInfo> listed = listed();
+        assertEquals(PACK, listed.get(SPEECH).voices());
+        assertEquals(ModelInfo.State.NOT_LOADED, listed.get(SPEECH).state(), "known without loading it");
+        assertTrue(fake.loaded.isEmpty(), fake.loaded.toString());
+        assertEquals(List.of(), listed.get(CHAT).voices());
+        assertEquals(List.of(), listed.get(TRANSCRIPTION).voices());
+        ModelInfo loaded = fornax.load(SPEECH);
+        assertEquals(PACK, loaded.voices());
+        assertEquals(loaded, listed().get(SPEECH));
+    }
+
+    /** A provider that can't read a model's voices (a damaged file) lists none for it, and the listing goes on. */
+    @Test void voicesThatCantBeReadAreNotKnown() {
+        listed();   // in-process, the providers are made on first use
+        fake.voices = f -> { throw new IllegalStateException("a damaged header"); };
+        Map<String, ModelInfo> listed = listed();
+        assertEquals(List.of(), listed.get(SPEECH).voices());
+        assertEquals(size(SPEECH), listed.get(SPEECH).sizeBytes(), "the rest of it listed");
     }
 
     /**

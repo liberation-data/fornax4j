@@ -478,8 +478,9 @@ final class RemoteServer {
      * A model as the server lists it, or null for something that isn't one (no id): its traits, its state
      * ({@code state.status}, else the older {@code loaded}), its {@code resident_bytes}, {@code size_bytes} and
      * {@code disk_bytes}, whether it is {@code pinned}, why its last download failed ({@code state.error}), and its
-     * {@code context_length} and {@code max_context_length}, its {@code kind} and its {@code title} (its id, from a
-     * server from before titles were listed). What a server doesn't say is the not-loaded model's: an older
+     * {@code context_length} and {@code max_context_length}, its {@code kind}, its {@code title} (its id, from a
+     * server from before titles were listed) and a speech model's {@code voices} (none, not known, from a server from
+     * before voices were listed). What a server doesn't say is the not-loaded model's: an older
      * server, without the model routes, holds nothing it can say; a size it leaves out (a model not wholly on disk, or a
      * server from before sizes were listed) is -1, not known.
      */
@@ -496,8 +497,28 @@ final class RemoteServer {
                 size(m.get("disk_bytes")), Boolean.TRUE.equals(m.get("pinned")), downloadError(m, id),
                 tokens(m.get("context_length")), tokens(m.get("max_context_length")),
                 m.get("kind") instanceof String kind && !kind.isBlank() ? kind : null,
-                m.get("title") instanceof String title ? title : null);
+                m.get("title") instanceof String title ? title : null, voices(m.get("voices")));
     }
+
+    /**
+     * A speech model's voices as the server lists them, in its order: each with its {@code id}, and its
+     * {@code language} and {@code gender} where the server gives them (left out, or blank, is null: the model doesn't
+     * say). One without an id isn't a voice, and is left out; none listed is none known.
+     */
+    private static List<Voice> voices(Object listed) {
+        List<Object> list = Json.list(listed);
+        if (list == null) return List.of();
+        List<Voice> out = new ArrayList<>();
+        for (Object o : list) {
+            Map<String, Object> v = Json.map(o);
+            if (v != null && v.get("id") instanceof String id && !id.isBlank())
+                out.add(new Voice(id, text(v.get("language")), text(v.get("gender"))));
+        }
+        return out;
+    }
+
+    /** A string the server gave, or null for none, a blank one, or something that isn't one. */
+    private static String text(Object s) { return s instanceof String t && !t.isBlank() ? t : null; }
 
     /** A count of tokens the server gave, or -1, not known, for none (or for something that isn't one). */
     private static int tokens(Object n) {

@@ -47,6 +47,18 @@ class TtsModelIT {
         assertEquals(24000, model.sampleRate());
     }
 
+    /**
+     * The loaded model's voices are those its mmproj's header lists without loading it ({@link Voices#read}), in the
+     * same order, with the same language and gender: what the listings say of a model not loaded.
+     */
+    @Test
+    void itsVoicesAreThoseItsHeaderLists() throws Exception {
+        assertEquals(Voices.read(java.nio.file.Path.of(W.mmproj())), model.voiceDetails());
+        assertEquals(model.voices(), model.voiceDetails().stream().map(org.liberationdata.fornax.api.Voice::id).toList());
+        assertEquals(new org.liberationdata.fornax.api.Voice("bm_george", "en-GB", "male"),
+                model.voiceDetails().get(model.voices().indexOf("bm_george")));
+    }
+
     @Test
     void speaksASentence() {
         Audio a = model.speak(TEXT, "bm_george");

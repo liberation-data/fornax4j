@@ -8,6 +8,7 @@ import org.liberationdata.fornax.api.DownloadProgress;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
+import org.liberationdata.fornax.api.Voice;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelRef;
@@ -147,6 +148,8 @@ public abstract class InProcessProvider implements LocalProvider {
             @Override public int contextLength(Found f, int contextSize) {
                 return InProcessProvider.this.contextLength(f, contextSize);
             }
+
+            @Override public List<Voice> voices(Found f) { return InProcessProvider.this.voices(f); }
         };
         for (Capability use : uses) runtime.leases(use, this.engines, files, leases);
     }
@@ -202,6 +205,14 @@ public abstract class InProcessProvider implements LocalProvider {
      * ({@link LocalRuntime#contexts}). {@code contextSize} by default.
      */
     protected int contextLength(Found found, int contextSize) { return contextSize; }
+
+    /**
+     * A speech model's own voices, as its files say them without loading it, in the order the loaded model has them:
+     * what the listings give ({@link LocalRuntime#voices}, {@link ModelInfo#voices}). None by default, for an engine
+     * whose models have none, or whose voices aren't known until the model is loaded. Called for every model on disk,
+     * so it must be cheap once worked out (cached by file) and start no engine.
+     */
+    protected List<Voice> voices(Found found) { return List.of(); }
 
     /**
      * What the chat template in a chat model's GGUF can do beyond chat ({@code TOOLS}, {@code GENERIC_TOOLS},
@@ -303,7 +314,8 @@ public abstract class InProcessProvider implements LocalProvider {
         for (LocalModels.Here h : models.here(uses, templateReader())) {
             if (!runs(ModelCatalog.byName(h.id()).orElse(null))) continue;   // another engine's set, its provider's to list
             out.put(h.id(), LocalRuntime.info(h.id(), h.use(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id())),
-                    runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name()));
+                    runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
+                    runtime.voices(h.id(), h.use())));
         }
         // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading; and
         // one that failed, of a model not on disk, as not loaded with why (a server's state.error), until the next starts

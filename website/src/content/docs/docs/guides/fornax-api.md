@@ -256,7 +256,10 @@ calls are done. Each answers with the model as `models()` lists it after: its `s
 `DOWNLOADING` or `NOT_LOADED`), the bytes it holds of the memory budget (`residentBytes()`), what loading it takes of
 that budget (`sizeBytes()`: its files, and a llama.cpp chat model's KV cache for its context and slots or a song model's working
 memory) and its files' bytes on disk (`diskBytes()`), whether it is `pinned()`, and its `kind()`, as a server's
-listing says it (`chat`, `vision`, `embedding`, `rerank`, `image`, `song`, ...; null from a server too old to say). The sizes are there for a model not loaded too, worked out without
+listing says it (`chat`, `vision`, `embedding`, `rerank`, `image`, `song`, ...; null from a server too old to say), and
+a speech model's `voices()`, for a voice picker: each a `Voice` with its `id` (what `speak` takes), and its `language`
+(`en-US`) and `gender` (`female`) where the model says them, else null; read from the model's files without loading it
+where they list its voices (Kokoro's, ZONOS3's), and empty where they don't. The sizes are there for a model not loaded too, worked out without
 loading it, so an app can order models by size or warn that one won't fit before it tries: `sizeBytes()` is the figure
 a load is held to, the one a `NoRoomException` (`needed()`) or `NotLoadedException` (`sizeBytes()`) names. Both are
 -1 for a model not wholly on disk (being downloaded), or one whose header can't be read. In-process they

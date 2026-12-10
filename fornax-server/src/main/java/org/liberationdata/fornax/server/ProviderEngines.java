@@ -837,8 +837,8 @@ final class ProviderEngines implements Engines {
     /**
      * The model as listed: its state, its resident bytes and its pin from the pool's entry for it, its sizes as a load
      * would claim them ({@link LocalRuntime#sizes}) and its contexts ({@link LocalRuntime#contexts}), as fornax-api's
-     * in-process providers list them ({@link LocalRuntime#info}), its facts ({@link LocalRuntime#facts}), and how far a
-     * load under way has got.
+     * in-process providers list them ({@link LocalRuntime#info}), its facts ({@link LocalRuntime#facts}), a speech
+     * model's voices ({@link LocalRuntime#voices}), and how far a load under way has got.
      */
     private Listed listed(String id, Capability use, Map<String, ModelPool.Entry> pooled) {
         ModelPool.Entry e = pooled.get(LocalModels.key(use, id));
@@ -849,7 +849,7 @@ final class ProviderEngines implements Engines {
             case NOT_LOADED, DOWNLOADING -> State.NOT_LOADED;   // the pool's: a download is told apart in models()
         };
         return new Listed(id, info.kind(), state, runtime.facts(id, use), capabilities(id, use), info.residentBytes(),
-                info.sizeBytes(), info.diskBytes(), info.pinned(), info.contextLength());
+                info.sizeBytes(), info.diskBytes(), info.pinned(), info.contextLength(), runtime.voices(id, use));
     }
 
     // ---- load, unload, pin ----

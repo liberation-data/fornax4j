@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.tts;
 
 import org.liberationdata.fornax.InProcessProvider;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.api.Capability;
@@ -8,13 +9,20 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speaker;
 import org.liberationdata.fornax.api.Speech;
+import org.liberationdata.fornax.api.Voice;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.ModelCatalog;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * fornax-api's speech in-process, through llama.cpp's audio generation: with fornax-tts on the classpath,
@@ -37,8 +45,26 @@ public final class TtsProvider extends InProcessProvider {
         }
     }
 
+    /** Each mmproj's voices ({@link Voices#read}), by its path and {@link LocalModels#stamp}: read again once it changes. */
+    private final Map<String, List<Voice>> voices = new ConcurrentHashMap<>();
+
     TtsProvider(Shared shared) {
         super(shared, EnumSet.of(Capability.SPEECH));
+    }
+
+    /**
+     * A speech set's voices, from its mmproj's header without loading it ({@link Voices#read}), as the loaded model
+     * has them ({@link TtsModel#voiceDetails()}): what the listings give, in-process and from a Fornax4j Server.
+     */
+    @Override protected List<Voice> voices(Found f) {
+        Path mmproj = f.files().get("mmproj");
+        if (mmproj == null) return List.of();
+        String stamp = LocalModels.stamp(mmproj);
+        if (stamp.isEmpty()) return List.of();   // gone, or unreadable: not known, and not kept
+        return voices.computeIfAbsent(mmproj + ":" + stamp, k -> {
+            try { return Voices.read(mmproj); }
+            catch (IOException e) { throw new UncheckedIOException(e); }   // a damaged header: not known, and not kept
+        });
     }
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }

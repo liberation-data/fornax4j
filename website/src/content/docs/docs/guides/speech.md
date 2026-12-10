@@ -67,7 +67,8 @@ new TtsModel("kokoro");
 new TtsModel("ggml-org/Kokoro-82M-GGUF:F32", "ggml-org/Kokoro-82M-GGUF:mmproj-Kokoro-82M-F16.gguf");
 ```
 
-Call `voices()` for a model's exact voice names. Check each model's licence before you use what it makes.
+Call `voices()` for a model's exact voice names, or `voiceDetails()` for each with its language and gender where the
+model's names say them (Kokoro's `bm_george` is British English, male; `null` where they don't). Check each model's licence before you use what it makes.
 
 ## Designing a voice: VoxCPM2
 
