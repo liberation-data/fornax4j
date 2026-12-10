@@ -70,10 +70,12 @@ public interface Transcripts {
     }
 
     /**
-     * A transcript's words as fornax-api's, each without the space whisper puts before it: what a server's
-     * {@code verbose_json} sends as {@code words} ({@code word}, {@code start}, {@code end}), and in-process Whisper gives.
+     * A transcript's words as fornax-api's, each without the space whisper puts before it and with whisper's
+     * probability: what a server's {@code verbose_json} sends as {@code words} ({@code word}, {@code start},
+     * {@code end}, {@code probability}), and in-process Whisper gives.
      */
     static List<Transcription.Word> words(Transcript t) {
-        return t.words().stream().map(w -> new Transcription.Word(w.text().strip(), w.start(), w.end())).toList();
+        return t.words().stream().map(w -> new Transcription.Word(w.text().strip(), w.start(), w.end(),
+                (double) w.probability())).toList();
     }
 }

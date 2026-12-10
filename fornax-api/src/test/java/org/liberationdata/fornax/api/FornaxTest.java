@@ -1209,6 +1209,15 @@ class FornaxTest {
                     + "{\"word\":\"i\",\"start\":1,\"end\":12345678901234}]}");
             assertEquals(List.of(new Transcription.Word("H", 0, 1), new Transcription.Word("i", 1, 12345678901234.0)),
                     m.transcribe(new float[16000], 16000).words());
+            // a word's probability where the server sends it (one from before it doesn't), and none that isn't one
+            body.set("{\"text\":\"Hi there\",\"words\":[{\"word\":\"Hi\",\"start\":0,\"end\":1,\"probability\":0.25},"
+                    + "{\"word\":\"there\",\"start\":1,\"end\":2,\"probability\":1}]}");
+            assertEquals(List.of(new Transcription.Word("Hi", 0, 1, 0.25), new Transcription.Word("there", 1, 2, 1.0)),
+                    m.transcribe(new float[16000], 16000).words());
+            for (String p : List.of("1.5", "-0.1", "\"high\"")) {
+                body.set("{\"text\":\"Hi\",\"words\":[{\"word\":\"Hi\",\"start\":0,\"end\":1,\"probability\":" + p + "}]}");
+                assertThrows(UnexpectedReplyException.class, () -> m.transcribe(new float[16000], 16000), p);
+            }
         } finally {
             server.close();
             b.stop(0);

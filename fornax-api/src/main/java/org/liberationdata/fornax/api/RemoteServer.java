@@ -974,11 +974,12 @@ final class RemoteServer {
         }
 
         /**
-         * verbose_json's {@code words}, {@code [{word, start, end}]} in seconds, which the server fills for a model that
-         * times its words (Whisper's) with nothing more asked for; none, for one that gives text alone (Qwen3-ASR) or a
-         * server from before words, is no words. A word is a piece of the text, so more words than the text has
-         * characters isn't a transcription, nor is a word that isn't one ({@link Transcription.Word}'s checks: a time
-         * negative or not finite, or an end before its start).
+         * verbose_json's {@code words}, {@code [{word, start, end, probability}]} in seconds, which the server fills for
+         * a model that times its words (Whisper's) with nothing more asked for; none, for one that gives text alone
+         * (Qwen3-ASR) or a server from before words, is no words. A word without {@code probability} (a server from
+         * before it) has none. A word is a piece of the text, so more words than the text has characters isn't a
+         * transcription, nor is a word that isn't one ({@link Transcription.Word}'s checks: a time negative or not
+         * finite, an end before its start, or a probability outside 0 to 1).
          */
         private List<Transcription.Word> words(Object words, String text) {
             if (words == null) return List.of();
@@ -990,7 +991,10 @@ final class RemoteServer {
                 Map<String, Object> w = object(o, what);
                 if (!(w.get("word") instanceof String word) || !(w.get("start") instanceof Number start)
                         || !(w.get("end") instanceof Number end)) throw notA(what);
-                try { out.add(new Transcription.Word(word, start.doubleValue(), end.doubleValue())); }
+                Object p = w.get("probability");
+                if (p != null && !(p instanceof Number)) throw notA(what);
+                Double probability = p == null ? null : ((Number) p).doubleValue();
+                try { out.add(new Transcription.Word(word, start.doubleValue(), end.doubleValue(), probability)); }
                 catch (IllegalArgumentException e) { throw notA(what); }
             }
             return out;
