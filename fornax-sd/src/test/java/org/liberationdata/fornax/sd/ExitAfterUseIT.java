@@ -16,9 +16,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * A JVM that used stable-diffusion.cpp exits. Since its #2535 the library logs from a console thread and joins that
  * thread at exit; when the thread called the log upcall, the JVM had attached it, and the join and its detach waited
- * on each other for ever (patch 0026 calls the log callback on the thread that logs instead). Shown in a forked JVM,
- * since a test JVM that hangs at exit takes its results with it. The fork's output also shows the library drew no
- * progress bars of its own on stdout, which an upscaler without a progress callback does (patch 0027).
+ * on each other for ever. Fornax registers its log callback to run on the thread that logs instead (sd.cpp's #2539).
+ * Shown in a forked JVM, since a test JVM that hangs at exit takes its results with it. The fork's output also shows
+ * the library drew no progress bars of its own on stdout, which an upscaler without a progress callback does: Fornax
+ * sets one.
  * RealESRGAN_x4plus, when in the Hugging Face cache; skipped otherwise.
  */
 class ExitAfterUseIT {

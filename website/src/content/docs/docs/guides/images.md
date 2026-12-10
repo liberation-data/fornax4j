@@ -350,8 +350,9 @@ var config = DiffusionModel.Config.builder()
 ```
 
 Flash attention is on unless the `Config` sets `flash_attn_mode` (or the older `flash_attn` or
-`diffusion_flash_attn`), so the same request and seed draw the same picture every time: left to itself,
-stable-diffusion.cpp would choose it by timing it as the model loads. `"auto"` there restores that timing.
+`diffusion_flash_attn`, or stable-diffusion.cpp's `attn_type`, which overrides them all), so the same request and seed
+draw the same picture every time: left to itself, stable-diffusion.cpp would choose it by timing it as the model loads.
+`"auto"` there restores that timing, except on Metal, where stable-diffusion.cpp turns it on without timing.
 
 A key or value the engine rejects fails with an `Sd.SdException` that names the key. A Java type Fornax4j can't pass
 (anything but `Boolean`, `Integer`, `Long`, another `Number`, `String` or `float[]`) fails with an

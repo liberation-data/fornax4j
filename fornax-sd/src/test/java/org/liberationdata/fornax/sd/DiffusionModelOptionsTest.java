@@ -143,5 +143,8 @@ class DiffusionModelOptionsTest {
         for (String flag : new String[] {"flash_attn", "diffusion_flash_attn"})
             assertFalse(DiffusionModel.reproducible(Map.of(flag, false)).containsKey("flash_attn_mode"),
                     flag + " sets it the older way: the mode would override it");
+        // sd.cpp's attn_type overrides flash_attn_mode, and a caller's "auto" is timed: added beside it, the mode only
+        // drew a warning (#676)
+        assertFalse(DiffusionModel.reproducible(Map.of("attn_type", "auto")).containsKey("flash_attn_mode"));
     }
 }

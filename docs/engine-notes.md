@@ -159,18 +159,19 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
 - **Progress is per context, and reports stages.** Since sd.cpp's #2531 the progress callback is set on each context
   (`sd_ctx_set_progress_callback`) and reports every stage, loading the weights included. Fornax passes only the
   "sampling" stage's steps to the progress sink. Loading doesn't check for a cancel; sampling does, at every step.
-  A context with no callback draws progress bars on stdout itself, and an upscaler had no way to set one:
-  `native/patches/stable-diffusion.cpp/0027` adds `sd_upscaler_set_progress_callback`, which `Upscaler` calls.
+  A context with no callback draws progress bars on stdout itself; an upscaler sets one with
+  `sd_upscaler_set_progress_callback` (sd.cpp's #2539, a Fornax patch before it), which `Upscaler` calls.
 - **An upscaler has no cancel of its own: a Fornax patch.** It runs on a generation context of its own, which
   `sd_cancel_generation` (it takes an `sd_ctx_t`) can't reach. `native/patches/stable-diffusion.cpp/0028` adds
   `sd_upscaler_cancel`, the same body on the upscaler's context: the run stops at its next tile's progress report and
   `sd_upscale` returns `SD_STATUS_CANCELLED`. Like `sd_cancel_generation` it ignores an idle upscaler, so Fornax asks
   again from the progress callback.
-- **The log callback runs on the thread that logs: a Fornax patch.** Since sd.cpp's #2535 every log line went through a
-  console output thread, which called the log callback. The JVM attached that thread, and at exit the library's static
-  console object joined it while the JVM shut down, so the two waited on each other and the process never exited.
-  `native/patches/stable-diffusion.cpp/0026` calls the callback directly, which also keeps an engine's log line on the
-  thread of the call that wrote it. `ExitAfterUseIT` exits a forked JVM that used the library.
+- **The log callback runs on the thread that logs.** Since sd.cpp's #2535 every log line went through a console
+  output thread, which called the log callback. The JVM attached that thread, and at exit the library's static console
+  object joined it while the JVM shut down, so the two waited on each other and the process never exited. Since sd.cpp's
+  #2539 (a Fornax patch before it) `sd_set_log_callback`'s last argument chooses: Fornax passes `false`, so the callback
+  is called directly, which also keeps an engine's log line on the thread of the call that wrote it. `ExitAfterUseIT`
+  exits a forked JVM that used the library.
 - **LTX audio is part of the model.** LTX-2.5 generates sound and picture together. Leaving out
   `audio_vae_path` removes the audio stream; that didn't cause the ghosting, but it isn't how the model was trained.
 - **LTX audio to video is a Fornax patch.** At the pinned commit sd.cpp's `ref_audios` only drove Wan2.2 S2V and
