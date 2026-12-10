@@ -452,7 +452,8 @@ public final class LlamaModel implements FailableModel {
                 "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"),
         /**
          * all-MiniLM-L6-v2 (Q8_0, 25 MB): 384-dimension English text embeddings, mean pooled. It was trained on texts
-         * of up to 256 tokens, so it is for short passages; a text past its 512 positions is refused. No prefixes.
+         * of up to 128 tokens, and sentence-transformers cuts a text at 256, so it is for short passages; here a text
+         * is taken whole up to its 512 positions, and a longer one is refused. No prefixes.
          * Pinned to the commit and sha256 its catalogue set ({@code all-minilm-l6-v2}) pins. Apache-2.0.
          */
         ALL_MINILM_L6_V2("leliuga/all-MiniLM-L6-v2-GGUF", "all-MiniLM-L6-v2.Q8_0.gguf", null, false, false,

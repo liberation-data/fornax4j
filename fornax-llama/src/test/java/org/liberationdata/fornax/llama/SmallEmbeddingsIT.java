@@ -76,6 +76,29 @@ class SmallEmbeddingsIT {
         }
     }
 
+    /**
+     * A text of exactly 512 positions (510 words of one token each, with the tokenizer's first and last tokens) is
+     * embedded, and one more is refused; texts that together take more than 512 positions, each fitting alone, are
+     * embedded in turn, each as it is alone.
+     */
+    @ParameterizedTest(name = "{1}")
+    @MethodSource("bertModels")
+    void aBertModelTakesAllItsPositionsAndBatchesPastThem(Weights w, String name) {
+        assumeTrue(w.downloaded(), name + " at its pinned commit isn't downloaded: " + w.downloadCommand());
+        try (var model = new LlamaModel(w, Mode.EMBED)) {
+            var full = model.embeddings(List.of("the ".repeat(510)), LlamaModel.EmbedOptions.DEFAULT);
+            assertEquals(512, full.tokens(), name);
+            var refused = assertThrows(IllegalStateException.class, () -> model.embed(List.of("the ".repeat(511))));
+            assertTrue(refused.getMessage().contains("more than the context of 512"), refused.getMessage());
+            List<String> texts = List.of("kiln ".repeat(150), "clay ".repeat(150), "glaze ".repeat(150));
+            float[][] together = model.embed(texts);
+            for (int i = 0; i < texts.size(); i++) {
+                double cos = Vectors.cosine(together[i], model.embed(List.of(texts.get(i)))[0]);
+                assertTrue(cos > 0.9999, name + ", text " + i + ": cosine " + cos);
+            }
+        }
+    }
+
     /** nomic-embed-text's prefix options are the ones its reference was written with. */
     @Test
     void nomicsPrefixOptionsAreItsFormat() throws IOException {

@@ -140,11 +140,12 @@ Two small English BERT models, both smaller than nomic-embed-text, giving 384 di
 
 | Name | Size | Reads | License |
 |------|------|-------|---------|
-| `all-minilm-l6-v2` | 25 MB, 22M parameters | about 256 tokens, the length it was trained on | Apache-2.0 |
+| `all-minilm-l6-v2` | 25 MB, 22M parameters | short passages: trained on up to 128 tokens | Apache-2.0 |
 | `bge-small-en-v1.5` | 37 MB, 33M parameters | 512 tokens | MIT |
 
-- **all-MiniLM-L6-v2** is the sentence-transformers model, mean pooled. It was trained on texts of up to 256 tokens,
-  so embed short passages with it.
+- **all-MiniLM-L6-v2** is the sentence-transformers model, mean pooled. It was trained on texts of up to 128 tokens,
+  and sentence-transformers cuts a text at 256, so embed short passages with it. Fornax4j takes a text whole, up to
+  512 tokens, so a text longer than 256 tokens gets a different vector from sentence-transformers'.
 - **bge-small-en-v1.5** is BAAI's small English model, which pools the first token (CLS).
 
 Each has 512 positions, so its context is never more than 512 tokens, whatever context is asked for, and a longer
