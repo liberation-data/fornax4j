@@ -8,6 +8,9 @@ package org.liberationdata.fornax.api;
  * against a newer server; a client asks first where it can ({@link Fornax#takesContextSizes},
  * {@link Fornax#reportsIdleTimeout}), so as not to offer it.
  *
+ * <p>Live transcription ({@link Transcriber#listen}) is refused the same way, before anything is sent: no server has it
+ * yet, so none says it.
+ *
  * <p>It carries the server, as messages show it (without user info, a query or a fragment), and the {@code /health}
  * field it is missing. An {@link IllegalStateException}: the server's version, not the caller's argument, is why.
  */
@@ -20,7 +23,7 @@ public class UnsupportedByServerException extends IllegalStateException {
     /**
      * @param server  the server, as messages show it: never with user info, a query or a fragment
      * @param feature the {@code /health} field that says a server has the feature, which this one doesn't say
-     *                ({@code context_sizes}, {@code idle_minutes})
+     *                ({@code context_sizes}, {@code idle_minutes}), or {@code listen} for live transcription
      */
     public UnsupportedByServerException(String message, String server, String feature) {
         super(message);
@@ -33,7 +36,8 @@ public class UnsupportedByServerException extends IllegalStateException {
 
     /**
      * The {@code /health} field the server doesn't say: {@code context_sizes} for a load, pin or estimate's size,
-     * {@code idle_minutes} for {@link Fornax#idleTimeout}.
+     * {@code idle_minutes} for {@link Fornax#idleTimeout}; {@code listen} for {@link Transcriber#listen}, which no
+     * server has yet.
      */
     public String feature() { return feature; }
 }

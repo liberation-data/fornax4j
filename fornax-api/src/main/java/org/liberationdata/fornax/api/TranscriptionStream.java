@@ -1,0 +1,44 @@
+package org.liberationdata.fornax.api;
+
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * Live audio being transcribed ({@link Transcriber#listen}): fed as it arrives, its {@link ListenEvent}s given to the
+ * callback it was opened with. Thread-safe, though audio from two threads at once is in no order.
+ */
+public interface TranscriptionStream extends AutoCloseable {
+
+    /**
+     * The next audio: mono samples from -1 to 1 at {@link ListenOptions#sampleRate}, copied, so the caller may reuse
+     * the array. Never waits for the model, whose work is behind it on a thread of the stream's own; but the audio
+     * it hasn't reached yet is held to what the stream's memory allows, and past that the stream fails with a
+     * {@link ListenEvent.Failed} that says how far behind it fell.
+     *
+     * <p>Once the stream has failed, audio is ignored, without an exception: a reader thread may feed a frame just as
+     * the failure arrives, and the {@link ListenEvent.Failed} says why already.
+     *
+     * @throws IllegalArgumentException for no samples, or a sample that is NaN or infinite
+     * @throws IllegalStateException    after {@link #finish()} or {@link #close()}: the caller's own doing
+     */
+    void feed(float[] samples);
+
+    /**
+     * Ends the audio: speech not yet settled is written down, as a {@link ListenEvent.Final} that isn't
+     * {@code endOfSpeech}, and the future completes once the callback has returned from the last event. Nothing more
+     * is fed or told after it; the stream still wants {@link #close()}. Called again, it gives the same result.
+     *
+     * <p>The future fails with the stream's failure, as its {@link ListenEvent.Failed} carries it; and with a
+     * {@link java.util.concurrent.CancellationException} if the stream is closed first. Cancelling it changes nothing.
+     *
+     * @throws IllegalStateException after {@link #close()}
+     */
+    CompletableFuture<Void> finish();
+
+    /**
+     * Stops the stream at once: a decode under way is stopped, events not yet given are dropped, and none is given
+     * after it returns. It waits for a callback under way to return and for the model's work to stop, then gives back
+     * the memory the stream held; called from the callback itself, it returns at once and the stream's own threads
+     * finish the rest. Idempotent.
+     */
+    @Override void close();
+}

@@ -114,6 +114,12 @@ final class RemoteServer {
      */
     static final String IDLE_MINUTES = "idle_minutes";
 
+    /**
+     * What a server would say to offer live transcription ({@link Transcriber#listen}), which none does yet: the
+     * feature an {@link UnsupportedByServerException} names for it.
+     */
+    static final String LISTEN = "listen";
+
     /** How often a download under way is asked after ({@code GET /v1/models/{id}}). */
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
 
@@ -971,6 +977,21 @@ final class RemoteServer {
             String text = t.strip();
             return new Transcription(text, r.get("language") instanceof String l ? Languages.code(l) : null,
                     words(r.get("words"), text));
+        }
+
+        /**
+         * No Fornax4j Server transcribes live audio yet, so this refuses before anything is sent, as a feature a server
+         * doesn't have is refused; the options were checked as they were made, as in-process.
+         *
+         * @throws UnsupportedCapabilityException for a model that doesn't transcribe
+         * @throws UnsupportedByServerException   for one that does
+         */
+        @Override public TranscriptionStream listen(ListenOptions options, Consumer<ListenEvent> onEvent) {
+            need(Capability.TRANSCRIPTION);
+            Objects.requireNonNull(options, "options");
+            Objects.requireNonNull(onEvent, "onEvent");
+            throw new UnsupportedByServerException(shown + " has no live transcription: transcribe whole audio with "
+                    + "transcribe(), or listen with the model in-process", shown, LISTEN);
         }
 
         /**

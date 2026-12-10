@@ -1224,6 +1224,24 @@ class FornaxTest {
         }
     }
 
+    /**
+     * No server transcribes live audio yet: listening to one is refused before anything is sent, as a feature an older
+     * server lacks is, naming the server; a model that doesn't transcribe is refused for that first.
+     */
+    @Test
+    void listeningToAServerIsRefusedWithNothingSent() {
+        try (Fornax fornax = remote()) {
+            Transcriber t = fornax.transcriber("whisper-base.en");
+            seen.clear();
+            var e = assertThrows(UnsupportedByServerException.class, () -> t.listen(ListenOptions.of(48000), ev -> {}));
+            assertEquals("listen", e.feature());
+            assertTrue(e.getMessage().contains("has no live transcription"), e.getMessage());
+            assertEquals(Map.of(), seen, "nothing sent");
+            var chat = (Transcriber) fornax.chat("qwen3-4b");   // the handle implements every interface
+            assertThrows(UnsupportedCapabilityException.class, () -> chat.listen(ListenOptions.of(48000), ev -> {}));
+        }
+    }
+
     /** A word's own checks: a time negative or not finite, or an end before its start, isn't a word's. */
     @Test
     void aWordsTimesAreFiniteFromZeroAndInOrder() {
