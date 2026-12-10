@@ -17,7 +17,13 @@ plugins {
 // palantir-java-format would rewrap most of the codebase, which runs long lines and one-line methods on purpose.
 allprojects {
     apply plugin: 'com.diffplug.spotless'
-    repositories { mavenCentral() }   // the formatter's own jars, and every module's dependencies
+    // The formatter's own jars, and every module's dependencies. Google's mirror of Central is a fallback for when Central
+    // refuses a CI runner (#737). It is here for every build, not only the release's: Gradle caches a module per
+    // repository, so the release's publish job finds offline only what was resolved through the same repositories.
+    repositories {
+        mavenCentral()
+        maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
+    }
     spotless {
         java {
             target project == rootProject ? ['.github/**/*.java', 'scripts/**/*.java'] : ['src/**/*.java']
@@ -43,6 +49,23 @@ def osName = System.getProperty('os.name').toLowerCase()
 def os = osName.contains('mac') ? 'macos' : osName.contains('win') ? 'windows' : 'linux'  // as native/build.sh names it
 def arch = System.getProperty('os.arch').replace('amd64', 'x86_64').replace('aarch64', 'arm64')
 def nativeDir = file("build/native/${os}-${arch}-${findProperty('fornax.backend')}")
+
+// ./gradlew resolveDependencies: downloads every external dependency of every resolvable configuration in every
+// project (the plugins resolve when the build configures). The release workflow's gradle-deps job runs it before the
+// approval and caches the result, so the gated publish job builds offline (#737). Project dependencies and files are
+// skipped: they are built, not downloaded, and nothing is built here.
+allprojects {
+    def external = files({
+        configurations.findAll { it.canBeResolved }.collect { c ->
+            c.incoming.artifactView { componentFilter { it instanceof ModuleComponentIdentifier } }.files
+        }
+    })
+    tasks.register('resolveDependencies') {
+        group = 'build setup'
+        description = 'Downloads every external dependency, for a build that then runs with --offline'
+        doLast { logger.lifecycle("${path}: ${external.files.size()} files") }
+    }
+}
 
 // The BOM and the natives POMs are POMs, not Java libraries.
 def pomOnly = ['fornax-bom', 'fornax-natives', 'fornax-onnxruntime']
