@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.ToLongBiFunction;
+import java.util.stream.Collectors;
 
 /**
  * The models the studio has loaded: Fornax's {@link ModelPool} over the {@link Catalog}, each model loaded by its own
@@ -128,10 +129,14 @@ final class Studio implements AutoCloseable, ModelListing {
      */
     Set<CachedFiles.RepoFile> filesInUse() {
         Set<CachedFiles.RepoFile> out = new HashSet<>();
+        Map<String, Catalog.Model> listed = null;   // the catalogue, scanned once, and only if a held model isn't a variant
         for (var e : pool.entries()) {
             if (!e.loaded() && !e.loading() && !e.inUse()) continue;   // unloaded: its slot stays, its files are free
             Catalog.Model m = variants.get(e.key());
-            if (m == null) m = catalog.find(e.key()).orElse(null);
+            if (m == null) {
+                if (listed == null) listed = catalog.models().stream().collect(Collectors.toMap(Catalog.Model::id, x -> x, (a, b) -> a));
+                m = listed.get(e.key());
+            }
             if (m != null) m.parts().forEach(p -> out.add(new CachedFiles.RepoFile(p.repo(), p.file())));
         }
         return out;
