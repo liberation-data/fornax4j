@@ -1119,7 +1119,7 @@ final class RemoteServer {
          */
         @Override public Speech speak(String text, String voice, float speed) { return speak(text, voice, speed, 0); }
 
-        /** Resampled by the server, which sends the fewer samples; a rate of 0 is left out, for the model's own. */
+        /** Resampled by the server, which sends the samples at that rate; a rate of 0 is left out, for the model's own. */
         @Override public Speech speak(String text, String voice, float speed, int sampleRate) {
             need(Capability.SPEECH);
             String checkedVoice = Requests.voice(voice);

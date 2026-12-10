@@ -204,9 +204,6 @@ public record Audio(float[] left, float[] right, int sampleRate) {
         return new Audio(l, r, rate);
     }
 
-    /** The most samples an array holds, on any JVM. */
-    private static final int MAX_LENGTH = Integer.MAX_VALUE - 8;
-
     private static float sample(ByteBuffer b, int p, int bits, boolean isFloat) {
         if (isFloat) return bits == 32 ? b.getFloat(p) : (float) b.getDouble(p);
         return switch (bits) {
