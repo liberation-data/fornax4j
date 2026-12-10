@@ -208,7 +208,7 @@ public final class LocalModels {
         if (known != null) return known;
         Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty() : onDisk(name);
         if (gguf.isEmpty()) return use(name, Map.of());   // until it is downloaded, the name decides, and may be wrong
-        return remember(name, GgufHeader.read(gguf.get()));
+        return remember(name, ModelKinds.beside(GgufHeader.read(gguf.get()), gguf.get()));
     }
 
     /**
@@ -217,7 +217,7 @@ public final class LocalModels {
      */
     public Capability reread(String name, Path gguf) {
         if (ModelCatalog.byName(name).isPresent()) return use(name, Map.of());   // its header isn't read
-        return remember(name, GgufHeader.read(gguf));
+        return remember(name, ModelKinds.beside(GgufHeader.read(gguf), gguf));
     }
 
     /**
@@ -266,7 +266,8 @@ public final class LocalModels {
     /**
      * What a GGUF is, as a refusal says it, when its header says it is no model to run by reference, for chat or any
      * other use: an encoder for another model ({@link #encoder}); an image or video model's weights, or a text-to-speech
-     * model's, which only a catalogue set of their kind runs, with the files beside them (#707, #706); or a header that
+     * model's or a speech-recognition model's (by the projector beside it: {@link ModelKinds#beside}), which only a
+     * catalogue set of their kind runs, with the files beside them (#707, #706, #736); or a header that
      * says nothing {@link ModelKinds#use(Map)} knows (no tokenizer, an architecture not known here), which is said to
      * be unknown rather than taken for chat. Empty for a model to run, and for no header at all (a file not here yet).
      */
@@ -285,6 +286,9 @@ public final class LocalModels {
                     + ids(Kind.IMAGE) + "; video generation takes " + ids(Kind.VIDEO));
             case SPEECH -> Optional.of("a text-to-speech model (" + arch + "), which speaks only with its projector, as"
                     + " a catalogue set, not on its own: speech takes " + ids(Kind.SPEECH));
+            // only a speech-recognition projector beside a language model says this (ModelKinds.beside)
+            case TRANSCRIPTION -> Optional.of("a speech-recognition model (" + arch + "), which hears only with its"
+                    + " projector, as a catalogue set, not on its own: transcription takes " + ids(Kind.TRANSCRIPTION));
             default -> Optional.empty();
         };
     }
@@ -306,7 +310,8 @@ public final class LocalModels {
      */
     public static Capability use(String name, Optional<Path> gguf) {
         if (ModelCatalog.byName(name).isPresent()) return use(name, Map.of());   // its header isn't read
-        return use(name, gguf.map(GgufHeader::read).orElse(Map.of()));   // read once, for every question
+        // read once, for every question
+        return use(name, gguf.map(p -> ModelKinds.beside(GgufHeader.read(p), p)).orElse(Map.of()));
     }
 
     /**

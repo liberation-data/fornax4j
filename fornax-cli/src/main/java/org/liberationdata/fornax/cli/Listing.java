@@ -47,13 +47,13 @@ final class Listing {
     static final String CHAT = "chat";
 
     /**
-     * What a GGUF in the cache is, by its header, as {@link LocalModels} decides it: {@value #CHAT} for a language model
-     * fornax chat runs; the server's endpoint for an embedding model, a reranker or a stems.cpp model; an image, video
-     * or speech model's file, which only its catalogue set runs; an encoder that other models use; else unknown,
-     * saying why, never chat.
+     * What a GGUF in the cache is, by its header and a speech projector beside it ({@link ModelKinds#beside}), as
+     * {@link LocalModels} decides it: {@value #CHAT} for a language model fornax chat runs; the server's endpoint for
+     * an embedding model, a reranker or a stems.cpp model; an image, video, speech or speech-recognition model's file,
+     * which only its catalogue set runs; an encoder that other models use; else unknown, saying why, never chat.
      */
     static String what(String ref, Path gguf) {
-        Map<String, Object> h = GgufHeader.read(gguf);
+        Map<String, Object> h = ModelKinds.beside(GgufHeader.read(gguf), gguf);
         if (h.isEmpty()) return "unknown: no GGUF header to read";
         String arch = GgufHeader.architecture(h).orElse("no architecture");
         if (GgufHeader.encoderOnly(h).isPresent()) return "an encoder that other models use (" + arch + ")";
@@ -66,6 +66,7 @@ final class Listing {
             case STEMS -> "stem separation: fornax server -m, then POST /v1/audio/stems";
             case IMAGE, VIDEO -> "an image or video model's weights (" + arch + "): only its catalogue set runs it";
             case SPEECH -> "a text-to-speech model (" + arch + "): only its catalogue set runs it";
+            case TRANSCRIPTION -> "a speech-recognition model (" + arch + "): only its catalogue set runs it";
             default -> "unknown (" + arch + ")";
         };
     }

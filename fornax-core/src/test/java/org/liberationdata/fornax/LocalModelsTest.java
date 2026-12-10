@@ -318,6 +318,32 @@ class LocalModelsTest {
     }
 
     /**
+     * A GGUF on a chat architecture beside a projector that makes speech, or only hears it, is refused for chat by path
+     * as by reference, saying what it is, and isn't listed (#736): the server and the in-process providers go by the
+     * projector as {@code fornax pull} does.
+     */
+    @Test void aChatHeaderBesideASpeechProjectorIsRefused() throws Exception {
+        Path voices = Files.createDirectories(dir.resolve("voices")), ears = Files.createDirectories(dir.resolve("ears"));
+        String tts = Files.write(voices.resolve("orpheus-Q8_0.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "llama", "tokenizer.ggml.model", "llama")).toString();
+        Files.write(voices.resolve("mmproj-orpheus-F16.gguf"), GgufHeaderTest.gguf("clip.has_gen_audio_encoder", true));
+        String asr = Files.write(ears.resolve("asr-Q8_0.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")).toString();
+        Files.write(ears.resolve("mmproj-asr-F16.gguf"), GgufHeaderTest.gguf("clip.has_audio_encoder", true,
+                "clip.projector_type", "qwen3a"));
+        var m = models(true, tts, asr);
+        assertEquals(Capability.SPEECH, m.use(tts));
+        assertEquals(Capability.TRANSCRIPTION, m.use(asr));
+        assertTrue(badRequest(() -> m.find(tts, Capability.CHAT, false)).startsWith(tts + " is a text-to-speech model (llama)"));
+        String said = badRequest(() -> m.find(asr, Capability.CHAT, false));
+        assertTrue(said.startsWith(asr + " is a speech-recognition model (qwen3), which hears only with its projector"), said);
+        assertTrue(said.contains("transcription takes "), said);
+        for (String name : List.of(tts, asr)) m.requested(name);
+        assertEquals(List.of(), m.here(LocalModels.USES).stream().map(LocalModels.Here::id)
+                .filter(id -> id.endsWith(".gguf")).toList(), "neither listed");
+    }
+
+    /**
      * An image, video or speech model's GGUF, and one whose header doesn't say, is refused for chat and every other use
      * up front, saying what it is, and isn't listed once downloaded when asked (#707): a file by path, and a reference
      * pulled before and sitting in the cache, which is read again rather than trusted as chat.

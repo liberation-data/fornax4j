@@ -410,6 +410,26 @@ class PullTest {
     }
 
     /**
+     * A GGUF on a chat model's architecture beside a projector that makes speech, or only hears it, gets the line that
+     * says what it is, not chat's hint (#736).
+     */
+    @Test
+    void aChatHeaderBesideASpeechProjectorGetsNoChatHint() throws Exception {
+        byte[] llama = GgufHeaderTest.gguf("general.architecture", "llama", "tokenizer.ggml.model", "llama");
+        Path voices = Files.createDirectories(root.resolve("voices")), ears = Files.createDirectories(root.resolve("ears"));
+        Path tts = Files.write(voices.resolve("orpheus-Q8_0.gguf"), llama);
+        Files.write(voices.resolve("mmproj-orpheus-F16.gguf"), GgufHeaderTest.gguf("clip.has_gen_audio_encoder", true));
+        Path asr = Files.write(ears.resolve("asr-Q8_0.gguf"), llama);
+        Files.write(ears.resolve("mmproj-asr-F16.gguf"), GgufHeaderTest.gguf("clip.has_audio_encoder", true,
+                "clip.projector_type", "qwen3a"));
+        String ref = REPO + ":";
+        assertTrue(Pull.tryIt(REPO, "orpheus-Q8_0.gguf", tts, null).startsWith("No command runs " + ref
+                + "orpheus-Q8_0.gguf on its own: it is a text-to-speech model (llama)"));
+        assertTrue(Pull.tryIt(REPO, "asr-Q8_0.gguf", asr, null).startsWith("No command runs " + ref
+                + "asr-Q8_0.gguf on its own: it is a speech-recognition model (llama)"));
+    }
+
+    /**
      * A file of a catalogue set pulled by repo gives that set's try-it line, whatever its kind (#703): a video model's
      * or an image model's file names the command that runs that set, never chat. A file that is one set's model (its
      * first part) gives that set's, before a set that only shares it.

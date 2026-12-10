@@ -78,6 +78,10 @@ class CatalogTest {
         bytes("LiquidAI/LFM3-Audio-2B-GGUF", "a", "LFM3-Audio-2B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "lfm3", "tokenizer.ggml.model", "gpt2"));
         bytes("LiquidAI/LFM3-Audio-2B-GGUF", "a", "mmproj-LFM3-Audio-2B-F16.gguf", GgufHeaderTest.gguf("clip.has_audio_encoder", true,
                 "clip.audio.projector_type", "lfm3a", "clip.has_gen_audio_encoder", true, "clip.gen.audio.projector_type", "lfm3a_gen"));
+        // An Orpheus-shaped TTS model (llama, no card tags) in a quant's folder, its projector at the snapshot's root,
+        // as fornax list and the server tell it (#736)
+        bytes("someone/orpheus-GGUF", "a", "Q8_0/orpheus-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "llama", "tokenizer.ggml.model", "llama"));
+        bytes("someone/orpheus-GGUF", "a", "mmproj-orpheus-F16.gguf", GgufHeaderTest.gguf("clip.has_gen_audio_encoder", true));
         // A vision model kept outside the vision presets still chats.
         bytes("some/Vision-GGUF", "a", "Vision-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "gemma3", "tokenizer.ggml.model", "gpt2"));
         bytes("some/Vision-GGUF", "a", "mmproj-F16.gguf", GgufHeaderTest.gguf("clip.has_vision_encoder", true));

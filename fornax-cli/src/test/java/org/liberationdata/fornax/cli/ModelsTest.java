@@ -254,6 +254,11 @@ class ModelsTest {
         files.put("someone/Flux-GGUF:flux1-dev-Q8_0.gguf", new Object[]{"general.architecture", "flux"});
         files.put("someone/TTS-GGUF:tts-Q8_0.gguf", new Object[]{"general.architecture", "qwen3tts", "tokenizer.ggml.model", "gpt2"});
         files.put("someone/Odd-GGUF:odd-Q8_0.gguf", new Object[]{"general.architecture", "qwen3"});
+        // a TTS and a speech-recognition model on chat architectures, told by the projector beside each (#736)
+        files.put("someone/Orpheus-GGUF:orpheus-Q8_0.gguf", new Object[]{"general.architecture", "llama", "tokenizer.ggml.model", "llama"});
+        files.put("someone/Orpheus-GGUF:mmproj-orpheus-F16.gguf", new Object[]{"clip.has_gen_audio_encoder", true});
+        files.put("someone/Asr-GGUF:asr-Q8_0.gguf", new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"});
+        files.put("someone/Asr-GGUF:mmproj-asr-F16.gguf", new Object[]{"clip.has_audio_encoder", true, "clip.projector_type", "qwen3a"});
         files.put("someone/Chat-GGUF:c-Q8_0.gguf", new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"});
         files.put("someone/Embed-GGUF:e-Q8_0.gguf", new Object[]{"general.architecture", "bert", "bert.pooling_type", 2L,
                 "tokenizer.ggml.model", "t5"});
@@ -272,12 +277,15 @@ class ModelsTest {
         assertEquals("an image or video model's weights (flux): only its catalogue set runs it", said.get("someone/Flux-GGUF:flux1-dev-Q8_0.gguf"));
         assertEquals("a text-to-speech model (qwen3tts): only its catalogue set runs it", said.get("someone/TTS-GGUF:tts-Q8_0.gguf"));
         assertEquals("unknown: its header doesn't say (qwen3, no tokenizer)", said.get("someone/Odd-GGUF:odd-Q8_0.gguf"));
+        assertEquals("a text-to-speech model (llama): only its catalogue set runs it", said.get("someone/Orpheus-GGUF:orpheus-Q8_0.gguf"));
+        assertEquals("a speech-recognition model (qwen3): only its catalogue set runs it", said.get("someone/Asr-GGUF:asr-Q8_0.gguf"));
         assertEquals("chat", said.get("someone/Chat-GGUF:c-Q8_0.gguf"));
         assertEquals("embeddings: fornax server -m, then POST /v1/embeddings", said.get("someone/Embed-GGUF:e-Q8_0.gguf"));
         assertTrue(s.lines().anyMatch(l -> l.contains("someone/LTX-Video-GGUF:ltx-Q8_0.gguf") && l.endsWith("only its catalogue set runs it")), s);
         var ps = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
         for (String spec : List.of("someone/LTX-Video-GGUF:ltx-Q8_0.gguf", "someone/Flux-GGUF:flux1-dev-Q8_0.gguf",
-                "someone/TTS-GGUF:tts-Q8_0.gguf", "someone/Odd-GGUF:odd-Q8_0.gguf")) {
+                "someone/TTS-GGUF:tts-Q8_0.gguf", "someone/Odd-GGUF:odd-Q8_0.gguf", "someone/Orpheus-GGUF:orpheus-Q8_0.gguf",
+                "someone/Asr-GGUF:asr-Q8_0.gguf")) {
             var refused = assertThrows(Main.Failure.class, () -> Models.fetch(spec, CHAT, "chat", true, hub, ps, false), spec);
             assertTrue(refused.getMessage().startsWith(spec + " is "), refused.getMessage());
             assertTrue(refused.getMessage().contains("; chat takes a chat model"), refused.getMessage());
