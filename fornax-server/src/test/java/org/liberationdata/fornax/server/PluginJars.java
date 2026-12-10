@@ -37,7 +37,8 @@ final class PluginJars {
      * {@code events.gate}, or an interrupt, {@code flicker}
      * gives its URL on every second ask alone; {@code probe}: class names it tries to load, each told as
      * {@code sees NAME} or {@code blind NAME}. It lists the server's models through its Fornax, and serves on its own
-     * listener, answering with the guard's verdict.
+     * listener, answering with the guard's verdict. Its version is 1.2.3, or the system property
+     * {@code fornax.test.plugin.version.NAME}; one starting {@code !} it throws, with the rest as its message.
      */
     static final String SOURCE = """
             package test.plugin;
@@ -58,7 +59,11 @@ final class PluginJars {
 
                 @Override public String name() { return "NAME"; }
 
-                @Override public String version() { return "1.2.3"; }
+                @Override public String version() {
+                    String v = System.getProperty("fornax.test.plugin.version." + name(), "1.2.3");
+                    if (v.startsWith("!")) throw new IllegalStateException(v.substring(1));
+                    return v;
+                }
 
                 @SuppressWarnings("unchecked")
                 @Override public void start(PluginContext ctx) throws Exception {

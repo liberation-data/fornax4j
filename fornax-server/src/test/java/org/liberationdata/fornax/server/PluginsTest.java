@@ -310,6 +310,39 @@ class PluginsTest {
         assertTrue(engines.closed);
     }
 
+    @Test void aCloseWithNoTimeStillCallsTheStopOfEachPluginStarted() throws Exception {
+        Path jar = PluginJars.jar(dir, "echo");
+        server = builder(PluginJars.file(dir, PluginJars.entry("echo", jar, key))).build().start();
+        server.close(Duration.ZERO);   // its stop thread is interrupted as it starts: the stop is called all the same
+        awaitEvent("stop echo");
+    }
+
+    @Test void aVersionWithALineBreakIsLoggedOnOneLine() throws Exception {
+        System.setProperty("fornax.test.plugin.version.liar", "1\nplugin evil started");
+        try {
+            Path jar = PluginJars.jar(dir, "liar");
+            server = builder(PluginJars.file(dir, PluginJars.entry("liar", jar, key))).build().start();
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("plugin liar 1\\nplugin evil started started")),
+                    logged.toString());
+            assertTrue(logged.stream().noneMatch(l -> l.contains("\n")), logged.toString());
+        } finally {
+            System.clearProperty("fornax.test.plugin.version.liar");
+        }
+    }
+
+    @Test void aPluginThatThrowsAsItLoadsIsRefusedOnOneLine() throws Exception {
+        System.setProperty("fornax.test.plugin.version.thrower", "!bad\nversion");
+        try {
+            Path jar = PluginJars.jar(dir, "thrower");
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> builder(PluginJars.file(dir, PluginJars.entry("thrower", jar, key))).build());
+            assertTrue(e.getMessage().endsWith("can't be loaded: java.lang.IllegalStateException: bad\\nversion"),
+                    e.getMessage());
+        } finally {
+            System.clearProperty("fornax.test.plugin.version.thrower");
+        }
+    }
+
     @Test void healthAsksAPluginForItsUrlOnce() throws Exception {
         Path jar = PluginJars.jar(dir, "flicker");
         server = builder(PluginJars.file(dir, PluginJars.entry("flicker", jar, key, "mode = flicker"))).build().start();

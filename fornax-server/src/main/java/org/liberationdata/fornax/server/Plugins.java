@@ -157,7 +157,7 @@ final class Plugins implements AutoCloseable {
             try {
                 for (ServerPlugin p : ServiceLoader.load(ServerPlugin.class, loader)) found.add(p);
             } catch (ServiceConfigurationError | RuntimeException | LinkageError ex) {
-                throw new IllegalArgumentException(named + " can't be loaded: " + ex, ex);
+                throw new IllegalArgumentException(named + " can't be loaded: " + HostedPlugin.Log.oneLine(ex.toString()), ex);
             } finally {
                 Thread.currentThread().setContextClassLoader(before);
             }
@@ -170,11 +170,11 @@ final class Plugins implements AutoCloseable {
                 name = p.name();
                 version = p.version();
             } catch (RuntimeException | LinkageError ex) {
-                throw new IllegalArgumentException(named + " can't be loaded: " + ex, ex);
+                throw new IllegalArgumentException(named + " can't be loaded: " + HostedPlugin.Log.oneLine(ex.toString()), ex);
             }
             if (!e.name().equals(name))
-                throw new IllegalArgumentException(named + " holds a plugin named " + name + ": the plugins file lists it "
-                        + "by its own name");
+                throw new IllegalArgumentException(named + " holds a plugin named "
+                        + HostedPlugin.Log.oneLine(String.valueOf(name)) + ": the plugins file lists it by its own name");
             return new Loaded(e, p, loader, version);
         } catch (RuntimeException | Error ex) {
             try { loader.close(); } catch (IOException ignored) { }
@@ -269,8 +269,8 @@ final class Plugins implements AutoCloseable {
             }
             if (closed) throw new IllegalStateException("the server closed as plugin " + l.name() + " started");
             URI url = l.url();
-            log.accept("plugin " + l.name() + (l.version == null ? "" : " " + l.version) + " started"
-                    + (url == null ? "" : " at " + url));
+            log.accept("plugin " + l.name() + (l.version == null ? "" : " " + HostedPlugin.Log.oneLine(l.version))
+                    + " started" + (url == null ? "" : " at " + url));
         }
     }
 
@@ -295,7 +295,9 @@ final class Plugins implements AutoCloseable {
             Thread t = new Thread(() -> {
                 Thread.currentThread().setContextClassLoader(l.loader);
                 try {
-                    l.startEnded.await();   // one still starting: then stopped, if it started
+                    // one still starting: then stopped, if it started; one started isn't waited for, so an interrupt
+                    // as the deadline passes (at once, for a close with no time) still finds its stop called
+                    if (l.startEnded.getCount() > 0) l.startEnded.await();
                     if (l.started) l.plugin.stop();
                 }
                 catch (InterruptedException e) { log.accept("plugin " + l.name() + " was interrupted stopping"); }
