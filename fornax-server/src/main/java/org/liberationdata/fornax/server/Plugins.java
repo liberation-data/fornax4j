@@ -21,6 +21,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,26 @@ import java.util.stream.Stream;
  * fornax-api in, or whose manifest's {@code Class-Path} would load jars no pin covers, refused; and each in a class
  * loader of its own that sees the JDK and fornax-api alone ({@link ApiOnly}), not the server's classes, nor another
  * plugin's. Each refusal names the plugin and its jar.
+ *
+ * <p>Each plugin's {@link Phase}, changed under the lock alone, through {@link Loaded#move}, which refuses any other
+ * step:
+ * <ul>
+ *   <li>LOADED → STARTING: {@link #start} comes to it, the server not closing</li>
+ *   <li>STARTING → STARTED: its start returns before {@link #stop} begins</li>
+ *   <li>STARTING → STOPPING: its start returns after {@link #stop} took it, which then calls its stop</li>
+ *   <li>STARTING → FAILED: its start throws (its {@code Fornax} ended; its stop never called)</li>
+ *   <li>STARTING → LATE: still starting at {@link #stop}'s deadline: its start is interrupted, and left</li>
+ *   <li>STARTED → STOPPING: {@link #stop} takes it</li>
+ *   <li>STOPPING → STOPPED: its stop returns or throws</li>
+ *   <li>STOPPING → LATE: still stopping at {@link #stop}'s deadline: interrupted, and left</li>
+ * </ul>
+ * The plugins' {@link State}, changed under the lock too:
+ * <ul>
+ *   <li>NEW → STARTING: the first {@link #start}</li>
+ *   <li>STARTING → RUNNING: that start ends, each plugin started or one failed</li>
+ *   <li>NEW, STARTING or RUNNING → CLOSING: the first {@link #stop}; no plugin starts after it</li>
+ *   <li>any → CLOSED: {@link #close}</li>
+ * </ul>
  */
 final class Plugins implements AutoCloseable {
     /** How long stopping waits for the plugins' {@link ServerPlugin#stop}, at most. */
@@ -59,6 +80,25 @@ final class Plugins implements AutoCloseable {
     /** What the plugins are given of the server: its providers, its {@code --cors} origins and its keys (null for none). */
     record Host(List<LocalProvider> providers, Set<String> origins, Supplier<KeySet> keys, Consumer<String> log) {}
 
+    /** Where a plugin is in its life: the steps between them are in the class's Javadoc. */
+    enum Phase {
+        LOADED, STARTING, STARTED, FAILED, STOPPING, STOPPED, LATE;
+
+        /** Whether the class's table allows the step from this phase to {@code to}. */
+        boolean leadsTo(Phase to) {
+            return switch (this) {
+                case LOADED -> to == STARTING;
+                case STARTING -> to == STARTED || to == STOPPING || to == FAILED || to == LATE;
+                case STARTED -> to == STOPPING;
+                case STOPPING -> to == STOPPED || to == LATE;
+                case FAILED, STOPPED, LATE -> false;
+            };
+        }
+    }
+
+    /** Where the plugins are as a whole: the steps between them are in the class's Javadoc. */
+    enum State { NEW, STARTING, RUNNING, CLOSING, CLOSED }
+
     /** One plugin loaded. */
     static final class Loaded {
         final PluginsFile.Entry entry;
@@ -68,12 +108,12 @@ final class Plugins implements AutoCloseable {
         final String version;
         /** Made as it starts; null before. */
         volatile Fornax fornax;
-        volatile boolean started, stopped;
+        /** Where it is: written under the lock, through {@link #move}; read anywhere. */
+        private volatile Phase phase = Phase.LOADED;
         /** Counted down as its start returns or throws: what stopping one still starting waits for. */
         final CountDownLatch startEnded = new CountDownLatch(1);
-        /** The thread running its start, while it runs, and whether stopping interrupted it: guarded by the lock. */
+        /** The thread running its start while STARTING, for stopping to interrupt at its deadline: under the lock. */
         private Thread starting;
-        private boolean startInterrupted;
 
         private Loaded(PluginsFile.Entry entry, ServerPlugin plugin, URLClassLoader loader, String version) {
             this.entry = entry;
@@ -83,6 +123,20 @@ final class Plugins implements AutoCloseable {
         }
 
         String name() { return entry.name(); }
+
+        Phase phase() { return phase; }
+
+        /**
+         * Steps from {@code from} to {@code to}, under {@link Plugins}' lock.
+         *
+         * @throws IllegalStateException naming both phases, for one it isn't in or a step the table doesn't allow
+         */
+        void move(Phase from, Phase to) {
+            if (phase != from || !from.leadsTo(to))
+                throw new IllegalStateException("plugin " + name() + " can't go from " + from + " to " + to
+                        + (phase == from ? "" : ": it is " + phase));
+            phase = to;
+        }
 
         /** Where it serves, as it says, or null: what it throws is taken for none. */
         URI url() {
@@ -95,12 +149,9 @@ final class Plugins implements AutoCloseable {
     /** The jars' copies, in a folder of the server's own; null for none. */
     private final Path copies;
     private final Consumer<String> log;
-    /** Guards {@link #closing} and each plugin's {@code starting}: a start and a stop on different threads. */
+    /** Guards {@link #state} and each plugin's phase and {@code starting}: a start and a stop on different threads. */
     private final Object lock = new Object();
-    /** Set as stopping begins: no plugin starts after it. */
-    private boolean closing;
-    /** Set as the first {@link #start} begins: a second starts none again. */
-    private boolean begun;
+    private State state = State.NEW;
 
     private Plugins(List<Loaded> loaded, Path copies, Consumer<String> log) {
         this.loaded = List.copyOf(loaded);
@@ -229,7 +280,7 @@ final class Plugins implements AutoCloseable {
     /** The plugins, by name, as {@code /health} lists them: {@code {name, version, url}}, url null for none. */
     List<Map<String, Object>> list() {
         return loaded.stream().map(l -> {
-            URI url = l.started && !l.stopped ? l.url() : null;   // asked once: the next answer may differ
+            URI url = l.phase == Phase.STARTED ? l.url() : null;   // asked once: the next answer may differ
             return Json.obj("name", l.name(), "version", l.version, "url", url == null ? null : url.toString());
         }).toList();
     }
@@ -244,40 +295,57 @@ final class Plugins implements AutoCloseable {
      */
     void start(Host host) {
         synchronized (lock) {
-            if (begun) return;
-            begun = true;
-        }
-        for (Loaded l : loaded) {
-            synchronized (lock) {
-                if (closing) throw new IllegalStateException("the server closed before plugin " + l.name() + " started");
-                l.fornax = Hosting.over(host.providers());
-                l.starting = Thread.currentThread();
-            }
-            HostedPlugin context = new HostedPlugin(l, host);
-            ClassLoader before = Thread.currentThread().getContextClassLoader();
-            Thread.currentThread().setContextClassLoader(l.loader);
-            boolean ok = false, closed;
-            try {
-                l.plugin.start(context);
-                ok = true;
-            } catch (Exception | LinkageError | AssertionError e) {   // the server's close stops those started
-                throw new IllegalStateException("plugin " + l.name() + " failed to start: " + HostedPlugin.Log.oneLine(e.toString()), e);
-            } finally {
-                Thread.currentThread().setContextClassLoader(before);
-                if (!ok) Hosting.end(l.fornax);
-                synchronized (lock) {
-                    l.started = ok;
-                    l.starting = null;
-                    if (l.startInterrupted) Thread.interrupted();   // stopping's interrupt, not the caller's
-                    closed = closing;
+            switch (state) {
+                case NEW -> state = State.STARTING;
+                case STARTING, RUNNING -> { return; }
+                case CLOSING, CLOSED -> {
+                    for (Loaded l : loaded) if (l.phase == Phase.LOADED) throw closedBefore(l);
+                    return;
                 }
-                l.startEnded.countDown();
             }
-            if (closed) throw new IllegalStateException("the server closed as plugin " + l.name() + " started");
-            URI url = l.url();
-            log.accept("plugin " + l.name() + (l.version == null ? "" : " " + HostedPlugin.Log.oneLine(l.version))
-                    + " started" + (url == null ? "" : " at " + url));
         }
+        try {
+            for (Loaded l : loaded) start(l, host);
+        } finally {
+            synchronized (lock) { if (state == State.STARTING) state = State.RUNNING; }
+        }
+    }
+
+    private void start(Loaded l, Host host) {
+        synchronized (lock) {
+            if (state != State.STARTING) throw closedBefore(l);
+            l.fornax = Hosting.over(host.providers());
+            l.starting = Thread.currentThread();
+            l.move(Phase.LOADED, Phase.STARTING);
+        }
+        HostedPlugin context = new HostedPlugin(l, host);
+        ClassLoader before = Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(l.loader);
+        boolean ok = false, closed;
+        try {
+            l.plugin.start(context);
+            ok = true;
+        } catch (Exception | LinkageError | AssertionError e) {   // the server's close stops those started
+            throw new IllegalStateException("plugin " + l.name() + " failed to start: " + HostedPlugin.Log.oneLine(e.toString()), e);
+        } finally {
+            Thread.currentThread().setContextClassLoader(before);
+            if (!ok) Hosting.end(l.fornax);
+            synchronized (lock) {
+                l.starting = null;
+                closed = state == State.CLOSING || state == State.CLOSED;
+                if (l.phase == Phase.LATE) Thread.interrupted();   // stopping's interrupt, not the caller's
+                else l.move(Phase.STARTING, !ok ? Phase.FAILED : closed ? Phase.STOPPING : Phase.STARTED);
+            }
+            l.startEnded.countDown();
+        }
+        if (closed) throw new IllegalStateException("the server closed as plugin " + l.name() + " started");
+        URI url = l.url();
+        log.accept("plugin " + l.name() + (l.version == null ? "" : " " + HostedPlugin.Log.oneLine(l.version))
+                + " started" + (url == null ? "" : " at " + url));
+    }
+
+    private static IllegalStateException closedBefore(Loaded l) {
+        return new IllegalStateException("the server closed before plugin " + l.name() + " started");
     }
 
     /**
@@ -290,25 +358,39 @@ final class Plugins implements AutoCloseable {
      * @return the names of those not stopped in time
      */
     List<String> stop(Duration timeout) {
-        List<Loaded> running;
+        List<Loaded> running = new ArrayList<>();
+        Set<Loaded> starting = new HashSet<>();   // those whose start is waited for
         synchronized (lock) {
-            closing = true;
-            running = loaded.reversed().stream().filter(l -> (l.started || l.starting != null) && !l.stopped).toList();
-            for (Loaded l : running) l.stopped = true;
+            if (state == State.CLOSING || state == State.CLOSED) return List.of();
+            state = State.CLOSING;
+            for (Loaded l : loaded.reversed()) {
+                if (l.phase == Phase.STARTED) l.move(Phase.STARTED, Phase.STOPPING);
+                else if (l.phase == Phase.STARTING) starting.add(l);
+                else continue;
+                running.add(l);
+            }
         }
         List<Thread> threads = new ArrayList<>();
         for (Loaded l : running) {
+            boolean waits = starting.contains(l);
             Thread t = new Thread(() -> {
                 Thread.currentThread().setContextClassLoader(l.loader);
                 try {
-                    // one still starting: then stopped, if it started; one started isn't waited for, so an interrupt
-                    // as the deadline passes (at once, for a close with no time) still finds its stop called
-                    if (l.startEnded.getCount() > 0) l.startEnded.await();
-                    if (l.started) l.plugin.stop();
+                    // one still starting: then stopped, if its start moved it to STOPPING; one started isn't waited
+                    // for, so an interrupt as the deadline passes (at once, for a close with no time) still finds its
+                    // stop called
+                    if (waits) {
+                        if (l.startEnded.getCount() > 0) l.startEnded.await();
+                        if (l.phase != Phase.STOPPING) return;
+                    }
+                    l.plugin.stop();
                 }
                 catch (InterruptedException e) { log.accept("plugin " + l.name() + " was interrupted stopping"); }
                 catch (Exception | LinkageError | AssertionError e) {
                     log.accept("plugin " + l.name() + " failed to stop: " + HostedPlugin.Log.oneLine(e.toString()));
+                }
+                finally {
+                    synchronized (lock) { if (l.phase == Phase.STOPPING) l.move(Phase.STOPPING, Phase.STOPPED); }
                 }
             }, "fornax-plugin-stop-" + l.name());
             t.setDaemon(true);   // one that never stops doesn't keep the JVM from exiting
@@ -319,31 +401,35 @@ final class Plugins implements AutoCloseable {
         List<String> late = new ArrayList<>();
         for (int i = 0; i < running.size(); i++) {
             Thread t = threads.get(i);
+            Loaded l = running.get(i);
             try {
                 long left = deadline - System.nanoTime();
                 if (left > 0) t.join(Duration.ofNanos(left));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            if (t.isAlive()) {
-                Loaded l = running.get(i);
-                synchronized (lock) {
-                    if (l.starting != null) {
-                        l.startInterrupted = true;
-                        l.starting.interrupt();
-                    }
+            if (!t.isAlive()) continue;
+            synchronized (lock) {
+                if (l.phase == Phase.STARTING) {
+                    l.starting.interrupt();
+                    l.move(Phase.STARTING, Phase.LATE);
+                } else if (l.phase == Phase.STOPPING) {
+                    l.move(Phase.STOPPING, Phase.LATE);
+                } else {
+                    continue;   // its start failed or its stop returned just now: its thread is ending
                 }
-                t.interrupt();
-                late.add(running.get(i).name());
-                log.accept("plugin " + running.get(i).name() + " didn't stop within " + timeout.toMillis() + " ms: going on without it");
             }
+            t.interrupt();
+            late.add(l.name());
+            log.accept("plugin " + l.name() + " didn't stop within " + timeout.toMillis() + " ms: going on without it");
         }
-        for (Loaded l : running) if (l.fornax != null) Hosting.end(l.fornax);
+        for (Loaded l : running) Hosting.end(l.fornax);
         return late;
     }
 
     /** Closes the class loaders and deletes the jars' copies. Stop the plugins first. */
     @Override public void close() {
+        synchronized (lock) { state = State.CLOSED; }
         for (Loaded l : loaded) {
             try { l.loader.close(); } catch (IOException ignored) { }
         }
@@ -356,6 +442,11 @@ final class Plugins implements AutoCloseable {
 
     /** The plugins loaded, for tests. */
     List<Loaded> loaded() { return loaded; }
+
+    /** Where they are, for tests. */
+    State state() {
+        synchronized (lock) { return state; }
+    }
 
     /**
      * The parent of each plugin's class loader: the JDK's classes (the platform loader's, and so the boot loader's),

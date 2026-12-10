@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.liberationdata.fornax.server.Plugins.Phase.*;
 
 /**
  * Plugins end to end, on stand-in engines, with jars built in the test ({@link PluginJars}): what loads (nothing
@@ -446,6 +447,107 @@ class PluginsTest {
         assertTrue(logged.contains("plugin echo: one\\r\\nplugins: 0 ()"), logged.toString());
         assertTrue(logged.contains("plugin echo: error: failed: java.lang.IllegalStateException: two\\nlines"), logged.toString());
         assertTrue(logged.stream().noneMatch(l -> l.contains("\n") || l.contains("\r")), logged.toString());
+    }
+
+    /**
+     * The lifecycle tables in {@link Plugins}' Javadoc: each step a plugin may take is taken, on its own path, and
+     * {@code move} refuses any other, or one from a phase the plugin isn't in.
+     */
+    @Test void theLifecycleTakesEachStepItsTableAllowsAndNoOther() throws Exception {
+        Set<List<Plugins.Phase>> table = Set.of(List.of(LOADED, STARTING), List.of(STARTING, STARTED),
+                List.of(STARTING, STOPPING), List.of(STARTING, FAILED), List.of(STARTING, LATE),
+                List.of(STARTED, STOPPING), List.of(STOPPING, STOPPED), List.of(STOPPING, LATE));
+        for (var from : Plugins.Phase.values())
+            for (var to : Plugins.Phase.values())
+                assertEquals(table.contains(List.of(from, to)), from.leadsTo(to), from + " -> " + to);
+        var host = new Plugins.Host(List.of(), Set.of(), null, logged::add);
+
+        // LOADED -> STARTING -> STARTED -> STOPPING -> STOPPED; NEW -> STARTING -> RUNNING -> CLOSING -> CLOSED
+        Plugins p = plugins(PluginJars.entry("echo", PluginJars.jar(dir, "echo"), key));
+        try {
+            var echo = p.loaded().getFirst();
+            assertEquals(Plugins.State.NEW, p.state());
+            assertEquals(LOADED, echo.phase());
+            var refused = assertThrows(IllegalStateException.class, () -> echo.move(LOADED, STOPPED));
+            assertEquals("plugin echo can't go from LOADED to STOPPED", refused.getMessage());
+            refused = assertThrows(IllegalStateException.class, () -> echo.move(STARTED, STOPPING));
+            assertEquals("plugin echo can't go from STARTED to STOPPING: it is LOADED", refused.getMessage());
+            assertEquals(LOADED, echo.phase(), "a step refused changes nothing");
+            p.start(host);
+            assertEquals(Plugins.State.RUNNING, p.state());
+            assertEquals(STARTED, echo.phase());
+            assertEquals(List.of(), p.stop(Duration.ofSeconds(10)));
+            assertEquals(Plugins.State.CLOSING, p.state());
+            assertEquals(STOPPED, echo.phase());
+        } finally {
+            p.close();
+        }
+        assertEquals(Plugins.State.CLOSED, p.state());
+        // STARTING -> FAILED, its stop never called
+        var lines = new ArrayList<>(PluginJars.entry("a-ok", PluginJars.jar(dir, "a-ok"), key));
+        lines.addAll(PluginJars.entry("b-bad", PluginJars.jar(dir, "b-bad"), key, "mode = fail"));
+        try (Plugins q = plugins(lines)) {
+            assertThrows(IllegalStateException.class, () -> q.start(host));
+            assertEquals(Plugins.State.RUNNING, q.state(), "the start has ended");
+            assertEquals(List.of(STARTED, FAILED), q.loaded().stream().map(Plugins.Loaded::phase).toList());
+            q.stop(Duration.ofSeconds(10));
+            assertEquals(List.of(STOPPED, FAILED), q.loaded().stream().map(Plugins.Loaded::phase).toList());
+            assertFalse(events.contains("stop b-bad"), events.toString());
+        }
+        // STOPPING -> LATE
+        try (Plugins q = plugins(PluginJars.entry("slow", PluginJars.jar(dir, "slow"), key, "mode = hang"))) {
+            q.start(host);
+            assertEquals(List.of("slow"), q.stop(Duration.ofMillis(200)));
+            assertEquals(LATE, q.loaded().getFirst().phase());
+        }
+        // STARTING -> LATE: its start interrupted, and left
+        System.getProperties().put(key + ".gate", new CountDownLatch(1));   // never opened
+        try (Plugins q = plugins(PluginJars.entry("blocker", PluginJars.jar(dir, "blocker"), key, "mode = block"))) {
+            var started = startAside(q, host);
+            awaitEvent("start blocker");
+            assertEquals(Plugins.State.STARTING, q.state());
+            assertEquals(STARTING, q.loaded().getFirst().phase());
+            assertEquals(List.of("blocker"), q.stop(Duration.ofMillis(200)));
+            assertInstanceOf(IllegalStateException.class, started.get(10, TimeUnit.SECONDS));
+            assertEquals(LATE, q.loaded().getFirst().phase(), "its start's end leaves it so");
+        }
+        // STARTING -> STOPPING: its start returns after stop() took it, which then stops it
+        var gate = new CountDownLatch(1);
+        System.getProperties().put(key + ".gate", gate);
+        try (Plugins q = plugins(PluginJars.entry("waiter", PluginJars.jar(dir, "waiter"), key, "mode = block"))) {
+            var started = startAside(q, host);
+            awaitEvent("start waiter");
+            var stopped = CompletableFuture.supplyAsync(() -> q.stop(Duration.ofSeconds(10)));
+            while (q.state() != Plugins.State.CLOSING) Thread.sleep(5);
+            assertEquals(STARTING, q.loaded().getFirst().phase());
+            gate.countDown();
+            assertEquals(List.of(), stopped.get(10, TimeUnit.SECONDS));
+            assertEquals("the server closed as plugin waiter started", started.get(10, TimeUnit.SECONDS).getMessage());
+            assertTrue(events.contains("stop waiter"), events.toString());
+            assertEquals(STOPPED, q.loaded().getFirst().phase());
+        }
+        // NEW -> CLOSING: no plugin starts after it
+        try (Plugins q = plugins(PluginJars.entry("late", PluginJars.jar(dir, "late"), key))) {
+            q.stop(Duration.ofSeconds(10));
+            assertEquals(Plugins.State.CLOSING, q.state());
+            assertEquals("the server closed before plugin late started",
+                    assertThrows(IllegalStateException.class, () -> q.start(host)).getMessage());
+            assertEquals(LOADED, q.loaded().getFirst().phase());
+        }
+    }
+
+    Plugins plugins(List<String> lines) throws Exception {
+        return Plugins.load(PluginsFile.read(PluginJars.file(dir, lines)), false, logged::add);
+    }
+
+    /** {@code p.start(host)} on a thread of its own: what it threw, or null. */
+    static CompletableFuture<Throwable> startAside(Plugins p, Plugins.Host host) {
+        var thrown = new CompletableFuture<Throwable>();
+        Thread.ofPlatform().daemon().start(() -> {
+            try { p.start(host); thrown.complete(null); }
+            catch (Throwable e) { thrown.complete(e); }
+        });
+        return thrown;
     }
 
     // ---- the plugins file ----
