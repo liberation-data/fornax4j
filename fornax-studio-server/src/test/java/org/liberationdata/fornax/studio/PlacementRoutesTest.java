@@ -258,6 +258,21 @@ class PlacementRoutesTest {
         assertFalse(studio.isLoaded(OTHER));
     }
 
+    /** With a server, the files view lists nothing of this computer's cache, and deletes nothing in it (#749). */
+    @Test void withAServerTheFilesViewIsTheServersAndDeletesNothingHere() throws Exception {
+        serve(new Placement(remote.url(), null, true, true));
+        var files = Json.object(call("GET", "/api/models/files", null).body());
+        assertEquals(true, files.get("onServer"));
+        assertTrue(Json.list(files, "files").isEmpty());
+        assertTrue(Json.list(files, "partials").isEmpty());
+        var r = call("POST", "/api/models/files/delete", "{\"repo\": \"o/x\", \"file\": \"x.gguf\"}");
+        assertEquals(400, r.statusCode(), r.body());
+        // the same where the server doesn't download (its host manages its models): this computer's files aren't its
+        remote.health = "{\"status\": \"ok\", \"downloads\": false}";
+        var off = call("POST", "/api/models/files/delete", "{\"repo\": \"o/x\", \"file\": \"x.gguf\"}");
+        assertEquals(400, off.statusCode(), off.body());
+    }
+
     /** With no server, models here off refuse every model, a 400 rather than a feature not supported. */
     @Test void withNoServerAndLocalOffEveryModelIsRefused() throws Exception {
         serve(new Placement(null, null, false, false));

@@ -656,6 +656,9 @@ Its `devices` says what models run on there, as the server's `/health` lists the
 and `label`, strings only, at most 16), and is empty where the server doesn't say; `GET /api/health`'s `devices` is
 this computer's, in the same shape, empty until they are read in the background, and with a server, where none run
 here (fornax-studio#163).
+The model files view (`GET /api/models/files`, `POST /api/models/files/delete`) is this computer's cache alone: with a
+server it lists nothing (`"onServer": true`) and a delete is a 400
+([#749](https://github.com/liberation-data/fornax4j/issues/749)).
 Reading (`GET /api/models`, `/api/catalogue`, `/api/hub`, `/api/outputs/…`) stays open. `POST /api/placement/check` (`{"url", "key"}`) asks the server
 being saved in Settings for its models (`<url>/v1/models`, and nothing else) before the app restarts the backend with
 it, and says whether it answered, refused the key, or how many models it serves, warning of plain http to another
