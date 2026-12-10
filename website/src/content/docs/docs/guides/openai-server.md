@@ -627,7 +627,7 @@ take a video set too (a pin also needs `--pin-cap-gb`, half the budget by defaul
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
-already downloaded (`fornax pull`), the embedding models `qwen3-embedding-0.6b` and `bge-m3` among them
+already downloaded (`fornax pull`), the embedding models `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` among them
 (`fornax pull bge-m3`). Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that a request naming a model can't quietly make the server download many gigabytes (a client can
 still [download a model](#downloading-a-model) on purpose, unless `--no-download-route`). `--allow-downloads`
@@ -889,7 +889,7 @@ names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-mode
 (an image model's diffusion model, VAE and text encoder; ACE-Step with its LM) is one download by its id: every part
 not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
 sets of every kind the server serves from its Get models (chat, vision, embedding, image, song, speech and
-transcription, Qwen3-ASR's and the embedding sets `qwen3-embedding-0.6b` and `bge-m3` among them; not video yet, which
+transcription, Qwen3-ASR's and the embedding sets `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` among them; not video yet, which
 Studio makes on its own computer), and gets them through this route by their ids, with its progress, cancel and
 refusals as for a chat model.
 

@@ -1,5 +1,5 @@
 # Writes fornax-llama/src/test/resources/embeddings/<model>.txt for nomic-embed-text (#745): the reference
-# FastEmbeddingsIT compares Fornax4j's embeddings with, from sentence-transformers on the model's original weights (not
+# NomicEmbeddingsIT compares Fornax4j's embeddings with, from sentence-transformers on the model's original weights (not
 # the GGUF), so it checks the conversion as well as Fornax4j. One line per text, as scripts/embedding-reference.sh
 # writes them: the text with its prefix written out (with \n for a newline), a tab, then the normalised embedding.
 #
@@ -17,7 +17,7 @@ from sentence_transformers import SentenceTransformer
 MODELS = {
     "nomic-embed-text-v1.5": ("nomic-ai/nomic-embed-text-v1.5", "search_document: ", "search_query: "),
 }
-# Two documents, then a query the first answers; keep them in step with FastEmbeddingsIT.
+# Two documents, then a query the first answers; keep them in step with NomicEmbeddingsIT.
 DOCUMENTS = ["The kiln fires clay into stoneware at about 1200 degrees Celsius.",
              "Nashville is the capital of Tennessee and the home of country music."]
 QUERY = "How hot does a kiln get?"

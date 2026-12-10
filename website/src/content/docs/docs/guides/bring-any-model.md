@@ -273,7 +273,7 @@ lets any caller name any model, so run it with workers (`FORNAX_ISOLATION=proces
 
 In Studio's Models window, **Get models** has **Add a model…**. Paste the reference
 (`Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M`) or the model's huggingface.co page and choose **Look up**. An embedding
-model a Fornax4j Server knows by a short name (`bge-m3`, `qwen3-embedding-0.6b`) may be given by that name: the sheet
+model a Fornax4j Server knows by a short name (`bge-m3`, `qwen3-embedding-0.6b`, `nomic-embed-text-v1.5`) may be given by that name: the sheet
 looks up the reference it is pinned to, and gets that. Before anything
 downloads, the sheet shows the files and their size, the architecture, the licence as the model's card states it (here
 apache-2.0, with a link to read it, or "Not stated") and a link to the card. **Download** stays off until you tick

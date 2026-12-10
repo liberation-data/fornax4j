@@ -134,9 +134,9 @@ German one, against 0.36 or less with unrelated sentences. `BgeM3IT` prints thes
 
 ### nomic-embed-text
 
-For a frontier chat model with a fast local embedder beside it, `nomic-embed-text-v1.5`: an English model of 146 MB
+`nomic-embed-text-v1.5` is an English model of 146 MB
 (137M parameters) that gives 768 dimensions and reads 2048 tokens. It matches sentence-transformers on the model's
-original weights (a cosine of 0.998 or more on every text; `FastEmbeddingsIT` checks it).
+original weights (a cosine of 0.998 or more on every text; `NomicEmbeddingsIT` checks it).
 
 ```sh
 fornax pull nomic-embed-text-v1.5
