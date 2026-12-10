@@ -64,8 +64,10 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // "arguments"} for a call's first (once its name is whole), {"index", "arguments"} for more of its arguments; one
 // call's pieces all come before the next call's. The response still has every call whole. With "logprobs": true, just
 // before a piece of content it receives that piece's tokens, a leading 0x03 byte then a JSON array as the response's
-// "logprobs" (content the parser gives only at the end has its tokens only in the response). Free the response with
-// fornax_llama_free.
+// "logprobs" (content the parser gives only at the end has its tokens only in the response). With any of those three
+// on, a piece of content that begins with a byte 0x00 to 0x04, which a byte-level token can generate and which would
+// read as one of these marks, has a 0x04 byte put before it; other content pieces are unmarked, and with none of them
+// on, the pieces are the content alone (#687). Free the response with fornax_llama_free.
 int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_llama_token_cb cb, void * user,
                          char ** out_response_json);
 
