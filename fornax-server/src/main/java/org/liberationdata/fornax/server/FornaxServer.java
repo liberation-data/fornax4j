@@ -9,6 +9,7 @@ import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.Voice;
@@ -241,7 +242,9 @@ public final class FornaxServer implements AutoCloseable {
             // said at start, as /health says it: a budget not set is worked out from this machine
             this.budget = b.budget();
             log.accept((budget.source() == Budget.Source.DEFAULT ? "warning: " : "") + budget.describe());
-            this.engines = b.engines != null ? b.engines : new ProviderEngines(b.settings(), b.languageEngine);
+            // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
+            this.engines = b.engines != null ? b.engines : b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
+                    : new ProviderEngines(b.settings(), b.languageEngine);
             // the pool's own, which a test's engines set apart from the builder's
             this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
             // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
@@ -1757,6 +1760,10 @@ public final class FornaxServer implements AutoCloseable {
         private LanguageEngine languageEngine = LanguageEngine.LLAMA_CPP;
         private Preloading preloading;
         private Engines engines;
+        /** The models given to {@link #standIn}, in order; null among them refused at {@link #build}. */
+        private final List<Model> standIns = new ArrayList<>();
+        /** Made from {@link #standIns} by {@link #build}, which checks them; null for none. */
+        private StandInProvider standInProvider;
         private java.util.function.LongSupplier nanos = System::nanoTime;
         private java.time.InstantSource clock = java.time.InstantSource.system();
         private long videoStorageBytes = VideoJobs.MAX_STORED_BYTES;
@@ -1824,6 +1831,26 @@ public final class FornaxServer implements AutoCloseable {
          * its models have loaded, and closing stops them before the models unload. {@code /health} lists them.
          */
         public Builder plugins(java.nio.file.Path file) { this.pluginsFile = file; return this; }
+
+        /**
+         * For tests: a model of the test's own, served to the server's plugins under its {@code id()} in place of
+         * Fornax's engines, so that a plugin's integration test runs a real server, and the plugin's own code
+         * unchanged, without native libraries or model files. Any fornax-api model will do ({@code Chat},
+         * {@code Speaker}, {@code Transcriber}, ...); give one for each model the plugin uses.
+         *
+         * <p>A plugin's {@code ctx.fornax()} gives each stand-in as itself: {@code transcriber(id)}, {@code speaker(id)},
+         * {@code chat(id)} and the rest, as the traits it lists ({@code capabilities()}) allow, and {@code models()}
+         * lists them loaded, with those traits; {@code load}, {@code pin}, {@code unload} and {@code unpin} change
+         * nothing. With any stand-in given, the server makes no engines and loads no native library, and its own
+         * {@code /v1} routes answer as a server with no models does: nothing listed, a 404 for any model named (they
+         * run on the engines' own types, not fornax-api's). The server neither closes the stand-ins nor uses them
+         * after it closes: they are the caller's, made and closed by it.
+         *
+         * <p>{@link #build} refuses, with an {@link IllegalArgumentException}, a null model, one whose {@code id()} or
+         * {@code capabilities()} is null, two with the same id, and stand-ins with {@link #model} models, which would
+         * never be served.
+         */
+        public Builder standIn(Model model) { standIns.add(model); return this; }
 
         /** How long stopping waits for the plugins (default 10 seconds): for tests, which wait less. */
         Builder pluginStopTimeout(Duration timeout) { this.pluginStopTimeout = Objects.requireNonNull(timeout); return this; }
@@ -2026,12 +2053,20 @@ public final class FornaxServer implements AutoCloseable {
                 throw new IllegalArgumentException("pinCapBytes (" + pinCapBytes + ") can't be more than budgetBytes ("
                         + budget().bytes() + (budget().source() == Budget.Source.SET ? "" : ", " + budget().reason())
                         + "): pinned models are kept within the budget");
+            // before the plugins load: a stand-in refused leaves no copy of their jars behind
+            standInProvider = null;
+            if (!standIns.isEmpty()) {
+                if (!models.isEmpty())
+                    throw new IllegalArgumentException("a server with stand-ins serves no model of its own, so it can't start with "
+                            + models + ": give the plugin a stand-in for each model it uses instead");
+                standInProvider = new StandInProvider(standIns);
+            }
             if (engines == null && parallel > 1 && contextSize == 0)
                 throw new IllegalArgumentException("parallel needs each slot's context size: set contextSize (not 0)");
             if (engines == null && parallel > 1 && languageEngine == LanguageEngine.JITLLM)
                 throw new IllegalArgumentException("parallel is for llama.cpp; jitllm answers one request at a time per model");
             // jitllm's TornadoVM SDK is checked before any model is downloaded
-            if (engines == null && languageEngine == LanguageEngine.JITLLM)
+            if (engines == null && standInProvider == null && languageEngine == LanguageEngine.JITLLM)
                 org.liberationdata.fornax.jitllm.JitLlmModel.checkRuntime();
             return new FornaxServer(this);
         }

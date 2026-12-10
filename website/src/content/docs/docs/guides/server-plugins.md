@@ -100,7 +100,7 @@ started (`null`, the default, for a plugin with none).
 
 | | |
 |---|---|
-| `ctx.fornax()` | the server's models, in-process: a `Fornax` over the server's own engines and model pool, the same objects `Fornax.open()` gives (`transcriber(id)`, `speaker(id)`, `chat(id)`, `models()` and the rest). A model the server has loaded is used as it is, and what a plugin's calls load and hold counts against the server's budget, as a request's does. The server owns it: `close()` does nothing, and it is closed once the plugin has stopped |
+| `ctx.fornax()` | the server's models, in-process: a `Fornax` over the server's own engines and model pool, the same objects `Fornax.open()` gives (`transcriber(id)`, `speaker(id)`, `chat(id)`, `models()` and the rest). A model the server has loaded is used as it is, and what a plugin's calls load and hold counts against the server's budget, as a request's does. The server owns it: `close()` does nothing, and it is closed once the plugin has stopped. On a server given stand-ins, it serves those instead ([Testing a plugin](#testing-a-plugin)) |
 | `ctx.config()` | the plugin's own settings from the plugins file, read-only |
 | `ctx.log()` | a `System.Logger` named for the plugin (`org.liberationdata.fornax.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`) |
 | `ctx.auth()` | the server's API keys: `accepts(key)` checks one, hashed and compared in constant time, against the keys as they are now (a key added or revoked in the keys file is seen within a second); `required()` says whether the server takes keys at all |
@@ -169,6 +169,35 @@ operator.
 
 `GET /health` lists the plugins running: `"plugins": [{"name": "models-list", "version": "1.0", "url":
 "http://127.0.0.1:8095/"}]`, and the server's log says each one as it starts.
+
+## Testing a plugin
+
+A plugin's integration test can run a real server, and the plugin's own code unchanged, without native libraries or
+model files: give the server a stand-in for each model the plugin uses with `FornaxServer.builder().standIn(model)`.
+A stand-in is any fornax-api model of the test's own (a `Chat`, `Speaker`, `Transcriber` and so on). The plugin's
+`ctx.fornax()` gives each one under its `id()` (`transcriber(id)`, `speaker(id)`, `chat(id)` and the rest, as the
+traits it lists in `capabilities()` allow), and `models()` lists them as loaded.
+
+<!-- snippet: PluginTest#standin -->
+```java
+import org.liberationdata.fornax.api.Speaker;
+import org.liberationdata.fornax.api.Transcriber;
+import org.liberationdata.fornax.server.FornaxServer;
+
+import java.nio.file.Path;
+
+// ears and voice: the test's own Transcriber and Speaker, with the ids the plugin asks for
+try (var server = FornaxServer.builder().port(0).plugins(pluginsFile)
+        .standIn(ears).standIn(voice)
+        .build().start()) {
+    // the plugin is running: call its listener; its ctx.fornax().transcriber(ears.id()) gives ears
+}
+```
+
+With any stand-in given, the server makes no engines and loads no native library. Its own `/v1` routes serve none of
+the stand-ins: they answer as a server with no models does. The stand-ins are the test's, so the server never closes
+them. `build()` refuses two stand-ins with the same id, a `null`, and stand-ins together with models of the server's
+own (`model(...)`). Stand-ins are for tests only.
 
 ## Not yet
 
