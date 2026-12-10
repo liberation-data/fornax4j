@@ -5,6 +5,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.HubException;
@@ -304,12 +305,14 @@ class LookupsTest {
     }
 
     /**
-     * Without a pooling type, the kind is the listing's for a GGUF that says none: chat, unless the model's name says
-     * it embeds. A model in parts is read from its first part.
+     * Without a pooling type, the kind is the listing's for a language model's GGUF that says none: chat, unless the
+     * model's name says it embeds (an embedding model's encoder that says none is refused: #748). A model in parts is
+     * read from its first part.
      */
     @Test void theKindIsTheListingsWorkedOutTheSameWay() throws Exception {
-        repo("acme/nomic-embed-GGUF", "nomic-embed-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "nomic-bert", "tokenizer.ggml.model", "gpt2"), "nomic-bert");
-        var b = Json.object(lookup("acme/nomic-embed-GGUF:Q8_0").body());
+        repo("acme/qwen3-embed-GGUF", "qwen3-embed-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3",
+                "tokenizer.ggml.model", "gpt2"), "qwen3");
+        var b = Json.object(lookup("acme/qwen3-embed-GGUF:Q8_0").body());
         assertEquals("embedding", b.get("kind"), b.toString());
         assertNull(b.get("poolingType"), b.toString());
 
@@ -661,6 +664,15 @@ class LookupsTest {
         assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
         assertTrue(Json.object(r.body()).get("error").toString().startsWith("acme/clip-GGUF:Q8_0 is an encoder that other models use"),
                 r.body());
+        // an embedding model's encoder with no pooling type, as an older MiniLM conversion, pools nothing: refused as
+        // the server refuses it, not said to be an embedding model to download (#748)
+        repo("acme/all-MiniLM-L6-v2-GGUF", "all-MiniLM-L6-v2-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "bert",
+                "tokenizer.ggml.model", "bert", "tokenizer.ggml.tokens", new String[] {"a", "b"}), "bert");
+        r = lookup("acme/all-MiniLM-L6-v2-GGUF:Q8_0");
+        assertEquals(422, r.statusCode(), r.body());
+        assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
+        assertEquals("acme/all-MiniLM-L6-v2-GGUF:Q8_0 is " + LocalModels.unpooled("bert") + ".",
+                Json.object(r.body()).get("error"));
         assertFalse(Files.exists(dir.resolve("hub").resolve("models--city96--umt5-xxl-encoder-gguf")), "a lookup downloads nothing");
     }
 

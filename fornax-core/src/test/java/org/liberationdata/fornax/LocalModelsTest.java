@@ -69,7 +69,8 @@ class LocalModelsTest {
         assertEquals(Capability.EMBEDDING, m.use(bge), "no \"embed\" in its name");
         assertEquals(Capability.RERANK, m.use(reranker), "a reranker is for reranking: not embeddings, whatever its name, nor chat");
         assertEquals(Capability.CHAT, m.use(chat));
-        assertEquals(Capability.EMBEDDING, m.use(silent), "no pooling type: the name decides, as before");
+        assertEquals(Capability.EMBEDDING, m.use(silent), "no pooling type: an embedding model's encoder, whatever its name");
+        assertEquals(Optional.of(LocalModels.unpooled("nomic-bert")), m.noUseOf(silent), "which pools nothing: refused (#748)");
     }
 
     /**

@@ -254,7 +254,9 @@ public final class LocalModels {
         return GgufHeader.encoderOnly(header).map(arch -> encoderWords(arch, true));
     }
 
-    /** What an encoder that pools nothing ({@link GgufHeader#unpooled}) is, as a refusal and {@code fornax list} say it. */
+    /**
+     * What an encoder that pools nothing ({@link GgufHeader#unpooled}) is, as a refusal and {@code fornax list} say it.
+     */
     public static String unpooled(String arch) {
         return "an embedding or reranking model's encoder (" + arch + ") whose GGUF sets no pooling type, so llama.cpp"
                 + " pools nothing with it: it neither embeds, reranks nor chats; a conversion that sets its pooling type"

@@ -50,7 +50,8 @@ public final class ModelKinds {
      * What a GGUF's header ({@link GgufHeader#read}) says it is for: stem separation for stems.cpp's
      * ({@link GgufHeader#stems}); reranking or embeddings by its pooling type ({@link GgufHeader#reranker},
      * {@link GgufHeader#embedding}), and embeddings for an encoder of theirs that pools nothing
-     * ({@link GgufHeader#unpooled}), which {@code LocalModels.noUse} refuses; image or video generation for an image or video model's architecture
+     * ({@link GgufHeader#unpooled}), which {@code LocalModels.noUse} refuses; image or video generation for an image or
+     * video model's architecture
      * ({@link GgufHeader#IMAGE_ARCHITECTURES}, {@link GgufHeader#VIDEO_ARCHITECTURES}), speech for a speech model's
      * or by its model card's tags ({@link GgufHeader#speech}); speech or transcription for a language model whose
      * header {@link #beside} marked for the projector beside it ({@link #PROJECTOR}); chat for a language model
