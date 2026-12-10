@@ -34,10 +34,14 @@ import java.util.Objects;
  *                         log-probability and alternatives, in order: their bytes, joined, are the text's UTF-8 bytes,
  *                         and they are the {@link ChatDelta#logprobs()} of the reply's pieces, joined. Empty otherwise,
  *                         and for an answer of tool calls alone
+ * @param timing           in-process, where the call's time went as the model pool saw it: the wait for the model
+ *                         (its slots in use by other calls, another call loading it) apart from this call's own load
+ *                         and the model's time, which {@link #load()} and {@link #firstToken()} don't tell apart; null
+ *                         from a Fornax4j Server, which doesn't report it yet
  */
 public record Reply(String text, String reasoning, List<ToolCall> toolCalls, String finishReason, int promptTokens,
                     int completionTokens, Duration load, Duration firstToken, Duration elapsed,
-                    List<TokenLogprob> logprobs) {
+                    List<TokenLogprob> logprobs, CallTiming timing) {
 
     /** A null logprobs is none. */
     public Reply {
@@ -48,6 +52,20 @@ public record Reply(String text, String reasoning, List<ToolCall> toolCalls, Str
         Objects.requireNonNull(firstToken, "firstToken");
         Objects.requireNonNull(elapsed, "elapsed");
         logprobs = logprobs == null ? List.of() : List.copyOf(logprobs);
+    }
+
+    /** A reply with no timing: a server's, or one made otherwise. */
+    public Reply(String text, String reasoning, List<ToolCall> toolCalls, String finishReason, int promptTokens,
+                 int completionTokens, Duration load, Duration firstToken, Duration elapsed,
+                 List<TokenLogprob> logprobs) {
+        this(text, reasoning, toolCalls, finishReason, promptTokens, completionTokens, load, firstToken, elapsed,
+                logprobs, null);
+    }
+
+    /** The same reply, with where its call's time went. */
+    public Reply withTiming(CallTiming timing) {
+        return new Reply(text, reasoning, toolCalls, finishReason, promptTokens, completionTokens, load, firstToken,
+                elapsed, logprobs, timing);
     }
 
     /** A reply without logprobs, as before they were added. */

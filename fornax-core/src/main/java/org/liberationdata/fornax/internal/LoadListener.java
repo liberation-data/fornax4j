@@ -58,6 +58,22 @@ public interface LoadListener {
         public CallTiming get() { return timing; }
     }
 
+    /** {@code loads}, told everything as it is, and {@code timed} told the call's timing too. */
+    static LoadListener also(LoadListener loads, Consumer<CallTiming> timed) {
+        return new LoadListener() {
+            @Override public void waiting() { loads.waiting(); }
+
+            @Override public void loading() { loads.loading(); }
+
+            @Override public void loaded(Duration took) { loads.loaded(took); }
+
+            @Override public void timed(CallTiming timing) {
+                timed.accept(timing);
+                loads.timed(timing);
+            }
+        };
+    }
+
     /** One of the two methods' lambdas: what a caller has, as a stream's two callbacks. */
     static LoadListener of(Runnable loading, Consumer<Duration> loaded) {
         return new LoadListener() {

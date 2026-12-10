@@ -111,5 +111,7 @@ class ApiLogprobsIT {
         assertFalse(s.reply().text().isEmpty());
         assertEquals(List.of(), s.reply().logprobs());
         assertTrue(s.deltas().stream().allMatch(d -> d.logprobs().isEmpty()));
+        // in-process, the reply says where the call's time went: the model's own time, past its wait and load
+        assertTrue(s.reply().timing().ran().isPositive(), s.reply().timing().toString());
     }
 }
