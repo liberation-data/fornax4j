@@ -361,6 +361,18 @@ jobs:
             ${{ runner.temp }}/m2
           key: gradle-release-${{ github.run_id }}
 
+      # actions/cache/save only warns when it can't save: fail here, before the approval, not in publish after it.
+      - name: Check the cache is there
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+          key: gradle-release-${{ github.run_id }}
+          lookup-only: true
+          fail-on-cache-miss: true
+
   publish:
     name: Publish ${{ needs.version.outputs.version }}${{ needs.version.outputs.dry_run == 'true' && ' (dry run)' || '' }}
     needs: [version, natives, metal-smoke, onnxruntime, docs, gradle-deps]
