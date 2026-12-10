@@ -729,7 +729,8 @@ public final class LlamaModel implements FailableModel {
      * A model loaded for chat, embeddings or reranking (see {@link Mode}).
      * @param gpuLayers -1 offloads every layer. @param contextSize 0 uses the model's trained context. In EMBED and
      *        RERANK it is also the largest batch: the most tokens one text (or query and document) can have, and the
-     *        most that go through the model at once (the context starts smaller and grows; see {@link #defaultContext}).
+     *        most that go through the model at once (the context starts smaller and grows; see {@link #defaultContext}). A
+     *        model with a learnt position table (BERT) gets no more than its own context length, whatever is asked.
      */
     public LlamaModel(String ggufPath, int gpuLayers, int contextSize, Mode mode) {
         this(ggufPath, null, mode, gpuLayers, contextSize, defaultWorker(ggufPath), true);
