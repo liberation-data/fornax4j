@@ -1521,6 +1521,28 @@ class FornaxServerTest {
         assertEquals(200, post("/v1/audio/speech", "{\"input\": \"Hi\", \"speed\": 0.25}").statusCode());
     }
 
+    @Test void speechAtARate() throws Exception {
+        float[] tone = new float[2401];
+        for (int i = 0; i < tone.length; i++) tone[i] = (float) (0.5 * Math.sin(2 * Math.PI * 440 * i / 24000.0));
+        engines.speech = org.liberationdata.fornax.api.internal.Wav.speech(org.liberationdata.fornax.api.internal.Wav.write(24000, tone));
+        var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/speech"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"Hello\", \"sample_rate\": 16000}")).build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, r.statusCode());
+        var heard = org.liberationdata.fornax.api.internal.Wav.speech(r.body());
+        assertEquals(16000, heard.sampleRate());
+        // the samples an in-process Speaker gives at that rate: the same resampling, on the same 16-bit grid
+        assertArrayEquals(org.liberationdata.fornax.api.internal.Resampling.speech(engines.speech, 16000).samples(), heard.samples());
+        assertEquals(1601, heard.samples().length, "2401 samples at 24 kHz, the last one kept");
+        for (String bad : List.of("0", "7999", "48001", "16000.5", "\"16000\"")) {
+            var x = post("/v1/audio/speech", "{\"input\": \"Hi\", \"sample_rate\": " + bad + "}");
+            assertEquals(400, x.statusCode(), bad);
+            assertEquals("sample_rate", get(json(x), "error", "param"), bad);
+        }
+        assertEquals(200, post("/v1/audio/speech", "{\"input\": \"Hi\", \"sample_rate\": 8000}").statusCode());
+        assertEquals(200, post("/v1/audio/speech", "{\"input\": \"Hi\", \"sample_rate\": 48000.0}").statusCode());
+    }
+
     @Test void transcriptions() throws Exception {
         java.io.File wav = java.io.File.createTempFile("fornax-server", ".wav");
         try {

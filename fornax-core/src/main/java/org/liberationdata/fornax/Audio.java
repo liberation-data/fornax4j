@@ -1,5 +1,6 @@
 package org.liberationdata.fornax;
 
+import org.liberationdata.fornax.api.internal.Resampling;
 import org.liberationdata.fornax.api.Track;
 import org.liberationdata.fornax.api.internal.Wav;
 
@@ -128,49 +129,10 @@ public record Audio(float[] left, float[] right, int sampleRate) {
     }
 
     /**
-     * Resamples one channel with a Hann-windowed sinc filter, cut off just below the lower of the two Nyquist
-     * frequencies. Good enough for speech and music going into a model; not a mastering-grade converter.
+     * Resamples one channel with a Hann-windowed sinc filter ({@link Resampling#resample}, which fornax-api's speakers
+     * use too). Good enough for speech and music going into a model; not a mastering-grade converter.
      */
-    public static float[] resample(float[] x, int from, int to) {
-        if (from <= 0 || to <= 0) throw new IllegalArgumentException("sample rates must be positive: " + from + " -> " + to);
-        if (from == to) return x.clone();
-        // Output sample i sits at input position i * m / l. Its fractional part takes only l values (the phases), so
-        // the filter is computed once per phase.
-        int g = gcd(from, to), l = to / g, m = from / g;
-        int n = Math.toIntExact(Math.min((long) x.length * l / m, Integer.MAX_VALUE));
-        if (n > MAX_LENGTH) throw new IllegalArgumentException(x.length + " samples at " + from + " Hz are too many at " + to + " Hz");
-        double cutoff = 0.95 * Math.min(1.0, (double) l / m);  // of the input's Nyquist frequency
-        double half = 16 / cutoff;                             // 16 sinc zero crossings each side, in input samples
-        int taps = (int) Math.ceil(half), width = 2 * taps + 1;
-        float[][] kernel = new float[l][width];
-        for (int p = 0; p < l; p++) {
-            double frac = p / (double) l, sum = 0;
-            for (int k = 0; k < width; k++) {
-                double d = k - taps - frac;                    // input sample minus output position
-                double v = 0;
-                if (Math.abs(d) < half) {
-                    double t = d * cutoff;
-                    v = (t == 0 ? 1 : Math.sin(Math.PI * t) / (Math.PI * t)) * (0.5 + 0.5 * Math.cos(Math.PI * d / half));
-                }
-                kernel[p][k] = (float) v;
-                sum += v;
-            }
-            for (int k = 0; k < width; k++) kernel[p][k] /= (float) sum;   // unity gain at DC
-        }
-        float[] y = new float[n];
-        for (int i = 0; i < n; i++) {
-            long pos = (long) i * m;
-            int base = (int) (pos / l) - taps;
-            float[] kp = kernel[(int) (pos % l)];
-            double acc = 0;
-            int k0 = Math.max(0, -base), k1 = Math.min(width, x.length - base);
-            for (int k = k0; k < k1; k++) acc += x[base + k] * kp[k];
-            y[i] = (float) acc;
-        }
-        return y;
-    }
-
-    private static int gcd(int a, int b) { return b == 0 ? a : gcd(b, a % b); }
+    public static float[] resample(float[] x, int from, int to) { return Resampling.resample(x, from, to); }
 
     public void writeWav(File f) throws IOException {
         try (var out = new FileOutputStream(f)) { out.write(wav()); }

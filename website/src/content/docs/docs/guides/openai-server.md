@@ -367,6 +367,9 @@ model's voices (`fornax speak --list-voices`); OpenAI's voice names (`alloy`, `n
 Any other voice is refused, and so is a file (`@clip.wav`).
 `voxcpm2` has no voices: describe one in parentheses at the start of `input` (`"(A warm Australian woman)G'day."`).
 The reply is a WAV, so ask for `response_format: "wav"` (an OpenAI client asking for MP3 gets an error).
+It comes at the model's own rate (24 kHz for Kokoro) unless `sample_rate`, beyond OpenAI's, asks for another from 8000
+to 48000 (16 kHz for telephony, 48 kHz for a browser's audio context); the server resamples it, as `Speaker.speak` does
+in-process.
 
 `/v1/audio/transcriptions` takes a WAV `file` (multipart, as the clients send it; convert other formats first,
 `ffmpeg -i in.mp3 in.wav`) at 8 to 384 kHz, with `whisper-base.en` unless `model` names another (`whisper-large-v3-turbo` for 99

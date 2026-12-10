@@ -1480,6 +1480,21 @@ class FornaxTest {
     }
 
     @Test
+    void asksAServerForSpeechAtARateAndChecksTheRateFirst() {
+        try (Fornax fornax = remote()) {
+            fornax.speaker("kokoro").speak("Hi", null, 0, 16000);
+            assertEquals(Map.of("model", "kokoro", "input", "Hi", "sample_rate", 16000L, "response_format", "wav"),
+                    Json.parse(seen.get("/v1/audio/speech")), "resampled by the server");
+            fornax.speaker("kokoro").speak("Hi", null, 0, 0);
+            assertEquals(Map.of("model", "kokoro", "input", "Hi", "response_format", "wav"), Json.parse(seen.get("/v1/audio/speech")),
+                    "0: the model's own rate, left out");
+            seen.clear();
+            assertThrows(IllegalArgumentException.class, () -> fornax.speaker("kokoro").speak("Hi", null, 0, 96000));
+            assertFalse(seen.containsKey("/v1/audio/speech"), "refused before it is sent");
+        }
+    }
+
+    @Test
     void aSpeechTheServerRefusesIsTheRequestsFault() {
         try (Fornax fornax = remote()) {
             var e = assertThrows(IllegalArgumentException.class, () -> fornax.speaker("refused").speak("Hi", "x"));

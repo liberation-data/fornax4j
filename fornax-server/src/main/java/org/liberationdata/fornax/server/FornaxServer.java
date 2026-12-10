@@ -9,11 +9,13 @@ import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.ContentTokens;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
+import org.liberationdata.fornax.api.internal.Resampling;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
@@ -99,7 +101,7 @@ import java.util.function.Consumer;
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein]), answered as {@code /v1/images/generations} is</li>
- *   <li>{@code POST /v1/audio/speech} (WAV) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a
+ *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a
  *       Whisper model, with times (verbose_json's segments and words, srt, vtt), or a Qwen3-ASR or LFM3-Audio set, as
  *       text alone, LFM3-Audio's with a language if asked ({@code refuseTimes})</li>
  *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
@@ -1176,8 +1178,16 @@ public final class FornaxServer implements AutoCloseable {
         if (speed != null && !(speed instanceof Number s && s.floatValue() != 0))   // 1e-50 is 0 as a float
             throw ApiError.badRequest("speed must be from 0.25 to 4", "speed");
         float pace = speed == null ? 0 : ProviderEngines.checkedField("speed", () -> Requests.speed(((Number) speed).floatValue()));
+        Object sampleRate = body.get("sample_rate");
+        // Fornax4j's own, past OpenAI's: speech at this rate rather than the model's, as Speaker.speak gives it in-process
+        String rateRange = "sample_rate must be a whole number from " + Requests.MIN_SPEECH_RATE + " to " + Requests.MAX_SPEECH_RATE;
+        if (sampleRate != null && !(sampleRate instanceof Number n && n.doubleValue() == Math.rint(n.doubleValue())
+                && n.doubleValue() >= Requests.MIN_SPEECH_RATE && n.doubleValue() <= Requests.MAX_SPEECH_RATE))
+            throw ApiError.badRequest(rateRange, "sample_rate");
+        int rate = sampleRate == null ? 0 : ((Number) sampleRate).intValue();
         ProviderEngines.checkField("voice", () -> Requests.voice((String) voice));
-        send(ex, 200, "audio/wav", Wav.stereo16(engines.speak(model, input, (String) voice, pace)));
+        Speech speech = Resampling.speech(engines.speak(model, input, (String) voice, pace), rate);
+        send(ex, 200, "audio/wav", Wav.stereo16(speech));
     }
 
     private void transcriptions(HttpExchange ex) throws IOException {

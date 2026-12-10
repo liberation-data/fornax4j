@@ -778,6 +778,16 @@ public final class Requests {
         return text;
     }
 
+    /** The sample rates speech can be asked for in: telephony's 8 kHz up to 48 kHz, a browser's audio context's. */
+    public static final int MIN_SPEECH_RATE = 8000, MAX_SPEECH_RATE = 48000;
+
+    /** @throws IllegalArgumentException for a rate outside {@link #MIN_SPEECH_RATE} to {@link #MAX_SPEECH_RATE}, other than 0 */
+    public static int speechRate(int rate) {
+        if (rate != 0 && (rate < MIN_SPEECH_RATE || rate > MAX_SPEECH_RATE))
+            throw new IllegalArgumentException("sample_rate must be from " + MIN_SPEECH_RATE + " to " + MAX_SPEECH_RATE);
+        return rate;
+    }
+
     /** @throws IllegalArgumentException for a speed outside {@link #MIN_SPEED} to {@link #MAX_SPEED}, other than 0 */
     public static float speed(float speed) {
         if (speed != 0 && !(speed >= MIN_SPEED && speed <= MAX_SPEED))
