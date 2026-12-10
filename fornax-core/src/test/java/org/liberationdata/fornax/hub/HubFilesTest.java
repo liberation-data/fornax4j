@@ -207,6 +207,26 @@ class HubFilesTest {
         assertEquals(4_000, hub.deleteFile(REPO, "bad.gguf").bytesFreed());
     }
 
+    @Test void oneBlobBeingDownloadedLeavesEveryEntryAndLetsGoOfTheOtherLocks() throws Exception {
+        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = hub();
+        Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
+        String oldEtag = "a".repeat(64);
+        Files.write(cache.resolve(FOLDER + "/blobs/" + oldEtag), new byte[1_000]);
+        Path older = cache.resolve(FOLDER + "/snapshots/" + "0".repeat(40) + "/bad.gguf");   // sorts first: its blob is locked first
+        Files.createDirectories(older.getParent());
+        Files.createSymbolicLink(older, Path.of("../../blobs/" + oldEtag));
+        Process other = holding(lockOf(f.etag()));
+        try {
+            assertEquals(new Removal(0, List.of(), true), hub.deleteFile(REPO, "bad.gguf"));
+            assertTrue(Files.exists(older, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertTrue(Files.exists(entry));
+        } finally {
+            release(other);
+        }
+        assertEquals(5_000, hub.deleteFile(REPO, "bad.gguf").bytesFreed(), "the old blob's lock was let go");
+    }
+
     @Test void aFileNotInTheCacheDeletesNothing() throws Exception {
         assertEquals(new Removal(0, List.of(), false), hub().deleteFile(REPO, "nothing.gguf"));
     }
@@ -217,7 +237,7 @@ class HubFilesTest {
         hub.pull(set("bad.gguf"), PullListener.NONE);
         Path outside = Files.writeString(dir.resolve("keep.txt"), "mine");
         for (String path : List.of("../../../../keep.txt", "/etc/hostname", "a/../bad.gguf", "./bad.gguf", "", "a//b",
-                "C:keep.txt", "a\\..\\bad.gguf", "dir/"))
+                "C:keep.txt", "a\\..\\bad.gguf", "dir/", "bad.gguf\0", "a\0/../../keep.txt"))
             assertThrows(IllegalArgumentException.class, () -> hub.deleteFile(REPO, path), path);
         assertTrue(Files.exists(outside));
     }
@@ -296,5 +316,71 @@ class HubFilesTest {
 
         assertThrows(IllegalArgumentException.class, () -> hub.deleteFile(REPO, "escape/theirs.gguf"));
         assertTrue(Files.exists(theirs));
+    }
+
+    @Test void anEntryLinkingOutOfTheCacheGoesAndWhatItLinksStays() throws Exception {
+        fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = hub();
+        Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
+        Path theirs = Files.writeString(dir.resolve("theirs.txt"), "not the cache's");
+        Path away = Files.createDirectories(dir.resolve("away"));
+        Path inAway = Files.writeString(away.resolve("theirs.gguf"), "not the cache's");
+        Path file = Files.createSymbolicLink(entry.resolveSibling("out"), theirs);
+        Path folder = Files.createSymbolicLink(entry.resolveSibling("outdir"), away);
+
+        assertEquals(new Removal(0, List.of(file), false), hub.deleteFile(REPO, "out"));
+        assertEquals(new Removal(0, List.of(folder), false), hub.deleteFile(REPO, "outdir"));
+        assertTrue(Files.exists(theirs));
+        assertTrue(Files.exists(inAway));
+    }
+
+    /** An entry hard-linked to its blob (as a deduplicating tool leaves it) is the blob's bytes: deleting it frees none. */
+    Path hardLinked(FornaxHub hub, String etag) throws Exception {
+        Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
+        Files.delete(entry);
+        Files.createLink(entry, cache.resolve(FOLDER + "/blobs").resolve(etag));
+        return entry;
+    }
+
+    @Test void deletingAnEntryHardLinkedToItsBlobFreesNothing() throws Exception {
+        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = hub();
+        Path entry = hardLinked(hub, f.etag());
+
+        assertEquals(new Removal(0, List.of(entry), false), hub.deleteFile(REPO, "bad.gguf"));
+    }
+
+    @Test void evictingAnEntryHardLinkedToItsBlobFreesNothing() throws Exception {
+        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = hub();
+        hardLinked(hub, f.etag());
+
+        assertEquals(0, hub.planEviction(set("bad.gguf"), List.of()).bytes());
+        assertEquals(0, hub.evict(set("bad.gguf"), List.of()).bytesFreed());
+    }
+
+    @Test void deletingAFileWhoseBlobIsHardLinkedElsewhereFreesNothing() throws Exception {
+        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = hub();
+        Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
+        Path blob = cache.resolve(FOLDER + "/blobs").resolve(f.etag());
+        Path elsewhere = Files.createLink(dir.resolve("same-bytes.gguf"), blob);   // as a deduplicating tool leaves it
+
+        assertEquals(new Removal(0, List.of(entry, blob), false), hub.deleteFile(REPO, "bad.gguf"));
+        assertTrue(Files.exists(elsewhere));
+    }
+
+    @Test void evictingASetWhoseBlobIsHardLinkedElsewhereFreesNothing() throws Exception {
+        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = hub();
+        hub.pull(set("bad.gguf"), PullListener.NONE);
+        Path blob = cache.resolve(FOLDER + "/blobs").resolve(f.etag());
+        Path elsewhere = Files.createLink(dir.resolve("same-bytes.gguf"), blob);   // as a deduplicating tool leaves it
+
+        assertEquals(0, hub.planEviction(set("bad.gguf"), List.of()).bytes());
+        Eviction e = hub.evict(set("bad.gguf"), List.of());
+        assertEquals(0, e.bytesFreed());
+        assertTrue(e.removed().contains(blob), e.removed().toString());
+        assertTrue(Files.exists(elsewhere));
     }
 }

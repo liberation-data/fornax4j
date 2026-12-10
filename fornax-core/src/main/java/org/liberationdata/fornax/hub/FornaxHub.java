@@ -530,13 +530,13 @@ public final class FornaxHub {
             long freed = 0;
             List<Path> removed = new ArrayList<>();
             for (Path e : entries) {
-                long size = Files.isRegularFile(e, LinkOption.NOFOLLOW_LINKS) ? sizeOrZero(e) : 0;   // a copy's bytes are its own
+                long size = copyBytes(e);
                 if (Files.deleteIfExists(e)) { freed += size; removed.add(e); }
             }
             Set<Path> stillUsed = blobsLinked(repo, Set.of());
             for (Path b : blobs) {
                 if (stillUsed.contains(b)) continue;
-                long size = sizeOrZero(b);
+                long size = copyBytes(b);   // 0 when a deduplicating tool hard-linked it to a file elsewhere
                 if (Files.deleteIfExists(b)) { freed += size; removed.add(b); }
             }
             prune(repo);
@@ -695,7 +695,7 @@ public final class FornaxHub {
         for (PinnedBlob b : d.pinnedBlobs()) candidates.get(b.repo()).add(b.blob());
         for (Entry e : d.entries()) {
             if (e.blob() != null) candidates.get(e.repo()).add(e.blob());
-            else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) freed += sizeOrZero(e.path());
+            else freed += copyBytes(e.path());
             if (Files.deleteIfExists(e.path())) removed.add(e.path());
         }
         for (PartCopy c : d.partCopies()) {   // under its blob's lock: a live pull's copy is left to it
@@ -725,7 +725,7 @@ public final class FornaxHub {
                 if (stillUsed.contains(blob) || !Files.isRegularFile(blob)) continue;
                 try (BlobLock lock = BlobLock.tryAcquire(cache.lock(repo, blob.getFileName().toString()))) {
                     if (lock == null) continue;
-                    long size = sizeOrZero(blob);
+                    long size = copyBytes(blob);   // 0 when a deduplicating tool hard-linked it to a file elsewhere
                     if (Files.deleteIfExists(blob)) { freed += size; removed.add(blob); }
                 }
             }
@@ -753,7 +753,7 @@ public final class FornaxHub {
             files.add(e.path());
             entries.add(e.path());
             if (e.blob() != null) blobs.computeIfAbsent(e.repo(), r -> new LinkedHashSet<>()).add(e.blob());
-            else if (Files.isRegularFile(e.path(), LinkOption.NOFOLLOW_LINKS)) bytes += sizeOrZero(e.path());
+            else bytes += copyBytes(e.path());
         }
         for (PinnedBlob b : d.pinnedBlobs()) blobs.computeIfAbsent(b.repo(), r -> new LinkedHashSet<>()).add(b.blob());
         for (var e : blobs.entrySet()) {
@@ -761,7 +761,7 @@ public final class FornaxHub {
             for (Path blob : e.getValue()) {
                 if (stillUsed.contains(blob) || !Files.isRegularFile(blob)) continue;
                 files.add(blob);
-                bytes += sizeOrZero(blob);
+                bytes += copyBytes(blob);
             }
         }
         for (PartCopy c : d.partCopies()) {
@@ -944,6 +944,22 @@ public final class FornaxHub {
 
     private static long sizeOf(Path p) {
         try { return Files.size(p); } catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    /**
+     * The bytes deleting a snapshot entry frees by itself: a copy's size, and 0 for a symlink. A hard link (to its blob,
+     * by a deduplicating tool) frees nothing while another name for the file stays, so it counts 0 too; so does a blob
+     * such a tool hard-linked to a file elsewhere.
+     */
+    private static long copyBytes(Path entry) throws IOException {
+        if (!Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) return 0;
+        try {
+            if (((Number) Files.getAttribute(entry, "unix:nlink", LinkOption.NOFOLLOW_LINKS)).intValue() > 1) return 0;
+        } catch (UnsupportedOperationException | IllegalArgumentException e) {   // no link count here (Windows): a copy
+        } catch (NoSuchFileException e) {
+            return 0;
+        }
+        return sizeOrZero(entry);
     }
 
     private static long sizeOrZero(Path p) {
