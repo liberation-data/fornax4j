@@ -463,6 +463,22 @@ class LlamaProviderTest {
     }
 
     /**
+     * A BERT model's pooled context goes no further than its own {@code bert.context_length}, the positions it has
+     * embeddings for; a smaller one, the model's own (0), another architecture's and an unreadable file's are as
+     * asked.
+     */
+    @Test
+    void aBertModelsPooledContextStopsAtItsOwn() throws Exception {
+        String bert = gguf("bert.gguf", "general.architecture", "bert", "bert.context_length", 512L);
+        assertEquals(512, LlamaModel.pooledContext(bert, 2048));
+        assertEquals(256, LlamaModel.pooledContext(bert, 256));
+        assertEquals(0, LlamaModel.pooledContext(bert, 0));
+        String nomic = gguf("nomic.gguf", "general.architecture", "nomic-bert", "nomic-bert.context_length", 2048L);
+        assertEquals(8192, LlamaModel.pooledContext(nomic, 8192));
+        assertEquals(2048, LlamaModel.pooledContext(dir.resolve("absent.gguf").toString(), 2048));
+    }
+
+    /**
      * The embedding models every runtime knows by name (the catalogue's embedding sets) are fornax-llama's own weights,
      * each pinned to the same commit and sha256: the two can't drift apart.
      */

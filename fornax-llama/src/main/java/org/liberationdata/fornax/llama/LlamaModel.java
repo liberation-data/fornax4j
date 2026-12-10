@@ -18,6 +18,7 @@ import org.liberationdata.fornax.WorkerCrashedException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
 
@@ -750,6 +751,20 @@ public final class LlamaModel implements FailableModel {
     public static int defaultContext(Mode mode) { return mode == Mode.CHAT ? 8192 : 2048; }
 
     /**
+     * The largest context a pooled (EMBED or RERANK) model is given: contextSize, but no more than a BERT model's own
+     * {@code bert.context_length}. BERT learnt one position embedding for each token up to that length (often 512),
+     * and has none for a token past it, so a longer text is refused as too long, as any text longer than the context
+     * is. Other architectures place tokens by rotation or bias, with no such table, so theirs is left as asked. 0 or
+     * less (the model's own) is kept.
+     */
+    static int pooledContext(String ggufPath, int contextSize) {
+        Map<String, Object> h = GgufHeader.read(Path.of(ggufPath));
+        if (contextSize <= 0 || !"bert".equals(h.get("general.architecture"))
+                || !(h.get("bert.context_length") instanceof Number n) || n.longValue() <= 0) return contextSize;
+        return (int) Math.min(contextSize, n.longValue());
+    }
+
+    /**
      * A chat model that runs up to {@code slots} requests at once, decoding them together (continuous batching, as
      * llama-server's parallel slots do), so concurrent callers share the GPU instead of queueing for it. Each request
      * keeps its own options, grammar ({@code json_schema}, tools), streaming and cancel; more than {@code slots} at
@@ -861,8 +876,8 @@ public final class LlamaModel implements FailableModel {
         batcher = null;
         try (Arena a = Arena.ofConfined()) {
             if (mode != Mode.CHAT) {
-                handle = (MemorySegment) N.CREATE_POOLED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize,
-                        mode == Mode.RERANK ? 1 : 0);
+                handle = (MemorySegment) N.CREATE_POOLED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
+                        pooledContext(ggufPath, contextSize), mode == Mode.RERANK ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_pooled: " + error());
             } else {
                 handle = mmprojPath == null
