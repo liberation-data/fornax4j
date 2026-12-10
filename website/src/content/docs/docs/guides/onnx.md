@@ -26,7 +26,7 @@ val onnxRuntime =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64" else "linux-x86_64"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.10"))
+    implementation(platform("org.fornax4j:fornax-bom:0.3.11"))
     implementation("org.fornax4j:fornax-onnx")
     runtimeOnly("org.fornax4j:fornax-onnxruntime-$onnxRuntime")
 }
