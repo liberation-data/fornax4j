@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.api;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -26,8 +27,12 @@ import java.util.Objects;
  * @param load how long the model took to load, for {@link Kind#LOADED}, as the engine or the server timed it; zero
  *             otherwise
  * @param call for a {@link Kind#TOOL_CALL}, the call so far (its arguments perhaps not yet whole JSON); null otherwise
+ * @param logprobs for a {@link Kind#TEXT} piece of a request with {@link ChatRequest#withLogprobs}, the tokens of the
+ *             answer this piece finishes, in order, as {@link Reply#logprobs()} has them: a token goes with the piece
+ *             that brings its last byte, so a piece may have none (it ends part way through a token) or several, and
+ *             the pieces' tokens, joined, are the reply's. Empty otherwise
  */
-public record ChatDelta(Kind kind, String text, Duration load, ToolCall call) {
+public record ChatDelta(Kind kind, String text, Duration load, ToolCall call, List<TokenLogprob> logprobs) {
 
     /** What a {@link ChatDelta} is. */
     public enum Kind {
@@ -48,7 +53,8 @@ public record ChatDelta(Kind kind, String text, Duration load, ToolCall call) {
      * @throws IllegalArgumentException for an empty piece, a {@link Kind#LOADING}, {@link Kind#LOADED} or
      *                                  {@link Kind#TOOL_CALL} with text, a load time on anything but a
      *                                  {@link Kind#LOADED}, or a negative one, or a call on anything but a
-     *                                  {@link Kind#TOOL_CALL}, or none on one
+     *                                  {@link Kind#TOOL_CALL}, or none on one, or logprobs on anything but a
+     *                                  {@link Kind#TEXT}
      */
     public ChatDelta {
         Objects.requireNonNull(kind, "kind");
@@ -61,7 +67,12 @@ public record ChatDelta(Kind kind, String text, Duration load, ToolCall call) {
         if (kind != Kind.LOADED && !load.isZero()) throw new IllegalArgumentException("only LOADED has a load time");
         if ((kind == Kind.TOOL_CALL) == (call == null))
             throw new IllegalArgumentException(call == null ? "TOOL_CALL has a call" : "only TOOL_CALL has a call");
+        logprobs = logprobs == null ? List.of() : List.copyOf(logprobs);
+        if (kind != Kind.TEXT && !logprobs.isEmpty()) throw new IllegalArgumentException("only TEXT has logprobs");
     }
+
+    /** A delta without logprobs, as before they were added. */
+    public ChatDelta(Kind kind, String text, Duration load, ToolCall call) { this(kind, text, load, call, null); }
 
     /** A piece of the answer or the reasoning, or a load: as before there were tool calls among them. */
     public ChatDelta(Kind kind, String text, Duration load) { this(kind, text, load, null); }

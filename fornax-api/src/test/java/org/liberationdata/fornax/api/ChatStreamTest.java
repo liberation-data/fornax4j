@@ -65,6 +65,33 @@ class ChatStreamTest {
             + "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":9}}\n\n"
             + "data: [DONE]\n\n";
 
+    /** A token as a Fornax4j Server lists one in logprobs.content: its text, logprob and UTF-8 bytes, one alternative. */
+    static String token(String text, double logprob) {
+        StringBuilder bytes = new StringBuilder();
+        for (byte b : text.getBytes(StandardCharsets.UTF_8)) bytes.append(bytes.isEmpty() ? "" : ",").append(b & 0xff);
+        return "{\"token\":" + Json.quote(text) + ",\"logprob\":" + logprob + ",\"bytes\":[" + bytes
+                + "],\"top_logprobs\":[{\"token\":\"?\",\"logprob\":" + (logprob - 1) + ",\"bytes\":[63]}]}";
+    }
+
+    /** A content chunk with these tokens in its logprobs.content, as a Fornax4j Server streams one (#667). */
+    static String logprobsChunk(String content, String... tokens) {
+        return "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":"
+                + Json.quote(content) + "},\"logprobs\":{\"content\":[" + String.join(",", tokens)
+                + "],\"refusal\":null},\"finish_reason\":null}]}\n\n";
+    }
+
+    /**
+     * As a Fornax4j Server streams a reply with logprobs: reasoning with none, then content whose chunks each have the
+     * tokens they finish ("é" split over two tokens, the first a chunk of its own with no content of its own to finish).
+     */
+    static final String LOGPROBS_STREAM = CHUNK.formatted("{\"role\":\"assistant\",\"content\":\"\"}", "null")
+            + CHUNK.formatted("{\"reasoning_content\":\"Hmm.\"}", "null")
+            + logprobsChunk("Caf", token("Caf", -0.1))
+            + logprobsChunk("", "{\"token\":\"\",\"logprob\":-1.0,\"bytes\":[195],\"top_logprobs\":[]}")
+            + logprobsChunk("\u00e9!", "{\"token\":\"\uFFFD\",\"logprob\":-0.5,\"bytes\":[169],\"top_logprobs\":[]}", token("!", -2))
+            + CHUNK.formatted("{}", "\"stop\"")
+            + "data: [DONE]\n\n";
+
     private void handle(HttpExchange ex) throws IOException {
         String path = ex.getRequestURI().getPath();
         String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -89,6 +116,10 @@ class ChatStreamTest {
             case "full-midway" -> send(ex, 200, "text/event-stream", ": fornax loading\n\n"
                     + "data: {\"error\":{\"message\":\"" + FULL + "\",\"type\":\"invalid_request_error\","
                     + "\"param\":\"messages\",\"code\":\"context_length_exceeded\"}}\n\n");
+            case "logprobs" -> send(ex, 200, "text/event-stream", LOGPROBS_STREAM);
+            case "logprobs-whole" -> send(ex, 200, "application/json", "{\"object\":\"chat.completion\",\"choices\":[{\"index\":0,"
+                    + "\"message\":{\"role\":\"assistant\",\"content\":\"Hi!\"},\"logprobs\":{\"content\":[" + token("Hi", -0.5)
+                    + "," + token("!", -1) + "],\"refusal\":null},\"finish_reason\":\"stop\"}]}");
             default -> send(ex, 200, "text/event-stream", STREAM);
         }
     }
@@ -222,6 +253,27 @@ class ChatStreamTest {
         assertFalse(Requests.engineChat(ChatRequest.of(ASK).withLogitBias(Map.of())).containsKey("logit_bias"), "empty sends nothing");
     }
 
+    /**
+     * withLogprobs goes to a server as OpenAI's logprobs and top_logprobs, and in-process as the server gives the engine
+     * them (#683); the other withs keep it, and none is asked for unless it is set.
+     */
+    @Test
+    void logprobsGoAsTheServerTakesThem() {
+        ChatRequest r = ChatRequest.of(ASK).withLogprobs(3);
+        Map<String, Object> body = Requests.chatCompletion("m", r);
+        assertEquals(List.of("model", "messages", "stream", "stream_options", "logprobs", "top_logprobs"), List.copyOf(body.keySet()));
+        assertEquals(true, body.get("logprobs"));
+        assertEquals(3, body.get("top_logprobs"));
+        Map<String, Object> engine = Requests.engineChat(r);
+        for (String key : List.of("logprobs", "top_logprobs")) assertEquals(body.get(key), engine.get(key), key);
+        assertEquals(3, r.withTemperature(0.2).withMessages(ASK).withTools(List.of(WEATHER)).withLogitBias(Map.of(1, 1.0)).logprobs());
+        assertNull(ChatRequest.of(ASK).logprobs(), "none, unless asked");
+        assertEquals(0, Requests.chatCompletion("m", ChatRequest.of(ASK).withLogprobs(0)).get("top_logprobs"), "the tokens alone");
+        var old = new ChatRequest(ASK, List.of(), null, null, null, null, null, null, null, null, null, 0.5, null, null);
+        assertNull(old.logprobs(), "the constructor from before logprobs asks for none");
+        assertEquals(0.5, old.frequencyPenalty());
+    }
+
     @Test
     void leavesWhatIsntAskedForToTheModel() {
         Map<String, Object> body = Requests.chatCompletion("m", ChatRequest.of(ASK));
@@ -264,6 +316,10 @@ class ChatStreamTest {
         assertRefused("logit_bias's values must be numbers from -100 to 100", ok.withLogitBias(Map.of(15, 100.5)));
         assertRefused("logit_bias's values must be numbers from -100 to 100", ok.withLogitBias(Map.of(15, Double.NEGATIVE_INFINITY)));
         assertRefused("logit_bias's keys must be token ids (whole numbers, 0 or more), not -1", ok.withLogitBias(Map.of(-1, 1.0)));
+        assertRefused("top_logprobs can be at most 20", ok.withLogprobs(21));
+        assertRefused("top_logprobs must be a whole number (0 or more)", ok.withLogprobs(-1));
+        assertDoesNotThrow(() -> Requests.chat(ok.withLogprobs(0)));
+        assertDoesNotThrow(() -> Requests.chat(ok.withLogprobs(Requests.MAX_TOP_LOGPROBS)));
         assertDoesNotThrow(() -> Requests.chat(ok.withFrequencyPenalty(-2).withPresencePenalty(2).withLogitBias(Map.of(0, -100.0, 1, 100.0))));
         assertSame(ok, Requests.chat(ok));
         assertDoesNotThrow(() -> Requests.chat(ok.withTemperature(0).withTopP(1).withMinP(0).withMaxTokens(1)));
@@ -568,6 +624,72 @@ class ChatStreamTest {
         assertEquals(calls, new Reply("", "", calls, "tool_calls", 1, 1, Duration.ZERO, Duration.ZERO, Duration.ZERO).message().toolCalls());
     }
 
+    /**
+     * A reply's and a delta's logprobs: none unless given (the constructors from before them give none), copied, and
+     * only on a piece of the answer (#683).
+     */
+    @Test
+    void logprobsAreNoneUnlessGivenAndOnlyOnTheAnswer() {
+        var hi = new TokenLogprob("Hi", -0.5, new byte[] {'H', 'i'}, List.of(new TokenLogprob("Hey", -1.5, new byte[] {'H', 'e', 'y'})));
+        var tokens = new java.util.ArrayList<>(List.of(hi));
+        var r = new Reply("Hi", "", List.of(), "stop", 1, 1, Duration.ZERO, Duration.ZERO, Duration.ZERO, tokens);
+        tokens.clear();
+        assertEquals(List.of(hi), r.logprobs(), "copied");
+        assertEquals(List.of(), new Reply("Hi", "", List.of(), "stop", 1, 1, Duration.ZERO, Duration.ZERO, Duration.ZERO).logprobs());
+        assertEquals(List.of(), new Reply("Hi", "", List.of(), "stop", 1, 1, Duration.ZERO, Duration.ZERO, Duration.ZERO, null).logprobs());
+        assertEquals(List.of(), new Reply("Hi", "stop", 1, 1).logprobs());
+
+        var piece = new ChatDelta(ChatDelta.Kind.TEXT, "Hi", Duration.ZERO, null, List.of(hi));
+        assertEquals(List.of(hi), piece.logprobs());
+        assertEquals(new ChatDelta("Hi", false), new ChatDelta(ChatDelta.Kind.TEXT, "Hi", Duration.ZERO, null, null), "null is none");
+        assertEquals(List.of(), new ChatDelta(ChatDelta.Kind.TEXT, "Hi", Duration.ZERO, null).logprobs());
+        assertEquals(List.of(), ChatDelta.loading().logprobs());
+        assertEquals("only TEXT has logprobs", assertThrows(IllegalArgumentException.class,
+                () -> new ChatDelta(ChatDelta.Kind.REASONING, "Hm", Duration.ZERO, null, List.of(hi))).getMessage());
+    }
+
+    /** A token's bytes are copied in and out, and compared by what they hold, as its alternatives are (#683). */
+    @Test
+    void aTokensBytesAreItsOwnAndComparedByContent() {
+        byte[] bytes = {(byte) 0xc3};
+        var t = new TokenLogprob("", -1, bytes, null);
+        bytes[0] = 'x';
+        assertArrayEquals(new byte[] {(byte) 0xc3}, t.bytes(), "copied in");
+        t.bytes()[0] = 'y';
+        assertArrayEquals(new byte[] {(byte) 0xc3}, t.bytes(), "copied out");
+        assertEquals(List.of(), t.top(), "a null top is none");
+        var same = new TokenLogprob("", -1, new byte[] {(byte) 0xc3});
+        assertEquals(t, same);
+        assertEquals(t.hashCode(), same.hashCode());
+        assertNotEquals(t, new TokenLogprob("", -1, new byte[] {(byte) 0xc4}));
+        assertNotEquals(t, new TokenLogprob("", -1.5, new byte[] {(byte) 0xc3}));
+        assertNotEquals(t, new TokenLogprob("", -1, new byte[] {(byte) 0xc3}, List.of(same)));
+        assertTrue(t.toString().contains("bytes=c3"), t.toString());
+        assertThrows(NullPointerException.class, () -> new TokenLogprob(null, 0, new byte[0]));
+        assertThrows(NullPointerException.class, () -> new TokenLogprob("a", 0, null));
+    }
+
+    /**
+     * In-process, the engine's tokens go on with the pieces that finish them, by their bytes, and those of content the
+     * engine gives only in its whole reply with the rest of it; the reply has what the pieces had (#683).
+     */
+    @Test
+    void theEnginesTokensGoWithThePiecesThatFinishThem() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        var into = new ChatAssembly(deltas::add);
+        into.engineLogprobs("[" + token("Caf", -0.1) + ",{\"token\":\"\",\"logprob\":-1,\"bytes\":[195],\"top_logprobs\":[]}]");
+        into.content("Ca");
+        into.content("f\u00e9");   // ends a byte past the tokens given so far: the rest of é comes in the whole reply
+        into.engineReply("{\"message\":{\"content\":\"Caf\u00e9!\"},\"finish_reason\":\"stop\",\"logprobs\":["
+                + token("Caf", -0.1) + ",{\"token\":\"\",\"logprob\":-1,\"bytes\":[195],\"top_logprobs\":[]},"
+                + "{\"token\":\"\uFFFD\",\"logprob\":-0.5,\"bytes\":[169],\"top_logprobs\":[]}," + token("!", -2) + "]}");
+        Reply r = into.reply();
+        assertEquals(List.of(List.of(), List.of("Caf", ""), List.of("\uFFFD", "!")),
+                deltas.stream().map(d -> d.logprobs().stream().map(TokenLogprob::token).toList()).toList());
+        assertEquals(List.of("Caf", "", "\uFFFD", "!"), r.logprobs().stream().map(TokenLogprob::token).toList());
+        assertEquals("Caf\u00e9!", r.text());
+    }
+
     // ---- a model's load ----
 
     @Test
@@ -707,6 +829,49 @@ class ChatStreamTest {
 
             Reply async = fornax.chat("talk").chatAsync(ChatRequest.of(ASK), d -> {}).get(10, TimeUnit.SECONDS);
             assertEquals(r.text(), async.text());
+        }
+    }
+
+    /**
+     * A server's logprobs come with the pieces they belong to: each chunk's logprobs.content on its TEXT delta (a chunk's
+     * tokens with no content go on with the next piece), none on the reasoning's, and the reply has them all, as the
+     * deltas had them (#683).
+     */
+    @Test
+    void streamsTheLogprobsFromAServerWithTheirPieces() {
+        try (Fornax fornax = remote()) {
+            List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+            Reply r = fornax.chat("logprobs").chat(ChatRequest.of(ASK).withLogprobs(1), deltas::add);
+            var body = Json.map(Json.parse(seen.get("/v1/chat/completions")));
+            assertEquals(true, body.get("logprobs"));
+            assertEquals(1L, body.get("top_logprobs"));
+            assertEquals("Caf\u00e9!", r.text());
+            assertEquals("Hmm.", r.reasoning());
+            List<ChatDelta> text = deltas.stream().filter(d -> d.kind() == ChatDelta.Kind.TEXT).toList();
+            assertEquals(List.of(List.of("Caf"), List.of("", "\uFFFD", "!")),
+                    text.stream().map(d -> d.logprobs().stream().map(TokenLogprob::token).toList()).toList());
+            assertTrue(deltas.stream().filter(d -> d.kind() != ChatDelta.Kind.TEXT).allMatch(d -> d.logprobs().isEmpty()));
+            assertEquals(text.stream().flatMap(d -> d.logprobs().stream()).toList(), r.logprobs());
+            var joined = new java.io.ByteArrayOutputStream();
+            for (TokenLogprob t : r.logprobs()) joined.writeBytes(t.bytes());
+            assertArrayEquals(r.text().getBytes(StandardCharsets.UTF_8), joined.toByteArray(), "the tokens' bytes are the text's");
+            TokenLogprob caf = r.logprobs().getFirst();
+            assertEquals(-0.1, caf.logprob());
+            assertEquals(List.of(new TokenLogprob("?", -1.1, new byte[] {63})), caf.top());
+
+            assertEquals(List.of(), fornax.chat("talk").chat(ChatRequest.of(ASK), d -> {}).logprobs(), "none, unless asked");
+        }
+    }
+
+    /** A reply that isn't streamed has its logprobs in choices[0].logprobs.content, as OpenAI's (#683). */
+    @Test
+    void readsTheLogprobsOfAReplyThatIsntStreamed() {
+        try (Fornax fornax = remote()) {
+            Reply r = fornax.chat("logprobs-whole").chat(ASK);
+            assertEquals("Hi!", r.text());
+            assertEquals(List.of("Hi", "!"), r.logprobs().stream().map(TokenLogprob::token).toList());
+            assertArrayEquals(new byte[] {'H', 'i'}, r.logprobs().getFirst().bytes());
+            assertEquals(-2.0, r.logprobs().getLast().top().getFirst().logprob());
         }
     }
 

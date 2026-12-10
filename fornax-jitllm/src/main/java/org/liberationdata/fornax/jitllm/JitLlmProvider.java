@@ -209,7 +209,8 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
             String engineRequest = LlamaProvider.request(request);
             try { ChatJson.parse(engineRequest); }   // what jitllm can't take, before its model is loaded for nothing
             catch (IllegalStateException e) { throw EngineFailure.typed(e); }
-            return LlamaProvider.streamedAsync(onDelta, (loads, work) -> callAsync(id(), Capability.CHAT, loads, work),
+            return LlamaProvider.streamedAsync(request, onDelta,
+                    (loads, work) -> callAsync(id(), Capability.CHAT, loads, work),
                     (JitLlmModel m, Consumer<String> onContent, Stopper stop)
                             -> stop.during(m::cancel, () -> m.chatJson(engineRequest, onContent)));
         }

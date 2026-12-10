@@ -39,7 +39,8 @@ reasoning apart from its answer (`piece.reasoning()`), and the whole `Reply` com
 pieces, joined, are `reply.text()`, and the reasoning's `reply.reasoning()`. A `ChatRequest` carries the conversation and
 what you set beyond it: thinking on or off, `temperature`, `topP`, `minP`, `maxTokens` and `seed`, and OpenAI's
 `frequencyPenalty`, `presencePenalty` (-2 to 2) and `logitBias` (token id to a bias from -100 to 100; a token id the
-model hasn't got is refused when it is asked, an `IllegalArgumentException`); anything left out is the model's own.
+model hasn't got is refused when it is asked, an `IllegalArgumentException`), and `logprobs` (see
+[Logprobs](#logprobs)); anything left out is the model's own.
 
 <!-- snippet: FornaxApi#stream -->
 ```java
@@ -96,6 +97,21 @@ stops the reply the same way, and the call throws it.
 var reply = chat.chatAsync(ChatRequest.of(List.of(Message.user("Tell me a long story."))), piece -> {});
 reply.cancel(true);   // in-process the engine stops; on a server the request is hung up, and it stops there
 ```
+
+### Logprobs
+
+`withLogprobs(top)` asks for each token of the answer with its log-probability and its `top` likeliest alternatives (0
+to 20), as OpenAI's `logprobs` and `top_logprobs`: `reply.logprobs()` lists them in order, each a `TokenLogprob` with
+its `token()`, `logprob()`, `bytes()` and `top()` (likeliest first). The probabilities are the model's own, over its
+whole vocabulary, before temperature, `topP`, `minP`, the penalties and `logitBias`, so a sampled token may be less
+likely than an alternative. Streamed, a `TEXT` delta's `logprobs()` are the tokens that piece finishes (a piece may end
+part way through a token, and have none), and the deltas' tokens, joined, are the reply's. Only the answer's tokens are
+listed, not the reasoning's or a tool call's. A token holding part of a character (an emoji is often several tokens) has
+a `token()` without the bytes it doesn't finish, and U+FFFD for those an earlier token began, as llama.cpp's server
+writes it: join their `bytes()` for the exact text, which they always make. Without `withLogprobs` nothing has any, and
+an empty `logprobs()` otherwise means the answer had no text tokens (tool calls alone). It is the same in-process and
+from a Fornax4j Server, which must be one that has logprobs (an older one answers a 400, an `IllegalArgumentException`);
+jitllm refuses it, and so does a model whose template has no tool-call format, with tools.
 
 ## Tools
 
@@ -406,7 +422,6 @@ A tool choice holds for every turn of the request, `withMessages` keeping it: a 
 [Tools](#tools), asked again with `REQUIRED` or a named tool, calls again each turn and never answers, so ask the turns
 after the call with `withToolChoice(ToolChoice.AUTO)`.
 
-Not there yet: OpenAI's `stop` sequences, `reasoning_effort`, logprobs, `n`
+Not there yet: OpenAI's `stop` sequences, `reasoning_effort`, `n`
 above 1, `top_k`, other `chat_template_kwargs` than thinking, and JPEG images (convert to PNG); a Fornax4j Server
-takes them all but `n` from other clients (its logprobs aren't in fornax-api's `Reply` yet:
-[#683](https://github.com/liberation-data/fornax4j/issues/683)).
+takes them all but `n` from other clients.

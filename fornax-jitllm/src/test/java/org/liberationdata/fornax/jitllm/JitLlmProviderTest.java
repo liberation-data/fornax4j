@@ -208,6 +208,8 @@ class JitLlmProviderTest {
                 () -> chat.chatAsync(hi.withFrequencyPenalty(1), d -> {})).getMessage());
         assertEquals("logit_bias isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
                 () -> chat.chatAsync(hi.withLogitBias(java.util.Map.of(15, -100.0)), d -> {})).getMessage());
+        assertEquals("logprobs isn't supported by the jitllm engine", assertThrows(IllegalArgumentException.class,
+                () -> chat.chatAsync(hi.withLogprobs(0), d -> {})).getMessage());
         // an embedding the server would refuse, before its model is loaded
         assertEquals("texts can't be empty", assertThrows(IllegalArgumentException.class, () -> embedder.embed(List.of())).getMessage());
         assertEquals("texts can't have an empty string: it has no tokens to embed",

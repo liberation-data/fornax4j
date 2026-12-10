@@ -50,11 +50,22 @@ final class ChatRequests {
      * {@code "stream_tool_calls"}) to onToolCall, without the mark.
      */
     static Consumer<String> demux(Consumer<String> onContent, Consumer<String> onReasoning, Consumer<String> onToolCall) {
-        if (onReasoning == null && onToolCall == null) return onContent;
+        return demux(onContent, onReasoning, onToolCall, null);
+    }
+
+    /**
+     * {@link #demux(Consumer, Consumer, Consumer)}, with the content's tokens ({@link JsonChat#LOGPROBS_MARK}, with
+     * {@code "logprobs": true}) to onLogprobs, without the mark. Null onLogprobs for a request without logprobs: the
+     * engine then sends none, and a piece that starts with that byte is content.
+     */
+    static Consumer<String> demux(Consumer<String> onContent, Consumer<String> onReasoning, Consumer<String> onToolCall,
+                                  Consumer<String> onLogprobs) {
+        if (onReasoning == null && onToolCall == null && onLogprobs == null) return onContent;
         return piece -> {
             char mark = piece.isEmpty() ? 0 : piece.charAt(0);
             if (mark == REASONING_MARK) { if (onReasoning != null) onReasoning.accept(piece.substring(1)); }
             else if (mark == JsonChat.TOOL_CALL_MARK) { if (onToolCall != null) onToolCall.accept(piece.substring(1)); }
+            else if (mark == JsonChat.LOGPROBS_MARK && onLogprobs != null) onLogprobs.accept(piece.substring(1));
             else if (onContent != null) onContent.accept(piece);
         };
     }

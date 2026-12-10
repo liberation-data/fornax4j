@@ -30,10 +30,16 @@ import java.util.Objects;
  * @param firstToken       from when generating began (the call, or the end of {@link #load()}) to the first piece of
  *                         reasoning or answer (to the end, for a reply with none): the prompt's time
  * @param elapsed          from the call to the end of the reply: the whole wait, {@link #load()} included
+ * @param logprobs         for a request with {@link ChatRequest#withLogprobs}, each token of the answer with its
+ *                         log-probability and alternatives, in order: their bytes, joined, are the text's UTF-8 bytes,
+ *                         and they are the {@link ChatDelta#logprobs()} of the reply's pieces, joined. Empty otherwise,
+ *                         and for an answer of tool calls alone
  */
 public record Reply(String text, String reasoning, List<ToolCall> toolCalls, String finishReason, int promptTokens,
-                    int completionTokens, Duration load, Duration firstToken, Duration elapsed) {
+                    int completionTokens, Duration load, Duration firstToken, Duration elapsed,
+                    List<TokenLogprob> logprobs) {
 
+    /** A null logprobs is none. */
     public Reply {
         Objects.requireNonNull(text, "text");
         Objects.requireNonNull(reasoning, "reasoning");
@@ -41,6 +47,13 @@ public record Reply(String text, String reasoning, List<ToolCall> toolCalls, Str
         Objects.requireNonNull(load, "load");
         Objects.requireNonNull(firstToken, "firstToken");
         Objects.requireNonNull(elapsed, "elapsed");
+        logprobs = logprobs == null ? List.of() : List.copyOf(logprobs);
+    }
+
+    /** A reply without logprobs, as before they were added. */
+    public Reply(String text, String reasoning, List<ToolCall> toolCalls, String finishReason, int promptTokens,
+                 int completionTokens, Duration load, Duration firstToken, Duration elapsed) {
+        this(text, reasoning, toolCalls, finishReason, promptTokens, completionTokens, load, firstToken, elapsed, null);
     }
 
     /** An answer of text alone, untimed: what {@link Chat#chat(java.util.List)} gives. */

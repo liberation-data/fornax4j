@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.api;
 
 import org.liberationdata.fornax.api.internal.ChatAssembly;
+import org.liberationdata.fornax.api.internal.ContentTokens;
 import org.liberationdata.fornax.api.internal.DownloadFailures;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Languages;
@@ -676,8 +677,8 @@ final class RemoteServer {
 
     /**
      * The reply that a stream of chat completion chunks makes, put together by {@code into}: the content and reasoning
-     * ({@code reasoning_content}) deltas in order, the tool calls' pieces by their index, the finish reason, and the
-     * usage chunk's token counts, up to {@code data: [DONE]}. An event's data may span lines, which it joins, as
+     * ({@code reasoning_content}) deltas in order, the content's with each chunk's {@code logprobs.content}, the tool
+     * calls' pieces by their index, the finish reason, and the usage chunk's token counts, up to {@code data: [DONE]}. An event's data may span lines, which it joins, as
      * server-sent events do; it ends at a blank line. A Fornax4j Server's load comments ({@link ChatAssembly#comment})
      * are the load's deltas; other lines (other comments, keep-alives among them, and other fields) are
      * passed over, as other clients pass these over. An error
@@ -718,7 +719,9 @@ final class RemoteServer {
             }
             Object delta = Json.get(chunk, "choices", 0, "delta");
             if (Json.get(delta, "reasoning_content") instanceof String thought) into.reasoning(thought);
-            if (Json.get(delta, "content") instanceof String piece) into.content(piece);
+            // with the tokens it finishes, as the server lines them up with the content it sends (#683)
+            into.content(Json.get(delta, "content") instanceof String piece ? piece : null,
+                    ContentTokens.of(Json.get(chunk, "choices", 0, "logprobs", "content")));
             List<Object> calls = Json.list(Json.get(delta, "tool_calls"));
             if (calls != null)
                 for (Object c : calls) into.toolCall(Json.whole(Json.get(c, "index")), c);
@@ -901,9 +904,11 @@ final class RemoteServer {
             Map<String, Object> choice = object(choices.getFirst(), what);
             Map<String, Object> message = object(choice.get("message"), what);
             Map<String, Object> usage = Json.map(r.get("usage"));
-            return new Reply(message.get("content") instanceof String s ? s : "",
+            return new Reply(message.get("content") instanceof String s ? s : "", "", List.of(),
                     choice.get("finish_reason") instanceof String f ? f : null,
-                    usage == null ? 0 : Json.whole(usage.get("prompt_tokens")), usage == null ? 0 : Json.whole(usage.get("completion_tokens")));
+                    usage == null ? 0 : Json.whole(usage.get("prompt_tokens")),
+                    usage == null ? 0 : Json.whole(usage.get("completion_tokens")), Duration.ZERO, Duration.ZERO,
+                    Duration.ZERO, ContentTokens.of(Json.get(choice, "logprobs", "content")));
         }
 
         @Override public Embeddings embed(List<String> texts) {
