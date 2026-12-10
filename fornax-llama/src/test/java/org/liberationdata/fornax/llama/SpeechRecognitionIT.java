@@ -223,7 +223,8 @@ class SpeechRecognitionIT {
     @Test
     void audioOfOneSampleOnceResampledIsRefusedAndTwoAreHeard() {
         try (var isolated = LlamaModel.isolated(W)) {
-            for (int[] clip : new int[][] {{1, 16000}, {3, 44100}, {5, 44100}, {5, 48000}}) {
+            // Audio.resample rounds its length up: 2 at 44.1 kHz and 3 at 48 kHz come to one sample at 16 kHz
+            for (int[] clip : new int[][] {{1, 16000}, {2, 44100}, {3, 48000}}) {
                 var e = assertThrows(IllegalStateException.class, () -> hear(isolated, clip[0], clip[1]),
                         clip[0] + " at " + clip[1]);
                 assertTrue(e.getMessage().contains("audio 0 is too short"), e.getMessage());
@@ -237,7 +238,7 @@ class SpeechRecognitionIT {
             String none = inputAudio(0, 16000);
             var e = assertThrows(IllegalStateException.class, () -> isolated.chatJson(none, null));
             assertTrue(e.getMessage().contains("could not decode an input_audio audio file"), e.getMessage());
-            for (int[] clip : new int[][] {{2, 16000}, {6, 44100}, {1, 8000}})
+            for (int[] clip : new int[][] {{2, 16000}, {3, 44100}, {4, 48000}, {1, 8000}})
                 assertNotNull(hear(isolated, clip[0], clip[1]));
             for (int[] file : new int[][] {{2, 16000}, {3, 48000}})
                 assertNotNull(isolated.chatJson(inputAudio(file[0], file[1]), null));

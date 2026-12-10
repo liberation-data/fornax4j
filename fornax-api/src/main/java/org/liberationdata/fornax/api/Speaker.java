@@ -1,5 +1,8 @@
 package org.liberationdata.fornax.api;
 
+import org.liberationdata.fornax.api.internal.Requests;
+import org.liberationdata.fornax.api.internal.Resampling;
+
 /**
  * A model that speaks text ({@link Capability#SPEECH}). Thread-safe; one speech at a time per model, so calls wait their
  * turn.
@@ -34,4 +37,17 @@ public interface Speaker extends Model {
      * @throws ServerUnreachableException for a Fornax4j Server that can't be reached, or is lost during the call
      */
     Speech speak(String text, String voice, float speed);
+
+    /**
+     * {@link #speak(String, String, float)}, at this sample rate: from 8 to 48 kHz (for telephony, say, or a browser's
+     * audio context), or 0 for the model's own. The speech is resampled (band-limited, so it doesn't alias) and is the
+     * same samples in-process and from a Fornax4j Server, which resamples it before sending it.
+     *
+     * @throws IllegalArgumentException as {@link #speak(String, String, float)} does, and for a rate outside 8000 to
+     *         48000 other than 0, before anything is sent or loaded
+     */
+    default Speech speak(String text, String voice, float speed, int sampleRate) {
+        Requests.speechRate(sampleRate);
+        return Resampling.speech(speak(text, voice, speed), sampleRate);
+    }
 }

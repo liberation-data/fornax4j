@@ -1117,15 +1117,20 @@ final class RemoteServer {
          * uses: a check that one day changes a value changes it on both sides. A voice or speed left to the model (null,
          * or a speed of 0, -0 included) is left out, for the server to choose, as in-process.
          */
-        @Override public Speech speak(String text, String voice, float speed) {
+        @Override public Speech speak(String text, String voice, float speed) { return speak(text, voice, speed, 0); }
+
+        /** Resampled by the server, which sends the samples at that rate; a rate of 0 is left out, for the model's own. */
+        @Override public Speech speak(String text, String voice, float speed, int sampleRate) {
             need(Capability.SPEECH);
             String checkedVoice = Requests.voice(voice);
             float checkedSpeed = Requests.speed(speed);
+            int checkedRate = Requests.speechRate(sampleRate);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("model", id);
             body.put("input", Requests.speechText(text, "text"));
             if (checkedVoice != null) body.put("voice", checkedVoice);
             if (checkedSpeed != 0) body.put("speed", checkedSpeed);
+            if (checkedRate != 0) body.put("sample_rate", checkedRate);
             body.put("response_format", "wav");
             byte[] wav = bytes(post("audio/speech", body));
             try { return Wav.speech(wav); }
