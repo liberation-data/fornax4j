@@ -253,6 +253,14 @@ class PluginsTest {
         var started = startAside(s);
         awaitEvent("start blocker");
         Thread closing = Thread.ofPlatform().start(s::close);
+        // the start is let go only once the close has taken the plugin, however slow the machine
+        long until = System.nanoTime() + 10_000_000_000L;
+        Plugins plugins = s.plugins();
+        while (plugins.loaded().getFirst().phase() != Plugins.Phase.STARTING
+                || plugins.state() != Plugins.State.CLOSING) {
+            assertTrue(System.nanoTime() < until, "the close never took the plugin");
+            Thread.sleep(5);
+        }
         closing.join(300);
         assertTrue(closing.isAlive(), "the close waits for the start under way");
         assertFalse(engines.closed);
