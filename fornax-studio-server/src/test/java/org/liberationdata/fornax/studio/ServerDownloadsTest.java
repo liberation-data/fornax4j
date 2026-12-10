@@ -390,8 +390,8 @@ class ServerDownloadsTest {
     }
 
     /**
-     * The server's own failure with no words of its own (a proxy's page) is its status, and a reply that isn't a model
-     * fornax-api's words, each under the server's name, by fornax-api's type ({@code ServerFailedException},
+     * The server's own failure with no words of its own (a proxy's page) is its status, under the server's name, and a
+     * reply that isn't a model fornax-api's words, under fornax-api's naming the server, by fornax-api's type ({@code ServerFailedException},
      * {@code UnexpectedReplyException}), never the page.
      */
     @Test void aFailureWithoutTheServersWordsIsSaidByItsType() throws Exception {
@@ -404,8 +404,22 @@ class ServerDownloadsTest {
         remote.downloadBody = "{\"status\": \"ok\"}";
         e = event(pullAsync("qwen3-4b").get(10, TimeUnit.SECONDS), "error");
         assertEquals("SERVER", e.get("reason"));
-        assertEquals("the server (" + remote.url() + "): " + remote.url() + "/v1 answered with something that isn't a model",
-                e.get("message"));
+        assertEquals("fornax-api, with the server (" + remote.url() + "): " + remote.url()
+                + "/v1 answered with something that isn't a model", e.get("message"), "fornax-api's words, not the server's");
+    }
+
+    /**
+     * fornax-api's own words that reach a download's error as they came (a reply it couldn't read while following it)
+     * are fornax-api's, naming the server, never the server's.
+     */
+    @Test void fornaxApisOwnWordsAreNotTheServers() {
+        try (var p = new Placement(remote.url(), null, true, true)) {
+            var e = new ServerDownloads(p, List.of()).failure("qwen3-4b", new org.liberationdata.fornax.api.UnexpectedReplyException(
+                    remote.url() + "/v1", "answered with something that isn't a model"));
+            assertEquals("SERVER", e.get("reason"));
+            assertEquals("fornax-api, with the server (" + remote.url() + "): " + remote.url()
+                    + "/v1 answered with something that isn't a model", e.get("message"));
+        }
     }
 
     /** A server lost while its download is followed is out of reach, in Studio's words, not words put in its mouth. */

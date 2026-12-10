@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.api.ContextLengthException;
+import org.liberationdata.fornax.api.UnexpectedReplyException;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -587,6 +588,8 @@ class ServerLoadTest {
         var r = sized("/api/models/load", "chat:qwen3-0.6b", 32768);
         assertEquals(400, r.statusCode(), r.body());
         assertEquals(Placement.REFUSED_CONTEXT_UNSUPPORTED, Json.object(r.body()).get("code"));
+        assertTrue(((String) Json.object(r.body()).get("error")).startsWith("fornax-api, with the server (" + remote.url() + "): "),
+                "fornax-api's words, nothing having been sent: " + r.body());
         assertFalse(remote.paths.stream().anyMatch(p -> p.endsWith("/load")), remote.paths.toString());
     }
 
@@ -598,6 +601,16 @@ class ServerLoadTest {
             assertEquals(Placement.REFUSED_CONTEXT_TOO_LARGE, r.code);
             assertEquals(400, r.status);
             assertNull(r.details.get("maxContextLength"));
+        }
+    }
+
+    /** A reply fornax-api couldn't read, to a model route, is fornax-api's words naming the server, not the server's. */
+    @Test void aReplyFornaxApiCouldntReadIsSaidAsFornaxApis() {
+        try (var p = new Placement(remote.url(), null, true, false)) {
+            var e = p.refusal(new UnexpectedReplyException(remote.url() + "/v1", "answered with something that isn't JSON"));
+            assertEquals(Placement.ServerFailure.class, e.getClass());
+            assertEquals("fornax-api, with the server (" + remote.url() + "): " + remote.url() + "/v1 answered with something that isn't JSON",
+                    e.getMessage());
         }
     }
 

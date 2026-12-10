@@ -685,7 +685,7 @@ connected to a server, in server mode or as a workspace in a Desk host, loads, u
 Models window, every kind of model the server lists alike: chat, vision, embedding, image, song, speech, transcription,
 stems and rerank (one loaded there that Studio doesn't run on a server yet, such as an embedding or speech model, is for
 the server's other clients, such as the host's apps): it offers them when `GET /health` says how the server loads (`load`), as a server with these routes
-does, and shows each refusal as the server's, under its name.
+does, and shows each refusal as the server's, under its name (fornax-api's own words about it, such as a reply it couldn't read, as fornax-api's, naming the server).
 
 ```sh
 curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/pin

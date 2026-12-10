@@ -138,7 +138,8 @@ import java.util.regex.Pattern;
  * {@linkplain Features not supported}, a 409, and never runs here instead. Loading, unloading and pinning a model of any
  * kind the server lists (#558: its image, song, speech, transcription, stems and rerank models too) go to the server's
  * model routes ({@link ServerModels}); a refusal there is a 409 with the server's
- * words under its name and a {@code code} ({@code insufficient_memory}, {@code model_not_found}, {@code model_refused},
+ * words under its name (fornax-api's, naming the server, for a size not sent to a server too old for one) and a
+ * {@code code} ({@code insufficient_memory}, {@code model_not_found}, {@code model_refused},
  * {@code server_refused}; {@link Placement#refusal}), a model it lists downloading or failed a 409
  * {@code model_not_ready}, and a server older than those routes a 409 {@code off_on_server}.
  * Getting models goes to the server's disk through its download route ({@link ModelDownloads}, {@link ServerDownloads}),
