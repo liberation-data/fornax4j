@@ -8,10 +8,11 @@ import java.util.Locale;
 
 /**
  * Which words of a live transcription are settled, by local agreement (Macháček et al., 2023): a word is committed once
- * two guesses in a row, each read from the start of the same window, agree on it and on every word before it. A model
- * reading speech still going on changes its last words as it hears more; the words two readings share rarely change
- * again. Committed words are never taken back: what a later guess says over their time is ignored, and agreement goes
- * on from the end of the last of them.
+ * two guesses in a row, each read from the start of the same window, agree on it and on every word before it, and it
+ * ends clear of the latest reading's end, by the margin its caller gives ({@link #hypothesis(List, double)}): a word
+ * near that end may be cut off there, alike in both readings. A model reading speech still going on changes its last
+ * words as it hears more; the words two readings share rarely change again. Committed words are never taken back:
+ * what a later guess says over their time is ignored, and agreement goes on from the end of the last of them.
  *
  * <p>Words are compared as a listener would hear them: lower-cased, without punctuation, so {@code Hello,} agrees with
  * {@code hello}; the word committed is the latest guess's, as written and timed, as it heard more of the audio after it.

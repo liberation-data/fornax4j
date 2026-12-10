@@ -611,8 +611,10 @@ class ListeningTest {
     @Test
     void aCallbackTooFarBehindFailsTheStream() throws Exception {
         var held = new CountDownLatch(1);
+        var holding = new CountDownLatch(1);
         events.also = e -> {
             if (events.all.size() == 1) {
+                holding.countDown();
                 try { assertTrue(held.await(60, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
             }
         };
@@ -622,7 +624,11 @@ class ListeningTest {
         int turns = EventDelivery.MOST_WAITING / 3 + 10;
         float[] audio = new float[turn.length * turns];
         for (int i = 0; i < turns; i++) System.arraycopy(turn, 0, audio, i * turn.length, turn.length);
-        feed(s, audio, 16_000);
+        // the first turn, then the rest once the callback holds its first event: else, the callback's thread slow to
+        // take it, the worker could fill the queue with the first still in it, one fewer given
+        s.feed(Arrays.copyOf(audio, turn.length));
+        assertTrue(holding.await(20, TimeUnit.SECONDS), "the callback holds the first event");
+        feed(s, Arrays.copyOfRange(audio, turn.length, audio.length), 16_000);
         assertTrue(done.await(60, TimeUnit.SECONDS), "the worker stopped, what it held given back");
         var finished = s.finish();
         held.countDown();
@@ -647,6 +653,32 @@ class ListeningTest {
         assertSame(x.getCause(), ((ListenEvent.Failed) events.all.getLast()).error());
         s.feed(new float[CHUNK]);   // failed: ignored
         assertTrue(done.await(20, TimeUnit.SECONDS));
+    }
+
+    /**
+     * A finish() asked for once the stream has failed, before its Failed is given: it fails after the Failed, as one
+     * asked for before the failure does, so the events before it have been given when it completes; one asked for
+     * after the Failed fails at once.
+     */
+    @Test
+    void aFinishAfterAFailureCompletesOnceItsFailedIsGiven() throws Exception {
+        var held = new CountDownLatch(1);
+        events.also = e -> {
+            if (e instanceof ListenEvent.SpeechStarted) {
+                try { assertTrue(held.await(20, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+            }
+        };
+        decoder.failOn = 1;
+        var s = open(ListenOptions.of(RATE).withInterim(false));
+        feed(s, new Script().words(0, 3).silence(1).samples, CHUNK);
+        assertTrue(done.await(20, TimeUnit.SECONDS), "the worker failed, its Failed behind the held callback");
+        var finished = s.finish();
+        assertFalse(finished.isDone(), "not before the Failed is given");
+        held.countDown();
+        var x = assertThrows(ExecutionException.class, () -> finished.get(20, TimeUnit.SECONDS));
+        assertEquals("the engine failed", x.getCause().getMessage());
+        assertEquals(List.of("SpeechStarted", "SpeechEnded", "Failed"), events.kinds(), "all given before it completed");
+        assertTrue(s.finish().isCompletedExceptionally(), "after the Failed: failed at once");
     }
 
     /**

@@ -104,6 +104,8 @@ final class Listening implements TranscriptionStream {
     private final List<CompletableFuture<Void>> flushes = new ArrayList<>();
     private boolean closed;                                           // guarded by lock
     private Throwable failure;                                        // guarded by lock
+    /** Whether the failure's Failed has been given, and the flushes waiting then failed after it: guarded by lock. */
+    private boolean failureGiven;
 
     /** A {@link #finish()} in the audio: its future completes once what came before it is settled and given. */
     private record Flush(CompletableFuture<Void> done) {}
@@ -205,9 +207,9 @@ final class Listening implements TranscriptionStream {
         CompletableFuture<Void> done = new CompletableFuture<>();
         synchronized (lock) {
             if (closed) throw new IllegalStateException("this transcription stream is closed");
-            if (failure != null) return CompletableFuture.failedFuture(failure);
-            flushes.add(done);
-            inbound.addLast(new Flush(done));
+            if (failure != null && failureGiven) return CompletableFuture.failedFuture(failure);
+            flushes.add(done);   // failed, its Failed not given yet: it fails after it, as those asked before do
+            if (failure == null) inbound.addLast(new Flush(done));
             lock.notifyAll();
         }
         return done.copy();
@@ -234,22 +236,28 @@ final class Listening implements TranscriptionStream {
 
     /**
      * Ends the stream with {@code error}, as its last event, unless it is closed or failed already: the audio queued
-     * is dropped, a decode under way stopped, and the futures of {@link #finish()}es not yet done fail once the Failed
-     * is given (or at a {@link #close()} that drops it first).
+     * is dropped, a decode under way stopped, and the futures of {@link #finish()}es not yet done, those asked for
+     * until then included, fail once the Failed is given (or at a {@link #close()} that drops it first).
      */
     private void fail(Throwable error) {
-        List<CompletableFuture<Void>> waiting;
         synchronized (lock) {
             if (closed || failure != null) return;
             failure = error;
             inbound.clear();
             inboundFrames = 0;
-            waiting = List.copyOf(flushes);   // kept in flushes too, for a close() that drops the step below
             lock.notifyAll();
         }
         decoder.stop();
         delivery.event(new ListenEvent.Failed(error));
-        delivery.then(() -> waiting.forEach(f -> f.completeExceptionally(error)));
+        delivery.then(() -> {   // kept in flushes until now, for a close() that drops this step
+            List<CompletableFuture<Void>> waiting;
+            synchronized (lock) {
+                failureGiven = true;
+                waiting = List.copyOf(flushes);
+                flushes.clear();
+            }
+            waiting.forEach(f -> f.completeExceptionally(error));
+        });
         delivery.end();
     }
 

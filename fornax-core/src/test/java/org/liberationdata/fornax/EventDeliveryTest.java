@@ -46,11 +46,7 @@ class EventDeliveryTest {
         assertEquals("the listener fell behind: " + (EventDelivery.MOST_WAITING + 1) + " events waiting, more than this"
                 + " stream keeps", failures.getFirst().getMessage());
         release.countDown();
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (given.isEmpty() || !(given.getLast() instanceof ListenEvent.Failed)) {
-            assertTrue(System.nanoTime() < until, "the Failed given");
-            Thread.yield();
-        }
+        ListeningTest.await(() -> !given.isEmpty() && given.getLast() instanceof ListenEvent.Failed, "the Failed given");
         assertEquals(EventDelivery.MOST_WAITING + 2, given.size(), "the first, those waiting, the Partial, the Failed");
         assertSame(failures.getFirst(), ((ListenEvent.Failed) given.getLast()).error());
         assertTrue(given.stream().noneMatch(e -> e instanceof ListenEvent.SpeechEnded se && se.at() == 9999));

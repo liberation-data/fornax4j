@@ -34,8 +34,9 @@ public interface TranscriptionStream extends AutoCloseable {
      * flush of its own, taken in its place among the audio, so calls in a row complete in order; one with nothing new
      * since the last gives no Final. To end a stream, finish it, wait, then {@link #close()} it.
      *
-     * <p>The future fails with the stream's failure, as its {@link ListenEvent.Failed} carries it; and with a
-     * {@link java.util.concurrent.CancellationException} if the stream is closed first. Cancelling it changes nothing.
+     * <p>The future fails with the stream's failure, as its {@link ListenEvent.Failed} carries it, once the callback
+     * has returned from that; and with a {@link java.util.concurrent.CancellationException} if the stream is closed
+     * first. Cancelling it changes nothing.
      * It completes on the callback's thread, so the callback itself must not wait for it: that would wait for ever.
      *
      * @throws IllegalStateException after {@link #close()}
