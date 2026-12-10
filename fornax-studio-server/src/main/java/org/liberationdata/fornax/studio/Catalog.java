@@ -207,8 +207,14 @@ final class Catalog {
     /** The model folders searched after the cache. */
     List<Path> folders() { return folders; }
 
-    List<Model> models() {
-        List<Model> all = new ArrayList<>(chatModels());
+    List<Model> models() { return models(new ArrayList<>()); }
+
+    /**
+     * {@link #models()}, adding to {@code unreadable} what {@link #unreadable} gives, from the same scan: a listing that
+     * shows both sees each file once, as a model or as unreadable, though it changes meanwhile.
+     */
+    List<Model> models(List<Unreadable> unreadable) {
+        List<Model> all = scan(unreadable);
         all.addAll(imagePresets());
         all.addAll(songPresets());
         all.addAll(videoPresets());
@@ -244,7 +250,11 @@ final class Catalog {
 
     /** Why a header can't be read, in words, from what {@link GgufHeader#contents} threw. */
     private static String reason(IOException e) {
-        String why = e instanceof java.io.EOFException || e.getMessage() == null ? "cut short" : e.getMessage();
+        // a file system's message is the file's path, which the listing gives apart: its reason instead
+        String why = e instanceof java.io.EOFException || e.getMessage() == null ? "cut short"
+                : e instanceof java.nio.file.AccessDeniedException ? "permission denied"
+                : e instanceof java.nio.file.FileSystemException f ? java.util.Objects.requireNonNullElse(f.getReason(), "it can't be opened")
+                : e.getMessage();
         return "its GGUF header can't be read: " + why;
     }
 
@@ -282,20 +292,23 @@ final class Catalog {
                     if (NOT_CHAT_FILE.matcher(base).matches()) continue;
                     var shard = SHARD.matcher(base);
                     if (shard.matches() && !shard.group(2).equals("00001")) continue;   // the first shard names the model
-                    // A file with no header to read isn't a GGUF llama.cpp loads: listed apart, with why, not as chat
-                    // (#715), as fornax list says it is unknown
-                    Header header = read(e.getValue());
-                    if (header.unreadable() != null) {
-                        unreadable.add(new Unreadable(repo, file, e.getValue(), header.unreadable()));
-                        continue;
-                    }
                     // a chat model only by the rule lookups, the server and fornax pull share (#707): a language model
                     // llama.cpp's chat path loads, by its header. Not an embedder or reranker, by its name or its
                     // header's pooling type, which no chat model has (fornax-studio#152, #589); a stem-separation model;
                     // a text encoder that an image or video model uses (#590); an image, video or speech model's file;
                     // or one whose header doesn't say (no tokenizer), whatever its name
+                    Header header = read(e.getValue());
                     Map<String, Object> h = header.metadata();
-                    if (GgufHeader.embedding(h).isPresent() || ModelKinds.use(h).orElse(null) != Capability.CHAT) continue;
+                    var use = ModelKinds.use(h);
+                    if (GgufHeader.embedding(h).isPresent() || use.isPresent() && use.get() != Capability.CHAT) continue;
+                    // One whose header can't be read whole, and doesn't say before the damage that it is another kind
+                    // (an LTX GGUF's tensor names are longer than llama.cpp takes), isn't a GGUF llama.cpp loads:
+                    // listed apart, with why, not as chat (#715), as fornax list says it is unknown
+                    if (header.unreadable() != null) {
+                        unreadable.add(new Unreadable(repo, file, e.getValue(), header.unreadable()));
+                        continue;
+                    }
+                    if (use.isEmpty()) continue;
                     List<Part> parts = new ArrayList<>();
                     if (shard.matches()) {
                         int n = Integer.parseInt(shard.group(3));

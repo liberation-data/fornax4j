@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class CatalogTest {
     @TempDir Path root;
@@ -241,6 +242,42 @@ class CatalogTest {
         var catalog = new Catalog(root);
         assertEquals(List.of("chat:acme/Model-GGUF/Model-Q4-00001-of-00002.gguf"), catalog.chatModels().stream().map(Catalog.Model::id).toList());
         assertEquals(List.of(), catalog.unreadable());
+    }
+
+    /**
+     * A tensor name too long for llama.cpp makes a chat model's header unreadable, but a video model's (an LTX GGUF,
+     * whose names stable-diffusion.cpp takes) is no chat model by what its header says, so isn't listed at all (#715).
+     */
+    @Test void aTensorNameTooLongForLlamaCppIsUnreadableOnlyInAChatModel() throws Exception {
+        bytes("acme/Long-GGUF", "a", "Long-Q4_K_M.gguf", longTensorName(ModelFiles.chat()));
+        bytes("acme/LTX-GGUF", "a", "ltx-Q8_0.gguf", longTensorName(GgufHeaderTest.gguf("general.architecture", "ltxv")));
+        var catalog = new Catalog(root);
+        assertEquals(List.of(), catalog.chatModels());
+        assertEquals(List.of("acme/Long-GGUF its GGUF header can't be read: a tensor name of 70 bytes"),
+                catalog.unreadable().stream().map(u -> u.repo() + " " + u.reason()).toList());
+    }
+
+    /** {@code header} with one tensor, whose name is 70 bytes: past llama.cpp's GGML_MAX_NAME. */
+    private static byte[] longTensorName(byte[] header) {
+        var b = java.nio.ByteBuffer.allocate(header.length + 8 + 70 + 4 + 8 + 4 + 8).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put(header).putLong(70).put("t".repeat(70).getBytes(StandardCharsets.US_ASCII))
+                .putInt(1).putLong(1).putInt(0).putLong(0);
+        b.putLong(8, 1);   // one tensor
+        return b.array();
+    }
+
+    /** A file that can't be opened says why without where: the listing gives its path apart. */
+    @Test void aFileThatCantBeOpenedIsUnreadableWithNoPathInWhy() throws Exception {
+        bytes("acme/Locked-GGUF", "a", "Locked-Q4_K_M.gguf", ModelFiles.chat());
+        Path locked = path("acme/Locked-GGUF", "a", "Locked-Q4_K_M.gguf");
+        assumeTrue(locked.toFile().setReadable(false, false) && !Files.isReadable(locked), "permissions not enforced here");
+        try {
+            var catalog = new Catalog(root);
+            assertEquals(List.of("its GGUF header can't be read: permission denied"),
+                    catalog.unreadable().stream().map(Catalog.Unreadable::reason).toList());
+        } finally {
+            locked.toFile().setReadable(true, false);
+        }
     }
 
     private Path path(String repo, String snapshot, String file) {
