@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -132,6 +133,23 @@ public class GgufHeaderTest {
         assertEquals(Optional.empty(), GgufHeader.unpooled(Map.of("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")));
         assertEquals(Optional.empty(), GgufHeader.unpooled(Map.of("general.architecture", "t5encoder")));
         assertEquals(Optional.empty(), GgufHeader.unpooled(Map.of()));
+    }
+
+    /**
+     * The positions a learnt table holds are the architecture's own {@code context_length}, for each architecture with
+     * such a table; none for another architecture, a length that is 0, negative or missing, or a header that names no
+     * architecture; and no more than an int counts.
+     */
+    @Test void learntPositionsAreTheContextLengthOfAnArchitectureWithATable() {
+        for (String arch : GgufHeader.LEARNT_POSITION_ARCHITECTURES) {
+            assertEquals(OptionalInt.of(512), GgufHeader.learntPositions(Map.of("general.architecture", arch, arch + ".context_length", 512L)), arch);
+            assertEquals(OptionalInt.empty(), GgufHeader.learntPositions(Map.of("general.architecture", arch)), arch + ", no length");
+            assertEquals(OptionalInt.empty(), GgufHeader.learntPositions(Map.of("general.architecture", arch, arch + ".context_length", 0L)), arch + ", 0");
+            assertEquals(OptionalInt.empty(), GgufHeader.learntPositions(Map.of("general.architecture", arch, arch + ".context_length", -1L)), arch + ", negative");
+            assertEquals(OptionalInt.of(Integer.MAX_VALUE), GgufHeader.learntPositions(Map.of("general.architecture", arch, arch + ".context_length", 1L << 40)), arch + ", huge");
+        }
+        assertEquals(OptionalInt.empty(), GgufHeader.learntPositions(Map.of("general.architecture", "llama", "llama.context_length", 4096L)));
+        assertEquals(OptionalInt.empty(), GgufHeader.learntPositions(Map.of("bert.context_length", 512L)));
     }
 
     /** The pooling type by llama.h's name for it, of the header's own architecture; none for one it hasn't, or doesn't name. */
