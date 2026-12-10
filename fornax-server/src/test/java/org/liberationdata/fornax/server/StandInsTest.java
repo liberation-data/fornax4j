@@ -127,6 +127,15 @@ class StandInsTest {
         assertEquals(ModelInfo.State.LOADED, fornax.pin("ears", 4096).state());
     }
 
+    @Test void anUnloadOrUnpinChangesNothingAndAnUnknownIdIsRefused() throws Exception {
+        server = builder().standIn(ears).build().start();
+        Fornax fornax = context().fornax();
+        assertEquals(ModelInfo.State.LOADED, fornax.unload("ears").state());
+        assertEquals(ModelInfo.State.LOADED, fornax.unpin("ears").state());
+        assertSame(ears, fornax.transcriber("ears"));
+        assertThrows(org.liberationdata.fornax.api.UnknownModelException.class, () -> fornax.load("missing"));
+    }
+
     @Test void theServersOwnRoutesServeNoStandIn() throws Exception {
         server = builder().standIn(ears).build().start();
         var listed = get("/v1/models");
