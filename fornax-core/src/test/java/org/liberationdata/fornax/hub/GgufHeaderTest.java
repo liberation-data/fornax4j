@@ -335,4 +335,107 @@ public class GgufHeaderTest {
         while (deep.remaining() >= 12) deep.putInt(9).putLong(1);
         assertEquals(Map.of(), GgufHeader.read(write("deep.gguf", deep.array())));
     }
+
+    /** The model card's tags are the one array kept (#711); the key after them is read as before; other arrays aren't kept. */
+    @Test void theModelCardsTagsAreKept() throws Exception {
+        var h = GgufHeader.read(write("tts.gguf", gguf("general.architecture", "gpt2",
+                GgufHeader.TAGS, new String[]{"text-to-speech", "speech"},
+                "tokenizer.ggml.tokens", new String[]{"a", "b"}, "tokenizer.ggml.model", "gpt2")));
+        assertEquals(List.of("text-to-speech", "speech"), h.get(GgufHeader.TAGS));
+        assertEquals("gpt2", h.get("tokenizer.ggml.model"));
+        assertFalse(h.containsKey("tokenizer.ggml.tokens"));
+    }
+
+    /**
+     * Read over the network, the tags come before the tokenizer, as llama.cpp's converter writes them, so a read that
+     * stops at the tokenizer has them; one cut short inside them gives nothing. Tags that nest arrays, or claim more
+     * strings than the bytes hold, are a hostile header's: nothing either.
+     */
+    @Test void aHeaderFromAStreamHasItsTags() {
+        Predicate<String> tokenizer = k -> k.startsWith("tokenizer.");
+        byte[] tts = gguf("general.architecture", "gpt2", GgufHeader.TAGS, new String[]{"text-to-speech"},
+                "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[]{"a"});
+        var h = GgufHeader.readUntil(new ByteArrayInputStream(tts), tokenizer).orElseThrow();
+        assertEquals(List.of("text-to-speech"), h.get(GgufHeader.TAGS));
+        assertTrue(GgufHeader.speech(h));
+        int at = indexOf(tts, "text-to-speech".getBytes(StandardCharsets.US_ASCII)) + 4;
+        assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream(Arrays.copyOf(tts, at)), tokenizer));
+        for (int[] shape : new int[][]{{9, 1}, {8, Integer.MAX_VALUE}}) {   // nested arrays; strings the bytes don't hold
+            var b = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN);
+            byte[] key = GgufHeader.TAGS.getBytes(StandardCharsets.US_ASCII);
+            b.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(0).putLong(2);
+            b.putLong(key.length).put(key).putInt(9).putInt(shape[0]).putLong(shape[1]).putInt(9).putLong(1);
+            assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream(Arrays.copyOf(b.array(), b.position())), tokenizer));
+        }
+    }
+
+    /** Tags that aren't a card's (too many, too long, not strings) are passed over, and the read goes on past them. */
+    @Test void tagsThatArentACardsArePassedOver() throws Exception {
+        String[] many = new String[257];
+        Arrays.fill(many, "t");
+        String[] tooLong = {"text-to-speech", "x".repeat(257), "speech"};
+        for (Object tags : new Object[]{many, tooLong, new float[]{1f, 2f}}) {
+            var h = GgufHeader.read(write("odd.gguf", gguf(GgufHeader.TAGS, tags, "general.architecture", "qwen3")));
+            assertFalse(h.containsKey(GgufHeader.TAGS));
+            assertEquals("qwen3", h.get("general.architecture"));
+        }
+    }
+
+    /**
+     * A TTS model on a chat model's architecture says so by its card's tags (#711): Chatterbox's (gpt2) and Soprano's
+     * (qwen3), as their headers have them. A model that speaks and also chats (LFM3-Audio's tags), or whose tags say
+     * both, isn't; nor is one with no tags, as an Orpheus quant may be.
+     */
+    @Test void aSpeechModelOnAChatArchitectureSaysSoByItsTags() throws Exception {
+        assertTrue(GgufHeader.speech(GgufHeader.read(write("chatterbox.gguf", gguf("general.architecture", "gpt2",
+                GgufHeader.TAGS, new String[]{"text-to-speech", "speech", "speech-generation", "voice-cloning"})))));
+        assertTrue(GgufHeader.speech(GgufHeader.read(write("soprano.gguf", gguf("general.architecture", "qwen3",
+                GgufHeader.TAGS, new String[]{"text-to-speech"})))));
+        assertTrue(GgufHeader.speech(GgufHeader.read(write("sfx.gguf", gguf("general.architecture", "qwen3",
+                GgufHeader.TAGS, new String[]{"text-to-audio"})))));
+        assertTrue(GgufHeader.speech(GgufHeader.read(write("kokoro.gguf", gguf("general.architecture", "kokoro")))));
+        assertFalse(GgufHeader.speech(GgufHeader.read(write("lfm3.gguf", gguf("general.architecture", "lfm3",
+                GgufHeader.TAGS, new String[]{"liquid", "audio", "speech", "conversational", "any-to-any"})))));
+        assertFalse(GgufHeader.speech(GgufHeader.read(write("both.gguf", gguf("general.architecture", "llama",
+                GgufHeader.TAGS, new String[]{"text-to-speech", "text-generation"})))));
+        assertFalse(GgufHeader.speech(GgufHeader.read(write("orpheus.gguf", gguf("general.architecture", "llama")))));
+        assertFalse(GgufHeader.speech(GgufHeader.read(write("chat.gguf", gguf("general.architecture", "qwen3",
+                GgufHeader.TAGS, new String[]{"text-generation"})))));
+    }
+
+    /** Keeping the tags must leave the byte count right: the tensors' table after them, and where their data begins. */
+    @Test void tagsLeaveTheTensorsAndTheDataStartRight() throws Exception {
+        byte[] head = gguf("general.architecture", "gpt2", GgufHeader.TAGS, new String[]{"text-to-speech", "speech"},
+                "tokenizer.ggml.tokens", new String[]{"a", "b"});
+        var out = new ByteArrayOutputStream();
+        head[8] = 1;   // one tensor
+        out.writeBytes(head);
+        string(out, "blk.0.a");
+        out.writeBytes(le(4).putInt(1).array());       // one dimension
+        out.writeBytes(le(8).putLong(8).array());
+        out.writeBytes(le(4).putInt(0).array());       // type
+        out.writeBytes(le(8).putLong(96).array());     // offset
+        var c = GgufHeader.contents(write("t.gguf", out.toByteArray()));
+        assertEquals(List.of("text-to-speech", "speech"), c.metadata().get(GgufHeader.TAGS));
+        assertEquals(List.of(new GgufHeader.Tensor("blk.0.a", 0, 96)), c.tensors());
+        assertEquals(Math.ceilDiv(out.size(), 32) * 32L, c.dataStart());
+    }
+
+    /** An empty tags array, one with an entry that isn't UTF-8, and a key repeated: none breaks the read after it. */
+    @Test void emptyBadlyEncodedAndRepeatedTagsAreRead() throws Exception {
+        var h = GgufHeader.read(write("e.gguf", gguf(GgufHeader.TAGS, new String[0], "general.architecture", "qwen3")));
+        assertEquals(List.of(), h.get(GgufHeader.TAGS));
+        assertEquals("qwen3", h.get("general.architecture"));
+        assertFalse(GgufHeader.speech(h));
+        byte[] bad = gguf(GgufHeader.TAGS, new String[]{"text-to-speech", "@@@@"}, "general.architecture", "qwen3");
+        int at = indexOf(bad, "@@@@".getBytes(StandardCharsets.US_ASCII));
+        for (int i = 0; i < 4; i++) bad[at + i] = (byte) 0xff;
+        h = GgufHeader.read(write("bad.gguf", bad));
+        assertEquals(2, ((List<?>) h.get(GgufHeader.TAGS)).size());
+        assertEquals("qwen3", h.get("general.architecture"));
+        h = GgufHeader.read(write("twice.gguf", gguf(GgufHeader.TAGS, new String[]{"text-to-speech"},
+                GgufHeader.TAGS, new String[]{"text-generation"}, "general.architecture", "qwen3")));
+        assertEquals(List.of("text-generation"), h.get(GgufHeader.TAGS));
+        assertFalse(GgufHeader.speech(h));
+    }
 }

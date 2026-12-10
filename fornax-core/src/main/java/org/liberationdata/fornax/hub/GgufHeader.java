@@ -20,7 +20,8 @@ import java.util.function.Predicate;
 
 /**
  * A GGUF file's header, read without loading the model: its metadata, the scalar and string values by key (arrays,
- * such as a tokenizer's vocabulary, are skipped), and with {@link #contents} its tensors' names, types and offsets.
+ * such as a tokenizer's vocabulary, are skipped, but for the model card's {@link #TAGS}), and with {@link #contents} its
+ * tensors' names, types and offsets.
  * Enough to tell what a file is, as {@link #onlySpeech} and {@link #embedding} do, or what its weights take. The one
  * GGUF parser in Fornax's Java: any other reader of headers goes through it.
  */
@@ -34,6 +35,15 @@ public final class GgufHeader {
     private static final long MAX_STRING = 1 << 20;
     // More tensors than this, or a name as long as ggml's GGML_MAX_NAME (64), is a corrupt or hostile header.
     private static final long MAX_TENSORS = 1 << 20, MAX_NAME = 64;
+    // More tags than this, or a tag this long, isn't a model card's: the array is passed over.
+    private static final long MAX_TAGS = 256, MAX_TAG = 256;
+
+    /**
+     * The key of the model card's tags, the one array a header keeps (a {@code List<String>}): llama.cpp's converter
+     * writes the Hugging Face card's tags there, its pipeline tag among them ({@code text-to-speech},
+     * {@code text-generation}).
+     */
+    public static final String TAGS = "general.tags";
 
     /** The file's scalar and string metadata by key: none if it isn't a GGUF, what comes before any damage if it is. */
     public static Map<String, Object> read(Path file) {
@@ -70,7 +80,7 @@ public final class GgufHeader {
 
     /**
      * A whole header. [metadata] is as {@link #read} gives it; [arrays], the keys whose values are arrays (skipped, so
-     * not in [metadata]); [dataStart], where the tensors' data begins in the file, aligned as {@code general.alignment} says.
+     * not in [metadata], but for the {@link #TAGS} it keeps); [dataStart], where the tensors' data begins in the file, aligned as {@code general.alignment} says.
      */
     public record Contents(Map<String, Object> metadata, Set<String> arrays, List<Tensor> tensors, long dataStart) {
         /**
@@ -256,10 +266,30 @@ public final class GgufHeader {
      * Pocket TTS, ZONOS3, Kokoro, tiny-voca and OuteTTS's WavTokenizer decoder. Each has a tokenizer (a gpt2 one, some),
      * yet speaks only through its projector ({@code mmproj}), as llama.cpp's TTS path loads it: not a model to chat
      * with (#706). A TTS model on a chat model's architecture (Soprano's qwen3, Chatterbox's gpt2, Orpheus' llama) is
-     * told apart only by its projector ({@link #onlySpeech}), as llama.cpp tells it.
+     * told apart by its model card's tags ({@link #speech}) or its projector ({@link #onlySpeech}), as llama.cpp tells it.
      */
     public static final Set<String> SPEECH_ARCHITECTURES = Set.of("qwen3tts", "pockettts", "zonos3", "kokoro",
             "tiny-voca", "wavtokenizer-dec");
+
+    // A model card's pipeline tags for a model that makes speech or other sound from text.
+    private static final Set<String> SPEECH_TAGS = Set.of("text-to-speech", "text-to-audio");
+    // A model card's pipeline tags for a model that also answers in text: an audio chat model that speaks as well.
+    private static final Set<String> CHAT_TAGS = Set.of("text-generation", "conversational", "any-to-any",
+            "image-text-to-text", "audio-text-to-text");
+
+    /**
+     * Whether a GGUF is a speech model by its header alone: a speech model's architecture ({@link #SPEECH_ARCHITECTURES}),
+     * or a model card's tags ({@link #TAGS}) that say text to speech (or to audio) and not chat. That is how a TTS model
+     * on a chat model's architecture tells itself apart when its projector isn't there to (#711): Chatterbox (gpt2) and
+     * Soprano (qwen3) tag themselves {@code text-to-speech}, where LFM3-Audio, which speaks and chats, tags itself
+     * {@code any-to-any}. A file whose card has no such tag still reads as chat by its header; its projector
+     * ({@link #onlySpeech}) or its catalogue set says otherwise.
+     */
+    public static boolean speech(Map<String, Object> h) {
+        if (SPEECH_ARCHITECTURES.contains(architecture(h).orElse(""))) return true;
+        return h.get(TAGS) instanceof List<?> tags && tags.stream().anyMatch(SPEECH_TAGS::contains)
+                && tags.stream().noneMatch(CHAT_TAGS::contains);
+    }
 
     /** The header's {@code general.architecture}, if it names one. */
     public static Optional<String> architecture(Map<String, Object> h) {
@@ -270,15 +300,15 @@ public final class GgufHeader {
      * Whether a header is a language model's that llama.cpp's chat path loads: it has a tokenizer
      * ({@code tokenizer.ggml.model}), which every language model's GGUF has and an image or video model's hasn't, and its
      * architecture is none of those known to be something else: an encoder ({@link #ENCODER_ARCHITECTURES}), an image
-     * or video model ({@link #IMAGE_ARCHITECTURES}, {@link #VIDEO_ARCHITECTURES}) or a speech model
-     * ({@link #SPEECH_ARCHITECTURES}). Embedding models and rerankers have one too: {@link #embedding} and
+     * or video model ({@link #IMAGE_ARCHITECTURES}, {@link #VIDEO_ARCHITECTURES}) or a speech model ({@link #speech}).
+     * Embedding models and rerankers have one too: {@link #embedding} and
      * {@link #reranker} tell those apart.
      */
     public static boolean languageModel(Map<String, Object> h) {
         if (!(h.get("tokenizer.ggml.model") instanceof String)) return false;
         String arch = architecture(h).orElse("");
         return !ENCODER_ARCHITECTURES.contains(arch) && !IMAGE_ARCHITECTURES.contains(arch)
-                && !VIDEO_ARCHITECTURES.contains(arch) && !SPEECH_ARCHITECTURES.contains(arch);
+                && !VIDEO_ARCHITECTURES.contains(arch) && !speech(h);
     }
 
     /** The header as it is read, and how far into the file that is. */
@@ -309,7 +339,7 @@ public final class GgufHeader {
                 if (stop.test(key)) break;
                 int type = (int) u32();
                 if (type == ARRAY) arrays.add(key);
-                Object v = value(type);
+                Object v = type == ARRAY && key.equals(TAGS) ? strings() : value(type);
                 if (v != null) out.put(key, v);
             }
             return tensors;
@@ -338,9 +368,24 @@ public final class GgufHeader {
             };
         }
 
-        private void skipArray() throws IOException {
+        /** A short array of short strings, as a model card's tags are; null, and passed over, for any other array. */
+        private List<String> strings() throws IOException {
             int type = (int) u32();
             long n = length();
+            if (type != STRING || n > MAX_TAGS) { skipRest(type, n); return null; }
+            List<String> out = new ArrayList<>();
+            for (long i = 0; i < n; i++) {
+                long len = length();
+                if (len > MAX_TAG) { skip(len); skipRest(type, n - i - 1); return null; }
+                out.add(string(len));
+            }
+            return List.copyOf(out);
+        }
+
+        private void skipArray() throws IOException { skipRest((int) u32(), length()); }
+
+        /** Passes over n elements of an array of the given type. */
+        private void skipRest(int type, long n) throws IOException {
             // llama.cpp rejects nested arrays too; following them would let a hostile file overflow the stack.
             if (type < 0 || type >= SIZE.length || type == ARRAY) throw new IllegalArgumentException("GGUF array of type " + type);
             if (type == STRING) for (long i = 0; i < n; i++) skip(length());
