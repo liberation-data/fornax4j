@@ -51,6 +51,14 @@ class ModelKindsTest {
                 "an encoder for another model has no use");
         assertEquals(Optional.of(Capability.EMBEDDING), ModelKinds.use(header("general.architecture", "bert",
                 "bert.pooling_type", 2L, "tokenizer.ggml.model", "t5")));
+        // an embedding model's encoder with no pooling type, as older conversions of MiniLM and BGE: not chat (#748)
+        for (String arch : GgufHeader.POOLING_ARCHITECTURES) {
+            var h = header("general.architecture", arch, "tokenizer.ggml.model", "bert");
+            assertEquals(Optional.of(Capability.EMBEDDING), ModelKinds.use(h), arch);
+            assertEquals(Optional.of(Capability.EMBEDDING), ModelKinds.use("someone/bge-small-en-v1.5-GGUF:" + arch + ".gguf", h), arch);
+            assertEquals(Optional.of(Capability.EMBEDDING), ModelKinds.use("someone/bge-reranker-GGUF:" + arch + ".gguf", h),
+                    arch + ": no reranker by its name, as llama.cpp reranks only with rank pooling");
+        }
         assertEquals(Optional.of(Capability.RERANK), ModelKinds.use(header("general.architecture", "qwen3",
                 "qwen3.pooling_type", 4L, "tokenizer.ggml.model", "gpt2")));
         assertEquals(Optional.of(Capability.STEMS), ModelKinds.use(header("general.architecture", "htdemucs",

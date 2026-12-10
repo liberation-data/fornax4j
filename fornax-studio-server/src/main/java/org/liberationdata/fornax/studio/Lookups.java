@@ -48,7 +48,9 @@ final class Lookups {
     static final String ARCHITECTURE = "ARCHITECTURE";
     /**
      * The reason a GGUF that is an encoder for another model to use (a text encoder that image and video models use) is
-     * refused with: it has nothing to run on its own ({@link LocalModels#encoder}).
+     * refused with: it has nothing to run on its own ({@link LocalModels#encoder}); and an embedding or reranking
+     * model's encoder whose GGUF sets no pooling type, which llama.cpp pools nothing with
+     * ({@link LocalModels#unpooled}).
      */
     static final String ENCODER = "ENCODER";
 
@@ -214,7 +216,10 @@ final class Lookups {
         if (architecture instanceof String a && !a.equals("clip") && !ARCHITECTURES.contains(a))
             throw new Refused(ARCHITECTURE, ref.repo() + "'s model is a " + a + " model, which Fornax's engine (llama.cpp) doesn't run.");
         Map<String, Object> header = header(index, ref, info.commit(), picked);
-        var encoder = header == null ? Optional.<String>empty() : LocalModels.encoder(header);
+        // an embedding model's encoder that pools nothing is refused as the server would refuse it, not looked up as
+        // an embedding model to download and fail to load (#748)
+        var encoder = header == null ? Optional.<String>empty() : LocalModels.encoder(header)
+                .or(() -> GgufHeader.unpooled(header).map(LocalModels::unpooled));
         if (encoder.isPresent()) throw new Refused(ENCODER, ref + " is " + encoder.get() + ".");
         return Json.obj("id", ref.toString(), "repo", ref.repo(), "revision", ref.revision(), "commit", info.commit(),
                 "files", files, "bytesTotal", total, "cardUrl", endpoint + "/" + ref.repo(),

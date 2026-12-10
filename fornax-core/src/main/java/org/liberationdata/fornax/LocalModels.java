@@ -254,6 +254,15 @@ public final class LocalModels {
         return GgufHeader.encoderOnly(header).map(arch -> encoderWords(arch, true));
     }
 
+    /**
+     * What an encoder that pools nothing ({@link GgufHeader#unpooled}) is, as a refusal and {@code fornax list} say it.
+     */
+    public static String unpooled(String arch) {
+        return "an embedding or reranking model's encoder (" + arch + ") whose GGUF sets no pooling type, so llama.cpp"
+                + " pools nothing with it: it neither embeds, reranks nor chats; a conversion that sets its pooling type"
+                + " (llama.cpp's convert_hf_to_gguf.py, now) runs";
+    }
+
     private static String encoderWords(String arch, boolean several) {
         String own = several ? ", not models to run on their own" : ", not a model to run on its own";
         return switch (arch) {
@@ -265,7 +274,8 @@ public final class LocalModels {
 
     /**
      * What a GGUF is, as a refusal says it, when its header says it is no model to run by reference, for chat or any
-     * other use: an encoder for another model ({@link #encoder}); an image or video model's weights, or a text-to-speech
+     * other use: an encoder for another model ({@link #encoder}); an embedding or reranking model's encoder whose GGUF
+     * sets no pooling type ({@link GgufHeader#unpooled}, #748); an image or video model's weights, or a text-to-speech
      * model's or a speech-recognition model's (by the projector beside it: {@link ModelKinds#beside}), which only a
      * catalogue set of their kind runs, with the files beside them (#707, #706, #736); or a header that
      * says nothing {@link ModelKinds#use(Map)} knows (no tokenizer, an architecture not known here), which is said to
@@ -274,6 +284,8 @@ public final class LocalModels {
     public static Optional<String> noUse(Map<String, Object> header) {
         var encoder = encoder(header);
         if (encoder.isPresent() || header.isEmpty()) return encoder;
+        var unpooled = GgufHeader.unpooled(header);
+        if (unpooled.isPresent()) return Optional.of(unpooled(unpooled.get()));
         String arch = GgufHeader.architecture(header).orElse(null);
         var use = ModelKinds.use(header);
         if (use.isEmpty())
@@ -298,7 +310,8 @@ public final class LocalModels {
      * ({@link ModelKinds#use(Map)}): stem separation for a stems.cpp header, reranking or embeddings by its pooling
      * type, image, video or speech for such a model's architecture, chat only for a language model llama.cpp's chat path
      * loads (a tokenizer, and none of those architectures: #707, #706); a language model without a pooling type is for
-     * embeddings when its name says so, as before. Else, when there's no header to read, stem separation for a name
+     * embeddings when its name says so, as before, but an embedding or reranking model's encoder without one pools
+     * nothing, and {@link #noUse} refuses it (#748). Else, when there's no header to read, stem separation for a name
      * that says "demucs" or reranking for one that says "rerank"; else embeddings for a name that says so, else chat,
      * which the header, once the file is here, may correct. A reranker is its own use, not chat: its GGUF is a language
      * model's with a classifier head, which llama.cpp would load for chat and answer nonsense with.

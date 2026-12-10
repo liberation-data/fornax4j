@@ -49,7 +49,9 @@ public final class ModelKinds {
     /**
      * What a GGUF's header ({@link GgufHeader#read}) says it is for: stem separation for stems.cpp's
      * ({@link GgufHeader#stems}); reranking or embeddings by its pooling type ({@link GgufHeader#reranker},
-     * {@link GgufHeader#embedding}); image or video generation for an image or video model's architecture
+     * {@link GgufHeader#embedding}), and embeddings for an encoder of theirs that pools nothing
+     * ({@link GgufHeader#unpooled}), which {@code LocalModels.noUse} refuses; image or video generation for an image or
+     * video model's architecture
      * ({@link GgufHeader#IMAGE_ARCHITECTURES}, {@link GgufHeader#VIDEO_ARCHITECTURES}), speech for a speech model's
      * or by its model card's tags ({@link GgufHeader#speech}); speech or transcription for a language model whose
      * header {@link #beside} marked for the projector beside it ({@link #PROJECTOR}); chat for a language model
@@ -63,6 +65,8 @@ public final class ModelKinds {
         if (GgufHeader.stems(header)) return Optional.of(Capability.STEMS);
         if (GgufHeader.reranker(header)) return Optional.of(Capability.RERANK);
         if (GgufHeader.embedding(header).orElse(false)) return Optional.of(Capability.EMBEDDING);
+        // an embedding model's encoder that pools nothing: no chat model, whatever its tokenizer (#748)
+        if (GgufHeader.unpooled(header).isPresent()) return Optional.of(Capability.EMBEDDING);
         String arch = GgufHeader.architecture(header).orElse("");
         if (GgufHeader.IMAGE_ARCHITECTURES.contains(arch)) return Optional.of(Capability.IMAGE);
         if (GgufHeader.VIDEO_ARCHITECTURES.contains(arch)) return Optional.of(Capability.VIDEO);
