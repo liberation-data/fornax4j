@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.3.13 (2026-12-10)
+
+A speech model's voices are listed, with language and gender where its files say, so an app can offer a voice picker;
+speech comes at a requested sample rate, and in-process speech and transcription say where a call's time went.
+Fornax4j Studio no longer offers a model file it can't read as a chat model.
+
+### fornax-api (preview)
+
+- fornax-api's `ModelInfo` lists a speech model's voices (`voices()`, each a new `Voice`: its `id`, and its `language`
+  and `gender` where the model says them, else null), in-process and from a Fornax4j Server, whose `GET /v1/models`
+  gives them as `voices`, leaving out what the model doesn't say. They are read from the model's files without loading
+  it, where the files list them (Kokoro's, ZONOS3's, Tiny-VOCA's and Pocket TTS's voice packs; Kokoro's names say
+  language and gender too), so a client can offer a voice picker; empty otherwise, and from an older server.
+  fornax-tts's `TtsModel.voiceDetails()` gives a loaded model's the same way
+  ([#714](https://github.com/liberation-data/fornax4j/issues/714)).
+- Speech at a sample rate: `Speaker.speak(text, voice, speed, sampleRate)` takes a rate from 8 to 48 kHz (0 for the
+  model's own), and a Fornax4j Server's `/v1/audio/speech` takes `sample_rate`, beyond OpenAI's. The speech is
+  resampled band-limited, and is the same samples in-process and from a server. `Audio.resample` now rounds its length
+  up, so the input's last sample is never dropped ([#708](https://github.com/liberation-data/fornax4j/issues/708)).
+- Where an in-process call's time went: `Speech` and `Transcription` gain a `timing()`, a `CallTiming` of the time the
+  call `waited` for its model (slots in use by other calls, or another call loading it), the time it `loaded` the
+  model itself, the whole call's `elapsed` (not counting a download first), and `ran()`, the model's own time, so a
+  slow call tells a queue from a slow model. Null from a Fornax4j Server, which doesn't report it yet. Both records
+  keep their constructors from before, but each has a new last component, so a deconstruction pattern over one needs
+  the extra element ([#689](https://github.com/liberation-data/fornax4j/issues/689)).
+
+### Fixes
+
+- Chat streaming: content that begins with a byte the stream marks use (0x01 to 0x03, a byte-level token) is marked
+  as content, rather than read as reasoning, a tool call or logprobs, and a NUL byte in content no longer ends its
+  streamed piece early ([#687](https://github.com/liberation-data/fornax4j/issues/687)).
+- Video (LTX): the engine fits a first or last frame to the clip's size with Lanczos and antialiasing, not nearest
+  neighbour, so a two-stage draft no longer aliases fine detail in the frame it halves
+  ([#725](https://github.com/liberation-data/fornax4j/issues/725)).
+- Fornax4j Studio no longer lists a `.gguf` whose GGUF header can't be read (a file that isn't a GGUF, or whose header
+  is cut short or damaged) as a chat model, which llama.cpp then refused only when it was run: `GET /api/models` lists
+  it under `unreadable` instead, with its `repo`, `file`, `path` and the `reason`, as `fornax list` calls it unknown
+  ([#715](https://github.com/liberation-data/fornax4j/issues/715)).
+
 ## 0.3.12 (2026-12-10)
 
 Fornax4j tells what a model is from its files: an image, video or text-to-speech model pulled by repo is no longer
