@@ -316,6 +316,7 @@ class CommandsTest {
                 Kind.SPEECH, "speak", Kind.TRANSCRIPTION, "transcribe", Kind.IMAGE, "image", Kind.SONG, "song",
                 Kind.VIDEO, "server", Kind.VAD, "transcribe");
         var kinds = java.util.EnumSet.noneOf(Kind.class);
+        int asked = 0, ran = 0;   // the supplied hub is the one each command is run with
         for (ModelSet m : ModelCatalog.all()) {
             kinds.add(m.kind());
             var hint = Pull.command(m);
@@ -332,16 +333,20 @@ class CommandsTest {
                 argv.addAll(List.of("--port", "0", "--data-dir", tmp.resolve("data").toString()));
             out.reset();
             err.reset();
-            int code = Main.run(argv.toArray(String[]::new), () -> hub,
+            ran++;
+            int[] count = {0};
+            int code = Main.run(argv.toArray(String[]::new), () -> { count[0]++; return hub; },
                     new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
             String said = err.toString(StandardCharsets.UTF_8);
             assertEquals(1, code, m.id() + ": " + said);
+            asked += count[0];
             // --vad fetches the Whisper model it runs with first
             String fetched = m.kind() == Kind.VAD ? Transcribe.MODEL : m.id();
             assertTrue(said.contains("[fornax] downloading " + fetched + ": "), m.id() + ": " + said);
             assertTrue(said.contains("HF_HUB_OFFLINE is set"), m.id() + ": " + said);
         }
         assertEquals(java.util.EnumSet.allOf(Kind.class), kinds, "a set of every kind");
+        assertEquals(ran, asked, "each command asked for the supplied hub, once");
         // the only voice activity detector --vad takes is the catalogue's
         assertEquals(Kind.VAD, ModelCatalog.require(Transcribe.VAD).kind());
     }
