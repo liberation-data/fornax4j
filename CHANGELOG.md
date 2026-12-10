@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.3.12 (2026-12-10)
+
+Fornax4j tells what a model is from its files: an image, video or text-to-speech model pulled by repo is no longer
+taken for a chat model, and `fornax pull` says how to run what it fetched. fornax-api gives logprobs, and
+stable-diffusion.cpp is at its master.
+
+### Behaviour changes
+
+- A GGUF pulled by repo is no longer taken for a chat model when it isn't one. An LTX, Wan or Flux model's weights
+  (or any image or video model's: `ltxv`, `wan`, `flux`, `sd*`, `lumina2`, `qwen_image`, ...) and a text-to-speech
+  model's language model (`qwen3tts`, `zonos3`, `kokoro`, `tiny-voca`, ... with a gpt2 tokenizer, some of them) were
+  listed and loaded as chat, as was any header without a pooling type
+  ([#707](https://github.com/liberation-data/fornax4j/issues/707),
+  [#706](https://github.com/liberation-data/fornax4j/issues/706)). One rule in fornax-core (`ModelKinds`) now decides
+  what a file by reference is, everywhere: the catalogue set that uses it; else its GGUF header, chat only for a
+  language model llama.cpp's chat path loads (one with a tokenizer, of none of those architectures); else, for a file
+  that isn't a GGUF, the repo's `model_index.json` or `config.json` pulled beside it; else it is unknown, never chat.
+  `fornax pull`'s `Try it:` line, `fornax list`, the server's `GET /v1/models`, `LocalModels` and Fornax4j Studio's
+  model list and lookup all go by it. A file that is no model to run on its own isn't listed, and is refused for chat
+  (and every other use) before it loads, with a message saying what it is. Nothing is stored, so a file pulled before
+  lists and loads by what it is now. A set of files by reference has the kind the rule gives, or none where it can't
+  tell (`ModelSet.kind` may now be null for one), and `fornax pull --kind KIND` overrides it for a repo it tells
+  wrongly; it is never needed.
+
+### fornax-api (preview)
+
+- Logprobs in fornax-api, in-process and from a Fornax4j Server: `ChatRequest.withLogprobs(top)` (OpenAI's `logprobs`
+  and `top_logprobs`, 0 to 20) gives `Reply.logprobs()`, each token of the answer as a `TokenLogprob` with its
+  log-probability, raw bytes and likeliest alternatives, and each streamed `TEXT` delta the tokens it finishes
+  (`ChatDelta.logprobs()`), so the deltas' tokens, joined, are the reply's and their bytes the answer's. The reasoning's
+  and tool calls' tokens aren't listed; a count out of range is an `IllegalArgumentException` before anything is sent or
+  loaded, as a server's 400. jitllm refuses `withLogprobs`. `Reply`, `ChatDelta` and `ChatRequest` keep their
+  constructors from before, but each record has a new last component, so a deconstruction pattern over one needs the
+  extra element (a preview-API change) ([#683](https://github.com/liberation-data/fornax4j/issues/683)).
+
+### Models and engines
+
+- stable-diffusion.cpp is pinned at dcda9dc, which includes its fix for Metal's `flash_attn_mode=auto` (it now always
+  turns flash attention on). Fornax already sets it on, so images don't change. Two of Fornax's patches are now
+  upstream's own: the log callback on the thread that logs, and an upscaler's progress callback
+  ([#676](https://github.com/liberation-data/fornax4j/issues/676)).
+- stable-diffusion.cpp is pinned at 1f84309, its master
+  ([#709](https://github.com/liberation-data/fornax4j/issues/709)).
+  `lora_apply_mode`'s values are now `merge` and `forward`: the older `immediately` and `at_runtime` still work, though
+  stable-diffusion.cpp deprecates them, and an explicit `merge` the backend can't write back fails with "LoRA mode
+  'merge' is unsupported by this model's weight layout". On Metal, stable-diffusion.cpp's own copy, im2col and RoPE
+  kernels now run.
+
+### Fornax4j Studio's backend
+
+- Studio's model lookup no longer asks Hugging Face under `HF_HUB_OFFLINE`: it answers 503 (reason `OFFLINE`) saying
+  the Hub isn't asked while the flag is set, as a download of what isn't on disk already does. A plan of a model not on
+  disk under the flag is now a 503 (reason `OFFLINE`) too, not a 502. The flag is read in one place for the lookup and
+  the model card summary ([#682](https://github.com/liberation-data/fornax4j/issues/682)).
+- Studio's server says fornax-api's own words about a server (a reply it couldn't read, a request it didn't send to a
+  server too old for it) as fornax-api's, naming the server, rather than as the server's; and a server's download error
+  under the server's name ([#701](https://github.com/liberation-data/fornax4j/issues/701)).
+
+### Fixes
+
+- Chat `logprobs`: a token whose bytes aren't UTF-8 (U+FFFD in the content), and the tokens after it, are listed
+  rather than ending the list early, and a Fornax4j Server's stop sequences and fornax-api's streamed deltas line
+  them up with the content by the same rule; a reply whose last content ends before the tokens listed so far no
+  longer fails ([#688](https://github.com/liberation-data/fornax4j/issues/688)).
+- After `fornax pull`, the `Try it:` line names a command that runs what was pulled. One GGUF from a repo suggested
+  `fornax chat` whatever it was, a video, image or embedding model's included: now it gets the hint of the catalogue
+  set that uses the file, of any kind, and otherwise what the file's header says it is (chat for a language model, one
+  with a tokenizer, or `fornax server -m` for an embedding model, a reranker or a stems.cpp model), and a line saying
+  what it is, not a command, for an image or video model's file no set uses or an encoder that other models use. A test
+  runs each catalogue set's hint as `fornax` runs it, so each names a command the CLI takes for that model
+  ([#703](https://github.com/liberation-data/fornax4j/issues/703)).
+
 ## 0.3.11 (2026-12-10)
 
 A request's own working memory now counts in the model budget, and the budget respects a container's memory limit.
