@@ -198,7 +198,9 @@ final class Listening implements TranscriptionStream {
 
     @Override public void close() {
         List<CompletableFuture<Void>> waiting;
+        Throwable failed;
         synchronized (lock) {
+            failed = failure;   // failed, its Failed perhaps not given yet: the futures fail with it, as they would have
             closed = true;
             inbound.clear();
             inboundFrames = 0;
@@ -208,14 +210,15 @@ final class Listening implements TranscriptionStream {
         }
         decoder.stop();
         delivery.close();
-        for (var f : waiting) f.completeExceptionally(new CancellationException("the transcription stream was closed"));
+        for (var f : waiting)
+            f.completeExceptionally(failed != null ? failed : new CancellationException("the transcription stream was closed"));
         if (Thread.currentThread() != worker && !delivery.isDeliveryThread()) ModelThread.joinUninterruptibly(worker);
     }
 
     /**
      * Ends the stream with {@code error}, as its last event, unless it is closed or failed already: the audio queued
      * is dropped, a decode under way stopped, and the futures of {@link #finish()}es not yet done fail once the Failed
-     * is given.
+     * is given (or at a {@link #close()} that drops it first).
      */
     private void fail(Throwable error) {
         List<CompletableFuture<Void>> waiting;
@@ -224,8 +227,7 @@ final class Listening implements TranscriptionStream {
             failure = error;
             inbound.clear();
             inboundFrames = 0;
-            waiting = List.copyOf(flushes);
-            flushes.clear();
+            waiting = List.copyOf(flushes);   // kept in flushes too, for a close() that drops the step below
             lock.notifyAll();
         }
         decoder.stop();
@@ -320,10 +322,22 @@ final class Listening implements TranscriptionStream {
         }
     }
 
-    /** After each frame: a full window is cut, and the end of speech is read ahead of its endpoint. */
+    /**
+     * After each frame: a full window is cut, and the end of speech is read ahead of its endpoint. With no endpointing,
+     * a window that fills after the speech has ended is settled whole and the utterance closed, so the silence after it
+     * is never read.
+     */
     private void afterFrame() {
         if (!open) return;
-        if (now - windowStart >= window - STEP) cut();
+        if (now - windowStart >= window - STEP) {
+            if (speech || options.endpointingMs() != null) cut();
+            else {
+                Heard h = read(windowStart, Math.min(readAheadAt, now));
+                settle(h, h.decoded.words(), h.to, false);
+                open = false;
+                ahead = null;
+            }
+        }
         else if (!speech && ahead == null && options.endpointingMs() != null && now >= readAheadAt)
             ahead = read(windowStart, readAheadAt);
     }
@@ -387,7 +401,7 @@ final class Listening implements TranscriptionStream {
         }
         // failed meanwhile by the callback, on a Final given before this step: fail() fails it instead
         delivery.then(() -> {
-            synchronized (lock) { if (!flushes.remove(done)) return; }
+            synchronized (lock) { if (failure != null || !flushes.remove(done)) return; }
             done.complete(null);
         });
     }

@@ -386,6 +386,20 @@ class ListeningTest {
         assertTrue(most <= 31L * RATE, "kept " + most + " samples");
     }
 
+    /**
+     * With no endpointing, speech then a long silence: the speech is settled once the window fills, and the silence
+     * after it is never read, however long it goes on.
+     */
+    @Test
+    void withoutEndpointingSilenceAfterSpeechIsNeverRead() throws Exception {
+        var s = open(ListenOptions.of(RATE).withEndpointingMs(null).withInterim(false), 30, 120);
+        feed(s, new Script().words(0, 3).silence(70).samples, CHUNK);
+        s.finish().get(20, TimeUnit.SECONDS);
+        assertEquals(List.of(words(0, 3)), events.finals().stream().map(f -> f.transcription().text()).toList());
+        assertEquals(1, decoder.asked.size(), "the speech read once: " + decoder.asked);
+        assertTrue(decoder.asked.getFirst().samples() < 2 * RATE, "its tail, not the silence: " + decoder.asked);
+    }
+
     // ---- what each read is given ----
 
     /**
@@ -565,6 +579,35 @@ class ListeningTest {
         assertSame(x.getCause(), ((ListenEvent.Failed) events.all.getLast()).error());
         s.feed(new float[CHUNK]);   // failed: ignored
         assertTrue(done.await(20, TimeUnit.SECONDS));
+    }
+
+    /**
+     * Closed after a failure whose Failed the callback hasn't taken yet: a finish() asked for before the failure still
+     * completes, rather than waiting for ever on a step the close dropped.
+     */
+    @Test
+    void aFinishBeforeAFailureCompletesWhenClosedBeforeTheFailedIsGiven() throws Exception {
+        var held = new CountDownLatch(1);
+        events.also = e -> {
+            if (e instanceof ListenEvent.SpeechStarted) {
+                try { assertTrue(held.await(20, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+            }
+        };
+        decoder.block();
+        decoder.failOn = 1;
+        var s = open(ListenOptions.of(RATE).withInterim(false));
+        feed(s, new Script().words(0, 3).silence(1).samples, CHUNK);
+        assertTrue(decoder.entered.tryAcquire(20, TimeUnit.SECONDS), "a decode started");
+        var finished = s.finish();
+        decoder.unblock();   // it throws: the stream fails, its Failed behind the held callback
+        await(() -> done.getCount() == 0, "the worker done");
+        var closing = Thread.ofPlatform().start(s::close);
+        await(() -> closing.getState() == Thread.State.WAITING || !closing.isAlive(), "close() waiting for the callback");
+        held.countDown();
+        closing.join(20_000);
+        assertFalse(closing.isAlive());
+        var x = assertThrows(ExecutionException.class, () -> finished.get(20, TimeUnit.SECONDS));
+        assertEquals("the engine failed", x.getCause().getMessage(), "the stream's failure, as its Failed carries it");
     }
 
     /** A callback that throws fails the stream with what it threw, given to it as the last event. */
