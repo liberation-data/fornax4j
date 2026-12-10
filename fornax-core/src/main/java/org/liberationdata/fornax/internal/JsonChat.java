@@ -58,6 +58,41 @@ public interface JsonChat {
     char LOGPROBS_MARK = '\u0003';
 
     /**
+     * What starts a piece of content that would otherwise read as marked, where pieces are marked (a request with
+     * {@code "stream_reasoning"}, {@code "stream_tool_calls"} or {@code "logprobs"} true): content that itself begins
+     * with one of the marks' characters, this one's included, which a model can generate (#687). Other pieces of content
+     * go unmarked, so a stream that asks for no marks is the content alone, as it always was.
+     */
+    char CONTENT_MARK = '\u0004';
+
+    /** Whether a request ({@code chatJson}'s, parsed) asks for marked pieces: then content is marked as needed. */
+    static boolean marked(Object request) {
+        for (String flag : new String[] {"stream_reasoning", "stream_tool_calls", "logprobs"})
+            if (Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(request, flag))) return true;
+        return false;
+    }
+
+    /** A piece of content as an engine streams it where pieces are marked: after {@link #CONTENT_MARK} if it needs one. */
+    static String content(String piece) {
+        return piece.isEmpty() || piece.charAt(0) > CONTENT_MARK ? piece : CONTENT_MARK + piece;
+    }
+
+    /**
+     * A piece's mark, where pieces are marked: {@link #REASONING_MARK}, {@link #TOOL_CALL_MARK} or
+     * {@link #LOGPROBS_MARK}, or 0 for content (see {@link #unmarked}).
+     */
+    static char mark(String piece) {
+        char c = piece.isEmpty() ? 0 : piece.charAt(0);
+        return c == REASONING_MARK || c == TOOL_CALL_MARK || c == LOGPROBS_MARK ? c : 0;
+    }
+
+    /** A piece without its mark, where pieces are marked: content's own text, without a {@link #CONTENT_MARK}. */
+    static String unmarked(String piece) {
+        return !piece.isEmpty() && piece.charAt(0) <= CONTENT_MARK && piece.charAt(0) >= REASONING_MARK
+                ? piece.substring(1) : piece;
+    }
+
+    /**
      * Refuses a chat or embedding model this engine can't run before anything is loaded or downloaded, so that a stream
      * can still answer with an error status: a model the engine doesn't run, or, for chat, images to a model that isn't
      * a vision model.

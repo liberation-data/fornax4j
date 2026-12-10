@@ -1,6 +1,7 @@
 // Small, stable C ABI over llama.cpp for Fornax (Java FFM). llama.cpp's own API passes param structs by
 // value and is mid-migration (llama_batch -> llama_batch_ext), so Java binds to this instead.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -8,8 +9,9 @@ extern "C" {
 
 typedef struct fornax_llama fornax_llama;
 
-// Called for each generated piece of text. Return non-zero to stop generation.
-typedef int (*fornax_llama_token_cb)(const char * piece, void * user);
+// Called for each generated piece of text: its n bytes, which may hold a NUL byte (#687). Return non-zero to stop
+// generation.
+typedef int (*fornax_llama_token_cb)(const char * piece, size_t n, void * user);
 
 const char * fornax_llama_last_error(void);
 // This thread's next fornax_llama_create* writes the fraction of the weights loaded, 0 to 1, to *fraction while it
@@ -161,8 +163,9 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
 // running request plus chunks of new prompts, in one batch, then samples each request with its own sampler (and its
 // own grammar, stops and seed). A handle is used from one thread at a time; the serial generation calls refuse it.
 
-// Called with each request's new text (seq: its slot). Return non-zero to stop that request.
-typedef int (*fornax_llama_piece_cb)(int seq, const char * piece, void * user);
+// Called with each request's new text (seq: its slot): its n bytes, which may hold a NUL byte. Return non-zero to stop
+// that request.
+typedef int (*fornax_llama_piece_cb)(int seq, const char * piece, size_t n, void * user);
 // Called once a request ends: rc 0 with its response JSON (as fornax_llama_chat_json's, or for a raw prompt
 // {"text", "finish_reason", "usage"}), or the error code and message. The slot is free again by then.
 typedef void (*fornax_llama_done_cb)(int seq, int rc, const char * response, void * user);

@@ -118,6 +118,23 @@ class ImageTest {
         assertEquals("", ChatRequests.result("{\"message\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": []}}").text());
     }
 
+    /** Content the engine marked as content, as it does where it begins with a mark's character, is content (#687). */
+    @Test
+    void contentMarkedAsContentIsContent() {
+        var answer = new StringBuilder();
+        var reasoning = new StringBuilder();
+        var calls = new StringBuilder();
+        var tokens = new StringBuilder();
+        var all = ChatRequests.demux(answer::append, reasoning::append, calls::append, tokens::append);
+        for (String p : List.of("\u0001a", "\u0002b", "\u0003c", "\u0004d", "\u0000e", "f"))
+            all.accept(org.liberationdata.fornax.internal.JsonChat.content(p));
+        all.accept(ChatRequests.REASONING_MARK + "hm");
+        assertEquals("\u0001a\u0002b\u0003c\u0004d\u0000ef", answer.toString());
+        assertEquals("hm", reasoning.toString());
+        assertEquals("", calls.toString());
+        assertEquals("", tokens.toString());
+    }
+
     @Test
     void aStreamWithReasoningSplitsIntoTheAnswerAndTheReasoning() {
         var answer = new StringBuilder();

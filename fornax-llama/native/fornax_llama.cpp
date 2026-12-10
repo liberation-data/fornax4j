@@ -242,7 +242,7 @@ int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos, fornax
     const int n_batch = (int) llama_n_batch(h->ctx);
     for (int from = 0; from < n_cur; from += n_batch) {
         // waits for the batches before, so the call that stops is the one a failure of theirs fails (on_handle)
-        if (from > 0 && cb && cb("", user) != 0) { llama_synchronize(h->ctx); return DECODE_STOPPED; }
+        if (from > 0 && cb && cb("", 0, user) != 0) { llama_synchronize(h->ctx); return DECODE_STOPPED; }
         const int n = std::min(n_cur - from, n_batch);
         llama_batch_ext_clear(h->batch);
         for (int i = 0; i < n; i++) {
@@ -271,7 +271,7 @@ int generate(fornax_llama * h, llama_sampler * smpl, int pos, int cells, int max
         std::string piece = text.take(common_token_to_piece(h->vocab, tok, true));  // a token of any length
         out += piece;
         generated++;
-        if (cb && cb(piece.c_str(), user) != 0) break;
+        if (cb && cb(piece.data(), piece.size(), user) != 0) break;
         if (cells + 1 > n_ctx) break;  // context full: return what we have
         if (int r = decode(h, &tok, 1, pos, nullptr, nullptr); r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
         pos++;
@@ -752,7 +752,7 @@ bool emit_tool_calls(const std::vector<common_chat_tool_call> & calls, std::vect
             had = c.arguments;
         }
         std::string marked = TOOL_CALL_MARK + piece.dump();
-        if (emit(marked.c_str()) != 0) return true;
+        if (emit(marked) != 0) return true;
     }
     return false;
 }
@@ -767,6 +767,11 @@ size_t call_bytes(const std::vector<common_chat_tool_call> & calls) {
 // Marks a streamed piece of logprobs (with "logprobs": true): a byte no text has, then a JSON array of the tokens, as
 // logprobs.content lists them, that the content piece after it brings (#667).
 const char LOGPROBS_MARK = '\x03';
+
+// Marks a streamed piece of content where pieces are marked (stream_reasoning, stream_tool_calls or logprobs) and the
+// content itself begins with one of these marks' bytes, or this one's, which would read as a mark (#687); other
+// content pieces go unmarked.
+const char CONTENT_MARK = '\x04';
 
 // Takes the message the parser has after a token, with that token's logprobs (lp, which the request asked for): the
 // pending tokens are dropped when the reasoning or the tool calls grew, as they were those, and the rest placed in the
@@ -799,7 +804,7 @@ bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_t
         if (lp->streamed < lp->placed.size()) {
             std::string marked = LOGPROBS_MARK + logprobs_json(lp->placed.begin() + (ptrdiff_t) lp->streamed, lp->placed.end()).dump();
             lp->streamed = lp->placed.size();
-            if (emit(marked.c_str()) != 0) return true;
+            if (emit(marked) != 0) return true;
         }
     }
     // with stream_reasoning, the reasoning goes too, each piece marked by a leading REASONING_MARK byte
@@ -807,13 +812,16 @@ bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_t
             && m.reasoning_content.compare(0, sent_reasoning->size(), *sent_reasoning) == 0) {
         std::string delta = REASONING_MARK + m.reasoning_content.substr(sent_reasoning->size());
         *sent_reasoning = m.reasoning_content;
-        if (emit(delta.c_str()) != 0) return true;
+        if (emit(delta) != 0) return true;
     }
     if (m.content.size() > sent_content.size() && m.content.compare(0, sent_content.size(), sent_content) == 0) {
         std::string delta = m.content.substr(sent_content.size());
         sent_content = m.content;
-        if (emit(delta.c_str()) != 0) return true;
-    } else if (emit("") != 0) {
+        // where pieces are marked, a piece of content that begins with a mark's byte is marked as content (#687)
+        const bool marked = sent_reasoning || sent_calls || lp;
+        if (marked && (unsigned char) delta[0] <= (unsigned char) CONTENT_MARK) delta.insert(delta.begin(), CONTENT_MARK);
+        if (emit(delta) != 0) return true;
+    } else if (emit(std::string()) != 0) {
         return true;
     }
     if (sent_calls && emit_tool_calls(m.tool_calls, *sent_calls, emit)) return true;
@@ -910,7 +918,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             // an empty piece (no new content: reasoning, a tool call) still lets the caller stop
             token_logprob t = lp ? token_logprobs(h, -1, tok, lp->top) : token_logprob();
             if (chat_feed(h->vocab, session, tok, raw, sent_content, reasoning, calls, lp, std::move(t),
-                          [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
+                          [&](const std::string & p) { return cb ? cb(p.data(), p.size(), user) : 0; })) break;
             cur.assign(1, tok);
         }
 
@@ -1011,7 +1019,7 @@ int check_pooled_input(fornax_llama * h, size_t i, size_t n_tokens) {
 // batch as fit (n_batch tokens, n_seq_max sequences), as llama-embedding does. sizes[i] is input i's token count, and
 // tokens(i) gives its tokens when its batch is filled, so a caller can make each input's tokens then rather than hold
 // all of them at once (fornax_llama_rerank's pairs). Calls out(i, pooled) for input i, with the n_embd_out floats (or
-// n_cls_out scores) llama.cpp pooled for it. Between batches, cb("") lets the caller stop.
+// n_cls_out scores) llama.cpp pooled for it. Between batches, an empty piece to cb lets the caller stop.
 int run_pooled(fornax_llama * h, const std::vector<size_t> & sizes,
                const std::function<const std::vector<llama_token> &(size_t)> & tokens,
                const std::function<void(int, const float *)> & out, fornax_llama_token_cb cb, void * user) {
@@ -1068,7 +1076,7 @@ int run_pooled(fornax_llama * h, const std::vector<size_t> & sizes,
             if (!v) return fail("no pooled output for input " + std::to_string(i), 16);
             out((int) i, v);
         }
-        if (h->cancelled.load() || (cb && cb("", user) != 0)) return fail("cancelled", 13);
+        if (h->cancelled.load() || (cb && cb("", 0, user) != 0)) return fail("cancelled", 13);
     }
     return 0;
 }
@@ -1326,7 +1334,7 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
         std::string piece = text.take(common_token_to_piece(h->vocab, tok, true));  // a token of any length
         out += piece;
         generated++;
-        if (cb && cb(piece.c_str(), user) != 0) break;
+        if (cb && cb(piece.data(), piece.size(), user) != 0) break;
         cur = &tok;
         n_cur = 1;
     }
@@ -1717,7 +1725,7 @@ int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_do
             }
             if (llama_vocab_is_eog(h->vocab, tok)) { finish_slot(h, i, "stop", on_done, user); continue; }
             s.generated++;
-            auto emit = [&](const char * p) { return on_piece ? on_piece(i, p, user) : 0; };
+            auto emit = [&](const std::string & p) { return on_piece ? on_piece(i, p.data(), p.size(), user) : 0; };
             bool stop;
             if (s.session) {
                 chat_logprobs * lp = s.logprobs.top >= 0 ? &s.logprobs : nullptr;
@@ -1727,7 +1735,7 @@ int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_do
             } else {
                 std::string piece = s.whole.take(common_token_to_piece(h->vocab, tok, true));
                 s.text += piece;
-                stop = emit(piece.c_str()) != 0;
+                stop = emit(piece) != 0;
             }
             if (stop) { finish_slot(h, i, "stop", on_done, user); continue; }
             s.next = tok;

@@ -295,6 +295,11 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   doesn't pass on but uses to check for a cancel. With `"stream_reasoning": true` (LlamaModel's chat with an
   onReasoning) it is called with the reasoning too, each piece marked by a leading 0x01 byte that ChatRequests.demux
   takes off.
+- **Stream marks are bytes a model can generate.** Reasoning (0x01), tool-call (0x02) and logprobs (0x03) pieces begin
+  with a control byte, and a byte-level token can put one at the start of content too. Where a request asks for any of
+  those marks, content that begins with 0x00 to 0x04 goes after a 0x04 content mark (JsonChat.CONTENT_MARK), which
+  JsonChat.unmarked takes off; content is otherwise unmarked, so a stream that asks for no marks is plain text. Every
+  callback gets its piece's length, as a NUL byte can be content (#687).
 - **Upcalls must not throw.** An exception that escapes an FFM upcall can't unwind through C++ frames: the JVM prints
   "Unrecoverable uncaught exception encountered" and exits. Every Fornax upcall catches it and stops the engine instead.
 - **The grammar prefill must spell the generation prompt: a Fornax patch.** llama.cpp feeds the template's generation

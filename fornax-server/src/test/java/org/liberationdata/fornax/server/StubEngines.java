@@ -100,7 +100,9 @@ class StubEngines implements Engines {
                 sent.append(p);
                 if (logprobs) tokens.add(token(p, -0.25 * (tokens.size() + 1)));
                 if (onContent != null && logprobs) onContent.accept(JsonChat.LOGPROBS_MARK + "[" + tokens.getLast() + "]");
-                if (onContent != null) onContent.accept(p);
+                // content that would read as a mark goes marked as content, as llama.cpp's does (#687)
+                if (onContent != null) onContent.accept(JsonChat.marked(org.liberationdata.fornax.Json.parse(requestJson))
+                        ? JsonChat.content(p) : p);
             }
             if (onContent != null && Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(
                     org.liberationdata.fornax.Json.parse(requestJson), "stream_tool_calls")))
