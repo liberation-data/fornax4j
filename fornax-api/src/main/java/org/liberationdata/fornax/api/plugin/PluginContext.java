@@ -23,7 +23,10 @@ public interface PluginContext {
      */
     Map<String, String> config();
 
-    /** A logger named for the plugin, whose lines at INFO and above go to the server's log, prefixed with its name. */
+    /**
+     * A logger named for the plugin, whose lines at INFO and above go to the server's log, prefixed with its name, each
+     * on one line: line breaks and other control characters in them are written escaped.
+     */
     System.Logger log();
 
     /** The server's API keys, for a plugin that checks a credential of its own. */

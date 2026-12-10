@@ -37,6 +37,7 @@ public interface ServerPlugin {
     /**
      * Starts it: a listener of its own, say, bound to {@link PluginContext#listenAddress}. Called once, on the server's
      * thread, which waits for it; long work belongs on threads of its own. Throwing stops the server from starting.
+     * A server closed while it runs waits for it within the time it gives {@link #stop}, and past that interrupts it.
      *
      * @param context what it is given of the server: its models ({@link PluginContext#fornax}), its own settings, a
      *                log, and the server's keys and request checks, for its own listener

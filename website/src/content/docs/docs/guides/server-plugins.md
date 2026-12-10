@@ -102,7 +102,7 @@ started (`null`, the default, for a plugin with none).
 |---|---|
 | `ctx.fornax()` | the server's models, in-process: a `Fornax` over the server's own engines and model pool, the same objects `Fornax.open()` gives (`transcriber(id)`, `speaker(id)`, `chat(id)`, `models()` and the rest). A model the server has loaded is used as it is, and what a plugin's calls load and hold counts against the server's budget, as a request's does. The server owns it: `close()` does nothing, and it is closed once the plugin has stopped |
 | `ctx.config()` | the plugin's own settings from the plugins file, read-only |
-| `ctx.log()` | a `System.Logger` named for the plugin (`org.liberationdata.fornax.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...` |
+| `ctx.log()` | a `System.Logger` named for the plugin (`org.liberationdata.fornax.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`) |
 | `ctx.auth()` | the server's API keys: `accepts(key)` checks one, hashed and compared in constant time, against the keys as they are now (a key added or revoked in the keys file is seen within a second); `required()` says whether the server takes keys at all |
 | `ctx.listenAddress()` | where its own listener is to bind: the plugins file's `listen`, else `127.0.0.1:0` (loopback, any free port) |
 | `ctx.guard()` | the server's own request checks, for its listener (below) |
@@ -134,7 +134,9 @@ started before it are stopped again. Long-running work belongs on the plugin's o
 
 As the server stops, it calls each plugin's `stop`, all at once, before the models are unloaded, and waits for them 10
 seconds at most (less when `--shutdown-seconds` gives less): a plugin still stopping then is interrupted, named in the
-log, and left. Its `Fornax` is closed after, so nothing it left running can load a model as the pool closes.
+log, and left. A plugin still in `start` as the server stops is waited for in the same time, and stopped if its
+`start` returns; past that its `start` is interrupted. Its `Fornax` is closed after, so nothing it left running can
+load a model as the pool closes.
 
 ## Installing a plugin
 

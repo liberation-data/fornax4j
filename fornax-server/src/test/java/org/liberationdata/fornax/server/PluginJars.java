@@ -32,8 +32,10 @@ final class PluginJars {
 
     /**
      * The plugin. Its settings: {@code events}, the system property holding the list it appends to (and where it puts
-     * its context, under {@code events.context}); {@code mode}: {@code fail} throws in start, {@code hang} never
-     * returns from stop until interrupted; {@code probe}: class names it tries to load, each told as
+     * its context, under {@code events.context}); {@code mode}: {@code fail} throws in start and {@code fail-stop} in stop, {@code hang} never
+     * returns from stop until interrupted, {@code block} waits in start for the {@code CountDownLatch} at
+     * {@code events.gate}, or an interrupt, {@code flicker}
+     * gives its URL on every second ask alone; {@code probe}: class names it tries to load, each told as
      * {@code sees NAME} or {@code blind NAME}. It lists the server's models through its Fornax, and serves on its own
      * listener, answering with the guard's verdict.
      */
@@ -69,7 +71,11 @@ final class PluginJars {
                             try { Class.forName(c, false, getClass().getClassLoader()); events.add("sees " + c); }
                             catch (ClassNotFoundException e) { events.add("blind " + c); }
                         }
-                    if ("fail".equals(ctx.config().get("mode"))) throw new IllegalStateException("no luck");
+                    if ("fail".equals(ctx.config().get("mode"))) throw new IllegalStateException("no\\nluck");
+                    if ("block".equals(ctx.config().get("mode")))
+                        try {
+                            ((java.util.concurrent.CountDownLatch) System.getProperties().get(ctx.config().get("events") + ".gate")).await();
+                        } catch (InterruptedException e) { events.add("start interrupted " + name()); throw e; }
                     try { events.add("models " + ctx.fornax().models().stream().map(ModelInfo::id).toList()); }
                     catch (RuntimeException e) { events.add("models " + e.getClass().getSimpleName()); }
                     http = HttpServer.create(ctx.listenAddress(), 0);
@@ -84,13 +90,17 @@ final class PluginJars {
                     http.start();
                 }
 
+                private int asked;
+
                 @Override public URI url() {
+                    if ("flicker".equals(ctx.config().get("mode")) && ++asked % 2 == 1) return null;
                     return http == null ? null : URI.create("http://127.0.0.1:" + http.getAddress().getPort() + "/");
                 }
 
                 @Override public void stop() throws Exception {
                     events.add("stop " + name());
                     if (http != null) http.stop(0);
+                    if ("fail-stop".equals(ctx.config().get("mode"))) throw new IllegalStateException("stop\\nfailed");
                     if ("hang".equals(ctx.config().get("mode"))) {
                         try { Thread.sleep(60_000); }
                         catch (InterruptedException e) { events.add("interrupted " + name()); throw e; }

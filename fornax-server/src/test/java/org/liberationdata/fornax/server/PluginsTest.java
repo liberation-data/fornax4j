@@ -22,7 +22,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -52,10 +55,32 @@ class PluginsTest {
         if (server != null) server.close();
         System.getProperties().remove(key);
         System.getProperties().remove(key + ".context");
+        System.getProperties().remove(key + ".gate");
     }
 
     FornaxServer.Builder builder(Path plugins) {
         return FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get).plugins(plugins);
+    }
+
+    /** Waits for the plugin to tell {@code event}, 10 seconds at most. */
+    void awaitEvent(String event) throws InterruptedException {
+        long deadline = System.nanoTime() + 10_000_000_000L;
+        while (!events.contains(event) && System.nanoTime() < deadline) Thread.sleep(10);
+        assertTrue(events.contains(event), events.toString());
+    }
+
+    /** {@code s.start()} on a thread of its own: what it threw, or null. */
+    static CompletableFuture<Throwable> startAside(FornaxServer s) {
+        var thrown = new CompletableFuture<Throwable>();
+        Thread.ofPlatform().daemon().start(() -> {
+            try { s.start(); thrown.complete(null); }
+            catch (Throwable e) { thrown.complete(e); }
+        });
+        return thrown;
+    }
+
+    List<String> lifecycle() {
+        return events.stream().filter(x -> x.startsWith("start") || x.startsWith("stop") || x.startsWith("engines")).toList();
     }
 
     PluginContext context() { return (PluginContext) System.getProperties().get(key + ".context"); }
@@ -176,7 +201,7 @@ class PluginsTest {
         lines.addAll(PluginJars.entry("b-bad", bad, key, "mode = fail"));
         FornaxServer s = builder(PluginJars.file(dir, lines)).build();
         var e = assertThrows(IllegalStateException.class, s::start);
-        assertTrue(e.getMessage().startsWith("plugin b-bad failed to start: java.lang.IllegalStateException: no luck"),
+        assertTrue(e.getMessage().startsWith("plugin b-bad failed to start: java.lang.IllegalStateException: no\\nluck"),
                 e.getMessage());
         assertEquals(List.of("start a-ok", "start b-bad", "stop a-ok", "engines closed"),
                 events.stream().filter(x -> !x.startsWith("models")).toList());
@@ -216,6 +241,87 @@ class PluginsTest {
         long t0 = System.nanoTime();
         server.close(Duration.ofMillis(200));
         assertTrue((System.nanoTime() - t0) / 1_000_000 < 5_000);
+        assertTrue(engines.closed);
+    }
+
+    @Test void aCloseDuringAStartWaitsForItThenStopsThePluginAndEndsItsFornax() throws Exception {
+        var gate = new CountDownLatch(1);
+        System.getProperties().put(key + ".gate", gate);
+        Path jar = PluginJars.jar(dir, "blocker");
+        FornaxServer s = builder(PluginJars.file(dir, PluginJars.entry("blocker", jar, key, "mode = block"))).build();
+        var started = startAside(s);
+        awaitEvent("start blocker");
+        Thread closing = Thread.ofPlatform().start(s::close);
+        closing.join(300);
+        assertTrue(closing.isAlive(), "the close waits for the start under way");
+        assertFalse(engines.closed);
+        gate.countDown();
+        closing.join(10_000);
+        assertFalse(closing.isAlive());
+        var e = started.get(10, TimeUnit.SECONDS);
+        assertInstanceOf(IllegalStateException.class, e);
+        assertEquals("the server closed as plugin blocker started", e.getMessage());
+        assertEquals(List.of("start blocker", "stop blocker", "engines closed"), lifecycle());
+        assertThrows(IllegalStateException.class, context().fornax()::models);
+    }
+
+    @Test void aStartStillRunningAtTheStopDeadlineIsInterruptedAndItsFornaxEnded() throws Exception {
+        System.getProperties().put(key + ".gate", new CountDownLatch(1));   // never opened
+        Path jar = PluginJars.jar(dir, "blocker");
+        FornaxServer s = builder(PluginJars.file(dir, PluginJars.entry("blocker", jar, key, "mode = block")))
+                .pluginStopTimeout(Duration.ofMillis(300)).build();
+        var started = startAside(s);
+        awaitEvent("start blocker");
+        long t0 = System.nanoTime();
+        s.close();
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue(ms >= 250 && ms < 10_000, ms + " ms");
+        assertTrue(engines.closed);
+        assertTrue(logged.contains("plugin blocker didn't stop within 300 ms: going on without it"), logged.toString());
+        assertThrows(IllegalStateException.class, context().fornax()::models);
+        var e = started.get(10, TimeUnit.SECONDS);
+        assertInstanceOf(IllegalStateException.class, e);
+        assertTrue(e.getMessage().startsWith("plugin blocker failed to start: java.lang.InterruptedException"), e.getMessage());
+        // the close goes on as the start is interrupted: the two are told in either order, and it never stops
+        assertEquals(Set.of("start blocker", "start interrupted blocker", "engines closed"), Set.copyOf(lifecycle()));
+        assertEquals(3, lifecycle().size());
+    }
+
+    @Test void aServerClosedBeforeItStartsStartsNoPlugin() throws Exception {
+        Path jar = PluginJars.jar(dir, "echo");
+        FornaxServer s = builder(PluginJars.file(dir, PluginJars.entry("echo", jar, key))).build();
+        s.close();
+        var e = assertThrows(IllegalStateException.class, s::start);
+        assertEquals("the server closed before plugin echo started", e.getMessage());
+        assertEquals(List.of("engines closed"), lifecycle());
+    }
+
+    @Test void aSecondCloseWaitsForThePluginsTheFirstIsStopping() throws Exception {
+        Path jar = PluginJars.jar(dir, "slow");
+        server = builder(PluginJars.file(dir, PluginJars.entry("slow", jar, key, "mode = hang")))
+                .pluginStopTimeout(Duration.ofSeconds(3)).build().start();
+        Thread first = Thread.ofPlatform().start(server::close);
+        awaitEvent("stop slow");
+        Thread second = Thread.ofPlatform().start(server::close);
+        second.join(1_000);
+        assertFalse(engines.closed, "the models stay while the plugin is still stopping");
+        first.join(10_000);
+        second.join(10_000);
+        assertTrue(engines.closed);
+    }
+
+    @Test void healthAsksAPluginForItsUrlOnce() throws Exception {
+        Path jar = PluginJars.jar(dir, "flicker");
+        server = builder(PluginJars.file(dir, PluginJars.entry("flicker", jar, key, "mode = flicker"))).build().start();
+        String body = health();   // asked once at start (none), so once more here gives it
+        assertTrue(body.contains("\"url\":\"http://127.0.0.1:"), body);
+    }
+
+    @Test void aStopThatThrowsIsLoggedOnOneLine() throws Exception {
+        Path jar = PluginJars.jar(dir, "echo");
+        server = builder(PluginJars.file(dir, PluginJars.entry("echo", jar, key, "mode = fail-stop"))).build().start();
+        server.close();
+        assertTrue(logged.contains("plugin echo failed to stop: java.lang.IllegalStateException: stop\\nfailed"), logged.toString());
         assertTrue(engines.closed);
     }
 
@@ -289,6 +395,12 @@ class PluginsTest {
         assertTrue(logged.contains("plugin echo: hello there"), logged.toString());
         assertTrue(logged.contains("plugin echo: warning: careful"), logged.toString());
         assertTrue(logged.stream().noneMatch(l -> l.contains("not shown")));
+        // a line of its own can't be passed off as the server's: what would break it is shown escaped
+        log.log(System.Logger.Level.INFO, "one\r\nplugins: 0 ()");
+        log.log(System.Logger.Level.ERROR, "failed", new IllegalStateException("two\nlines"));
+        assertTrue(logged.contains("plugin echo: one\\r\\nplugins: 0 ()"), logged.toString());
+        assertTrue(logged.contains("plugin echo: error: failed: java.lang.IllegalStateException: two\\nlines"), logged.toString());
+        assertTrue(logged.stream().noneMatch(l -> l.contains("\n") || l.contains("\r")), logged.toString());
     }
 
     // ---- the plugins file ----

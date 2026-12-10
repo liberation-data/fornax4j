@@ -210,6 +210,9 @@ public final class FornaxServer implements AutoCloseable {
     private final Set<Stopper> generating = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Object stopped = new Object();
     private boolean running, started;
+    /** Held through a close, so a second, on another thread, waits for the first, and doesn't close a second time. */
+    private final Object closing = new Object();
+    private boolean closed, unloaded;   // guarded by closing
 
     private FornaxServer(Builder b) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
@@ -360,12 +363,22 @@ public final class FornaxServer implements AutoCloseable {
      * loading or in use is named in the log, and left: the process's end frees its memory. The models it couldn't
      * unload in time are unloaded later, should their loads or calls end.
      *
+     * A second close, on another thread, waits for the first, past its own {@code timeout}, and returns what it did.
+     *
      * @return whether every model was unloaded in time
      */
     public boolean close(Duration timeout) { return stop(Objects.requireNonNull(timeout, "timeout")); }
 
-    /** {@link #close(Duration)}, or with a null {@code timeout}, {@link #close()}. */
+    /** {@link #close(Duration)}, or with a null {@code timeout}, {@link #close()}: once. */
     private boolean stop(Duration timeout) {
+        synchronized (closing) {   // a start whose plugin saw the close closes too: it waits here for this one
+            if (closed) return unloaded;
+            closed = true;
+            return unloaded = stopOnce(timeout);
+        }
+    }
+
+    private boolean stopOnce(Duration timeout) {
         long t0 = System.nanoTime();
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
         // the listening socket is only released by the server's dispatcher, so one never started (a model that

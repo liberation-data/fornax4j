@@ -119,8 +119,8 @@ final class HostedPlugin implements PluginContext {
     }
 
     /**
-     * A logger named for the plugin: INFO and above to the server's log, prefixed {@code plugin NAME:}; finer, to the
-     * {@link System#getLogger} of its name, off by default.
+     * A logger named for the plugin: INFO and above to the server's log, prefixed {@code plugin NAME:}, on one line
+     * ({@link #oneLine}); finer, to the {@link System#getLogger} of its name, off by default.
      */
     static final class Log implements System.Logger {
         private final String plugin;
@@ -147,7 +147,23 @@ final class HostedPlugin implements PluginContext {
                 return;
             }
             sink.accept("plugin " + plugin + ": " + (level == Level.INFO ? "" : level.getName().toLowerCase(Locale.ROOT) + ": ")
-                    + localized(bundle, msg) + (thrown == null ? "" : ": " + thrown));
+                    + oneLine(localized(bundle, msg) + (thrown == null ? "" : ": " + thrown)));
+        }
+
+        /**
+         * {@code text} with its line breaks and other control characters escaped ({@code \n}, {@code \r}, the rest by
+         * their code), tabs aside: what a plugin logs, a request's text in it perhaps, can't start a line that passes for the server's.
+         */
+        static String oneLine(String text) {
+            StringBuilder b = new StringBuilder(text.length());
+            for (char c : text.toCharArray()) {
+                if (c == '\n') b.append("\\n");
+                else if (c == '\r') b.append("\\r");
+                else if (c != '\t' && Character.isISOControl(c) || c == '\u2028' || c == '\u2029')
+                    b.append(String.format("\\u%04x", (int) c));
+                else b.append(c);
+            }
+            return b.toString();
         }
 
         @Override public void log(Level level, ResourceBundle bundle, String format, Object... params) {
