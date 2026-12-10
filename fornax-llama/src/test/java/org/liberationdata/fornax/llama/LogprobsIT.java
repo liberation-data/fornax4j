@@ -230,12 +230,44 @@ class LogprobsIT {
             assertNull(Json.get(Json.parse(m.chatJson(ask(CAPITAL, 2, false, nothing), null)), "logprobs"), nothing);
     }
 
+    /** Qwen3's tokens for single bytes: 0x80, which only continues a character, and 0xE4, which starts a 3-byte one. */
+    private static final int BYTE_80 = 222, BYTE_E4 = 160;
+
+    /**
+     * A token whose bytes aren't UTF-8 becomes U+FFFD in the content, as llama.cpp's parser makes it, and it and the
+     * tokens after it are still listed (#688): every token here comes after one that isn't. Lone continuation bytes are
+     * one U+FFFD each; a 3-byte character's first byte cut short by the next is one too, and one the reply ends on is
+     * left out of the content (the parser's), though its token is listed with the rest.
+     */
+    private static void tokensThatArentUtf8AreListed(LlamaModel m) {
+        for (int[] forced : new int[][] {{BYTE_80, 0x80, 4}, {BYTE_E4, 0xE4, 3}}) {
+            String request = ask(CAPITAL, 4, false, "\"logprobs\":true,\"top_logprobs\":1,\"logit_bias\":{\"" + forced[0] + "\":100}");
+            Object r = Json.parse(m.chatJson(request, null));
+            assertEquals("\uFFFD".repeat(forced[2]), content(r), String.valueOf(r));
+            List<Object> tokens = logprobs(r);
+            assertEquals(4, tokens.size(), "each token, the ones after the first included: " + r);
+            for (Object t : tokens) assertEquals(List.of(forced[1]), list(Json.get(t, "bytes")).stream()
+                    .map(b -> ((Number) b).intValue()).toList(), String.valueOf(t));
+
+            List<Object> streamedTokens = new ArrayList<>();
+            StringBuilder streamedContent = new StringBuilder();
+            String whole = m.chatJson(request, piece -> {
+                if (!piece.isEmpty() && piece.charAt(0) == JsonChat.LOGPROBS_MARK) streamedTokens.addAll(list(Json.parse(piece.substring(1))));
+                else if (!piece.isEmpty() && piece.charAt(0) != JsonChat.REASONING_MARK && piece.charAt(0) != JsonChat.TOOL_CALL_MARK)
+                    streamedContent.append(piece);
+            });
+            assertEquals(content(r), streamedContent.toString());
+            assertEquals(logprobs(Json.parse(whole)), streamedTokens, "streamed as in the response");
+        }
+    }
+
     @Test void logprobsOnASerialModel() {
         try (LlamaModel m = model(0)) {
             checks(m);
             reasoningIsLeftOut(m);
             toolCallsAreLeftOut(m);
             splitCharactersKeepTheirBytes(m);
+            tokensThatArentUtf8AreListed(m);
             badValuesAreRefused(m);
         }
     }
@@ -246,6 +278,7 @@ class LogprobsIT {
             reasoningIsLeftOut(m);
             toolCallsAreLeftOut(m);
             splitCharactersKeepTheirBytes(m);
+            tokensThatArentUtf8AreListed(m);
             badValuesAreRefused(m);
         }
     }

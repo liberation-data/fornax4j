@@ -10,6 +10,7 @@
 #include "gguf.h"
 #include "fornax_llama_vocab.h"
 #include "fornax_log.h"
+#include "unicode.h"         // common_parse_utf8_codepoint: how the chat parser reads bytes
 #include "ggml-backend.h"
 #ifdef FORNAX_VULKAN
 #include "ggml-vulkan.h"   // GGML_VK_NAME
@@ -118,6 +119,7 @@ struct chat_logprobs {
     int top = -1;                        // the alternatives asked for, 0 to 20; -1: no logprobs
     std::vector<token_logprob> pending;  // generated, not placed yet: oldest first
     size_t placed_bytes = 0;             // of the content, the bytes the placed tokens make
+    std::string carry;                   // the placed tokens' last bytes, a character not finished yet (parser_text)
     std::vector<token_logprob> placed;   // in the content, in order
     size_t streamed = 0;                 // of placed, those handed on as LOGPROBS_MARK pieces
     size_t reasoning_seen = 0, calls_seen = 0;  // what the parser had last: when either grows, pending tokens were that
@@ -689,22 +691,53 @@ common_json logprobs_json(std::vector<token_logprob>::const_iterator from, std::
     return out;
 }
 
-// Places the pending tokens whose bytes come next in the content, oldest first (chat_logprobs). One the content has
-// begun to differ from, or that has no bytes, isn't in it, and is dropped; one the content may still reach (its start is
-// all the content has after the placed ones yet) waits for more.
+// The text llama.cpp's chat parser makes of bytes, as common_peg's until parser reads them (common_parse_utf8_codepoint):
+// each whole character as it is, and each step that isn't one (a byte that can't start a character, or one's start cut
+// short) as U+FFFD. A character the bytes end inside of is left out: the parser waits for the rest of it while the reply
+// streams, and leaves it out of the reply's last content. Returns how many of the bytes the text took.
+size_t parser_text(const std::string & bytes, std::string & text) {
+    size_t pos = 0;
+    while (pos < bytes.size()) {
+        const utf8_parse_result r = common_parse_utf8_codepoint(bytes, pos);
+        if (r.status == utf8_parse_result::INCOMPLETE) break;
+        if (r.status == utf8_parse_result::SUCCESS) text.append(bytes, pos, r.bytes_consumed);
+        else text += "\xEF\xBF\xBD";
+        pos += std::max<size_t>(r.bytes_consumed, 1);
+    }
+    return pos;
+}
+
+// Places the pending tokens whose bytes come next in the content, oldest first (chat_logprobs), comparing the text the
+// parser makes of their bytes (parser_text), so that one whose bytes aren't UTF-8 (U+FFFD in the content), and those
+// after it, still find their place (#688). Tokens that end inside a character are taken with the ones that finish it.
+// One the content has begun to differ from, or that has no bytes, isn't in it, and is dropped; one the content may still
+// reach (its start is all the content has after the placed ones yet) waits for more, as does a character not finished.
+// Content that ends before the placed tokens (the last parse may trim its end) places no more.
 void place_logprobs(chat_logprobs & lp, const std::string & content) {
     size_t i = 0;
-    for (; i < lp.pending.size(); i++) {
-        token_logprob & t = lp.pending[i];
-        const size_t have = content.size() - std::min(lp.placed_bytes, content.size());
-        if (t.piece.empty()) continue;
-        if (have < t.piece.size()) {
-            if (content.compare(lp.placed_bytes, have, t.piece, 0, have) == 0) break;  // may come yet
+    while (i < lp.pending.size() && lp.placed_bytes <= content.size()) {
+        if (lp.carry.empty() && lp.pending[i].piece.empty()) { i++; continue; }
+        // the tokens from i to j: the fewest whose bytes, after the carry, make text
+        std::string bytes = lp.carry, text;
+        size_t j = i, used = 0;
+        for (; j < lp.pending.size(); j++) {
+            bytes += lp.pending[j].piece;
+            text.clear();
+            used = parser_text(bytes, text);
+            if (!text.empty()) break;
+        }
+        if (j == lp.pending.size()) break;  // a character not finished yet
+        const size_t have = content.size() - lp.placed_bytes;
+        if (have < text.size()) {
+            if (content.compare(lp.placed_bytes, have, text, 0, have) == 0) break;  // may come yet
+        } else if (content.compare(lp.placed_bytes, text.size(), text) == 0) {
+            lp.placed_bytes += text.size();
+            lp.carry = bytes.substr(used);
+            for (; i <= j; i++) lp.placed.push_back(std::move(lp.pending[i]));
             continue;
         }
-        if (content.compare(lp.placed_bytes, t.piece.size(), t.piece) != 0) continue;
-        lp.placed_bytes += t.piece.size();
-        lp.placed.push_back(std::move(t));
+        lp.carry.clear();  // the content differs from token i on: it isn't in it, nor what the placed ones began
+        i++;
     }
     lp.pending.erase(lp.pending.begin(), lp.pending.begin() + (ptrdiff_t) i);
 }
@@ -774,7 +807,10 @@ const char LOGPROBS_MARK = '\x03';
 void track_logprobs(chat_logprobs & lp, const common_chat_msg & m, token_logprob && t) {
     lp.pending.push_back(std::move(t));
     const size_t calls = call_bytes(m.tool_calls);
-    if (m.reasoning_content.size() > lp.reasoning_seen || calls > lp.calls_seen) lp.pending.clear();
+    if (m.reasoning_content.size() > lp.reasoning_seen || calls > lp.calls_seen) {
+        lp.pending.clear();
+        lp.carry.clear();
+    }
     lp.reasoning_seen = m.reasoning_content.size();
     lp.calls_seen = calls;
     place_logprobs(lp, m.content);
