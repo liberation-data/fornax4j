@@ -45,7 +45,7 @@ class LoraMergeIT {
                 System.out.println("merged");
             } catch (Sd.SdException e) {
                 System.out.println(e.getMessage());
-                assertTrue(e.getMessage().contains("merge"), e.getMessage());
+                assertTrue(e.getMessage().contains("'merge' is unsupported"), e.getMessage());
             }
             assertEquals(1, model.generate(request).size());
         }
