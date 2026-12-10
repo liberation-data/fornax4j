@@ -11,6 +11,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
+import org.liberationdata.fornax.api.internal.ContentTokens;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Wav;
@@ -568,7 +569,8 @@ public final class FornaxServer implements AutoCloseable {
             message.put("content", stops.text());
             finish = "stop";
         }
-        Object logprobs = req.logprobs() ? Logprobs.of(Logprobs.within(r.get("logprobs"), message.get("content"))) : null;
+        Object logprobs = req.logprobs()
+                ? Logprobs.of(ContentTokens.within(r.get("logprobs"), message.get("content"))) : null;
         json(ex, 200, Json.obj("id", id, "object", "chat.completion", "created", created, "model", req.model(),
                 "choices", List.of(Json.obj("index", 0, "message", message, "logprobs", logprobs, "finish_reason", finish)),
                 "usage", usage(r.get("usage"))));
@@ -605,7 +607,7 @@ public final class FornaxServer implements AutoCloseable {
         };
         Consumer<Map<String, Object>> delta = d -> send.accept(d, null);
         try {
-            Logprobs logprobs = req.logprobs() ? new Logprobs() : null;
+            ContentTokens logprobs = req.logprobs() ? new ContentTokens() : null;
             Stops stops = new Stops(req.stops(), piece -> send.accept(Json.obj("content", piece),
                     logprobs == null ? null : Logprobs.of(logprobs.sent(piece))));
             boolean[] reasoned = {false};

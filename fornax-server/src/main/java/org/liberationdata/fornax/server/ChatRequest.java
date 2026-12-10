@@ -67,22 +67,22 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
             throw ApiError.badRequest("a chat reply is text: for speech, /v1/audio/speech", "audio");
     }
 
-    /** The most alternatives a token's logprobs may list, as OpenAI's {@code top_logprobs}. */
-    static final int MAX_TOP_LOGPROBS = 20;
-
     /**
      * OpenAI's {@code logprobs} and {@code top_logprobs}: the alternatives to list for each token, 0 to 20, or -1 for no
      * logprobs. Without {@code logprobs: true}, a {@code top_logprobs} of 0 asks for nothing and passes, as SDKs may send
      * it by default (#393); one above 0 is refused, as OpenAI refuses it: the client expects alternatives, and would read
-     * none as the model having had none to give.
+     * none as the model having had none to give. The number is checked as fornax-api checks its own
+     * ({@link Requests#topLogprobs}).
      */
     static int topLogprobs(Map<String, Object> body) {
         Object on = body.get("logprobs");
         if (on != null && !(on instanceof Boolean)) throw ApiError.badRequest("logprobs must be true or false", "logprobs");
         Object top = body.get("top_logprobs");
         if (top == null) return Boolean.TRUE.equals(on) ? 0 : -1;
-        long n = whole(top, "top_logprobs", 0, MAX_TOP_LOGPROBS);
-        if (Boolean.TRUE.equals(on)) return (int) n;
+        int n;
+        try { n = Requests.topLogprobs(top); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "top_logprobs"); }
+        if (Boolean.TRUE.equals(on)) return n;
         if (n == 0) return -1;
         throw ApiError.badRequest("top_logprobs needs logprobs: true", "top_logprobs");
     }

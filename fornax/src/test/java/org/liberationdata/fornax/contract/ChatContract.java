@@ -14,6 +14,7 @@ import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelFailedException;
 import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.TokenLogprob;
 import org.liberationdata.fornax.api.Tool;
 import org.liberationdata.fornax.api.ToolCall;
 import org.liberationdata.fornax.api.ToolChoice;
@@ -160,6 +161,34 @@ abstract class ChatContract {
         assertEquals("", r.reasoning());
         assertTrue(deltas.stream().noneMatch(ChatDelta::reasoning), deltas.toString());
         assertTrue(r.text().contains("4"), r.text());
+    }
+
+    /**
+     * Logprobs come with the answer alike in-process and from a server (#683): the reply's tokens are its text's, byte
+     * for byte, and the pieces' joined; each with the alternatives asked for, likeliest first; the reasoning's pieces
+     * have none, and nothing has any unless asked.
+     */
+    @Test
+    void logprobsComeWithTheAnswer() {
+        List<ChatDelta> deltas = new CopyOnWriteArrayList<>();
+        Reply r = chat().chat(ChatRequest.of(SUM).withTemperature(0).withLogprobs(3), deltas::add);
+        assertTrue(r.text().contains("4"), r.text());
+        var bytes = new java.io.ByteArrayOutputStream();
+        for (TokenLogprob t : r.logprobs()) {
+            bytes.writeBytes(t.bytes());
+            assertTrue(t.logprob() <= 0, t.toString());
+            assertEquals(3, t.top().size(), t.toString());
+            for (int i = 1; i < t.top().size(); i++)
+                assertTrue(t.top().get(i).logprob() <= t.top().get(i - 1).logprob(), "likeliest first: " + t);
+        }
+        assertArrayEquals(r.text().getBytes(java.nio.charset.StandardCharsets.UTF_8), bytes.toByteArray());
+        assertEquals(r.logprobs(), deltas.stream().flatMap(d -> d.logprobs().stream()).toList());
+        assertTrue(deltas.stream().filter(ChatDelta::reasoning).allMatch(d -> d.logprobs().isEmpty()));
+
+        deltas.clear();
+        Reply none = chat().chat(ChatRequest.of(SUM).withThinking(false).withTemperature(0), deltas::add);
+        assertEquals(List.of(), none.logprobs());
+        assertTrue(deltas.stream().allMatch(d -> d.logprobs().isEmpty()));
     }
 
     static final Tool WEATHER = new Tool("get_weather", "The weather in a city now",
