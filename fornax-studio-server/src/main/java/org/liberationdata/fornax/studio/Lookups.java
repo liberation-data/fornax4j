@@ -70,16 +70,23 @@ final class Lookups {
     static final int MAX_CARD_BYTES = 512 << 10;
 
     private final URI endpoint;
+    /** Whether the Hub isn't to be asked ({@link HubOffline}): a lookup is then refused, as a download of what isn't on disk is. */
+    private final boolean offline;
     /** The Hub's file list for a token (or none). */
     private final BiFunction<URI, String, RepoIndex> indexes;
     private final HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(10)).build();
 
     /** {@code endpoint}: the Hub's address, as {@link Pulls#endpoint} has it (null when it isn't usable). */
-    Lookups(URI endpoint) { this(endpoint, RepoIndex::new); }
+    Lookups(URI endpoint) { this(endpoint, HubOffline.fromEnvironment(), RepoIndex::new); }
 
-    Lookups(URI endpoint, BiFunction<URI, String, RepoIndex> indexes) {
+    /** A test's: the Hub asked, whatever the environment says, through {@code indexes}. */
+    Lookups(URI endpoint, BiFunction<URI, String, RepoIndex> indexes) { this(endpoint, false, indexes); }
+
+    /** {@code offline} in place of {@code HF_HUB_OFFLINE}'s. */
+    Lookups(URI endpoint, boolean offline, BiFunction<URI, String, RepoIndex> indexes) {
         this.endpoint = endpoint;
+        this.offline = offline;
         this.indexes = indexes;
     }
 
@@ -142,7 +149,8 @@ final class Lookups {
      * @throws IllegalArgumentException for a name that isn't a reference, or a tag that matches several models (naming
      *                                  them; unless they are all encoders, {@link #ENCODER}), or with an unusable Hub
      *                                  address
-     * @throws HubException             as the Hub refuses the file list: {@code NOT_FOUND}, {@code ACCESS_DENIED}, ...
+     * @throws HubException             {@code OFFLINE} under {@code HF_HUB_OFFLINE}, the Hub not asked; or as the Hub
+     *                                  refuses the file list: {@code NOT_FOUND}, {@code ACCESS_DENIED}, ...
      * @throws TokenRefused             when the Hub refuses the token for a repo whose public card says it isn't gated
      * @throws Refused                  for a repo without a GGUF model ({@link #NOT_GGUF}), a card naming an
      *                                  architecture llama.cpp doesn't run ({@link #ARCHITECTURE}), or a GGUF whose header
@@ -152,6 +160,9 @@ final class Lookups {
      */
     Map<String, Object> lookup(String name, String token) throws IOException {
         ModelRef ref = reference(name);
+        if (offline) throw new HubException(HubException.Reason.OFFLINE, ref.repo(), ref.repo() + " can't be looked up:"
+                + " HF_HUB_OFFLINE is set, so Studio doesn't ask Hugging Face. Unset it to look a model up, or run one"
+                + " already downloaded.");
         if (endpoint == null) throw new IllegalArgumentException("the Hub's address (HF_ENDPOINT) isn't usable");
         RepoIndex index = indexes.apply(endpoint, token);
         RepoIndex.RepoInfo info;
@@ -288,7 +299,7 @@ final class Lookups {
      * stands as the Hub gave it.
      */
     TokenRefused tokenRefused(HubException e, TokenFrom from) {
-        if (from == null || e.reason() != HubException.Reason.ACCESS_DENIED || e.repo() == null || endpoint == null) return null;
+        if (from == null || e.reason() != HubException.Reason.ACCESS_DENIED || e.repo() == null || endpoint == null || offline) return null;
         return ungated(card(e.repo(), "main").json()) ? new TokenRefused(e.repo(), endpoint, from) : null;
     }
 
