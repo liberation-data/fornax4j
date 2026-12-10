@@ -264,10 +264,12 @@ non-streaming request runs to the end.
 
 `input` is a string or a list of up to 2048 (as OpenAI's), none empty (token arrays aren't taken). The model is `qwen3-embedding-0.6b` (Qwen3-Embedding
 0.6B, 1024 dimensions) unless a request names another: `bge-m3` (multilingual, 1024 dimensions; the llama.cpp engine runs it, `--engine jitllm` doesn't, as jitllm has no
-BERT models, though it downloads one it doesn't have before refusing it), or an embedding GGUF
+BERT models, though it downloads one it doesn't have before refusing it), `nomic-embed-text-v1.5` (English,
+768 dimensions; a BERT model too: llama.cpp engine only; see
+[nomic-embed-text](/docs/guides/embeddings/#nomic-embed-text)), or an embedding GGUF
 by `org/name:TAG` or path (one the server was started with, or any with `--allow-downloads`). `dimensions` keeps
-the first n and normalises them again, which Qwen3-Embedding is trained for; bge-m3 isn't, so leave `dimensions` out
-for it. `encoding_format: "base64"`, which the
+the first n and normalises them again, which Qwen3-Embedding and nomic-embed-text (512, 256, 128 or 64) are trained
+for; bge-m3 isn't, so leave `dimensions` out for it. `encoding_format: "base64"`, which the
 OpenAI clients ask for by default, is supported. Vectors are normalised, so a dot product is the cosine similarity.
 `usage` counts the tokens the texts took, as OpenAI's does (`prompt_tokens` and `total_tokens`, the same).
 

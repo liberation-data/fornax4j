@@ -664,7 +664,10 @@ class PullsTest {
         @SuppressWarnings("unchecked") var ids = standard.catalogue().stream().map(m -> ((Map<String, Object>) m).get("id")).toList();
         assertFalse(ids.contains("bge-m3") || ids.contains("qwen3-embedding-0.6b"), ids.toString());
         assertTrue(ids.containsAll(List.of("qwen3-4b", "grounding-dino-tiny", "silero-vad")), ids.toString());
-        assertEquals(org.liberationdata.fornax.hub.ModelCatalog.all().size() - 2, ids.size(), "all but the two embedding sets");
+        long embedding = org.liberationdata.fornax.hub.ModelCatalog.all().stream()
+                .filter(m -> m.kind() == org.liberationdata.fornax.hub.ModelSet.Kind.EMBEDDING).count();
+        assertEquals(org.liberationdata.fornax.hub.ModelCatalog.all().size() - embedding, ids.size(),
+                "all but the embedding sets");
         for (String id : List.of("bge-m3", "Qwen3-Embedding-0.6B")) {
             var e = assertThrows(IllegalArgumentException.class, () -> standard.id(id));
             assertTrue(e.getMessage().endsWith(" isn't downloaded to this computer: Studio runs embedding models on a Fornax4j "

@@ -448,6 +448,16 @@ public final class LlamaModel implements FailableModel {
          */
         BGE_M3("ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf", null, false, false, "9eba04c5d75ba5a1595e45de734d36bef4e5cb98",
                 "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"),
+        /**
+         * Nomic nomic-embed-text-v1.5 (Q8_0, 146 MB): 768-dimension English text embeddings, mean pooled, 2048 tokens
+         * here (8192 with RoPE scaling). It was trained with a prefix on every text: {@code "search_query: "} on a
+         * query, {@code "search_document: "} on a document ({@link EmbedOptions#nomicQuery},
+         * {@link EmbedOptions#nomicDocument}). Its vectors can be cut to their first 512, 256, 128 or 64 numbers
+         * (Matryoshka), normalised again after cutting. Pinned to the commit and sha256 its catalogue set
+         * ({@code nomic-embed-text-v1.5}) pins. Apache-2.0.
+         */
+        NOMIC_EMBED_TEXT_V1_5("nomic-ai/nomic-embed-text-v1.5-GGUF", "nomic-embed-text-v1.5.Q8_0.gguf", null, false, false,
+                "0188c9bf409793f810680a5a431e7b899c46104c", "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7"),
         /** Qwen3-Reranker 0.6B (Q8_0): scores how well a document answers a query; load it in {@link Mode#RERANK}. Apache-2.0. */
         QWEN3_RERANKER_0_6B("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "qwen3-reranker-0.6b-q8_0.gguf", null),
         /**
@@ -691,6 +701,15 @@ public final class LlamaModel implements FailableModel {
          * with a title is better embedded as {@code "title: " + title + " | text: " + content}, with no prefix.
          */
         public static EmbedOptions gemmaDocument() { return new EmbedOptions("title: none | text: ", true); }
+
+        /** For a search query, nomic-embed-text's prefix: {@code "search_query: "}, which it was trained with. */
+        public static EmbedOptions nomicQuery() { return new EmbedOptions("search_query: ", true); }
+
+        /**
+         * For a document to be searched, nomic-embed-text's prefix: {@code "search_document: "}. Its others, on every
+         * text compared: {@code "classification: "} and {@code "clustering: "} ({@link #withPrefix}).
+         */
+        public static EmbedOptions nomicDocument() { return new EmbedOptions("search_document: ", true); }
 
         public EmbedOptions withPrefix(String p) { return new EmbedOptions(p, normalize); }
         public EmbedOptions withNormalize(boolean n) { return new EmbedOptions(prefix, n); }
