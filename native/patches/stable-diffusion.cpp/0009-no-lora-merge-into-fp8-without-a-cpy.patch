@@ -1,9 +1,9 @@
 stable-diffusion.cpp: refuse lora_apply_mode=merge where the backend can't write the weights back.
 
-"merge" ("immediately" before sd.cpp's #2559) merges a LoRA into the weights whatever their type, and the write-back is a CPY from F32. Vulkan has none
-to fp8, so ggml's scheduler aborted the process ("pre-allocated tensor ... that cannot run the operation"): FLUX.2
-[klein] fp8 with any LoRA. Upstream's #2431 (formerly Fornax's patch 0002) makes "auto" choose forward there; a caller who asks
-for "merge" is now refused, as for weights split by row.
+"merge" ("immediately" before sd.cpp's #2559) merges a LoRA into the weights whatever their type, and the write-back
+is a CPY from F32. Vulkan has none to fp8, so ggml's scheduler aborted the process ("pre-allocated tensor ... that
+cannot run the operation"): FLUX.2 [klein] fp8 with any LoRA. Upstream's #2431 (formerly Fornax's patch 0002) makes
+"auto" choose forward there; a caller who asks for "merge" is now refused, as for weights split by row.
 
 diff --git a/src/dgl/models/model_runtime.cpp b/src/dgl/models/model_runtime.cpp
 index 2dcee9f..9c2d2dd 100644

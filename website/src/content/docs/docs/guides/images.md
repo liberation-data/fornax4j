@@ -225,8 +225,8 @@ have a trigger word, like `PXART4` above, which goes in the prompt.
 By default the engine merges a LoRA into the weights before sampling when it can, and applies it at run time
 for quantized weights and for fp8 weights the backend can't merge into (E5M2 everywhere, E4M3 on Vulkan and
 Metal). `.set("lora_apply_mode", "forward")` (or `"merge"`; the older `"at_runtime"` and `"immediately"` still
-work, though stable-diffusion.cpp deprecates them) on the `Config` chooses for you; `merge` is refused for fp8 weights on a backend that can't write to them, as
-Vulkan can't.
+work, though stable-diffusion.cpp deprecates them) on the `Config` chooses for you; `merge` is refused for fp8
+weights on a backend that can't write to them, as Vulkan can't.
 
 ### Qwen-Image-Edit with the Lightning LoRA
 

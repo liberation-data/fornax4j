@@ -15,8 +15,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * A LoRA merged into FLUX.2 [klein] 4B's fp8 weights, when its files are in the Hugging Face cache; skipped otherwise.
- * Vulkan can't write F32 back to fp8, and asking for the merge ({@code lora_apply_mode=merge}, "immediately" before sd.cpp's #2559) aborted
- * the process.
+ * Vulkan can't write F32 back to fp8, and asking for the merge ({@code lora_apply_mode=merge}, "immediately" before
+ * sd.cpp's #2559) aborted the process.
  */
 class LoraMergeIT {
     @TempDir Path dir;
