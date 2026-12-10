@@ -140,7 +140,7 @@ class JitLlmProviderTest {
         try (var p = provider(1)) {
             var runtime = LocalRuntime.in(shared);
             String chat = Files.write(Files.createDirectories(dir.resolve("models")).resolve("chat.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3",
-                    "qwen3.context_length", 32768)).toString();
+                    "qwen3.context_length", 32768, "tokenizer.ggml.model", "gpt2")).toString();
             for (var action : List.of(LocalProvider.Action.LOAD, LocalProvider.Action.PIN)) {
                 var refused = assertThrows(org.liberationdata.fornax.api.ContextLengthException.class,
                         () -> p.manage(chat, action, 4096), action.toString());
