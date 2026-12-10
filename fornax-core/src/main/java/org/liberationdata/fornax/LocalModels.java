@@ -220,6 +220,12 @@ public final class LocalModels {
         return remember(name, GgufHeader.read(gguf));
     }
 
+    /**
+     * What {@link #noUse} said of a name's own file when {@link #use(String)} or {@link #reread} last read it: empty for
+     * a model to run, and for one whose file hasn't been read (not here yet, or a catalogue set's).
+     */
+    public Optional<String> noUseOf(String name) { return Optional.ofNullable(noUse.get(name)); }
+
     /** What a name's own file, whose header this is, says it is for, and whether it is one to run at all, remembered. */
     private Capability remember(String name, Map<String, Object> header) {
         Capability use = use(name, header);

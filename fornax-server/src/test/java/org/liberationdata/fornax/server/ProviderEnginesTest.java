@@ -160,6 +160,25 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * Started with an image, video or speech model's GGUF by path ({@code -m}): refused at start as a request is, with
+     * what it is, not as a use no engine here runs, and not listed by {@code GET /v1/models} (#707).
+     */
+    @Test void startedWithADiffusionFileItIsRefusedForWhatItIs() throws Exception {
+        for (Object[] header : List.<Object[]>of(new Object[]{"general.architecture", "ltxv"},
+                new Object[]{"general.architecture", "flux"},
+                new Object[]{"general.architecture", "zonos3", "tokenizer.ggml.model", "gpt2"})) {
+            String path = gguf(header[1] + "-Q8_0.gguf", header).toString();
+            try (var e = engines(false, path)) {
+                assertEquals(List.of(), e.models().stream().map(m -> m.id()).filter(path::equals).toList(), path);
+                ApiError x = assertThrows(ApiError.class, e::warm, path);
+                assertEquals(400, x.status, path);
+                assertTrue(x.getMessage().startsWith(path + " is " + (header[1].equals("zonos3") ? "a text-to-speech model"
+                        : "the weights of an image or video model")), x.getMessage());
+            }
+        }
+    }
+
     /** Started with an embedding model known by name, though its name doesn't say so: listed and picked as one. */
     @Test void anEmbeddingKnownByNameIsListedAndPickedAsOne() {
         try (var e = engines(false, "BGE-M3")) {
