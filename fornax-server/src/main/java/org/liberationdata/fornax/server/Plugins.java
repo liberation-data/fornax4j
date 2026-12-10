@@ -99,6 +99,8 @@ final class Plugins implements AutoCloseable {
     private final Object lock = new Object();
     /** Set as stopping begins: no plugin starts after it. */
     private boolean closing;
+    /** Set as the first {@link #start} begins: a second starts none again. */
+    private boolean begun;
 
     private Plugins(List<Loaded> loaded, Path copies, Consumer<String> log) {
         this.loaded = List.copyOf(loaded);
@@ -233,7 +235,7 @@ final class Plugins implements AutoCloseable {
     }
 
     /**
-     * Starts each plugin in turn, with what it is given of the server.
+     * Starts each plugin in turn, with what it is given of the server; once, as a second call returns doing nothing.
      *
      * @throws IllegalStateException naming the plugin, for one whose start throws, or once {@link #stop} has begun
      *                               (none starts after it; one starting as it begins is waited for and stopped
@@ -241,6 +243,10 @@ final class Plugins implements AutoCloseable {
      *                               close calls
      */
     void start(Host host) {
+        synchronized (lock) {
+            if (begun) return;
+            begun = true;
+        }
         for (Loaded l : loaded) {
             synchronized (lock) {
                 if (closing) throw new IllegalStateException("the server closed before plugin " + l.name() + " started");

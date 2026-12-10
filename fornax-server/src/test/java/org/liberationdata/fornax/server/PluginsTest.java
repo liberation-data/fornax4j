@@ -287,6 +287,18 @@ class PluginsTest {
         assertEquals(3, lifecycle().size());
     }
 
+    @Test void aSecondStartStartsNoPluginAgain() throws Exception {
+        Path jar = PluginJars.jar(dir, "echo");
+        server = builder(PluginJars.file(dir, PluginJars.entry("echo", jar, key))).build().start();
+        var fornax = context().fornax();
+        assertThrows(IllegalStateException.class, server::start);   // the HTTP server's own refusal, as before plugins
+        assertEquals(List.of("start echo"), lifecycle());
+        assertFalse(engines.closed, "a second start leaves the server running");
+        server.close();
+        assertEquals(List.of("start echo", "stop echo", "engines closed"), lifecycle());
+        assertThrows(IllegalStateException.class, fornax::models);
+    }
+
     @Test void aServerClosedBeforeItStartsStartsNoPlugin() throws Exception {
         Path jar = PluginJars.jar(dir, "echo");
         FornaxServer s = builder(PluginJars.file(dir, PluginJars.entry("echo", jar, key))).build();
