@@ -27,7 +27,7 @@ experiments: in our few comparisons it wasn't the better one, and its sound was 
 
 ## With fornax-api
 
-`VideoMaker` makes a clip in a few lines, as Fornax Studio does: you give a prompt (and, if you like, a first frame),
+`VideoMaker` makes a clip in a few lines, as Fornax4j Studio does: you give a prompt (and, if you like, a first frame),
 and get an mp4 back. It runs each set's recommended recipe: the distilled set's [two-stage recipe](#the-two-stage-recipe)
 and dev's one pass, with Studio's defaults. Add `org.fornax4j:fornax-sd` (or `org.fornax4j:fornax`), and install
 **ffmpeg**, which makes the mp4 (on the `PATH`, or where Homebrew puts it). Without ffmpeg a call fails at once, naming
