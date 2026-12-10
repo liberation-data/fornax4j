@@ -3,7 +3,7 @@ ltx: fit the first and last frames with Lanczos and antialiasing, not nearest ne
 The LTX template fits a keyframe to the generation size with fit_canvas(..., mode = "nearest"). If the frame is larger
 than the video, nearest neighbour drops pixels, so fine patterns alias. For example, a two-stage draft gets its first
 frame at the refine size and halves it. The aliasing shows as blockiness in the draft, and the refine keeps it.
-fit_keyframe crops the frame as fit_canvas does, then scales it with tensor::interpolate's Lanczos with antialias = true.
+fit_keyframe crops the frame as fit_canvas does, then scales it with tensor::interpolate's Lanczos, antialias = true.
 A frame that is already the right size is unchanged.
 
 diff --git a/src/api/templates/video_helpers.dgl b/src/api/templates/video_helpers.dgl
