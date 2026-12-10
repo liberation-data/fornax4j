@@ -35,10 +35,10 @@ class CatalogTest {
     }
 
     @Test void findsChatModelsButNotTheSongEnginesOrEmbedders() throws Exception {
-        file("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", 10);
-        file("Qwen/Qwen3-0.6B-GGUF", "b", "Qwen3-0.6B-Q8_0.gguf", 10);  // the same file in a second snapshot
-        file("big/Model-GGUF", "a", "q4/Model-Q4-00001-of-00002.gguf", 5);
-        file("big/Model-GGUF", "a", "q4/Model-Q4-00002-of-00002.gguf", 7);
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
+        bytes("Qwen/Qwen3-0.6B-GGUF", "b", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());  // the same file in a second snapshot
+        bytes("big/Model-GGUF", "a", "q4/Model-Q4-00001-of-00002.gguf", ModelFiles.chat(5));
+        file("big/Model-GGUF", "a", "q4/Model-Q4-00002-of-00002.gguf", 7);   // its header isn't read: the first part's says
         file("Serveurperso/ACE-Step-1.5-GGUF", "a", "acestep-v15-turbo-Q8_0.gguf", 1);
         file("some/Embedder-GGUF", "a", "Qwen3-Embedding-0.6B-Q8_0.gguf", 1);
         file("some/safetensors", "a", "model.safetensors", 1);
@@ -47,26 +47,26 @@ class CatalogTest {
         assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf", "chat:big/Model-GGUF/q4/Model-Q4-00001-of-00002.gguf"),
                 chat.stream().map(Catalog.Model::id).sorted().toList());
         var sharded = chat.stream().filter(m -> m.id().contains("big")).findFirst().orElseThrow();
-        assertEquals(12, sharded.sizeBytes());
+        assertEquals(ModelFiles.chat(5).length + 7, sharded.sizeBytes());
         assertEquals("Model-Q4", sharded.name());
         assertTrue(sharded.available());
     }
 
     @Test void aChatModelInSeveralSnapshotsIsRefsMains() throws Exception {
-        file("some/Model-GGUF", "a", "Model-Q4.gguf", 3);
-        file("some/Model-GGUF", "b", "Model-Q4.gguf", 5);
+        bytes("some/Model-GGUF", "a", "Model-Q4.gguf", ModelFiles.chat(3));
+        bytes("some/Model-GGUF", "b", "Model-Q4.gguf", ModelFiles.chat(5));
         Path refs = root.resolve("models--some--Model-GGUF/refs");
         Files.createDirectories(refs);
         Files.writeString(refs.resolve("main"), "b");
 
         List<Catalog.Model> chat = new Catalog(root).chatModels();
         assertEquals(List.of("chat:some/Model-GGUF/Model-Q4.gguf"), chat.stream().map(Catalog.Model::id).toList());
-        assertEquals(5, chat.get(0).sizeBytes(), "refs/main's snapshot, not the first in order");
+        assertEquals(ModelFiles.chat(5).length, chat.get(0).sizeBytes(), "refs/main's snapshot, not the first in order");
     }
 
     @Test void speechModelsAreNotChatModelsThoughTheirArchitectureIs() throws Exception {
         // Soprano (text to speech) is a qwen3 GGUF; its projector makes audio. Qwen3-ASR's takes audio.
-        file("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", 10);
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
         bytes("ggml-org/Soprano-1.1-80M-GGUF", "a", "Soprano-1.1-80M-F32.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
         bytes("ggml-org/Soprano-1.1-80M-GGUF", "a", "mmproj-Soprano-1.1-80M-F16.gguf",
                 GgufHeaderTest.gguf("clip.has_gen_audio_encoder", true, "clip.gen.audio.projector_type", "soprano"));
@@ -91,7 +91,7 @@ class CatalogTest {
      * every architecture of the rule lookups and the server share ({@link GgufHeader#ENCODER_ARCHITECTURES}, #590).
      */
     @Test void textEncodersAreNotChatModels() throws Exception {
-        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
         bytes("city96/umt5-xxl-encoder-gguf", "a", "umt5-xxl-encoder-Q8_0.gguf",
                 GgufHeaderTest.gguf("general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"));
         for (String arch : GgufHeader.ENCODER_ARCHITECTURES)
@@ -102,7 +102,7 @@ class CatalogTest {
 
     /** An embedding model or reranker whose file name doesn't say so is told by its header's pooling type. */
     @Test void embeddersAndRerankersAreNotChatModelsWhateverTheirNames() throws Exception {
-        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
         bytes("some/bge-m3-GGUF", "a", "bge-m3-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
         bytes("some/Scorer-GGUF", "a", "Scorer-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
         // a split GGUF: only its first part has the metadata, the rest their split keys
@@ -115,7 +115,7 @@ class CatalogTest {
 
     /** A stem-separation model (HTDemucs) has no pooling type, but its stems.cpp header says it is no chat model. */
     @Test void stemsModelsAreNotChatModels() throws Exception {
-        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
         bytes("thepatch/htdemucs-GGUF", "a", "htdemucs-42M-v1.0-F32.gguf",
                 GgufHeaderTest.gguf("general.architecture", "htdemucs", "stems.model", "htdemucs", "stems.samplerate", 44100));
         bytes("some/Separators-GGUF", "a", "kim-F16.gguf", GgufHeaderTest.gguf("general.architecture", "mel_band_roformer",
@@ -181,7 +181,7 @@ class CatalogTest {
      * rule the server, the lookups and fornax pull share (#707, #706); a language model's beside them is.
      */
     @Test void diffusionTtsAndTokenizerlessGgufsAreNotChatModels() throws Exception {
-        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
         bytes("someone/LTX-Video-GGUF", "a", "ltx-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "ltxv"));
         bytes("someone/Flux-GGUF", "a", "flux1-dev-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "flux"));
         bytes("someone/Wan-GGUF", "a", "wan-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "wan"));
@@ -192,9 +192,64 @@ class CatalogTest {
                 new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
     }
 
+    /**
+     * A {@code .gguf} whose header can't be read (bytes that aren't a GGUF, or none) is no chat model, whatever its name:
+     * llama.cpp couldn't load it. It is listed apart, with why, as {@code fornax list} says it is unknown (#715).
+     */
+    @Test void aGgufWhoseHeaderCantBeReadIsNoChatModelButListedWithWhy() throws Exception {
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
+        bytes("acme/Blob-GGUF", "a", "Blob-Q4_K_M.gguf", ModelFiles.unreadable(100));
+        bytes("acme/Empty-GGUF", "a", "Empty-Q4_K_M.gguf", ModelFiles.unreadable(0));
+        var catalog = new Catalog(root);
+        assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"), catalog.chatModels().stream().map(Catalog.Model::id).toList());
+        assertEquals(List.of(
+                        new Catalog.Unreadable("acme/Blob-GGUF", "Blob-Q4_K_M.gguf", path("acme/Blob-GGUF", "a", "Blob-Q4_K_M.gguf"),
+                                "its GGUF header can't be read: Blob-Q4_K_M.gguf isn't a GGUF"),
+                        new Catalog.Unreadable("acme/Empty-GGUF", "Empty-Q4_K_M.gguf", path("acme/Empty-GGUF", "a", "Empty-Q4_K_M.gguf"),
+                                "its GGUF header can't be read: Empty-Q4_K_M.gguf isn't a GGUF")),
+                catalog.unreadable());
+        assertTrue(catalog.find("chat:acme/Blob-GGUF/Blob-Q4_K_M.gguf").isEmpty(), "nothing to load by its id");
+    }
+
+    /**
+     * A chat model's header cut short (a download that stopped, a damaged copy) is unreadable too, though what comes
+     * before the cut is a chat model's architecture: llama.cpp refuses it, so Studio doesn't offer it (#715).
+     */
+    @Test void aHeaderCutShortIsUnreadableToo() throws Exception {
+        byte[] chat = ModelFiles.chat();
+        bytes("acme/Cut-GGUF", "a", "Cut-Q4_K_M.gguf", java.util.Arrays.copyOf(chat, chat.length - 2));   // in its tokenizer's name
+        // and cut after its tokenizer, in the table of tensors the header promises
+        byte[] promised = ModelFiles.chat();
+        java.nio.ByteBuffer.wrap(promised).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(8, 1);   // one tensor, not none
+        bytes("acme/Tensorless-GGUF", "a", "Tensorless-Q4_K_M.gguf", promised);
+        var catalog = new Catalog(root);
+        assertEquals(List.of(), catalog.chatModels());
+        assertEquals(List.of("acme/Cut-GGUF its GGUF header can't be read: cut short",
+                        "acme/Tensorless-GGUF its GGUF header can't be read: cut short"),
+                catalog.unreadable().stream().map(u -> u.repo() + " " + u.reason()).toList());
+        assertEquals("qwen3", GgufHeader.architecture(catalog.header(path("acme/Cut-GGUF", "a", "Cut-Q4_K_M.gguf"))).orElse(null),
+                "what comes before the cut is still read, for the rest of the scan");
+    }
+
+    /** A file Studio finds by its name (a projector, a song engine's, a split model's later parts) isn't read, so isn't listed. */
+    @Test void onlyAFileThatWouldBeAChatModelIsListedAsUnreadable() throws Exception {
+        file("acme/Model-GGUF", "a", "mmproj-F16.gguf", 10);
+        file("acme/Model-GGUF", "a", "Model-Embedding-Q8_0.gguf", 10);
+        bytes("acme/Model-GGUF", "a", "Model-Q4-00001-of-00002.gguf", ModelFiles.chat());
+        file("acme/Model-GGUF", "a", "Model-Q4-00002-of-00002.gguf", 10);
+        file("Serveurperso/ACE-Step-1.5-GGUF", "a", "acestep-v15-turbo-Q8_0.gguf", 10);
+        var catalog = new Catalog(root);
+        assertEquals(List.of("chat:acme/Model-GGUF/Model-Q4-00001-of-00002.gguf"), catalog.chatModels().stream().map(Catalog.Model::id).toList());
+        assertEquals(List.of(), catalog.unreadable());
+    }
+
+    private Path path(String repo, String snapshot, String file) {
+        return root.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(pinned(repo, file, snapshot)).resolve(file);
+    }
+
     @Test void ernieImagesDiffusionGgufIsNotAChatModelButItsMinistralEncoderIs() throws Exception {
         file("unsloth/ERNIE-Image-Turbo-GGUF", "a", "ernie-image-turbo-Q8_0.gguf", 4);
-        file("unsloth/Ministral-3-3B-Instruct-2512-GGUF", "a", "Ministral-3-3B-Instruct-2512-Q8_0.gguf", 2);
+        bytes("unsloth/Ministral-3-3B-Instruct-2512-GGUF", "a", "Ministral-3-3B-Instruct-2512-Q8_0.gguf", ModelFiles.chat());
         file("Comfy-Org/flux2-dev", "a", "split_files/vae/flux2-vae.safetensors", 1);
         var catalog = new Catalog(root);
         // Ministral 3 3B Instruct chats in its own right, as well as encoding ERNIE's prompts.
@@ -259,7 +314,7 @@ class CatalogTest {
 
     @Test void qwen35ChatsAndIsInInspectButItsMmprojIsNotAChatModel() throws Exception {
         var w = LlamaModel.Weights.QWEN3_5_4B;
-        file(w.repo, "a", w.modelFile, 4);
+        bytes(w.repo, "a", w.modelFile, ModelFiles.chat());
         file(w.repo, "a", w.mmprojFile, 1);
         var catalog = new Catalog(root);
         assertEquals(List.of("chat:" + w.repo + "/" + w.modelFile), catalog.chatModels().stream().map(Catalog.Model::id).toList());
@@ -320,10 +375,10 @@ class CatalogTest {
      * any other chat model's are its template's once it is here, and none beyond chat until then.
      */
     @Test void aChatModelCallsToolsAsTheCatalogueDeclaresOrItsTemplateSays() throws Exception {
-        file("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", 10);
-        file("unsloth/Qwen3-4B-Instruct-2507-GGUF", "a", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", 10);
-        file("acme/Plain-GGUF", "a", "Plain-Q4.gguf", 10);
-        file("acme/Silent-GGUF", "a", "Silent-Q4.gguf", 10);
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
+        bytes("unsloth/Qwen3-4B-Instruct-2507-GGUF", "a", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", ModelFiles.chat());
+        bytes("acme/Plain-GGUF", "a", "Plain-Q4.gguf", ModelFiles.chat());
+        bytes("acme/Silent-GGUF", "a", "Silent-Q4.gguf", ModelFiles.chat());
         var catalog = new Catalog(root);
         List<Path> read = new java.util.concurrent.CopyOnWriteArrayList<>();
         java.util.function.Function<Path, Set<Capability>> template = gguf -> {

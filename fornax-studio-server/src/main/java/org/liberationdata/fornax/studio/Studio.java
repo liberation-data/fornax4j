@@ -345,6 +345,8 @@ final class Studio implements AutoCloseable, ModelListing {
         var status = memory();
         status.put("cacheRoot", catalog.root().toString());
         status.put("models", models);
+        status.put("unreadable", catalog.unreadable().stream().map(u -> Json.obj("repo", u.repo(), "file", u.file(),
+                "path", u.path().toString(), "reason", u.reason())).toList());
         return status;
     }
 

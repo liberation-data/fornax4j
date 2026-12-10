@@ -14,7 +14,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -45,8 +44,8 @@ class PlacementRoutesTest {
     @BeforeEach void start() throws Exception {
         remote = new StubFornaxServer();
         Path cache = dir.resolve("hub");
-        put(cache, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf");
-        put(cache, "someone/Other-GGUF", "other-Q8_0.gguf");
+        ModelFiles.put(cache, "Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
+        ModelFiles.put(cache, "someone/Other-GGUF", "other-Q8_0.gguf", ModelFiles.chat());
         put(cache, "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
         put(cache, "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
         put(cache, "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
@@ -66,11 +65,8 @@ class PlacementRoutesTest {
         remote.close();
     }
 
-    private static void put(Path cache, String repo, String file) throws Exception {
-        Path p = cache.resolve("models--" + repo.replace("/", "--")).resolve("snapshots").resolve(CatalogTest.pinned(repo, file, "abc")).resolve(file);
-        Files.createDirectories(p.getParent());
-        Files.write(p, new byte[100]);
-    }
+    /** A file whose content isn't read: a preset's, which Studio finds by its name. */
+    private static void put(Path cache, String repo, String file) throws Exception { ModelFiles.put(cache, repo, file, new byte[100]); }
 
     private HttpResponse<String> call(String method, String path, String body) throws Exception {
         var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(20));

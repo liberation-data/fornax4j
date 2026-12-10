@@ -33,7 +33,8 @@ import java.util.stream.Stream;
  * <ul>
  *   <li><b>chat</b>: every GGUF language model in the cache (llama.cpp), found by scanning it, but the speech-only models
  *       (whose mmproj makes or transcribes audio, and doesn't also chat), embedders, rerankers, stem-separation models
- *       and the text encoders image and video models use;</li>
+ *       and the text encoders image and video models use; a {@code .gguf} whose header can't be read isn't one, and is
+ *       listed apart, with why ({@link #unreadable});</li>
  *   <li><b>image</b>, <b>song</b> and <b>video</b>: the presets the Fornax examples use (stable-diffusion.cpp, ACE-Step,
  *       YuE2, LTX-2.5), each a set of files, available when all of them are downloaded;</li>
  *   <li><b>vision</b>: the vision language models Fornax knows by name ({@link LlamaModel.Weights}), each a GGUF and its
@@ -180,7 +181,15 @@ final class Catalog {
     /** The headers read, by file, with the size and time it had: a listing reopens only a file that has changed since. */
     private final Map<Path, Header> headers = new java.util.concurrent.ConcurrentHashMap<>();
 
-    private record Header(long size, java.nio.file.attribute.FileTime modified, Map<String, Object> metadata) {}
+    /** {@code unreadable}: why the header can't be read whole ({@link #reason}), or null when it can. */
+    private record Header(long size, java.nio.file.attribute.FileTime modified, Map<String, Object> metadata, String unreadable) {}
+
+    /**
+     * A {@code .gguf} the chat scan found whose GGUF header can't be read (the file isn't a GGUF, or its header is cut
+     * short or damaged), so llama.cpp can't load it: not offered as a chat model, but listed, so the person sees what is
+     * wrong with it (#715). {@code file} is its path in the repo, {@code path} where it is, {@code reason} why, in words.
+     */
+    record Unreadable(String repo, String file, Path path, String reason) {}
 
     Catalog(Path root) { this(root, List.of()); }
 
@@ -213,18 +222,47 @@ final class Catalog {
     // ---- chat: scanned ----
 
     /** A file's metadata, as {@link GgufHeader#read} gives it, from {@link #headers} while the file is unchanged. */
-    Map<String, Object> header(Path file) {
+    Map<String, Object> header(Path file) { return read(file).metadata(); }
+
+    /**
+     * The file's header, read whole ({@link GgufHeader#contents}: its metadata and its tensors' table) the first time and
+     * again only once the file has changed; one that can't be read whole has the metadata before the damage, as
+     * {@link GgufHeader#read} gives it, and why.
+     */
+    private Header read(Path file) {
         java.nio.file.attribute.BasicFileAttributes now;
         try { now = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class); }   // through the cache's link
-        catch (IOException gone) { headers.remove(file); return Map.of(); }
+        catch (IOException gone) { headers.remove(file); return new Header(-1, null, Map.of(), reason(gone)); }
         Header h = headers.get(file);
-        if (h != null && h.size() == now.size() && h.modified().equals(now.lastModifiedTime())) return h.metadata();
-        Map<String, Object> read = GgufHeader.read(file);
-        headers.put(file, new Header(now.size(), now.lastModifiedTime(), read));
+        if (h != null && h.size() == now.size() && h.modified().equals(now.lastModifiedTime())) return h;
+        Header read;
+        try { read = new Header(now.size(), now.lastModifiedTime(), GgufHeader.contents(file).metadata(), null); }
+        catch (IOException e) { read = new Header(now.size(), now.lastModifiedTime(), GgufHeader.read(file), reason(e)); }
+        headers.put(file, read);
         return read;
     }
 
-    List<Model> chatModels() {
+    /** Why a header can't be read, in words, from what {@link GgufHeader#contents} threw. */
+    private static String reason(IOException e) {
+        String why = e instanceof java.io.EOFException || e.getMessage() == null ? "cut short" : e.getMessage();
+        return "its GGUF header can't be read: " + why;
+    }
+
+    List<Model> chatModels() { return scan(new ArrayList<>()); }
+
+    /**
+     * The {@code .gguf} files the chat scan finds whose GGUF header can't be read, which it doesn't offer as chat models,
+     * each with why, in the scan's order. The catalogue's own files, projectors, embedders and the like by their names,
+     * and a split model's shards after its first, aren't scanned, so aren't listed.
+     */
+    List<Unreadable> unreadable() {
+        List<Unreadable> out = new ArrayList<>();
+        scan(out);
+        return out;
+    }
+
+    /** The chat models in the cache, adding to {@code unreadable} each {@code .gguf} whose header can't be read. */
+    private List<Model> scan(List<Unreadable> unreadable) {
         List<Model> out = new ArrayList<>();
         if (!Files.isDirectory(root)) return out;
         try (Stream<Path> repos = Files.list(root)) {
@@ -241,19 +279,25 @@ final class Catalog {
                 for (var e : files.entrySet()) {
                     String file = e.getKey();
                     String base = Path.of(file).getFileName().toString();
+                    if (NOT_CHAT_FILE.matcher(base).matches()) continue;
+                    var shard = SHARD.matcher(base);
+                    if (shard.matches() && !shard.group(2).equals("00001")) continue;   // the first shard names the model
+                    // A file with no header to read isn't a GGUF llama.cpp loads: listed apart, with why, not as chat
+                    // (#715), as fornax list says it is unknown
+                    Header header = read(e.getValue());
+                    if (header.unreadable() != null) {
+                        unreadable.add(new Unreadable(repo, file, e.getValue(), header.unreadable()));
+                        continue;
+                    }
                     // a chat model only by the rule lookups, the server and fornax pull share (#707): a language model
                     // llama.cpp's chat path loads, by its header. Not an embedder or reranker, by its name or its
                     // header's pooling type, which no chat model has (fornax-studio#152, #589); a stem-separation model;
                     // a text encoder that an image or video model uses (#590); an image, video or speech model's file;
-                    // or one whose header doesn't say (no tokenizer), whatever its name. A file with no header to read
-                    // isn't a GGUF llama.cpp loads, and says so when it is run, as before
-                    Map<String, Object> h = header(e.getValue());
-                    if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(h).isPresent() || !h.isEmpty()
-                            && ModelKinds.use(h).orElse(null) != Capability.CHAT) continue;
-                    var shard = SHARD.matcher(base);
+                    // or one whose header doesn't say (no tokenizer), whatever its name
+                    Map<String, Object> h = header.metadata();
+                    if (GgufHeader.embedding(h).isPresent() || ModelKinds.use(h).orElse(null) != Capability.CHAT) continue;
                     List<Part> parts = new ArrayList<>();
                     if (shard.matches()) {
-                        if (!shard.group(2).equals("00001")) continue;
                         int n = Integer.parseInt(shard.group(3));
                         String dir = file.contains("/") ? file.substring(0, file.lastIndexOf('/') + 1) : "";
                         for (int k = 1; k <= n; k++) {

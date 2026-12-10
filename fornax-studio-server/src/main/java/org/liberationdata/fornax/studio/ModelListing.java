@@ -28,8 +28,10 @@ interface ModelListing {
      * {@code {state: downloading, progress}} or {@code {state: failed, code,
      * message, failure}}, failure in a download's error event's shape), with this computer's {@code budgetBytes},
      * {@code loadedBytes}, {@code gpu} and {@code stubs};
-     * {@code cacheRoot} for this computer's side; {@code server} for a server's, with {@code problem} when it couldn't
-     * be asked (its models then empty).
+     * {@code cacheRoot} for this computer's side; {@code unreadable}, on this computer's side the {@code .gguf} files
+     * in its cache that aren't listed as models because their GGUF header can't be read ({@link Catalog#unreadable}),
+     * each with {@code repo}, {@code file}, {@code path} and {@code reason} (in words), and empty on a server's;
+     * {@code server} for a server's, with {@code problem} when it couldn't be asked (its models then empty).
      */
     Map<String, Object> status();
 
