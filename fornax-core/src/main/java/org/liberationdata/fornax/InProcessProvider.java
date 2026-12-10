@@ -308,7 +308,8 @@ public abstract class InProcessProvider implements LocalProvider {
         // one that failed, of a model not on disk, as not loaded with why (a server's state.error), until the next starts
         for (Downloads.Status d : downloads) {
             Capability use = models.use(d.id());
-            if (use == null || !uses.contains(use) || !runs(ModelCatalog.byName(d.id()).orElse(null))) continue;
+            if (use == null || !uses.contains(use) || !runs(ModelCatalog.byName(d.id()).orElse(null))
+                    || models.noUseOf(d.id()).isPresent()) continue;   // no use to list it for, as above
             ModelInfo m = out.get(d.id());
             if (d.failed()) {   // once its model is on disk, by whatever route, the failure says nothing of it
                 if (m == null && !models.downloaded(d.id(), use))

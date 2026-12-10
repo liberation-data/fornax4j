@@ -445,6 +445,10 @@ class PullTest {
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("No command runs " + ref), out.toString(StandardCharsets.UTF_8));
         assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "chat"));
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("Try it: fornax chat " + ref), out.toString(StandardCharsets.UTF_8));
+        // --kind is for that pull's line only: the file is still no model to chat with, so fornax chat refuses it
+        var refused = assertThrows(Main.Failure.class, () -> Models.fetch(ref, java.util.EnumSet.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION),
+                "chat", true, hub(), new PrintStream(new java.io.ByteArrayOutputStream()), false));
+        assertTrue(refused.getMessage().startsWith(ref + " is a GGUF whose header doesn't say"), refused.getMessage());
         assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "EMBEDDING"));
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("Try it: fornax server -m " + ref + ", then POST /v1/embeddings"));
         assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "video"));

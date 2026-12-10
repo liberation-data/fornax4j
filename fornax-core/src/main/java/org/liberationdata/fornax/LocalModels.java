@@ -325,33 +325,7 @@ public final class LocalModels {
             case VIDEO -> Capability.VIDEO;
             default -> Capability.CHAT;
         };
-        var byHeader = ModelKinds.use(header);
-        if (byHeader.isPresent() && byHeader.get() != Capability.CHAT) return byHeader.get();
-        // a language model whose pooling type says it isn't an embedding model (none, or rank) is for chat
-        if (byHeader.isPresent() && GgufHeader.embedding(header).isPresent()) return Capability.CHAT;
-        String lower = name.toLowerCase(Locale.ROOT);
-        // only with no header to read: llama.cpp reranks only by a header's rank pooling, and stems.cpp separates only
-        // what its header says it can, so a GGUF here without either is neither, whatever its name; and only the
-        // model's own name, not a path's folders or a reference's org
-        if (header.isEmpty()) {
-            String own = ownName(name);
-            if (own.contains("demucs")) return Capability.STEMS;
-            if (own.contains("rerank")) return Capability.RERANK;
-        }
-        if (lower.contains("embed")) return Capability.EMBEDDING;
-        if (lower.contains("whisper") && !lower.endsWith(".gguf")) return Capability.TRANSCRIPTION;
-        return Capability.CHAT;
-    }
-
-    /**
-     * The part of a name that names the model, lower-cased, for {@link #use(String, Optional)} to read: a path's file
-     * name, not its folders (a chat GGUF kept in {@code ~/rerank-tests/}); a reference's repository name and tag, not
-     * its org (a chat model published by an org named for reranking); else the name.
-     */
-    private static String ownName(String name) {
-        if (ModelReferences.isPath(name)) return String.valueOf(Path.of(name).getFileName()).toLowerCase(Locale.ROOT);
-        return ModelRef.tryParse(name).map(r -> r.repo().substring(r.repo().indexOf('/') + 1) + ":" + Objects.toString(r.tag(), ""))
-                .orElse(name).toLowerCase(Locale.ROOT);
+        return ModelKinds.use(name, header).orElse(Capability.CHAT);   // the rule every caller shares
     }
 
     /** The GGUF a path or reference names, if it is on disk: the path's file, or the reference's in the cache. Never fetched. */

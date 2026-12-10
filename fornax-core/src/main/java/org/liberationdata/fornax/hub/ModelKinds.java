@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -66,6 +67,42 @@ public final class ModelKinds {
     }
 
     /**
+     * {@link #use(Map)} for a model by name, the one rule {@code LocalModels} and the kind of a pulled file share: what
+     * the header says, but for a language model whose pooling type isn't there to say it is no embedding model, which
+     * a name that says "embed" makes one, and a name that says "whisper" (not a {@code .gguf}) transcription; with no
+     * header to read, a name that says "demucs" (stem separation), "rerank", "embed" or "whisper" says so, only the
+     * model's own name for the first two, not a path's folders or a reference's org (llama.cpp reranks only by a
+     * header's rank pooling and stems.cpp separates only what its header says, so a header here without either is
+     * neither). Empty when nothing says; a caller that must name a use takes chat then.
+     */
+    public static Optional<Capability> use(String name, Map<String, Object> header) {
+        var byHeader = use(header);
+        if (byHeader.isPresent() && byHeader.get() != Capability.CHAT) return byHeader;
+        // a language model whose pooling type says it isn't an embedding model (none, or rank) is for chat
+        if (byHeader.isPresent() && GgufHeader.embedding(header).isPresent()) return byHeader;
+        if (header.isEmpty()) {
+            String own = ownName(name);
+            if (own.contains("demucs")) return Optional.of(Capability.STEMS);
+            if (own.contains("rerank")) return Optional.of(Capability.RERANK);
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.contains("embed")) return Optional.of(Capability.EMBEDDING);
+        if (lower.contains("whisper") && !lower.endsWith(".gguf")) return Optional.of(Capability.TRANSCRIPTION);
+        return byHeader;
+    }
+
+    /**
+     * The part of a name that names the model, lower-cased: a path's file name, not its folders (a chat GGUF kept in
+     * {@code ~/rerank-tests/}); a reference's repository name and tag, not its org (a chat model published by an org
+     * named for reranking); else the name.
+     */
+    private static String ownName(String name) {
+        if (ModelReferences.isPath(name)) return String.valueOf(Path.of(name).getFileName()).toLowerCase(Locale.ROOT);
+        return ModelRef.tryParse(name).map(r -> r.repo().substring(r.repo().indexOf('/') + 1) + ":" + java.util.Objects.toString(r.tag(), ""))
+                .orElse(name).toLowerCase(Locale.ROOT);
+    }
+
+    /**
      * What a repo's own description of itself says its model is for, from the snapshot it was pulled to: diffusers'
      * {@code model_index.json}, by its pipeline's class ({@code LTXPipeline}, {@code WanPipeline} and any
      * {@code ...VideoPipeline} make video; any other pipeline, but an audio one's, images); else {@code config.json}'s
@@ -120,7 +157,7 @@ public final class ModelKinds {
     public static Optional<Capability> use(String repo, String file, Path onDisk) {
         if (onDisk == null) return Optional.empty();
         if (GgufFiles.isGguf(file)) {
-            var byHeader = use(GgufHeader.read(onDisk));
+            var byHeader = use(repo + ":" + file, GgufHeader.read(onDisk));
             if (byHeader.isPresent()) return byHeader;
         }
         return config(snapshot(onDisk, file));

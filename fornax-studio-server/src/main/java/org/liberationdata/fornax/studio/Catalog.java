@@ -249,7 +249,7 @@ final class Catalog {
                     // isn't a GGUF llama.cpp loads, and says so when it is run, as before
                     Map<String, Object> h = header(e.getValue());
                     if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(h).isPresent() || !h.isEmpty()
-                            && (LocalModels.noUse(h).isPresent() || ModelKinds.use(h).orElse(null) != Capability.CHAT)) continue;
+                            && ModelKinds.use(h).orElse(null) != Capability.CHAT) continue;
                     var shard = SHARD.matcher(base);
                     List<Part> parts = new ArrayList<>();
                     if (shard.matches()) {

@@ -212,7 +212,7 @@ final class Pull {
                 .filter(u -> ModelKinds.kind(u).orElse(null) == kind).findFirst().orElse(null);
         else {
             Map<String, Object> header = gguf == null ? Map.of() : GgufHeader.read(gguf);
-            if (header.isEmpty()) return "Fornax4j can't tell what " + ref + " is for: its GGUF header can't be read.";
+            if (header.isEmpty()) return "Fornax4j can't tell what " + ref + " is for: its GGUF header can't be read; --kind KIND says what it is for.";
             var none = LocalModels.noUse(header);
             if (none.isPresent()) return "No command runs " + ref + " on its own: it is " + none.get() + ".";
             use = LocalModels.use(ref, header);

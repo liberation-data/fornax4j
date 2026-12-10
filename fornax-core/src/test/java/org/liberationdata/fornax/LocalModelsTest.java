@@ -73,6 +73,44 @@ class LocalModelsTest {
     }
 
     /**
+     * The server's rule and the kind of a pulled file are one rule ({@code ModelKinds}), name fallbacks included: a
+     * language model with no pooling type and an embed name, a header-less file named for demucs, reranking or
+     * embeddings, an unknown architecture, an image, video, speech or encoder file, a reranker and a stems model.
+     */
+    @Test void theServersRuleAndTheKindOfAPulledFileAgreeOnEveryHeader() throws Exception {
+        Object[][] cases = {
+            {"chat-Q4.gguf", new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"}},
+            {"embed-Q4.gguf", new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"}},
+            {"embed-pooled-none.gguf", new Object[]{"general.architecture", "qwen3", "qwen3.pooling_type", 0L, "tokenizer.ggml.model", "gpt2"}},
+            {"bge-m3.gguf", new Object[]{"general.architecture", "bert", "bert.pooling_type", 2L}},
+            {"scorer.gguf", new Object[]{"general.architecture", "qwen3", "qwen3.pooling_type", 4L, "tokenizer.ggml.model", "gpt2"}},
+            {"flux-dev.gguf", new Object[]{"general.architecture", "flux"}},
+            {"ltx-video.gguf", new Object[]{"general.architecture", "ltxv"}},
+            {"voice.gguf", new Object[]{"general.architecture", "kokoro", "tokenizer.ggml.model", "llama"}},
+            {"umt5.gguf", new Object[]{"general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"}},
+            {"umt5-embed.gguf", new Object[]{"general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"}},
+            {"htdemucs.gguf", new Object[]{"general.architecture", "htdemucs", "stems.model", "htdemucs"}},
+            {"mystery.gguf", new Object[]{"general.architecture", "acestep-dit"}},
+            {"mystery-embed.gguf", new Object[]{"general.architecture", "acestep-dit"}},
+        };
+        var m = models(false);
+        for (var c : cases) {
+            Path file = gguf((String) c[0], (Object[]) c[1]);
+            check(file, (String) c[0]);
+        }
+        for (String headerless : new String[]{"demucs-v4.gguf", "bge-rerank.gguf", "nomic-embed.gguf", "plain.gguf"}) {
+            Path file = Files.writeString(dir.resolve(headerless), "not a gguf");
+            check(file, headerless);
+        }
+    }
+
+    private static void check(Path file, String name) {
+        String ref = "org/repo:" + name;
+        assertEquals(org.liberationdata.fornax.hub.ModelKinds.use("org/repo", name, file).orElse(Capability.CHAT),
+                LocalModels.use(ref, Optional.of(file)), name);
+    }
+
+    /**
      * A GGUF whose header's pooling type is rank (4) is a reranker, whatever its name says: not chat, as a reranker's
      * header has no chat use, nor embeddings. A header with another pooling type isn't one, though its name says so.
      */
