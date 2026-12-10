@@ -457,6 +457,27 @@ class FornaxServerTest {
     }
 
     /**
+     * Content that begins with a mark's character, which a model can generate, is content: the engine marks it as such
+     * where pieces are marked, and the client gets it whole, streamed or not, with logprobs or without (#687).
+     */
+    @Test void contentThatBeginsWithAMarksCharacterIsContent() throws Exception {
+        engines.pieces = List.of("\u0001a", "\u0002b", "\u0003c", "\u0004d", "\u0000e");
+        String whole = String.join("", engines.pieces);
+        for (String extra : List.of("", ", \"logprobs\": true")) {
+            String ask = "{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]" + extra + "}";
+            StringBuilder content = new StringBuilder();
+            for (Object e : events(post("/v1/chat/completions", ask).body())) {
+                assertNull(get(e, "choices", 0, "delta", "reasoning_content"), String.valueOf(e));
+                assertNull(get(e, "choices", 0, "delta", "tool_calls"), String.valueOf(e));
+                if (get(e, "choices", 0, "delta", "content") instanceof String c) content.append(c);
+            }
+            assertEquals(whole, content.toString(), extra);
+            String plain = "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"stop\": [\"zzz\"]" + extra + "}";
+            assertEquals(whole, get(json(post("/v1/chat/completions", plain)), "choices", 0, "message", "content"), extra);
+        }
+    }
+
+    /**
      * A streamed chat that loads its model says so in comments, before any data, with the load's seconds: what other
      * clients skip, as they do keep-alives. One on the model loaded already says nothing, nor does a reply that isn't
      * streamed, which is unchanged.

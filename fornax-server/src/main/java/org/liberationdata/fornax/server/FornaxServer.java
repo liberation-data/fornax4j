@@ -560,7 +560,8 @@ public final class FornaxServer implements AutoCloseable {
         try {
             res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(),
                     req.stops().isEmpty() ? null : piece -> {   // the reply has the logprobs whole: their pieces aren't content
-                        if (!(req.logprobs() && Logprobs.marked(piece)) && stops.accept(piece)) stopper.stop();
+                        if (req.logprobs() && JsonChat.mark(piece) != 0) return;   // only logprobs mark pieces here
+                        if (stops.accept(req.logprobs() ? JsonChat.unmarked(piece) : piece)) stopper.stop();
                     }, stopper,
                     LoadListener.NONE);
         } finally { generating.remove(stopper); }
@@ -616,14 +617,16 @@ public final class FornaxServer implements AutoCloseable {
             boolean[] reasoned = {false};
             StreamedCalls calls = new StreamedCalls(delta);
             String res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(), piece -> {
-                if (!piece.isEmpty() && piece.charAt(0) == JsonChat.REASONING_MARK) {
+                char mark = JsonChat.mark(piece);
+                String text = JsonChat.unmarked(piece);
+                if (mark == JsonChat.REASONING_MARK) {
                     reasoned[0] = true;
-                    delta.accept(Json.obj("reasoning_content", piece.substring(1)));
-                } else if (!piece.isEmpty() && piece.charAt(0) == JsonChat.TOOL_CALL_MARK) {
-                    calls.piece(piece.substring(1));
-                } else if (logprobs != null && Logprobs.marked(piece)) {
-                    logprobs.add(piece.substring(1));
-                } else if (stops.accept(piece)) stopper.stop();
+                    delta.accept(Json.obj("reasoning_content", text));
+                } else if (mark == JsonChat.TOOL_CALL_MARK) {
+                    calls.piece(text);
+                } else if (mark == JsonChat.LOGPROBS_MARK) {
+                    if (logprobs != null) logprobs.add(text);
+                } else if (stops.accept(text)) stopper.stop();
             }, stopper, LoadListener.of(() -> sse.comment(ChatAssembly.LOADING_COMMENT), took -> {
                 sse.comment(ChatAssembly.loadedComment(took));
                 // gone while it loaded: a serial model's cancel() stops only a generation under way, so don't start one

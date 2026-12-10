@@ -5,7 +5,9 @@ import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -276,5 +278,11 @@ public final class NativeLibrary {
     /** Reads a NUL-terminated C string, or null for NULL. */
     public static String string(MemorySegment s) {
         return s.equals(MemorySegment.NULL) ? null : s.reinterpret(Long.MAX_VALUE).getString(0);
+    }
+
+    /** A native string of n bytes, UTF-8, which may hold a NUL byte (null for a null pointer). */
+    public static String string(MemorySegment s, long n) {
+        if (s.equals(MemorySegment.NULL)) return null;
+        return new String(s.reinterpret(n).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_8);
     }
 }

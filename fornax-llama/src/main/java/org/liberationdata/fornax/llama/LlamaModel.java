@@ -50,6 +50,7 @@ import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 /**
  * A GGUF language model running in-process through llama.cpp (via libfornax_llama).
@@ -181,12 +182,12 @@ public final class LlamaModel implements FailableModel {
         if (failure == null) failure = message;
     }
 
-    private static final FunctionDescriptor TOKEN_CB = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS);
+    private static final FunctionDescriptor TOKEN_CB = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS);
     private static final MethodHandle ON_TOKEN;
     static {
         try {
             ON_TOKEN = MethodHandles.lookup().findStatic(LlamaModel.class, "onToken",
-                    MethodType.methodType(int.class, MemorySegment.class, MemorySegment.class));
+                    MethodType.methodType(int.class, MemorySegment.class, long.class, MemorySegment.class));
         } catch (ReflectiveOperationException e) { throw new ExceptionInInitializerError(e); }
     }
     private record Sink(Call call, Consumer<String> consumer) {}
@@ -197,14 +198,14 @@ public final class LlamaModel implements FailableModel {
      * The token upcall. Nothing may escape it: an exception thrown into llama.cpp's frames kills the JVM. So a
      * consumer's exception is recorded in the call, generation stops, and the Java method rethrows it on return.
      * An empty piece is the shim polling for a stop while no content is streaming (reasoning, tool calls, and
-     * between embed and rerank batches).
+     * between embed and rerank batches). The piece is n bytes, which may hold a NUL byte.
      */
-    private static int onToken(MemorySegment piece, MemorySegment user) {
+    private static int onToken(MemorySegment piece, long n, MemorySegment user) {
         Sink sink = SINK.get();
         if (sink == null) return 0;
         try {
             if (sink.consumer() != null) {
-                String s = NativeLibrary.string(piece);
+                String s = NativeLibrary.string(piece, n);
                 if (s != null && !s.isEmpty()) sink.consumer().accept(s);
             }
         } catch (Throwable t) {
@@ -1650,14 +1651,14 @@ public final class LlamaModel implements FailableModel {
 
     /** A batched handle's slots, as the {@link Batcher} drives them. Used only from the batch loop's thread. */
     private static final class NativeSlots implements Batcher.Engine, AutoCloseable {
-        private static final FunctionDescriptor PIECE_CB = FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS);
+        private static final FunctionDescriptor PIECE_CB = FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS);
         private static final FunctionDescriptor DONE_CB = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS);
         private static final MethodHandle ON_PIECE, ON_DONE;
         static {
             try {
                 var l = MethodHandles.lookup();
                 ON_PIECE = l.findStatic(NativeSlots.class, "onPiece",
-                        MethodType.methodType(int.class, int.class, MemorySegment.class, MemorySegment.class));
+                        MethodType.methodType(int.class, int.class, MemorySegment.class, long.class, MemorySegment.class));
                 ON_DONE = l.findStatic(NativeSlots.class, "onDone",
                         MethodType.methodType(void.class, int.class, int.class, MemorySegment.class, MemorySegment.class));
             } catch (ReflectiveOperationException e) { throw new ExceptionInInitializerError(e); }
@@ -1704,10 +1705,10 @@ public final class LlamaModel implements FailableModel {
         }
 
         /** Nothing may escape an upcall (see onToken). */
-        private static int onPiece(int seq, MemorySegment text, MemorySegment user) {
+        private static int onPiece(int seq, MemorySegment text, long n, MemorySegment user) {
             try {
                 Batcher.Events e = EVENTS.get();
-                return e == null || e.piece(seq, NativeLibrary.string(text)) ? 1 : 0;
+                return e == null || e.piece(seq, NativeLibrary.string(text, n)) ? 1 : 0;
             } catch (Throwable t) {
                 return 1;
             }

@@ -34,9 +34,9 @@ public interface JsonChat {
 
     /**
      * What starts a piece of reasoning that {@link #chatJson} gives {@code onContent} for a request with
-     * {@code "stream_reasoning": true}, apart from the content's pieces, which never start with it: a control
-     * character no text has (the native engine's {@code REASONING_MARK}). Without it, the reasoning comes only in the
-     * whole reply, as {@code reasoning_content}; an engine that doesn't stream reasoning ignores it.
+     * {@code "stream_reasoning": true}: a control character (the native engine's {@code REASONING_MARK}).
+     * Content that happens to begin with it gets {@link #CONTENT_MARK} in front. Without it, the reasoning comes only
+     * in the whole reply, as {@code reasoning_content}; an engine that doesn't stream reasoning ignores it.
      */
     char REASONING_MARK = '\u0001';
 
@@ -56,6 +56,49 @@ public interface JsonChat {
      * them all, as {@code "logprobs"}; an engine that can't give them refuses the request (jitllm).
      */
     char LOGPROBS_MARK = '\u0003';
+
+    /**
+     * What starts a piece of content that would otherwise read as marked, where pieces are marked (a request with
+     * {@code "stream_reasoning"}, {@code "stream_tool_calls"} or {@code "logprobs"} true): content that itself begins
+     * with one of the marks' characters, this one's included, which a model can generate (#687). Other pieces of content
+     * go unmarked, so a stream that asks for no marks is the content alone, as it always was.
+     */
+    char CONTENT_MARK = '\u0004';
+
+    /** Whether a request ({@code chatJson}'s, parsed) asks for marked pieces: then content is marked as needed. */
+    static boolean marked(Object request) {
+        for (String flag : new String[] {"stream_reasoning", "stream_tool_calls", "logprobs"})
+            if (Boolean.TRUE.equals(org.liberationdata.fornax.Json.get(request, flag))) return true;
+        return false;
+    }
+
+    /** A piece of content as an engine streams it where pieces are marked: after {@link #CONTENT_MARK} if it needs one. */
+    static String content(String piece) {
+        return piece.isEmpty() || piece.charAt(0) > CONTENT_MARK ? piece : CONTENT_MARK + piece;
+    }
+
+    /**
+     * A piece's mark, where pieces are marked: {@link #REASONING_MARK}, {@link #TOOL_CALL_MARK} or
+     * {@link #LOGPROBS_MARK}, or 0 for content (see {@link #unmarked}).
+     */
+    static char mark(String piece) {
+        char c = piece.isEmpty() ? 0 : piece.charAt(0);
+        return c == REASONING_MARK || c == TOOL_CALL_MARK || c == LOGPROBS_MARK ? c : 0;
+    }
+
+    /**
+     * onContent for an engine whose pieces are all content (jitllm's): where the request asks for marks, each piece
+     * goes through {@link #content}, as llama.cpp's engine marks it; otherwise onContent itself (null stays null).
+     */
+    static Consumer<String> contentOnly(Object request, Consumer<String> onContent) {
+        return onContent != null && marked(request) ? piece -> onContent.accept(content(piece)) : onContent;
+    }
+
+    /** A piece without its mark, where pieces are marked: content's own text, without a {@link #CONTENT_MARK}. */
+    static String unmarked(String piece) {
+        return !piece.isEmpty() && piece.charAt(0) <= CONTENT_MARK && piece.charAt(0) >= REASONING_MARK
+                ? piece.substring(1) : piece;
+    }
 
     /**
      * Refuses a chat or embedding model this engine can't run before anything is loaded or downloaded, so that a stream

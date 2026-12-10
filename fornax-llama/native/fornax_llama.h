@@ -1,6 +1,7 @@
 // Small, stable C ABI over llama.cpp for Fornax (Java FFM). llama.cpp's own API passes param structs by
 // value and is mid-migration (llama_batch -> llama_batch_ext), so Java binds to this instead.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -8,8 +9,9 @@ extern "C" {
 
 typedef struct fornax_llama fornax_llama;
 
-// Called for each generated piece of text. Return non-zero to stop generation.
-typedef int (*fornax_llama_token_cb)(const char * piece, void * user);
+// Called for each generated piece of text: its n bytes, which may hold a NUL byte (#687). Return non-zero to stop
+// generation.
+typedef int (*fornax_llama_token_cb)(const char * piece, size_t n, void * user);
 
 const char * fornax_llama_last_error(void);
 // This thread's next fornax_llama_create* writes the fraction of the weights loaded, 0 to 1, to *fraction while it
@@ -64,8 +66,10 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // "arguments"} for a call's first (once its name is whole), {"index", "arguments"} for more of its arguments; one
 // call's pieces all come before the next call's. The response still has every call whole. With "logprobs": true, just
 // before a piece of content it receives that piece's tokens, a leading 0x03 byte then a JSON array as the response's
-// "logprobs" (content the parser gives only at the end has its tokens only in the response). Free the response with
-// fornax_llama_free.
+// "logprobs" (content the parser gives only at the end has its tokens only in the response). With any of those three
+// on, a piece of content that begins with a byte 0x00 to 0x04, which a byte-level token can generate and which would
+// read as one of these marks, has a 0x04 byte put before it; other content pieces are unmarked, and with none of them
+// on, the pieces are the content alone (#687). Free the response with fornax_llama_free.
 int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_llama_token_cb cb, void * user,
                          char ** out_response_json);
 
@@ -163,8 +167,9 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
 // running request plus chunks of new prompts, in one batch, then samples each request with its own sampler (and its
 // own grammar, stops and seed). A handle is used from one thread at a time; the serial generation calls refuse it.
 
-// Called with each request's new text (seq: its slot). Return non-zero to stop that request.
-typedef int (*fornax_llama_piece_cb)(int seq, const char * piece, void * user);
+// Called with each request's new text (seq: its slot): its n bytes, which may hold a NUL byte. Return non-zero to stop
+// that request.
+typedef int (*fornax_llama_piece_cb)(int seq, const char * piece, size_t n, void * user);
 // Called once a request ends: rc 0 with its response JSON (as fornax_llama_chat_json's, or for a raw prompt
 // {"text", "finish_reason", "usage"}), or the error code and message. The slot is free again by then.
 typedef void (*fornax_llama_done_cb)(int seq, int rc, const char * response, void * user);
