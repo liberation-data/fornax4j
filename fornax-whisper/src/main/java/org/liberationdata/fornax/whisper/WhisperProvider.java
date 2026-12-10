@@ -3,7 +3,6 @@ package org.liberationdata.fornax.whisper;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels.Found;
-import org.liberationdata.fornax.api.CallTiming;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.FornaxConfig;
@@ -90,9 +89,9 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
             Requests.audio(samples, sampleRate);
             var options = WhisperModel.Options.DEFAULT.withLanguage(Requests.language(language));
             Audio audio = Audio.ofMono(samples, sampleRate);
-            CallTiming[] timing = {null};
-            Transcript t = transcribed(id(), audio, options, LoadListener.timing(x -> timing[0] = x));
-            return Transcripts.transcription(t).withTiming(timing[0]);
+            var timing = new LoadListener.Timing();
+            Transcript t = transcribed(id(), audio, options, timing);
+            return Transcripts.transcription(t).withTiming(timing.get());
         }
     }
 }

@@ -822,19 +822,49 @@ class InProcessProviderTest {
         try (var p = new Echo(shared, hub())) {
             p.onLoad = () -> sleep(60);
             String path = chatGguf("model.gguf").toString();
-            List<CallTiming> timings = new CopyOnWriteArrayList<>();
-            p.call(path, Capability.CHAT, LoadListener.timing(timings::add), (Engine e) -> { sleep(20); return null; });
-            CallTiming cold = timings.getFirst();
+            var timing = new LoadListener.Timing();
+            p.call(path, Capability.CHAT, timing, (Engine e) -> { sleep(20); return null; });
+            CallTiming cold = timing.get();
             assertTrue(cold.loaded().compareTo(Duration.ofMillis(60)) >= 0, cold.toString());
             assertTrue(cold.waited().compareTo(Duration.ofMillis(60)) < 0, "a load isn't a wait: " + cold);
             assertTrue(cold.ran().compareTo(Duration.ofMillis(20)) >= 0, cold.toString());
 
-            p.call(path, Capability.CHAT, LoadListener.timing(timings::add), (Engine e) -> null);
-            assertEquals(Duration.ZERO, timings.get(1).loaded(), "loaded already");
+            var warm = new LoadListener.Timing();
+            p.call(path, Capability.CHAT, warm, (Engine e) -> null);
+            assertEquals(Duration.ZERO, warm.get().loaded(), "loaded already");
 
-            assertThrows(IllegalStateException.class, () -> p.call(path, Capability.CHAT, LoadListener.timing(timings::add),
+            var failed = new LoadListener.Timing();
+            assertThrows(IllegalStateException.class, () -> p.call(path, Capability.CHAT, failed,
                     (Engine e) -> { throw new IllegalStateException("failed"); }));
-            assertEquals(2, timings.size(), "a failed call has no timing");
+            assertNull(failed.get(), "a failed call has no timing");
+        }
+    }
+
+    /** A model its host keeps pinned is pinned by the call that loads it: that pin's load is the call's load. */
+    @Test
+    void aCallsPinIsItsLoad() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            p.runtime().savedPins(id -> true);
+            p.onLoad = () -> sleep(60);
+            String path = chatGguf("model.gguf").toString();
+            var timing = new LoadListener.Timing();
+            p.call(path, Capability.CHAT, timing, (Engine e) -> null);
+            assertTrue(p.pool().entries().getFirst().pinned(), "pinned by the call");
+            assertTrue(timing.get().loaded().compareTo(Duration.ofMillis(60)) >= 0, timing.get().toString());
+            assertTrue(timing.get().waited().compareTo(Duration.ofMillis(60)) < 0, "a pin's load isn't a wait: " + timing.get());
+        }
+    }
+
+    /** A call off the calling thread is timed as one on it is, before its future completes. */
+    @Test
+    void anAsyncCallIsTimedToo() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            p.onLoad = () -> sleep(60);
+            String path = chatGguf("model.gguf").toString();
+            var timing = new LoadListener.Timing();
+            p.callAsync(path, Capability.CHAT, timing, (Engine e, CompletableFuture<String> out) -> "done")
+                    .get(10, TimeUnit.SECONDS);
+            assertTrue(timing.get().loaded().compareTo(Duration.ofMillis(60)) >= 0, timing.get().toString());
         }
     }
 
@@ -844,17 +874,17 @@ class InProcessProviderTest {
         try (var p = new Echo(shared, hub())) {
             String path = chatGguf("model.gguf").toString();
             p.call(path, Capability.CHAT, (Engine e) -> null);   // loaded
-            var inside = new java.util.concurrent.CountDownLatch(1);
+            var inside = new CountDownLatch(1);
             Thread busy = Thread.ofVirtual().start(() -> p.call(path, Capability.CHAT, (Engine e) -> {
                 inside.countDown();
                 sleep(150);
                 return null;
             }));
-            assertTrue(inside.await(5, java.util.concurrent.TimeUnit.SECONDS));
-            List<CallTiming> timings = new CopyOnWriteArrayList<>();
-            p.call(path, Capability.CHAT, LoadListener.timing(timings::add), (Engine e) -> null);
+            assertTrue(inside.await(5, TimeUnit.SECONDS));
+            var timing = new LoadListener.Timing();
+            p.call(path, Capability.CHAT, timing, (Engine e) -> null);
             busy.join();
-            CallTiming queued = timings.getFirst();
+            CallTiming queued = timing.get();
             assertTrue(queued.waited().compareTo(Duration.ofMillis(100)) >= 0, "waited its turn: " + queued);
             assertEquals(Duration.ZERO, queued.loaded());
             assertTrue(queued.ran().compareTo(Duration.ofMillis(100)) < 0, "the wait isn't the model's: " + queued);

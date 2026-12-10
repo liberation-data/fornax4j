@@ -41,15 +41,21 @@ public interface LoadListener {
      */
     default void timed(CallTiming timing) {}
 
-    /** Told only {@link #timed}: for a call that streams nothing but reports its timing. */
-    static LoadListener timing(Consumer<CallTiming> timed) {
-        return new LoadListener() {
-            @Override public void loading() {}
+    /**
+     * Keeps what it is told by {@link #timed}, and nothing else: for a call that streams nothing but stamps its answer
+     * with where its time went, once the call has returned ({@link #get}).
+     */
+    final class Timing implements LoadListener {
+        private volatile CallTiming timing;
 
-            @Override public void loaded(Duration took) {}
+        @Override public void loading() {}
 
-            @Override public void timed(CallTiming timing) { timed.accept(timing); }
-        };
+        @Override public void loaded(Duration took) {}
+
+        @Override public void timed(CallTiming timing) { this.timing = timing; }
+
+        /** Where the call's time went; null until it has returned, and for a call that failed. */
+        public CallTiming get() { return timing; }
     }
 
     /** One of the two methods' lambdas: what a caller has, as a stream's two callbacks. */

@@ -493,12 +493,12 @@ public abstract class InProcessProvider implements LocalProvider {
      * that streams to a caller who waits, so that it can say why nothing comes yet, and time the generation apart from
      * the load. An exception {@code loads} throws fails the call as a load that failed would; one from
      * {@link LoadListener#loaded} gives the model back first, loaded, for the next call. Once {@code work} returns,
-     * {@code loads} is told where the call's time went ({@link LoadListener#timed}): its wait for the model is the time
-     * taken to lease it, less this call's own load; a download before it is in neither.
+     * {@code loads} is told where the call's time went ({@link LoadListener#timed}), from when it asks the pool for the
+     * model: its wait for the model is the time taken to lease it (and pin it, if its host keeps it pinned), less this
+     * call's own load, so it includes the pool making room for that load; a download before it isn't counted at all.
      */
     protected final <M extends AutoCloseable, R> R call(String id, Capability use, LoadListener loads,
             Function<? super M, ? extends R> work) {
-        long began = System.nanoTime();
         checkOpen();
         ModelPool.Lease<AutoCloseable> leased;
         long[] took = {0};
@@ -535,9 +535,10 @@ public abstract class InProcessProvider implements LocalProvider {
                 R r = work.apply(model);
                 checkOpen();   // stopped by close(): what it gave back is cut short
                 long done = System.nanoTime();
-                // the load is timed inside the lease, so the wait is never negative
+                // from the lease, not the call's start: a download first is neither the model's time nor its load. The
+                // load is timed inside the lease, so the wait is never negative
                 long waited = Math.max(0, leasedAt - leasing - took[0]);
-                loads.timed(new CallTiming(Duration.ofNanos(waited), Duration.ofNanos(took[0]), Duration.ofNanos(done - began)));
+                loads.timed(new CallTiming(Duration.ofNanos(waited), Duration.ofNanos(took[0]), Duration.ofNanos(done - leasing)));
                 return r;
             } catch (RuntimeException e) {
                 if (closed) throw closed(e);
