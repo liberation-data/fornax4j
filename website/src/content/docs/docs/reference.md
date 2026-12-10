@@ -88,6 +88,7 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 | `nomic-embed-text-v1.5` | `EMBEDDING` |  |
 | `qwen3-embedding-0.6b` | `EMBEDDING` |  |
 | `bge-m3` | `EMBEDDING` |  |
+| `qwen3-reranker-0.6b` | `RERANK` |  |
 | `kokoro` | `SPEECH` |  |
 | `zonos3-mini` | `SPEECH` |  |
 | `voxcpm2` | `SPEECH` |  |

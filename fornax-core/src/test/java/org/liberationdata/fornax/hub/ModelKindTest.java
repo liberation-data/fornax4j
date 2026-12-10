@@ -15,6 +15,7 @@ class ModelKindTest {
                 Map.entry(Kind.CHAT, "a chat model"),
                 Map.entry(Kind.VISION, "a vision-language model"),
                 Map.entry(Kind.EMBEDDING, "an embedding model"),
+                Map.entry(Kind.RERANK, "a reranker"),
                 Map.entry(Kind.SPEECH, "a speech model"),
                 Map.entry(Kind.TRANSCRIPTION, "a speech-to-text model"),
                 Map.entry(Kind.IMAGE, "an image model"),

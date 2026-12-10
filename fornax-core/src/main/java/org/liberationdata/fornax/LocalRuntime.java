@@ -63,15 +63,25 @@ public final class LocalRuntime implements AutoCloseable {
      * than in fornax-llama, as whichever provider makes the runtime first makes its {@link LocalModels}, and that need
      * not be llama's. In the catalogue's order, so lists and messages name them the same way every run.
      */
-    public static final Map<String, String> EMBEDDINGS = embeddings();
+    public static final Map<String, String> EMBEDDINGS = byName(ModelSet.Kind.EMBEDDING);
 
-    private static Map<String, String> embeddings() {
+    /**
+     * The rerankers known by name, each to its {@code org/name@revision:file} reference, as {@link #EMBEDDINGS} are:
+     * the catalogue's reranker sets ({@link ModelSet.Kind#RERANK}), at the commit each pins ({@link #RERANKER_SHA256}
+     * has its hash), in the catalogue's order. fornax-llama's {@code LlamaModel.Weights} of the same names
+     * ({@code QWEN3_RERANKER_0_6B}) are the same files, which a test there pins this to. Every {@link LocalModels}
+     * knows them: unlike the embedding models, they are no setting of the runtime's, as no caller has others.
+     */
+    public static final Map<String, String> RERANKERS = byName(ModelSet.Kind.RERANK);
+
+    /** The catalogue's sets of a kind found by name, each to its pinned reference, in the catalogue's order. */
+    private static Map<String, String> byName(ModelSet.Kind kind) {
         Map<String, String> m = new LinkedHashMap<>();
-        for (ModelSet s : ModelCatalog.of(ModelSet.Kind.EMBEDDING)) m.put(s.id(), reference(s));
+        for (ModelSet s : ModelCatalog.of(kind)) m.put(s.id(), reference(s));
         return Collections.unmodifiableMap(m);
     }
 
-    /** An embedding set's one file as a reference, at the commit the catalogue pins it to. */
+    /** An embedding or reranker set's one file as a reference, at the commit the catalogue pins it to. */
     private static String reference(ModelSet s) {
         ModelSet.Source f = s.parts().getFirst().primary();
         return new ModelRef(f.repo(), f.revision(), f.file()).toString();
@@ -83,9 +93,16 @@ public final class LocalRuntime implements AutoCloseable {
      * is it too, as a catalogue file's is. By reference rather than by name, as the hash is the file's at that commit,
      * not whatever a caller calls bge-m3.
      */
-    public static final Map<String, String> EMBEDDING_SHA256 = ModelCatalog.of(ModelSet.Kind.EMBEDDING).stream()
-            .collect(java.util.stream.Collectors.toUnmodifiableMap(LocalRuntime::reference,
-                    s -> s.parts().getFirst().primary().sha256()));
+    public static final Map<String, String> EMBEDDING_SHA256 = sha256(ModelSet.Kind.EMBEDDING);
+
+    /** The sha256 of each file {@link #RERANKERS} pins to a commit, by its reference, as {@link #EMBEDDING_SHA256}. */
+    public static final Map<String, String> RERANKER_SHA256 = sha256(ModelSet.Kind.RERANK);
+
+    /** The sha256 of each of the catalogue's sets of a kind found by name, by its pinned reference. */
+    private static Map<String, String> sha256(ModelSet.Kind kind) {
+        return ModelCatalog.of(kind).stream().collect(java.util.stream.Collectors.toUnmodifiableMap(
+                LocalRuntime::reference, s -> s.parts().getFirst().primary().sha256()));
+    }
 
     /**
      * How models are found and kept: one record, so a server states every choice once and the defaults are in one place.

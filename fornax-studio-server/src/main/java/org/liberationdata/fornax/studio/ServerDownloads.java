@@ -52,8 +52,8 @@ final class ServerDownloads implements ModelDownloads {
      * Whether a catalogue set is offered to get on the server: one of a kind Studio lists there
      * ({@link ServerModels#SERVER_KINDS}), so it is listed once it is there, that the server's download route takes, as
      * a route of the server runs it ({@link ModelCatalog#hasServerEndpoint}, the server's own check, which refuses any
-     * other set with a 400 before anything downloads). Every set of those kinds, Qwen3-ASR's and the embedding sets
-     * among them (#553, #671); not
+     * other set with a 400 before anything downloads). Every set of those kinds, Qwen3-ASR's, the embedding sets and
+     * the reranker among them (#553, #671, #745); not
      * video (served since #554, but not a kind Studio lists on a server yet), detection, segmentation or a voice
      * activity detector.
      */
@@ -68,6 +68,7 @@ final class ServerDownloads implements ModelDownloads {
             case CHAT -> Catalog.Kind.chat;
             case VISION -> Catalog.Kind.vision;
             case EMBEDDING -> Catalog.Kind.embedding;
+            case RERANK -> Catalog.Kind.rerank;
             case IMAGE -> Catalog.Kind.image;
             case SONG -> Catalog.Kind.song;
             case SPEECH -> Catalog.Kind.speech;
@@ -96,7 +97,7 @@ final class ServerDownloads implements ModelDownloads {
     }
 
     /**
-     * A catalogue set's id, for its id or alias, an embedding model the server knows by name ({@link #embedding}), or a
+     * A catalogue set's id, for its id or alias, a model the server knows by name ({@link #knownByName}), or a
      * Hugging Face reference as written ({@code org/name[@revision][:TAG]}),
      * which the server resolves itself; never a path or a URL, nor a set the server doesn't serve ({@link #offered}),
      * which its download route would refuse and nothing there would use.
@@ -108,19 +109,27 @@ final class ServerDownloads implements ModelDownloads {
             throw new IllegalArgumentException(s.id() + " can't be downloaded to the server: a server runs no "
                     + s.kind().noun() + "s");
         if (s != null) return s.id();
-        String embedding = embedding(name);
-        if (embedding != null) return embedding;
+        String known = knownByName(name);
+        if (known != null) return known;
         return Pulls.reference(name).toString();
     }
 
     /**
-     * The embedding model a server knows by this short name ({@link LocalRuntime#EMBEDDINGS}, {@code bge-m3}), in its
-     * own case, as the server's download route takes it ({@link LocalRuntime#downloadId}); or null. A server configured
-     * with other embedding models refuses one it hasn't, as it refuses any name it doesn't know (#572).
+     * The model a server knows by this short name, an embedding model ({@link LocalRuntime#EMBEDDINGS},
+     * {@code bge-m3}) or a reranker ({@link LocalRuntime#RERANKERS}, {@code qwen3-reranker-0.6b}), in its own case, as
+     * the server's download route takes it ({@link LocalRuntime#downloadId}); or null. A server configured with other
+     * embedding models refuses one it hasn't, as it refuses any name it doesn't know (#572).
      */
-    static String embedding(String name) {
+    static String knownByName(String name) {
         String n = name.strip();
-        return LocalRuntime.EMBEDDINGS.keySet().stream().filter(n::equalsIgnoreCase).findFirst().orElse(null);
+        return java.util.stream.Stream.of(LocalRuntime.EMBEDDINGS, LocalRuntime.RERANKERS)
+                .flatMap(m -> m.keySet().stream()).filter(n::equalsIgnoreCase).findFirst().orElse(null);
+    }
+
+    /** The pinned {@code org/name@revision:file} reference of a model {@link #knownByName} gives the name of. */
+    static String pinnedReference(String known) {
+        String ref = LocalRuntime.EMBEDDINGS.get(known);
+        return ref != null ? ref : LocalRuntime.RERANKERS.get(known);
     }
 
     private ModelSet set(String name) {

@@ -266,6 +266,64 @@ class LocalRuntimeTest {
     }
 
     /**
+     * The rerankers known by name are the catalogue's reranker sets (#745), read from them as the embedding models are:
+     * each name its set's id, each reference its set's one file at the commit it pins, each hash its sha256. fornax
+     * pull's and the download route's set is the catalogue's, and a load by name is for reranking alone.
+     */
+    @Test
+    void theKnownRerankersAreTheCataloguesRerankerSets() throws Exception {
+        assertEquals(Map.of("qwen3-reranker-0.6b", "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF@a02f48bb4f057028298c21fa033da2b30d7742d5"
+                + ":qwen3-reranker-0.6b-q8_0.gguf"), LocalRuntime.RERANKERS);
+        assertEquals(Map.of(LocalRuntime.RERANKERS.get("qwen3-reranker-0.6b"),
+                "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48"), LocalRuntime.RERANKER_SHA256);
+        assertEquals(Capability.RERANK, LocalModels.use("qwen3-reranker-0.6b", Map.of()));
+        assertEquals("rerank", LocalModels.kind("qwen3-reranker-0.6b", Capability.CHAT), "its set's kind");
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            assertEquals(ModelCatalog.require("qwen3-reranker-0.6b"), r.models().downloadable("Qwen3-Reranker-0.6B"));
+            assertEquals("qwen3-reranker-0.6b", r.downloadId("QWEN3-RERANKER-0.6B"));
+            assertEquals(Capability.RERANK, r.models().use("Qwen3-Reranker-0.6B"), "known by name, in any case");
+            var absent = assertThrows(UnknownModelException.class,
+                    () -> r.models().find("Qwen3-Reranker-0.6B", Capability.RERANK, false));
+            assertTrue(absent.getMessage().startsWith("no model qwen3-reranker-0.6b here: it isn't downloaded"),
+                    absent.getMessage());
+            assertTrue(absent.getMessage().contains("Download it first: fornax pull qwen3-reranker-0.6b."), absent.getMessage());
+            for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING)) {
+                var other = assertThrows(IllegalArgumentException.class, () -> r.models().find("qwen3-reranker-0.6b", use, false));
+                assertTrue(other.getMessage().startsWith("qwen3-reranker-0.6b is a reranker, which "), other.getMessage());
+            }
+            // the refusal of another model for reranking names the reranker known by name, as embeddings' names theirs
+            var chat = assertThrows(IllegalArgumentException.class, () -> r.models().find("qwen3-4b", Capability.RERANK, false));
+            assertTrue(chat.getMessage().endsWith("; reranking takes qwen3-reranker-0.6b, or a reranker GGUF by "
+                    + "org/name:TAG or path"), chat.getMessage());
+        }
+    }
+
+    /**
+     * The catalogue's reranker, downloaded at the commit it pins, is found by name offline, keyed for reranking, and
+     * listed once, as a reranker, as a downloaded embedding set is listed as an embedding model.
+     */
+    @Test
+    void thePinnedRerankerIsFoundByNameAndListedOnce() throws Exception {
+        var ref = ModelRef.parse(LocalRuntime.RERANKERS.get("qwen3-reranker-0.6b"));
+        Path file = dir.resolve("hf/models--" + ref.repo().replace("/", "--") + "/snapshots/" + ref.revision() + "/" + ref.tag());
+        Files.createDirectories(file.getParent());
+        Files.write(file, GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
+        try (var r = new LocalRuntime(settings(List.of()))) {
+            var f = r.models().find("QWEN3-RERANKER-0.6B", Capability.RERANK, true);
+            assertEquals("RERANK:qwen3-reranker-0.6b", f.key());
+            assertEquals(file, f.file("gguf"), "offline: no Hub needed");
+            assertEquals(Optional.of(file), r.models().fileByName("qwen3-reranker-0.6b"));
+            assertTrue(r.models().downloaded("qwen3-reranker-0.6b", Capability.RERANK));
+            var listed = r.models().here(LocalModels.USES).stream().filter(h -> h.id().equals("qwen3-reranker-0.6b")).toList();
+            assertEquals(1, listed.size(), listed.toString());
+            assertEquals(Capability.RERANK, listed.getFirst().use());
+            assertEquals(Set.of(Capability.RERANK), listed.getFirst().traits());
+            assertTrue(r.models().here(Set.of(Capability.CHAT, Capability.EMBEDDING)).stream()
+                    .noneMatch(h -> h.id().equals("qwen3-reranker-0.6b")), "not a chat or embedding model");
+        }
+    }
+
+    /**
      * Now that bge-m3 is a catalogue set too, what is said of it still says it is an embedding model: its use by name
      * alone, its kind for any use, and a chat request for it is refused, naming it one, before anything is downloaded.
      */
@@ -350,7 +408,7 @@ class LocalRuntimeTest {
             Files.createSymbolicLink(file, file.getParent().relativize(blob));
             try (var r = new LocalRuntime(settings(List.of()))) {
                 assertTrue(r.models().here(Set.of(Capability.EMBEDDING)).stream().anyMatch(h -> h.id().equals(name)), name);
-                assertEquals(Optional.of(file), r.models().embeddingFile(name));
+                assertEquals(Optional.of(file), r.models().fileByName(name));
                 assertEquals(file, r.models().find(name, Capability.EMBEDDING, true).file("gguf"), "offline: no Hub needed");
             }
         }
@@ -385,7 +443,7 @@ class LocalRuntimeTest {
             assertEquals(HubException.Reason.CHECKSUM_MISMATCH, hubError.reason());
             assertTrue(e.getMessage().contains(otherHash) && e.getMessage().contains(LocalRuntime.EMBEDDING_SHA256.get(reference)),
                     e.getMessage());
-            assertEquals(Optional.empty(), r.models().embeddingFile("bge-m3"), "nothing downloaded");
+            assertEquals(Optional.empty(), r.models().fileByName("bge-m3"), "nothing downloaded");
         } finally { api.stop(0); }
     }
 

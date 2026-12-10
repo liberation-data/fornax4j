@@ -103,8 +103,9 @@ import java.util.stream.Stream;
  * <p>A name is a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, {@code kokoro}, {@code whisper-base.en}), an
  * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, or a path to one. Embeddings take
  * the embedding models known by name ({@link LocalRuntime#EMBEDDINGS}: {@link #EMBEDDING}, {@code bge-m3}), or a
- * reference or path to an embedding GGUF; reranking, a reference or path to a reranker GGUF, and stem separation, one
- * to a stems.cpp GGUF, each of which is for nothing else.
+ * reference or path to an embedding GGUF; reranking, the rerankers known by name ({@link LocalRuntime#RERANKERS}:
+ * {@code qwen3-reranker-0.6b}), or a reference or path to a reranker GGUF, and stem separation, one to a stems.cpp
+ * GGUF, each of which is for nothing else.
  */
 final class ProviderEngines implements Engines {
     /** The embedding model a request that names none gets. */
@@ -781,15 +782,16 @@ final class ProviderEngines implements Engines {
 
     /**
      * Through the runtime ({@link LocalRuntime#download}), by {@code fornax pull}'s rules, but only a model a route
-     * here serves: a catalogue set of a kind no endpoint takes ({@link #requireRoute}), or a reference to a reranker (by
-     * its name, as {@link #rerank} refuses one) where nothing reranks, is a 400 before anything is downloaded. What the
+     * here serves: a catalogue set of a kind no endpoint takes ({@link #requireRoute}), or a reranker by reference or by its
+     * catalogue name (named as {@link #rerank} refuses one) where nothing reranks, is a 400 before anything is downloaded. What the
      * lookup refuses is a 404 or a 400 ({@link #apiError}); the Hub's and the disk's refusals as
      * {@link ApiError#download} says.
      */
     @Override public Download download(String model) {
         requireRoute(model);
-        if (reranker == null && ModelRef.tryParse(model.strip()).isPresent() && models.use(model.strip()) == Capability.RERANK)
-            checkReranker(model.strip());
+        if (reranker == null && models.use(model.strip()) == Capability.RERANK
+                && (ModelRef.tryParse(model.strip()).isPresent() || ModelCatalog.byName(model.strip()).isPresent()))
+            checkReranker(ModelCatalog.byName(model.strip()).map(ModelSet::id).orElse(model.strip()));
         Downloads.Download d;
         try { d = runtime.download(model); }
         catch (IllegalArgumentException e) { throw apiError(e); }
@@ -958,7 +960,8 @@ final class ProviderEngines implements Engines {
      * the language models, nor of a reranker where nothing reranks.
      */
     private List<String> capabilities(String id, Capability use) {
-        ModelSet set = use == Capability.EMBEDDING ? null : ModelCatalog.byName(id).orElse(null);
+        // a model known by name is no set here, as LocalModels lists it
+        ModelSet set = use == Capability.EMBEDDING || use == Capability.RERANK ? null : ModelCatalog.byName(id).orElse(null);
         if (!hasRoute(id)) return List.of();   // as a load of it is refused
         Set<Capability> traits = models.traits(id, use, set, chats.readsTemplates() ? chats::templateTraits : null);
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses

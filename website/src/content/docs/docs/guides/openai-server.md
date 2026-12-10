@@ -296,7 +296,8 @@ curl http://127.0.0.1:54154/v1/rerank -H "Content-Type: application/json" -d '{
 the probability, 0 to 1, that the document answers the query). `top_n` keeps that many of the best; left out, or more
 than there are documents, every document is in the results. It must be 1 or more.
 
-- `model` is a reranker GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
+- `model` is the catalogue's reranker by name (`qwen3-reranker-0.6b`, the file above, pinned to a commit), or a
+  reranker GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
   `--allow-downloads`. A request that names none gets the first reranker the server was started with; with none, the
   request must name one, as no reranker is downloaded by default. A chat, vision or embedding model is a `400` on
   `model`, as a reranker is on the chat and embeddings routes. The llama.cpp engine reranks; `--engine jitllm` doesn't.

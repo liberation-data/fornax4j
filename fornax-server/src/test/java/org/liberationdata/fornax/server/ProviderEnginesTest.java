@@ -1760,6 +1760,42 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * The catalogue's reranker is known by name (#745), as the embedding models are: {@code "model":
+     * "qwen3-reranker-0.6b"} on the rerank route finds its pinned file (here in a model folder), in any case, loads it
+     * for reranking alone and lists it as a reranker; chat refuses it before anything loads. Where nothing reranks
+     * (jitllm), a download of it by that name is refused before anything downloads, as one of a reranker's reference is.
+     */
+    @Test void theCataloguesRerankerIsFoundByName() throws Exception {
+        Files.createDirectories(dir.resolve("models"));
+        Files.write(dir.resolve("models/qwen3-reranker-0.6b-q8_0.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
+        try (var e = faked(List.of(), s -> {})) {
+            assertEquals(Capability.RERANK, e.use("Qwen3-Reranker-0.6B"));
+            assertEquals(List.of(1, 0), e.rerank("Qwen3-Reranker-0.6B", "a kiln", List.of("a", "b")).scores().stream()
+                    .map(org.liberationdata.fornax.Scored::index).toList());
+            assertEquals(List.of("RERANK:qwen3-reranker-0.6b"), fake.loaded);
+            assertEquals("rerank", listedKind(e, "qwen3-reranker-0.6b"));
+            assertEquals(List.of("rerank"), e.models().stream().filter(m -> m.id().equals("qwen3-reranker-0.6b"))
+                    .findFirst().orElseThrow().capabilities());
+            ApiError chat = assertThrows(ApiError.class,
+                    () -> e.chat("qwen3-reranker-0.6b", "{}", false, false, null, new Stopper(), LoadListener.NONE));
+            assertEquals(400, chat.status);
+            assertEquals("model", chat.param);
+        }
+        LocalProvider.Factory language = (config, shared) -> fake = new Fake(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING));
+        LocalProvider.Factory rest = (config, shared) -> new Fake(shared, EnumSet.of(Capability.IMAGE, Capability.SPEECH,
+                Capability.TRANSCRIPTION, Capability.STEMS));
+        try (var e = new ProviderEngines(settings(hub(), List.of(), 0, 1, PullListener.NONE, s -> {}, true),
+                FornaxServer.LanguageEngine.JITLLM, List.of(language, rest))) {
+            ApiError refused = assertThrows(ApiError.class, () -> e.download("Qwen3-Reranker-0.6B"));
+            assertEquals(400, refused.status);
+            assertEquals("model", refused.param);
+            assertTrue(refused.getMessage().startsWith("qwen3-reranker-0.6b is a reranker, and this server's language engine"
+                    + " doesn't rerank"), refused.getMessage());
+        }
+    }
+
     /** A stems.cpp GGUF as HTDemucs' header has it, in the test's directory. */
     Path htdemucs() throws Exception {
         return gguf("htdemucs-42M-v1.0-F32.gguf", "general.architecture", "htdemucs", "general.name", "htdemucs",

@@ -169,11 +169,11 @@ class LocalModelsTest {
         for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING))
             assertEquals(reranker + " is a reranker, which " + (use == Capability.CHAT ? "chat" : "embeddings")
                     + " can't use: it scores documents against a query (reranking)", badRequest(() -> m.find(reranker, use, false)));
-        assertEquals(chat + " isn't a reranker (it is for chat); reranking takes a reranker GGUF by org/name:TAG or path",
+        assertEquals(chat + " isn't a reranker (it is for chat); reranking takes qwen3-reranker-0.6b, or a reranker GGUF by org/name:TAG or path",
                 badRequest(() -> m.find(chat, Capability.RERANK, false)));
         assertTrue(badRequest(() -> m.find(embedding, Capability.RERANK, false)).contains("(it is for embeddings)"));
         assertEquals("qwen3-4b is " + ModelCatalog.require("qwen3-4b").kind().aNoun()
-                + "; reranking takes a reranker GGUF by org/name:TAG or path", badRequest(() -> m.find("qwen3-4b", Capability.RERANK, false)));
+                + "; reranking takes qwen3-reranker-0.6b, or a reranker GGUF by org/name:TAG or path", badRequest(() -> m.find("qwen3-4b", Capability.RERANK, false)));
         assertTrue(badRequest(() -> m.find("tiny-embed", Capability.RERANK, false)).startsWith("tiny-embed isn't a reranker (it is for embeddings)"));
         var f = m.find(reranker, Capability.RERANK, true);
         assertEquals("RERANK:" + reranker, f.key());
@@ -439,7 +439,7 @@ class LocalModelsTest {
                 GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
         var m = models(false, ref);
         assertEquals(Capability.CHAT, m.use(ref), "its header, not its name");
-        assertEquals(ref + " isn't a reranker (it is for chat); reranking takes a reranker GGUF by org/name:TAG or path",
+        assertEquals(ref + " isn't a reranker (it is for chat); reranking takes qwen3-reranker-0.6b, or a reranker GGUF by org/name:TAG or path",
                 badRequest(() -> m.find(ref, Capability.RERANK, false)));
         assertEquals("CHAT:" + ref, m.find(ref, Capability.CHAT, true).key());
     }
@@ -537,9 +537,9 @@ class LocalModelsTest {
                 Map.of("multi-m3", "someone/multi-m3-GGUF:multi-m3-q8_0.gguf"), Map.of(), PullListener.NONE, logged::add, SERVER);
         Path file = Files.createDirectories(dir.resolve("models")).resolve("multi-m3-q8_0.gguf");
         Files.write(file, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
-        assertEquals(Optional.of(file), m.embeddingFile("multi-m3"));
-        assertEquals(Optional.of(file), m.embeddingFile("MULTI-M3"), "as find and use take it");
-        assertEquals(Optional.empty(), m.embeddingFile("qwen3-4b"));
+        assertEquals(Optional.of(file), m.fileByName("multi-m3"));
+        assertEquals(Optional.of(file), m.fileByName("MULTI-M3"), "as find and use take it");
+        assertEquals(Optional.empty(), m.fileByName("qwen3-4b"));
     }
 
     /** With no file to read: the catalogue's kind, else the name. */
@@ -634,6 +634,14 @@ class LocalModelsTest {
                 false, Map.of("e", "not a reference"), Map.of(), PullListener.NONE, s -> {}, LocalModels.Wording.IN_PROCESS));
     }
 
+    /** A caller's embedding model can't go by a reranker's name (#745): a name known by name is one model, for one use. */
+    @Test void anEmbeddingModelCantTakeARerankersName() {
+        var x = assertThrows(IllegalArgumentException.class, () -> new LocalModels(hub(), new ModelPool(1L << 30, null),
+                List.of(), false, Map.of("Qwen3-Reranker-0.6B", "someone/e-GGUF:e.gguf"), Map.of(), PullListener.NONE,
+                s -> {}, LocalModels.Wording.IN_PROCESS));
+        assertEquals("qwen3-reranker-0.6b is a reranker known by name, not an embedding model", x.getMessage());
+    }
+
     /**
      * A caller's own pinned embedding model, with the sha256 it gives: the file under another commit that links to the
      * blob of that hash is it. A hash for a reference that isn't at a commit fails when it is made, not on first use.
@@ -648,10 +656,10 @@ class LocalModelsTest {
         Files.createSymbolicLink(file, file.getParent().relativize(blob));
         var unhashed = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false, Map.of("multi-m3", ref),
                 Map.of(), PullListener.NONE, logged::add, SERVER);
-        assertEquals(Optional.empty(), unhashed.embeddingFile("multi-m3"), "without its hash, another commit's isn't it");
+        assertEquals(Optional.empty(), unhashed.fileByName("multi-m3"), "without its hash, another commit's isn't it");
         var hashed = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false, Map.of("multi-m3", ref),
                 Map.of(ref, sha), PullListener.NONE, logged::add, SERVER);
-        assertEquals(Optional.of(file), hashed.embeddingFile("multi-m3"));
+        assertEquals(Optional.of(file), hashed.fileByName("multi-m3"));
         String unpinned = "someone/multi-m3-GGUF:multi-m3-q8_0.gguf";
         assertThrows(IllegalArgumentException.class, () -> new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(),
                 false, Map.of("multi-m3", unpinned), Map.of(unpinned, sha), PullListener.NONE, s -> {}, SERVER));

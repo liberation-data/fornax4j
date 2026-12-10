@@ -125,11 +125,11 @@ final class Pulls implements ModelDownloads {
     List<ModelSet> sets() { return sets; }
 
     /**
-     * Whether a catalogue set is offered to get on this computer: every set but an embedding model, which Studio runs
-     * only on a Fornax4j Server ({@link Catalog.Kind}), so one downloaded here would sit unused; {@link ServerDownloads}
-     * offers those.
+     * Whether a catalogue set is offered to get on this computer: every set but an embedding model or a reranker, which
+     * Studio runs only on a Fornax4j Server ({@link Catalog.Kind}), so one downloaded here would sit unused;
+     * {@link ServerDownloads} offers those.
      */
-    static boolean offered(ModelSet s) { return s.kind() != ModelSet.Kind.EMBEDDING; }
+    static boolean offered(ModelSet s) { return s.kind() != ModelSet.Kind.EMBEDDING && s.kind() != ModelSet.Kind.RERANK; }
 
     /**
      * The set's id, for one named by its id or alias ({@link #set}), or a Hugging Face reference as written

@@ -28,9 +28,9 @@
   }, {
     "id" : "embeddings",
     "label" : "Embeddings",
-    "count" : 3
+    "count" : 4
   } ],
-  "featured" : [ "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3-0.6b", "hy-mt3-7b", "gpt-oss-120b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b", "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo", "ltx-2.5-distilled", "ltx-2.5-dev", "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3" ],
+  "featured" : [ "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3-0.6b", "hy-mt3-7b", "gpt-oss-120b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b", "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo", "ltx-2.5-distilled", "ltx-2.5-dev", "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3", "qwen3-reranker-0.6b" ],
   "models" : [ {
     "id" : "qwen3-0.6b",
     "aliases" : [ ],
@@ -1000,6 +1000,42 @@
     "downloadBytes" : 634553760,
     "memory" : {
       "bytes" : 761464512,
+      "basis" : "estimate",
+      "note" : "estimate: 1.2 × the download"
+    }
+  }, {
+    "id" : "qwen3-reranker-0.6b",
+    "aliases" : [ ],
+    "title" : "Qwen3 Reranker 0.6B",
+    "kind" : "rerank",
+    "engine" : {
+      "id" : "llama.cpp",
+      "name" : "llama.cpp",
+      "module" : "fornax-llama"
+    },
+    "line" : "Reranks search results: scores how well each passage answers a query.",
+    "capabilities" : [ "rerank" ],
+    "segments" : [ "embeddings" ],
+    "featured" : true,
+    "gated" : false,
+    "license" : {
+      "name" : "apache-2.0",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+      "revision" : "a02f48bb4f057028298c21fa033da2b30d7742d5"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+      "file" : "qwen3-reranker-0.6b-q8_0.gguf",
+      "revision" : "a02f48bb4f057028298c21fa033da2b30d7742d5",
+      "bytes" : 639153184
+    } ],
+    "downloadBytes" : 639153184,
+    "memory" : {
+      "bytes" : 766983821,
       "basis" : "estimate",
       "note" : "estimate: 1.2 × the download"
     }
@@ -2311,6 +2347,12 @@
       "license" : "apache-2.0",
       "files" : {
         "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf" : 17988419552
+      }
+    },
+    "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF@a02f48bb4f057028298c21fa033da2b30d7742d5" : {
+      "license" : "apache-2.0",
+      "files" : {
+        "qwen3-reranker-0.6b-q8_0.gguf" : 639153184
       }
     },
     "ggml-org/Qwen3.8-27B-GGUF@04022f64f79dd60cc01a1916a0021683f6bf5a06" : {

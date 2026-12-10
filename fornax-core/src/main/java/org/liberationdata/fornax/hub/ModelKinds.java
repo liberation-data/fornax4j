@@ -151,8 +151,8 @@ public final class ModelKinds {
     /**
      * The kind of a repo's file, by the rule above: its catalogue set's; else the kind of what its header says it is
      * for, when it is a GGUF on disk ({@code onDisk}, null when it isn't there yet); else what the repo's description
-     * in the same snapshot says. Empty when none of these tells, and for a use no kind names (a reranker, a stems.cpp
-     * model: {@link #kind(Capability)}).
+     * in the same snapshot says. Empty when none of these tells, and for a use no kind names (a stems.cpp model:
+     * {@link #kind(Capability)}).
      */
     public static Optional<Kind> kind(String repo, String file, Path onDisk) {
         var set = set(repo, file);
@@ -279,11 +279,12 @@ public final class ModelKinds {
         return root;
     }
 
-    /** The catalogue's kind for a use: none for reranking or stem separation, which no catalogue kind names. */
+    /** The catalogue's kind for a use: none for stem separation, which no catalogue kind names. */
     public static Optional<Kind> kind(Capability use) {
         return Optional.ofNullable(switch (use) {
             case CHAT -> Kind.CHAT;
             case EMBEDDING -> Kind.EMBEDDING;
+            case RERANK -> Kind.RERANK;
             case IMAGE, IMAGE_EDIT -> Kind.IMAGE;
             case VIDEO -> Kind.VIDEO;
             case SPEECH -> Kind.SPEECH;

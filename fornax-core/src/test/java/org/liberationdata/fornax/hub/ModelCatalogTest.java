@@ -163,6 +163,7 @@ class ModelCatalogTest {
                 case CHAT -> assertTrue(c.contains(Capability.CHAT) && !c.contains(Capability.VISION), m.id() + " " + c);
                 case VISION -> assertTrue(c.containsAll(Set.of(Capability.CHAT, Capability.VISION)), m.id() + " " + c);
                 case EMBEDDING -> assertEquals(Set.of(Capability.EMBEDDING), c, m.id());
+                case RERANK -> assertEquals(Set.of(Capability.RERANK), c, m.id());
                 case SPEECH -> assertEquals(Set.of(Capability.SPEECH), c, m.id());
                 case TRANSCRIPTION -> assertEquals(m.engine().equals("whisper.cpp")
                         ? Set.of(Capability.TRANSCRIPTION, Capability.WORD_TIMES, Capability.LANGUAGE)
@@ -333,5 +334,26 @@ class ModelCatalogTest {
         assertEquals("Qwen3 Embedding 0.6B", ModelCatalog.require("qwen3-embedding-0.6b").title());
         assertEquals("BGE-M3", ModelCatalog.require("BGE-M3").title(), "by its id in any case");
         assertTrue(ModelCatalog.hasServerEndpoint(Kind.EMBEDDING), "/v1/embeddings");
+    }
+
+    /**
+     * The reranker set (#745), as the embedding sets are: one GGUF pinned to a commit and its sha256, which the rerankers
+     * known by name read, so fornax pull and Studio's Get models fetch the file a load by name finds; served at
+     * /v1/rerank.
+     */
+    @Test void theRerankerSetIsAPinnedLlamaCppFile() {
+        assertEquals(List.of("qwen3-reranker-0.6b"), ModelCatalog.of(Kind.RERANK).stream().map(ModelSet::id).toList());
+        ModelSet m = ModelCatalog.require("Qwen3-Reranker-0.6B");
+        assertEquals(new Source("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "qwen3-reranker-0.6b-q8_0.gguf",
+                        "a02f48bb4f057028298c21fa033da2b30d7742d5", "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48"),
+                m.part("gguf").orElseThrow().primary());
+        assertEquals(1, m.parts().size());
+        assertEquals("llama.cpp", m.engine());
+        assertEquals("fornax-llama", m.module());
+        assertEquals("Qwen3 Reranker 0.6B", m.title());
+        assertNull(m.license(), "Apache-2.0 limits nothing");
+        assertEquals(Set.of(Capability.RERANK), ModelCatalog.declared(m));
+        assertEquals("a reranker", Kind.RERANK.aNoun());
+        assertTrue(ModelCatalog.hasServerEndpoint(Kind.RERANK), "/v1/rerank");
     }
 }

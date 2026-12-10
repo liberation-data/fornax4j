@@ -363,6 +363,21 @@ class ModelsTest {
         assertTrue(s.contains("Not downloaded (fornax pull <alias>): ") && s.contains("qwen3-embedding-0.6b"), s);
     }
 
+    /**
+     * The catalogue's reranker is listed under the server that serves it (#745), as the embedding sets are, once: its
+     * repo's GGUF isn't listed again among the other models in the cache.
+     */
+    @Test
+    void listShowsTheRerankerUnderTheServer() throws Exception {
+        var hub = hub();
+        put(hub.cacheRoot(), "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "qwen3-reranker-0.6b-q8_0.gguf");
+        var out = new ByteArrayOutputStream();
+        assertEquals(0, Listing.run(hub, new PrintStream(out, true, StandardCharsets.UTF_8)));
+        String s = out.toString(StandardCharsets.UTF_8);
+        assertTrue(s.contains("Reranking (fornax server -m <alias>, then POST /v1/rerank):\n  qwen3-reranker-0.6b "), s);
+        assertEquals(1, s.lines().filter(l -> l.contains("qwen3-reranker-0.6b")).count(), "listed once: " + s);
+    }
+
     /** transcribe --vad pulls silero-vad when it isn't downloaded (offline here, so the pull stops), before Whisper loads. */
     @Test
     void transcribeVadPullsSileroVadFirst() throws Exception {

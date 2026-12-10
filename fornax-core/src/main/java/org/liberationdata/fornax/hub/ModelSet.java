@@ -49,6 +49,11 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
          * {@code /v1/embeddings}. Not a chat model: llama.cpp loads it to pool its output, not to answer.
          */
         EMBEDDING,
+        /**
+         * A reranker: it scores how well each document answers a query, served at {@code /v1/rerank}. Not a chat model:
+         * llama.cpp loads it to pool its output through a classifier head, not to answer.
+         */
+        RERANK,
         /** A speech model: it speaks text aloud. */
         SPEECH,
         /** A speech-to-text model: it writes down what is said in a recording. */
@@ -75,6 +80,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
                 case CHAT -> "chat model";
                 case VISION -> "vision-language model";
                 case EMBEDDING -> "embedding model";
+                case RERANK -> "reranker";
                 case SPEECH -> "speech model";
                 case TRANSCRIPTION -> "speech-to-text model";
                 case IMAGE -> "image model";

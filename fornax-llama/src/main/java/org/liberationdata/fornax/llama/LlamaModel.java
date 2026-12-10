@@ -460,8 +460,14 @@ public final class LlamaModel implements FailableModel {
          */
         NOMIC_EMBED_TEXT_V1_5("nomic-ai/nomic-embed-text-v1.5-GGUF", "nomic-embed-text-v1.5.Q8_0.gguf", null, false, false,
                 "0188c9bf409793f810680a5a431e7b899c46104c", "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7"),
-        /** Qwen3-Reranker 0.6B (Q8_0): scores how well a document answers a query; load it in {@link Mode#RERANK}. Apache-2.0. */
-        QWEN3_RERANKER_0_6B("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "qwen3-reranker-0.6b-q8_0.gguf", null),
+        /**
+         * Qwen3-Reranker 0.6B (Q8_0): scores how well a document answers a query, the probability (0 to 1) that it
+         * does; load it in {@link Mode#RERANK}. Its GGUF's rerank template asks with Qwen's web-search instruction
+         * ("Given a web search query, retrieve relevant passages that answer the query"). Pinned to the commit and
+         * sha256 its catalogue set ({@code qwen3-reranker-0.6b}) pins. Apache-2.0.
+         */
+        QWEN3_RERANKER_0_6B("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "qwen3-reranker-0.6b-q8_0.gguf", null, false, false,
+                "a02f48bb4f057028298c21fa033da2b30d7742d5", "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48"),
         /**
          * Qwen3-Reranker 4B (Q8_0): the 0.6B's bigger sibling, more accurate on Qwen's benchmarks (MTEB-R 69.8 against
          * 65.8) and about five times slower; load it in {@link Mode#RERANK}. About 5.3 GB of GPU memory at the default
@@ -988,10 +994,12 @@ public final class LlamaModel implements FailableModel {
     }
 
     // TRANSCRIPTION: the speech recognition sets (Qwen3-ASR) are a GGUF and its mmproj; Whisper's, with no GGUF, are refused.
-    // EMBEDDING: an embedding set (bge-m3) is one GGUF, loaded in Mode.EMBED (#671).
+    // EMBEDDING: an embedding set (bge-m3) is one GGUF, loaded in Mode.EMBED (#671); RERANK, the reranker set
+    // (qwen3-reranker-0.6b), one GGUF loaded in Mode.RERANK (#745).
     private static final ModelReferences.Engine ENGINE = new ModelReferences.Engine("LlamaModel",
-            "language, vision, embedding and speech recognition models",
-            Set.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION, ModelSet.Kind.EMBEDDING, ModelSet.Kind.TRANSCRIPTION),
+            "language, vision, embedding, reranker and speech recognition models",
+            Set.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION, ModelSet.Kind.EMBEDDING, ModelSet.Kind.RERANK,
+                    ModelSet.Kind.TRANSCRIPTION),
             Set.of("gguf"), "a GGUF language model");
 
     /**
