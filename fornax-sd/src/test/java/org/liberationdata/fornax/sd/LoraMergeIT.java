@@ -15,7 +15,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * A LoRA merged into FLUX.2 [klein] 4B's fp8 weights, when its files are in the Hugging Face cache; skipped otherwise.
- * Vulkan can't write F32 back to fp8, and asking for the merge ({@code lora_apply_mode=immediately}) aborted the process.
+ * Vulkan can't write F32 back to fp8, and asking for the merge ({@code lora_apply_mode=merge}, "immediately" before
+ * sd.cpp's #2559) aborted the process.
  */
 class LoraMergeIT {
     @TempDir Path dir;
@@ -37,14 +38,14 @@ class LoraMergeIT {
         var llm = HfCache.find("Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
         assumeTrue(dit.isPresent() && vae.isPresent() && llm.isPresent(), "FLUX.2 klein not downloaded");
         try (var model = new DiffusionModel(DiffusionModel.Config.builder().diffusionModel(dit.get().toString())
-                .vae(vae.get().toString()).llm(llm.get().toString()).set("lora_apply_mode", "immediately").build())) {
+                .vae(vae.get().toString()).llm(llm.get().toString()).set("lora_apply_mode", "merge").build())) {
             var request = new DiffusionModel.Request("a fornax at dusk", 256, 256, 1, 1.0, 7);
             try {
                 assertEquals(1, model.generate(request.withLoras(new DiffusionModel.Lora(lora()))).size());   // a backend that can
                 System.out.println("merged");
             } catch (Sd.SdException e) {
                 System.out.println(e.getMessage());
-                assertTrue(e.getMessage().contains("immediately"), e.getMessage());
+                assertTrue(e.getMessage().contains("'merge' is unsupported"), e.getMessage());
             }
             assertEquals(1, model.generate(request).size());
         }
