@@ -305,7 +305,7 @@ public final class FornaxServer implements AutoCloseable {
      * The pins first: they are absolute, so they win the memory budget, and a model given to start with that doesn't fit
      * beside them fails the start, its message naming the pinned models that hold the memory; as does one saved as
      * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
-     * Then it starts its plugins ({@link Builder#plugins}), in the order the plugins file names them. Returns this.
+     * Then it starts its plugins ({@link Builder#plugins}), in the order of their names. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
