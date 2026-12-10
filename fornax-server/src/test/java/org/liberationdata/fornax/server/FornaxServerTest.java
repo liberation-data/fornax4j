@@ -855,17 +855,17 @@ class FornaxServerTest {
     /**
      * The reply to a request past the body limit, which must be a 413. Past the server's drain ({@code DRAIN_BYTES}), a
      * client still sending its body can lose the 413 to the reset as the connection closes, so a reset is sent again,
-     * up to 10 times.
+     * up to 10 times; any other reply is a failure at once.
      */
     static HttpResponse<String> tooLarge(java.util.concurrent.Callable<HttpResponse<String>> send) throws Exception {
-        HttpResponse<String> r = null;
-        for (int i = 0; i < 10 && (r == null || r.statusCode() != 413); i++) {
+        for (int i = 0; i < 10; i++) {
+            HttpResponse<String> r;
             try { r = send.call(); }
-            catch (java.io.IOException reset) { /* again */ }
+            catch (java.io.IOException reset) { continue; }
+            assertEquals(413, r.statusCode(), r.body());   // any reply that does arrive must be the 413
+            return r;
         }
-        assertNotNull(r, "reset every time");
-        assertEquals(413, r.statusCode(), r.body());
-        return r;
+        throw new AssertionError("reset every time");
     }
 
     /**
