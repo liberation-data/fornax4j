@@ -439,8 +439,8 @@ class PlacementTest {
             assertEquals(new Placement.Where("Qwen/Qwen3-0.6B-GGUF:Q8_0", server.url()), p.place(QWEN, chat, List.of(failed, ready)));
             assertEquals(new Placement.Where("Qwen/Qwen3-0.6B-GGUF:Q8_0", server.url()), p.place(QWEN, chat, List.of(downloading, ready)));
             var e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, chat, List.of(failed)));
-            assertEquals("Qwen3-0.6B-Q8_0.gguf's download on " + server.url() + " failed: the server's token can't read it; nothing ran"
-                    + " on this computer instead", e.getMessage());
+            assertEquals("Qwen3-0.6B-Q8_0.gguf's download failed, the server (" + server.url() + "): the server's token can't read it;"
+                    + " nothing ran on this computer instead", e.getMessage());
             assertEquals(Placement.MODEL_NOT_SERVED, e.code);
             e = assertThrows(Placement.InvalidServer.class, () -> p.place(QWEN, chat, List.of(downloading)));
             assertEquals("Qwen3-0.6B-Q8_0.gguf is still downloading on " + server.url() + "; nothing ran on this computer instead",
@@ -531,8 +531,8 @@ class PlacementTest {
     /**
      * fornax-api's failures from the server are said by their type, never by their words: one that can't be reached in
      * fixed words; the server's own error in its words, as they are (even when they start with its name), or its status
-     * where it gave none; a reply that isn't what was asked for in fornax-api's words; anything else as it is; each
-     * under the server's name.
+     * where it gave none; anything else as it is; each under the server's name. A reply that isn't what was asked for,
+     * and a request not sent to a server too old for it, are fornax-api's words, under fornax-api's naming the server.
      */
     @Test void aServersFailureIsSaidByItsType() {
         try (var p = new Placement(server.url(), null, true, true)) {
@@ -557,7 +557,11 @@ class PlacementTest {
             var odd = p.failure(new org.liberationdata.fornax.api.UnexpectedReplyException(base,
                     "answered with something that isn't JSON: bad JSON at 0: <"));
             assertEquals(Placement.ServerFailure.class, odd.getClass());
-            assertEquals(named + base + " answered with something that isn't JSON: bad JSON at 0: <", odd.getMessage());
+            assertEquals(named.replace("the server (", "fornax-api, with the server (") + base
+                    + " answered with something that isn't JSON: bad JSON at 0: <", odd.getMessage(), "fornax-api's words, not the server's");
+            assertEquals(named.replace("the server (", "fornax-api, with the server (") + "too old for a context size",
+                    p.failure(new org.liberationdata.fornax.api.UnsupportedByServerException("too old for a context size", base,
+                            "context_sizes")).getMessage(), "a request fornax-api didn't send: its words, not the server's");
 
             assertEquals(named + "the Hub refused", p.failure(new org.liberationdata.fornax.api.HubAccessDeniedException(
                     base + ": the Hub refused", "m")).getMessage(), "fornax-api's naming of the server left off: named once");

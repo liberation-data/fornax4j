@@ -334,10 +334,13 @@ final class ServerDownloads implements ModelDownloads {
             default -> "SERVER";
         };
         // whose words they are by fornax-api's type (a server's failure its own words, not fornax-api's naming of it),
-        // said once, under the server's name, which is added whatever the words are
+        // said once, under the server's name, which is added whatever the words are; fornax-api's own words about the
+        // server under fornax-api's naming it (Placement.apisOwn), as they aren't the server's
         String said = serversText ? placement.said(t) : t.getMessage() != null ? t.getMessage() : t.toString();
         String server = placement.server();
-        String message = server == null || !serversText && said.contains(server) ? said : "The server (" + server + "): " + said;
+        String message = server == null || !serversText && said.contains(server) ? said
+                : Placement.apisOwn(t) ? placement.apiSaid(said)
+                : "The server (" + server + "): " + said;
         return Json.obj("id", id, "message", message, "reason", reason, "server", server);
     }
 }

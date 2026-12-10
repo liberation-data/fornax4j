@@ -341,7 +341,7 @@ final class Placement implements AutoCloseable {
             throw new InvalidServer(m.name() + " is not served by " + shown + NOTHING_RAN_HERE, MODEL_NOT_SERVED);
         ModelInfo info = served.stream().filter(s -> s.id().equals(name)).findFirst().orElseThrow();
         if (failed(info))
-            throw new InvalidServer(m.name() + "'s download on " + shown + " failed: " + info.downloadError().message()
+            throw new InvalidServer(m.name() + "'s download failed, " + attributed(info.downloadError().message())
                     + NOTHING_RAN_HERE, MODEL_NOT_SERVED);
         throw new InvalidServer(m.name() + " is still downloading on " + shown + NOTHING_RAN_HERE, MODEL_NOT_SERVED);
     }
@@ -667,10 +667,11 @@ final class Placement implements AutoCloseable {
      * {@code insufficient_memory} ({@link NoRoomException}), its 404 {@code model_not_found}
      * ({@link UnknownModelException}), a model nothing there runs ({@link ModelRefusedException}) and its other 400s
      * and 404s ({@link IllegalArgumentException}) are its refusals, a {@link ServerRefusal} with a code for each, whose
-     * words are the server's and so said under its name ({@link #attributed}), however they read. A model that failed
-     * to load there ({@link ModelFailedException}, its 503 {@code model_failed}) is the server's failure, in its words
-     * under its name too, which {@link #failure} leaves as it is for a chat's stream; anything else is
-     * {@link #failure}'s.
+     * words are the server's and so said under its name ({@link #attributed}), however they read; a size not sent to a
+     * server too old for it ({@link UnsupportedByServerException}) is refused in fornax-api's words
+     * ({@link #apiSaid}). A model that failed to load there ({@link ModelFailedException}, its 503
+     * {@code model_failed}) is the server's failure, in its words under its name too, which {@link #failure} leaves as
+     * it is for a chat's stream; anything else is {@link #failure}'s.
      */
     RuntimeException refusal(RuntimeException e) {
         String said = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
@@ -685,7 +686,7 @@ final class Placement implements AutoCloseable {
             }
             // a server older than context sizes: nothing was sent, and the size is one it doesn't take
             case UnsupportedByServerException x -> {
-                return new ServerRefusal(attributed(said), REFUSED_CONTEXT_UNSUPPORTED, 400, Map.of(), e);
+                return new ServerRefusal(apiSaid(said), REFUSED_CONTEXT_UNSUPPORTED, 400, Map.of(), e);
             }
             case ContextMismatchException x -> {
                 return new ServerRefusal(attributed(said), REFUSED_CONTEXT_MISMATCH, 409,
@@ -800,10 +801,12 @@ final class Placement implements AutoCloseable {
      * A failure of the server as the request reports it, a {@link ServerFailure} naming it, by fornax-api's type: one
      * that can't be reached or is lost ({@link ServerUnreachableException}, or any other {@link UncheckedIOException}),
      * or that refuses the key ({@link ServerRefusedException}: not tried again, as the same key would be refused again),
-     * in fixed words; one that fails otherwise ({@link ServerFailedException}) in its own words, and one that answers
-     * with something that isn't what was asked for ({@link UnexpectedReplyException}) in fornax-api's, each under its
-     * name ({@link #said}). Everything that comes here came from the server, whatever fornax-api's type for it: a 409
-     * such as {@code insufficient_memory} or {@code model_not_loaded} is the server's failure, a 502 like any other,
+     * in fixed words; one that fails otherwise ({@link ServerFailedException}) in its own words, under its name
+     * ({@link #said}); and one that answers with something that isn't what was asked for
+     * ({@link UnexpectedReplyException}), or too old for what was asked ({@link UnsupportedByServerException}), in
+     * fornax-api's, under fornax-api's naming it ({@link #apiSaid}), as they aren't the server's. Everything that comes
+     * here came from the server, whatever fornax-api's type for it: a 409 such as {@code insufficient_memory} or
+     * {@code model_not_loaded} is the server's failure, a 502 like any other,
      * never this computer's 409; and any other {@link RuntimeException} is said as it is, under its name. Not the
      * request's fault (a 400 from the server, as from a model here), nor the model's ({@code ModelFailedException}),
      * nor a page that left, which stay as they are.
@@ -816,7 +819,7 @@ final class Placement implements AutoCloseable {
             return e;
         if (e instanceof ServerRefusedException)
             return new ServerFailure("the server refused the key (" + shown + ")", e);
-        return new ServerFailure(attributed(said(e)), e);
+        return new ServerFailure(apisOwn(e) ? apiSaid(said(e)) : attributed(said(e)), e);
     }
 
     /**
@@ -838,10 +841,20 @@ final class Placement implements AutoCloseable {
     }
 
     /**
-     * The server's words, or fornax-api's, always under its name, as they are: never by whether they mention it, which
-     * words the server writes could do to pass for Studio's. The type says whose they are ({@link #said}), never they.
+     * The server's words always under its name, as they are: never by whether they mention it, which words the server
+     * writes could do to pass for Studio's. The type says whose they are ({@link #said}, {@link #apisOwn}), never they.
      */
     String attributed(String said) { return "the server (" + shown + "): " + said; }
+
+    /**
+     * fornax-api's own words about the server, by their type: a reply it couldn't read ({@link UnexpectedReplyException})
+     * or a request it didn't send, the server being too old for it ({@link UnsupportedByServerException}). Said as
+     * fornax-api's, naming the server, rather than as the server's, which they aren't.
+     */
+    String apiSaid(String said) { return "fornax-api, with the server (" + shown + "): " + said; }
+
+    /** Whether {@code e}'s words are fornax-api's own about the server, not the server's ({@link #apiSaid}). */
+    static boolean apisOwn(Throwable e) { return e instanceof UnexpectedReplyException || e instanceof UnsupportedByServerException; }
 
     /** The server failed the request: a 502, or the stream's error, with a message that names the server. */
     static final class ServerFailure extends RuntimeException {
