@@ -57,6 +57,30 @@ class ModelKindsTest {
                 "stems.model", "htdemucs")));
         assertEquals(Optional.empty(), ModelKinds.use(Map.of()), "no header");
         assertFalse(GgufHeader.languageModel(header("general.architecture", "ltxv", "tokenizer.ggml.model", "gpt2")));
+        // a TTS model on a chat model's architecture, by its card's tags (#711)
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.use(header("general.architecture", "gpt2",
+                GgufHeader.TAGS, new String[]{"text-to-speech"}, "tokenizer.ggml.model", "gpt2")), "Chatterbox's shape");
+        assertFalse(GgufHeader.languageModel(header("general.architecture", "qwen3",
+                GgufHeader.TAGS, new String[]{"text-to-speech"}, "tokenizer.ggml.model", "gpt2")));
+    }
+
+    /**
+     * A pulled GGUF whose header says chat is speech when a projector beside it makes speech (#711): an Orpheus-shaped
+     * file (llama, no tags) with a TTS projector. Beside a vision projector, or none, it chats.
+     */
+    @Test void aProjectorBesideAChatHeaderThatMakesSpeechMakesItSpeech() throws Exception {
+        byte[] llama = GgufHeaderTest.gguf("general.architecture", "llama", "tokenizer.ggml.model", "llama");
+        Path tts = put("someone/orpheus-GGUF", "orpheus-Q8_0.gguf", llama);
+        put("someone/orpheus-GGUF", "mmproj-orpheus-F16.gguf", GgufHeaderTest.gguf("clip.has_gen_audio_encoder", true));
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.use("someone/orpheus-GGUF", "orpheus-Q8_0.gguf", tts));
+        assertEquals(Optional.of(Kind.SPEECH), ModelKinds.kind("someone/orpheus-GGUF", "orpheus-Q8_0.gguf", tts));
+
+        Path vl = put("someone/vl-GGUF", "vl-Q8_0.gguf", llama);
+        put("someone/vl-GGUF", "mmproj-vl-F16.gguf", GgufHeaderTest.gguf("clip.has_vision_encoder", true));
+        assertEquals(Optional.of(Capability.CHAT), ModelKinds.use("someone/vl-GGUF", "vl-Q8_0.gguf", vl));
+
+        Path plain = put("someone/chat-GGUF", "chat-Q8_0.gguf", llama);
+        assertEquals(Optional.of(Capability.CHAT), ModelKinds.use("someone/chat-GGUF", "chat-Q8_0.gguf", plain));
     }
 
     /**
@@ -71,6 +95,11 @@ class ModelKindsTest {
                 {"ggml-org/Kokoro-82M-GGUF", "Kokoro-82M-F32.gguf", Capability.SPEECH},
                 {"ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF", "Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf", Capability.SPEECH},
                 {"ggml-org/ZONOS3-Mini-GGUF", "ZONOS3-Mini-Q8_0.gguf", Capability.SPEECH},
+                // TTS models on chat architectures (gpt2, qwen3), told apart by their cards' tags (#711)
+                {"ggml-org/chatterbox-turbo-GGUF", "chatterbox-turbo-Q8_0.gguf", Capability.SPEECH},
+                {"ggml-org/Soprano-1.1-80M-GGUF", "Soprano-1.1-80M-F32.gguf", Capability.SPEECH},
+                // speaks, and also chats
+                {"LiquidAI/LFM3-Audio-2B-GGUF", "LFM3-Audio-2B-Q8_0.gguf", Capability.CHAT},
                 {"ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf", Capability.EMBEDDING},
                 {"ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "qwen3-reranker-0.6b-q8_0.gguf", Capability.RERANK},
                 {"thepatch/htdemucs-GGUF", "htdemucs-42M-v1.0-F32.gguf", Capability.STEMS},

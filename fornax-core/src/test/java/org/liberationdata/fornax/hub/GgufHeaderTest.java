@@ -322,4 +322,48 @@ public class GgufHeaderTest {
         while (deep.remaining() >= 12) deep.putInt(9).putLong(1);
         assertEquals(Map.of(), GgufHeader.read(write("deep.gguf", deep.array())));
     }
+
+    /** The model card's tags are the one array kept (#711); the key after them is read as before; other arrays aren't kept. */
+    @Test void theModelCardsTagsAreKept() throws Exception {
+        var h = GgufHeader.read(write("tts.gguf", gguf("general.architecture", "gpt2",
+                GgufHeader.TAGS, new String[]{"text-to-speech", "speech"},
+                "tokenizer.ggml.tokens", new String[]{"a", "b"}, "tokenizer.ggml.model", "gpt2")));
+        assertEquals(List.of("text-to-speech", "speech"), h.get(GgufHeader.TAGS));
+        assertEquals("gpt2", h.get("tokenizer.ggml.model"));
+        assertFalse(h.containsKey("tokenizer.ggml.tokens"));
+    }
+
+    /** Tags that aren't a card's (too many, too long, not strings) are passed over, and the read goes on past them. */
+    @Test void tagsThatArentACardsArePassedOver() throws Exception {
+        String[] many = new String[257];
+        Arrays.fill(many, "t");
+        String[] tooLong = {"text-to-speech", "x".repeat(257), "speech"};
+        for (Object tags : new Object[]{many, tooLong, new float[]{1f, 2f}}) {
+            var h = GgufHeader.read(write("odd.gguf", gguf(GgufHeader.TAGS, tags, "general.architecture", "qwen3")));
+            assertFalse(h.containsKey(GgufHeader.TAGS));
+            assertEquals("qwen3", h.get("general.architecture"));
+        }
+    }
+
+    /**
+     * A TTS model on a chat model's architecture says so by its card's tags (#711): Chatterbox's (gpt2) and Soprano's
+     * (qwen3), as their headers have them. A model that speaks and also chats (LFM3-Audio's tags), or whose tags say
+     * both, isn't; nor is one with no tags, as an Orpheus quant may be.
+     */
+    @Test void aSpeechModelOnAChatArchitectureSaysSoByItsTags() throws Exception {
+        assertTrue(GgufHeader.speech(GgufHeader.read(write("chatterbox.gguf", gguf("general.architecture", "gpt2",
+                GgufHeader.TAGS, new String[]{"text-to-speech", "speech", "speech-generation", "voice-cloning"})))));
+        assertTrue(GgufHeader.speech(GgufHeader.read(write("soprano.gguf", gguf("general.architecture", "qwen3",
+                GgufHeader.TAGS, new String[]{"text-to-speech"})))));
+        assertTrue(GgufHeader.speech(GgufHeader.read(write("sfx.gguf", gguf("general.architecture", "qwen3",
+                GgufHeader.TAGS, new String[]{"text-to-audio"})))));
+        assertTrue(GgufHeader.speech(GgufHeader.read(write("kokoro.gguf", gguf("general.architecture", "kokoro")))));
+        assertFalse(GgufHeader.speech(GgufHeader.read(write("lfm3.gguf", gguf("general.architecture", "lfm3",
+                GgufHeader.TAGS, new String[]{"liquid", "audio", "speech", "conversational", "any-to-any"})))));
+        assertFalse(GgufHeader.speech(GgufHeader.read(write("both.gguf", gguf("general.architecture", "llama",
+                GgufHeader.TAGS, new String[]{"text-to-speech", "text-generation"})))));
+        assertFalse(GgufHeader.speech(GgufHeader.read(write("orpheus.gguf", gguf("general.architecture", "llama")))));
+        assertFalse(GgufHeader.speech(GgufHeader.read(write("chat.gguf", gguf("general.architecture", "qwen3",
+                GgufHeader.TAGS, new String[]{"text-generation"})))));
+    }
 }

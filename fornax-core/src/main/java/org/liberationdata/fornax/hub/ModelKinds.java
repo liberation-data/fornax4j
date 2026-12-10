@@ -48,7 +48,7 @@ public final class ModelKinds {
      * ({@link GgufHeader#stems}); reranking or embeddings by its pooling type ({@link GgufHeader#reranker},
      * {@link GgufHeader#embedding}); image or video generation for an image or video model's architecture
      * ({@link GgufHeader#IMAGE_ARCHITECTURES}, {@link GgufHeader#VIDEO_ARCHITECTURES}), speech for a speech model's
-     * ({@link GgufHeader#SPEECH_ARCHITECTURES}); chat for a language model llama.cpp's chat path loads
+     * or by its model card's tags ({@link GgufHeader#speech}); chat for a language model llama.cpp's chat path loads
      * ({@link GgufHeader#languageModel}: a tokenizer, and none of those architectures). Empty for an encoder that other
      * models use ({@link GgufHeader#encoderOnly}), for a header that says none of these (no tokenizer: an architecture
      * not known here), and for no header at all.
@@ -61,7 +61,7 @@ public final class ModelKinds {
         String arch = GgufHeader.architecture(header).orElse("");
         if (GgufHeader.IMAGE_ARCHITECTURES.contains(arch)) return Optional.of(Capability.IMAGE);
         if (GgufHeader.VIDEO_ARCHITECTURES.contains(arch)) return Optional.of(Capability.VIDEO);
-        if (GgufHeader.SPEECH_ARCHITECTURES.contains(arch)) return Optional.of(Capability.SPEECH);
+        if (GgufHeader.speech(header)) return Optional.of(Capability.SPEECH);
         if (GgufHeader.languageModel(header)) return Optional.of(Capability.CHAT);
         return Optional.empty();
     }
@@ -152,15 +152,32 @@ public final class ModelKinds {
 
     /**
      * What a repo's file is for, by the rule above, but for a catalogue set's file, which is the set's to say: its
-     * header's use for a GGUF on disk, else its snapshot's description; empty when neither tells.
+     * header's use for a GGUF on disk, else its snapshot's description; empty when neither tells. A GGUF whose header
+     * says chat is speech when a projector beside it makes or only transcribes speech ({@link #speechProjector}), as
+     * llama.cpp tells a TTS model on a chat model's architecture whose card doesn't say (#711).
      */
     public static Optional<Capability> use(String repo, String file, Path onDisk) {
         if (onDisk == null) return Optional.empty();
         if (GgufFiles.isGguf(file)) {
             var byHeader = use(repo + ":" + file, GgufHeader.read(onDisk));
+            if (byHeader.equals(Optional.of(Capability.CHAT)) && speechProjector(onDisk.toAbsolutePath().getParent()))
+                return Optional.of(Capability.SPEECH);
             if (byHeader.isPresent()) return byHeader;
         }
         return config(snapshot(onDisk, file));
+    }
+
+    /**
+     * Whether a folder holds a projector ({@link GgufFiles#isAuxiliary}) that makes a speech model of the GGUF beside
+     * it ({@link GgufHeader#onlySpeech}). Only what was pulled is read: nothing is fetched.
+     */
+    static boolean speechProjector(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) return false;
+        try (var files = Files.list(dir)) {
+            return files.anyMatch(f -> GgufFiles.isAuxiliary(String.valueOf(f.getFileName())) && GgufHeader.onlySpeech(f));
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /** The snapshot a repo's file is in: its path on disk less the folders of its path in the repo. */
