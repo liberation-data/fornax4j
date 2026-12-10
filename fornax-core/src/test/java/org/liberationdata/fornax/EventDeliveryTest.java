@@ -27,7 +27,7 @@ class EventDeliveryTest {
         d[0] = new EventDelivery("fornax-events-test", e -> {
             given.add(e);
             entered.countDown();
-            try { assertTrue(release.await(20, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+            ListeningTest.awaitIn(release, 20);
         }, t -> {
             failures.add(t);
             d[0].event(new ListenEvent.Failed(t));
@@ -50,5 +50,28 @@ class EventDeliveryTest {
         assertEquals(EventDelivery.MOST_WAITING + 2, given.size(), "the first, those waiting, the Partial, the Failed");
         assertSame(failures.getFirst(), ((ListenEvent.Failed) given.getLast()).error());
         assertTrue(given.stream().noneMatch(e -> e instanceof ListenEvent.SpeechEnded se && se.at() == 9999));
+    }
+
+    /**
+     * A step asked for once the last event and the steps before it are given, and the thread has stopped, runs at once,
+     * where it is asked for (a worker's finish() settled as the stream fails); once closed, a step is dropped.
+     */
+    @Test
+    void aStepAfterTheThreadStopsRunsWhereItIsAsked() {
+        List<String> ranOn = new CopyOnWriteArrayList<>();
+        var d = new EventDelivery("fornax-events-test-steps", e -> {}, t -> {});
+        d.start();
+        d.event(new ListenEvent.Failed(new IllegalStateException("the end")));
+        d.end();
+        String here = Thread.currentThread().getName();
+        // until the thread has stopped, a step runs on it; once it has, here
+        ListeningTest.await(() -> {
+            d.then(() -> ranOn.add(Thread.currentThread().getName()));
+            return ranOn.contains(here);
+        }, "a step run here");
+        assertEquals(here, ranOn.getLast(), "nothing on the stopped thread after it");
+        d.close();
+        d.then(() -> ranOn.add("after close"));
+        assertFalse(ranOn.contains("after close"), "closed: dropped");
     }
 }

@@ -191,6 +191,11 @@ class ListeningTest {
         }
     }
 
+    /** Waits for {@code latch} in a callback, which can't throw InterruptedException: up to {@code seconds}. */
+    static void awaitIn(CountDownLatch latch, int seconds) {
+        try { assertTrue(latch.await(seconds, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+    }
+
     static String words(int from, int to) {
         List<String> w = new ArrayList<>();
         for (int k = from; k < to; k++) w.add("w" + (k % 150));
@@ -263,7 +268,7 @@ class ListeningTest {
         var held = new CountDownLatch(1);
         events.also = e -> {
             if (e instanceof ListenEvent.SpeechStarted) {
-                try { assertTrue(held.await(20, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+                awaitIn(held, 20);
             }
         };
         var s = open(ListenOptions.of(RATE));
@@ -527,7 +532,7 @@ class ListeningTest {
         var fed = new CountDownLatch(1);
         events.also = e -> {
             if (!(e instanceof ListenEvent.Final)) return;
-            try { assertTrue(fed.await(20, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+            awaitIn(fed, 20);
             s.close();
         };
         feed(s, new Script().words(0, 3).silence(1).words(3, 6).silence(1).samples, CHUNK);
@@ -615,7 +620,7 @@ class ListeningTest {
         events.also = e -> {
             if (events.all.size() == 1) {
                 holding.countDown();
-                try { assertTrue(held.await(60, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+                awaitIn(held, 60);
             }
         };
         var s = open(ListenOptions.of(RATE).withEndpointingMs(100).withInterim(false), 30, 600);
@@ -665,7 +670,7 @@ class ListeningTest {
         var held = new CountDownLatch(1);
         events.also = e -> {
             if (e instanceof ListenEvent.SpeechStarted) {
-                try { assertTrue(held.await(20, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+                awaitIn(held, 20);
             }
         };
         decoder.failOn = 1;
@@ -690,7 +695,7 @@ class ListeningTest {
         var held = new CountDownLatch(1);
         events.also = e -> {
             if (e instanceof ListenEvent.SpeechStarted) {
-                try { assertTrue(held.await(20, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+                awaitIn(held, 20);
             }
         };
         decoder.block();
