@@ -3,6 +3,7 @@ package org.liberationdata.fornax.api;
 import org.liberationdata.fornax.api.internal.DownloadFailures;
 import org.liberationdata.fornax.api.internal.Titles;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -12,7 +13,7 @@ import java.util.Set;
  * of the memory budget, what loading it would take of that budget and of the disk, whether it is pinned, and a language
  * model's context. The same in-process and from a Fornax4j Server, whose {@code GET /v1/models} says them as
  * {@code state}, {@code resident_bytes}, {@code size_bytes}, {@code disk_bytes}, {@code pinned},
- * {@code context_length}, {@code max_context_length}, {@code kind} and {@code title}.
+ * {@code context_length}, {@code max_context_length}, {@code kind}, {@code title} and {@code voices}.
  *
  * <p>{@code sizeBytes} is there so that a caller choosing what to load (ordering models by size, or warning that one
  * won't fit in the memory free) needn't try a load to find out: it is the figure a load is held to, and the one a
@@ -56,10 +57,16 @@ import java.util.Set;
  *                      {@code general.name}), else its {@code id}. Never null: given none, a blank one, or one not fit
  *                      to show (a control or format character, or over 256 characters, as a server's reply may
  *                      hold), it is the id. Only for showing: a model is always asked for by its id
+ * @param voices        a speech model's own voices, in the model's order (its default first), each with its language
+ *                      and gender where the model says them: what {@link Speaker#speak(String, String)} takes. Known
+ *                      without loading the model where its files say them (Kokoro's voice pack, whose names say
+ *                      language and gender too); empty for a model that isn't a speech model, one whose voices aren't
+ *                      known without loading it (or that has none), one not wholly on disk, and from a server from
+ *                      before voices were listed. Never null: given none, it is empty
  */
 public record ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                         long diskBytes, boolean pinned, DownloadError downloadError, int contextLength,
-                        int maxContextLength, String kind, String title) {
+                        int maxContextLength, String kind, String title, List<Voice> voices) {
 
     /**
      * Whether a model is loaded now, being loaded (by a call, or by {@link Fornax#load}), being downloaded
@@ -93,9 +100,18 @@ public record ModelInfo(String id, Set<Capability> capabilities, State state, lo
         Objects.requireNonNull(state, "state");
         capabilities = Set.copyOf(capabilities);
         title = Objects.requireNonNullElse(Titles.fit(title), id);   // a server's reply is anyone's: as a file's name is
+        voices = voices == null ? List.of() : List.copyOf(voices);
     }
 
-    /** A model titled by its id. */
+    /** A model of no voices known. */
+    public ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
+                     long diskBytes, boolean pinned, DownloadError downloadError, int contextLength,
+                     int maxContextLength, String kind, String title) {
+        this(id, capabilities, state, residentBytes, sizeBytes, diskBytes, pinned, downloadError, contextLength,
+                maxContextLength, kind, title, List.of());
+    }
+
+    /** A model titled by its id, of no voices known. */
     public ModelInfo(String id, Set<Capability> capabilities, State state, long residentBytes, long sizeBytes,
                      long diskBytes, boolean pinned, DownloadError downloadError, int contextLength,
                      int maxContextLength, String kind) {

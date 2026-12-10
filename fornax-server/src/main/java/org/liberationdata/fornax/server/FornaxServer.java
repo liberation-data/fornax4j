@@ -10,6 +10,7 @@ import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.VideoRequest;
+import org.liberationdata.fornax.api.Voice;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.ContentTokens;
 import org.liberationdata.fornax.api.internal.Languages;
@@ -918,7 +919,18 @@ public final class FornaxServer implements AutoCloseable {
         // the context it has (loaded with, or a load without a size would give it), and the longest it was trained for
         if (m.contextLength() > 0) out.put("context_length", m.contextLength());
         if (m.facts().contextLength() != null) out.put("max_context_length", m.facts().contextLength());
+        // a speech model's voices, as its files say them: left out where none are known
+        if (!m.voices().isEmpty()) out.put("voices", m.voices().stream().map(FornaxServer::voiceJson).toList());
         out.put("capabilities", m.capabilities());
+        return out;
+    }
+
+    /** A voice as the listing says it: its id, and its language and gender left out, not null, where the model doesn't say. */
+    private static Map<String, Object> voiceJson(Voice v) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", v.id());
+        if (v.language() != null) out.put("language", v.language());
+        if (v.gender() != null) out.put("gender", v.gender());
         return out;
     }
 

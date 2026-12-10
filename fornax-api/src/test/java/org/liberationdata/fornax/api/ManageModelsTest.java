@@ -107,6 +107,45 @@ class ManageModelsTest {
     }
 
     /**
+     * The listing gives a speech model's {@code voices} in the server's order, each with its language and gender where
+     * the server gives them (left out, null or blank: the model doesn't say); an entry without an id isn't a voice. A
+     * server from before voices were listed gives none, as does one that sends something else: not known.
+     */
+    @Test
+    void theListingGivesASpeechModelsVoices() {
+        reply("GET /v1/models", 200, "{\"object\":\"list\",\"data\":["
+                + "{\"id\":\"kokoro\",\"kind\":\"speech\",\"capabilities\":[\"speech\"],\"voices\":["
+                + "{\"id\":\"af_heart\",\"language\":\"en-US\",\"gender\":\"female\"},"
+                + "{\"id\":\"bm_george\",\"language\":\"en-GB\",\"gender\":\"male\"},"
+                + "{\"id\":\"plain\"},{\"id\":\"nulls\",\"language\":null,\"gender\":\" \"},{\"id\":\"odd\",\"gender\":7},"
+                + "{\"language\":\"en-US\"},{\"id\":\" \"},\"bare\",{\"id\":3}]},"
+                + "{\"id\":\"older\",\"kind\":\"speech\",\"capabilities\":[\"speech\"]},"
+                + "{\"id\":\"other\",\"voices\":{\"id\":\"af_heart\"}}]}");
+        try (Fornax fornax = remote()) {
+            Map<String, ModelInfo> byId = new java.util.HashMap<>();
+            for (ModelInfo m : fornax.models()) byId.put(m.id(), m);
+            assertEquals(List.of(new Voice("af_heart", "en-US", "female"), new Voice("bm_george", "en-GB", "male"),
+                    new Voice("plain", null, null), new Voice("nulls", null, null), new Voice("odd", null, null)),
+                    byId.get("kokoro").voices());
+            assertEquals(List.of(), byId.get("older").voices(), "a server from before voices: none known");
+            assertEquals(List.of(), byId.get("other").voices());
+        }
+    }
+
+    /** A {@code ModelInfo} given no voices has none, and its voices can't be changed through the list it was given. */
+    @Test
+    void aModelsVoicesAreNeverNullAndCopied() {
+        assertEquals(List.of(), new ModelInfo("m", Set.of()).voices());
+        assertEquals(List.of(), new ModelInfo("m", Set.of(), ModelInfo.State.NOT_LOADED, 0, -1, -1, false, null, -1, -1,
+                "speech", null, null).voices());
+        var given = new java.util.ArrayList<>(List.of(new Voice("af_heart", "en-US", "female")));
+        var m = new ModelInfo("m", Set.of(), ModelInfo.State.NOT_LOADED, 0, -1, -1, false, null, -1, -1, "speech", null, given);
+        given.clear();
+        assertEquals(List.of(new Voice("af_heart", "en-US", "female")), m.voices());
+        assertThrows(NullPointerException.class, () -> new Voice(null, "en-US", "female"));
+    }
+
+    /**
      * The listing gives each model's kind, state, resident bytes, sizes and pin, and an older server's {@code loaded} alone
      * (and no kind: null). A
      * size the server leaves out (a model being downloaded, or a server from before sizes) is -1, not known; so is one

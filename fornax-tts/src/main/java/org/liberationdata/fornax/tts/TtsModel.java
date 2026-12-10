@@ -7,6 +7,8 @@ import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.ModelThread;
 import org.liberationdata.fornax.NativeLibrary;
+import org.liberationdata.fornax.api.Voice;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -168,6 +170,8 @@ public final class TtsModel implements FailableModel {
     private final MemorySegment handle;
     private final int sampleRate, channels;
     private final List<String> voices;
+    /** {@link #voices}, each with what the model says of it ({@link Voices#described}). */
+    private final List<Voice> voiceDetails;
     private final ModelThread thread;
     /** What the shim said when a computation in this model failed part-way; null while none has. Set on the model's thread. */
     private volatile String failure;
@@ -208,6 +212,8 @@ public final class TtsModel implements FailableModel {
             for (int i = 0; i < nv.get(JAVA_INT, 0); i++) v.add(NativeLibrary.string((MemorySegment) VOICE_NAME.invokeExact(handle, i)));
             voices = List.copyOf(v);
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        voiceDetails = Voices.described(GgufHeader.read(Path.of(mmprojPath)).get(Voices.PROJECTOR) instanceof String p
+                ? p : null, voices);
         MemorySegment h = handle;
         thread = new ModelThread(java.nio.file.Path.of(modelPath).getFileName().toString(), () -> {
             try {
@@ -230,6 +236,13 @@ public final class TtsModel implements FailableModel {
 
     /** The model's predefined voices, the default first. Empty for a model without any (Soprano, VoxCPM2). */
     public List<String> voices() { return voices; }
+
+    /**
+     * {@link #voices()}, in the same order, each with its language and gender where the model's voices' names say them
+     * (Kokoro's: {@code af_heart} is American English, female), else null: as fornax-api's
+     * {@link org.liberationdata.fornax.api.ModelInfo#voices()} lists them without loading the model.
+     */
+    public List<Voice> voiceDetails() { return voiceDetails; }
 
     /**
      * Stops the speech in progress (from any thread); the call returns the audio so far. Only a streaming call (one

@@ -372,6 +372,10 @@ project(':fornax-llama') {
     }
 }
 
+project(':fornax-tts') {
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the voice packs' headers
+}
+
 project(':fornax-whisper') {
     // the integration test speaks its own test audio with Kokoro
     dependencies { testImplementation project(':fornax-tts') }

@@ -67,13 +67,24 @@ listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and 
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `max_context_length`, the
 longest context it was trained for, and, for an embedding model, `dimensions`, the width of its vectors; beside it,
-`context_length` is the context the model has here (below):
+`context_length` is the context the model has here (below). A speech model whose voices its files list (`kokoro`,
+`zonos3-mini`) has `voices`, read from its mmproj's header without loading it, in the order the model has them (its
+default first): each with its `id`, the `voice` a speech request takes, and its `language` (BCP 47, `en-GB`) and
+`gender` (`female`, `male`) where the model says them, as Kokoro's names do (`bm_george` is British English, male),
+each left out where it doesn't. A model whose voices aren't known without loading it has no `voices`:
 
 ```json
 {"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "title": "Qwen3 Embedding 0.6b", "kind": "embedding",
  "loaded": false, "state": {"status": "not_loaded"}, "resident_bytes": 0, "size_bytes": 639153184,
  "disk_bytes": 639153184, "pinned": false, "dimensions": 1024, "context_length": 8192, "max_context_length": 32768,
  "capabilities": ["embedding"]}
+```
+
+```json
+{"id": "kokoro", "object": "model", "kind": "speech", ...,
+ "voices": [{"id": "af_heart", "language": "en-US", "gender": "female"},
+            {"id": "bm_george", "language": "en-GB", "gender": "male"}, ...],
+ "capabilities": ["speech"]}
 ```
 
 `resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,

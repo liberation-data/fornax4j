@@ -10,6 +10,7 @@ import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.Video;
 import org.liberationdata.fornax.api.VideoProgress;
 import org.liberationdata.fornax.api.VideoRequest;
+import org.liberationdata.fornax.api.Voice;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.internal.Songs;
@@ -37,10 +38,21 @@ interface Engines extends AutoCloseable {
      * wholly on disk: {@code LocalRuntime.sizes}); {@code pinned} whether it is kept loaded until unpinned or unloaded
      * ({@link LocalProvider.Action#PIN}); {@code contextLength} the context it has, in tokens: loaded with, or that a
      * load without a size would give it ({@code LocalRuntime.contexts}), -1 where not known. Its trained window is its
-     * {@code facts}'.
+     * {@code facts}'. {@code voices} a speech model's own, as its files say them without loading it
+     * ({@code LocalRuntime.voices}): empty where none are known.
      */
     record Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
-                  long sizeBytes, long diskBytes, boolean pinned, int contextLength) {
+                  long sizeBytes, long diskBytes, boolean pinned, int contextLength, List<Voice> voices) {
+        public Listed {
+            voices = voices == null ? List.of() : List.copyOf(voices);
+        }
+
+        /** A model of no voices known. */
+        Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
+               long sizeBytes, long diskBytes, boolean pinned, int contextLength) {
+            this(id, kind, state, facts, capabilities, residentBytes, sizeBytes, diskBytes, pinned, contextLength, List.of());
+        }
+
         /** A model of no context known. */
         Listed(String id, String kind, State state, ModelFacts facts, List<String> capabilities, long residentBytes,
                long sizeBytes, long diskBytes, boolean pinned) {
@@ -51,13 +63,14 @@ interface Engines extends AutoCloseable {
         boolean loaded() { return state.status() == Status.LOADED; }
 
         /**
-         * The same model in another state: a download's, over the pool's. One being downloaded has no sizes, as its
-         * files aren't all here yet, whatever its parts on disk would say.
+         * The same model in another state: a download's, over the pool's. One being downloaded has no sizes or voices,
+         * as its files aren't all here yet, whatever its parts on disk would say.
          */
         Listed with(State s) {
             boolean downloading = s.status() == Status.DOWNLOADING;
             return new Listed(id, kind, s, facts, capabilities, residentBytes, downloading ? -1 : sizeBytes,
-                    downloading ? -1 : diskBytes, pinned, downloading ? -1 : contextLength);
+                    downloading ? -1 : diskBytes, pinned, downloading ? -1 : contextLength,
+                    downloading ? List.of() : voices);
         }
     }
 

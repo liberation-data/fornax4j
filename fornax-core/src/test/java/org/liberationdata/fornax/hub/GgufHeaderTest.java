@@ -23,11 +23,17 @@ public class GgufHeaderTest {
     @TempDir Path dir;
 
     /** A GGUF header (no tensors) with the given metadata, as llama.cpp's gguf writer lays it out. */
-    public static byte[] gguf(Object... keysAndValues) {
+    public static byte[] gguf(Object... keysAndValues) { return gguf(List.of(), keysAndValues); }
+
+    /**
+     * A GGUF header with the given metadata and a table of these tensors (each one F32 number, 32 bytes apart), as
+     * llama.cpp's gguf writer lays it out; without their data, which no header reader reads.
+     */
+    public static byte[] gguf(List<String> tensors, Object... keysAndValues) {
         var out = new ByteArrayOutputStream();
         out.writeBytes("GGUF".getBytes(StandardCharsets.US_ASCII));
         out.writeBytes(le(4).putInt(3).array());
-        out.writeBytes(le(8).putLong(0).array());
+        out.writeBytes(le(8).putLong(tensors.size()).array());
         out.writeBytes(le(8).putLong(keysAndValues.length / 2).array());
         for (int i = 0; i < keysAndValues.length; i += 2) {
             string(out, (String) keysAndValues[i]);
@@ -51,6 +57,13 @@ public class GgufHeaderTest {
                 }
                 default -> throw new IllegalArgumentException(String.valueOf(keysAndValues[i + 1]));
             }
+        }
+        for (int i = 0; i < tensors.size(); i++) {
+            string(out, tensors.get(i));
+            out.writeBytes(le(4).putInt(1).array());        // one dimension
+            out.writeBytes(le(8).putLong(1).array());       // of one
+            out.writeBytes(le(4).putInt(0).array());        // F32
+            out.writeBytes(le(8).putLong(32L * i).array()); // its offset in the data
         }
         return out.toByteArray();
     }
