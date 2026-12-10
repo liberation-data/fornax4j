@@ -67,18 +67,18 @@ class CatalogTest {
     @Test void speechModelsAreNotChatModelsThoughTheirArchitectureIs() throws Exception {
         // Soprano (text to speech) is a qwen3 GGUF; its projector makes audio. Qwen3-ASR's takes audio.
         file("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", 10);
-        bytes("ggml-org/Soprano-1.1-80M-GGUF", "a", "Soprano-1.1-80M-F32.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        bytes("ggml-org/Soprano-1.1-80M-GGUF", "a", "Soprano-1.1-80M-F32.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
         bytes("ggml-org/Soprano-1.1-80M-GGUF", "a", "mmproj-Soprano-1.1-80M-F16.gguf",
                 GgufHeaderTest.gguf("clip.has_gen_audio_encoder", true, "clip.gen.audio.projector_type", "soprano"));
-        bytes("ggml-org/Qwen3-ASR-1.7B-GGUF", "a", "Qwen3-ASR-1.7B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3vl"));
+        bytes("ggml-org/Qwen3-ASR-1.7B-GGUF", "a", "Qwen3-ASR-1.7B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3vl", "tokenizer.ggml.model", "gpt2"));
         bytes("ggml-org/Qwen3-ASR-1.7B-GGUF", "a", "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
                 GgufHeaderTest.gguf("clip.has_audio_encoder", true, "clip.audio.projector_type", "qwen3a"));
         // An audio chat model hears (and here speaks) but chats too: it's in Chat as well.
-        bytes("LiquidAI/LFM3-Audio-2B-GGUF", "a", "LFM3-Audio-2B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "lfm3"));
+        bytes("LiquidAI/LFM3-Audio-2B-GGUF", "a", "LFM3-Audio-2B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "lfm3", "tokenizer.ggml.model", "gpt2"));
         bytes("LiquidAI/LFM3-Audio-2B-GGUF", "a", "mmproj-LFM3-Audio-2B-F16.gguf", GgufHeaderTest.gguf("clip.has_audio_encoder", true,
                 "clip.audio.projector_type", "lfm3a", "clip.has_gen_audio_encoder", true, "clip.gen.audio.projector_type", "lfm3a_gen"));
         // A vision model kept outside the vision presets still chats.
-        bytes("some/Vision-GGUF", "a", "Vision-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "gemma3"));
+        bytes("some/Vision-GGUF", "a", "Vision-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "gemma3", "tokenizer.ggml.model", "gpt2"));
         bytes("some/Vision-GGUF", "a", "mmproj-F16.gguf", GgufHeaderTest.gguf("clip.has_vision_encoder", true));
 
         assertEquals(List.of("chat:LiquidAI/LFM3-Audio-2B-GGUF/LFM3-Audio-2B-Q8_0.gguf", "chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf",
@@ -91,7 +91,7 @@ class CatalogTest {
      * every architecture of the rule lookups and the server share ({@link GgufHeader#ENCODER_ARCHITECTURES}, #590).
      */
     @Test void textEncodersAreNotChatModels() throws Exception {
-        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
         bytes("city96/umt5-xxl-encoder-gguf", "a", "umt5-xxl-encoder-Q8_0.gguf",
                 GgufHeaderTest.gguf("general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"));
         for (String arch : GgufHeader.ENCODER_ARCHITECTURES)
@@ -102,7 +102,7 @@ class CatalogTest {
 
     /** An embedding model or reranker whose file name doesn't say so is told by its header's pooling type. */
     @Test void embeddersAndRerankersAreNotChatModelsWhateverTheirNames() throws Exception {
-        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
         bytes("some/bge-m3-GGUF", "a", "bge-m3-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
         bytes("some/Scorer-GGUF", "a", "Scorer-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L));
         // a split GGUF: only its first part has the metadata, the rest their split keys
@@ -115,7 +115,7 @@ class CatalogTest {
 
     /** A stem-separation model (HTDemucs) has no pooling type, but its stems.cpp header says it is no chat model. */
     @Test void stemsModelsAreNotChatModels() throws Exception {
-        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
         bytes("thepatch/htdemucs-GGUF", "a", "htdemucs-42M-v1.0-F32.gguf",
                 GgufHeaderTest.gguf("general.architecture", "htdemucs", "stems.model", "htdemucs", "stems.samplerate", 44100));
         bytes("some/Separators-GGUF", "a", "kim-F16.gguf", GgufHeaderTest.gguf("general.architecture", "mel_band_roformer",
@@ -126,14 +126,14 @@ class CatalogTest {
 
     /** A listing reads a file's header once, and again only when its size or modified time says it changed. */
     @Test void aHeaderIsReadAgainOnlyWhenItsFileChanges() throws Exception {
-        bytes("some/Neutral-GGUF", "a", "Neutral-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L));
+        bytes("some/Neutral-GGUF", "a", "Neutral-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 3L, "tokenizer.ggml.model", "gpt2"));
         Path file = root.resolve("models--some--Neutral-GGUF/snapshots").resolve(pinned("some/Neutral-GGUF", "Neutral-Q8_0.gguf", "a"))
                 .resolve("Neutral-Q8_0.gguf");
         var catalog = new Catalog(root);
         assertEquals(List.of(), catalog.chatModels(), "an embedder isn't a chat model");
         var then = Files.getLastModifiedTime(file);
         // the same size and time, but not a pooling type any more: the header kept from the first listing still says embedder
-        byte[] chat = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.notpool_type", 3L);
+        byte[] chat = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.notpool_type", 3L, "tokenizer.ggml.model", "gpt2");
         assertEquals(Files.size(file), chat.length);
         Files.write(file, chat);
         Files.setLastModifiedTime(file, then);
@@ -174,6 +174,22 @@ class CatalogTest {
         assertEquals("yue2.cpp", yue2.engine());
         assertTrue(yue2.license().startsWith("CC BY-NC 4.0"));
         assertTrue(catalog.chatModels().isEmpty());
+    }
+
+    /**
+     * An image or video model's GGUF, a TTS model's and one whose header has no tokenizer are no chat models, by the
+     * rule the server, the lookups and fornax pull share (#707, #706); a language model's beside them is.
+     */
+    @Test void diffusionTtsAndTokenizerlessGgufsAreNotChatModels() throws Exception {
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
+        bytes("someone/LTX-Video-GGUF", "a", "ltx-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "ltxv"));
+        bytes("someone/Flux-GGUF", "a", "flux1-dev-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "flux"));
+        bytes("someone/Wan-GGUF", "a", "wan-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "wan"));
+        bytes("someone/Z-Image-GGUF", "a", "z-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "lumina2"));
+        bytes("someone/TTS-GGUF", "a", "tts-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "zonos3", "tokenizer.ggml.model", "gpt2"));
+        bytes("someone/Odd-GGUF", "a", "odd-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"),
+                new Catalog(root).chatModels().stream().map(Catalog.Model::id).toList());
     }
 
     @Test void ernieImagesDiffusionGgufIsNotAChatModelButItsMinistralEncoderIs() throws Exception {

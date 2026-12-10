@@ -73,7 +73,7 @@ class DemucsProviderTest {
             assertEquals(Set.of(Capability.STEMS), p.capabilities());
             assertEquals(Set.of(Capability.STEMS), p.open("thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf").capabilities());
             assertEquals(Set.of(Capability.STEMS), p.open(htdemucs("separator.gguf").toString()).capabilities());
-            Path chat = Files.write(dir.resolve("chat.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+            Path chat = Files.write(dir.resolve("chat.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
             assertNull(p.open(chat.toString()));
             assertNull(p.open("qwen3-4b"));
             assertNull(p.open("no such model"));
@@ -92,7 +92,7 @@ class DemucsProviderTest {
         Throwable loading = assertThrows(Throwable.class, () -> p.stems(model, audio));
         assertFalse(loading instanceof IllegalArgumentException, "found, and refused only by stems.cpp as it loads: " + loading);
         assertThrows(ModelRefusedException.class, () -> p.stems("kokoro", audio));
-        Path chat = Files.write(dir.resolve("chat.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        Path chat = Files.write(dir.resolve("chat.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
         var refused = assertThrows(ModelRefusedException.class, () -> p.stems(chat.toString(), audio));
         assertTrue(refused.getMessage().contains("isn't a stem-separation model"), refused.getMessage());
         assertThrows(UnknownModelException.class, () -> p.stems("no such model", audio));

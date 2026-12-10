@@ -66,7 +66,7 @@ class InProcessProviderTest {
 
     /** A GGUF header with no pooling type: the name decides, and these names say chat. */
     Path chatGguf(String name) throws Exception {
-        return Files.write(dir.resolve(name), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        return Files.write(dir.resolve(name), GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
     }
 
     Path embeddingGguf(String name) throws Exception {
@@ -294,7 +294,7 @@ class InProcessProviderTest {
     @Test
     void aModelIsTitledByItsFilesOwnName() throws Exception {
         String named = Files.write(dir.resolve("named.gguf"),
-                GgufHeaderTest.gguf("general.architecture", "qwen3", "general.name", "Qwen3 Local")).toString();
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "general.name", "Qwen3 Local", "tokenizer.ggml.model", "gpt2")).toString();
         String plain = chatGguf("plain.gguf").toString();
         try (var p = new Echo(shared, hub())) {
             p.open(named).as(Chat.class).chat(List.of(Message.user("hi")));

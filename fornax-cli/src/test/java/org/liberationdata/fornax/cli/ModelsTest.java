@@ -12,6 +12,8 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -237,6 +239,50 @@ class ModelsTest {
         assertFalse(s.contains("Qwen/Qwen3-0.6B-GGUF:"), s);   // a catalogue model shows by its alias
         assertFalse(s.contains("mmproj"), s);
         assertTrue(s.contains("Not downloaded (fornax pull <alias>): ") && s.contains("flux2-klein"), s);
+    }
+
+    /**
+     * A GGUF pulled by repo before #707 and sitting in the cache is listed by what its header says now, and refused for
+     * chat saying what it is, before anything loads: an LTX model's weights, a Flux model's, a TTS model's and one whose
+     * header doesn't say are no chat models, as the chat and embedding models beside them still are.
+     */
+    @Test
+    void aFilePulledBeforeIsListedAndLoadedByWhatItsHeaderSaysNow() throws Exception {
+        var hub = hub();
+        Map<String, Object[]> files = new java.util.LinkedHashMap<>();
+        files.put("someone/LTX-Video-GGUF:ltx-Q8_0.gguf", new Object[]{"general.architecture", "ltxv"});
+        files.put("someone/Flux-GGUF:flux1-dev-Q8_0.gguf", new Object[]{"general.architecture", "flux"});
+        files.put("someone/TTS-GGUF:tts-Q8_0.gguf", new Object[]{"general.architecture", "qwen3tts", "tokenizer.ggml.model", "gpt2"});
+        files.put("someone/Odd-GGUF:odd-Q8_0.gguf", new Object[]{"general.architecture", "qwen3"});
+        files.put("someone/Chat-GGUF:c-Q8_0.gguf", new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"});
+        files.put("someone/Embed-GGUF:e-Q8_0.gguf", new Object[]{"general.architecture", "bert", "bert.pooling_type", 2L,
+                "tokenizer.ggml.model", "t5"});
+        for (var e : files.entrySet()) {
+            String[] rf = e.getKey().split(":");
+            Path f = hub.cacheRoot().resolve("models--" + rf[0].replace("/", "--") + "/snapshots/abc/" + rf[1]);
+            Files.createDirectories(f.getParent());
+            Files.write(f, org.liberationdata.fornax.hub.GgufHeaderTest.gguf(e.getValue()));
+        }
+        var out = new ByteArrayOutputStream();
+        assertEquals(0, Listing.run(hub, new PrintStream(out, true, StandardCharsets.UTF_8)));
+        String s = out.toString(StandardCharsets.UTF_8);
+        Map<String, String> said = new java.util.HashMap<>();
+        for (var l : Listing.otherLlms(hub.cacheRoot())) said.put(l.spec(), l.what());
+        assertEquals("an image or video model's weights (ltxv): only its catalogue set runs it", said.get("someone/LTX-Video-GGUF:ltx-Q8_0.gguf"));
+        assertEquals("an image or video model's weights (flux): only its catalogue set runs it", said.get("someone/Flux-GGUF:flux1-dev-Q8_0.gguf"));
+        assertEquals("a text-to-speech model (qwen3tts): only its catalogue set runs it", said.get("someone/TTS-GGUF:tts-Q8_0.gguf"));
+        assertEquals("unknown: its header doesn't say (qwen3, no tokenizer)", said.get("someone/Odd-GGUF:odd-Q8_0.gguf"));
+        assertEquals("chat", said.get("someone/Chat-GGUF:c-Q8_0.gguf"));
+        assertEquals("embeddings: fornax server -m, then POST /v1/embeddings", said.get("someone/Embed-GGUF:e-Q8_0.gguf"));
+        assertTrue(s.lines().anyMatch(l -> l.contains("someone/LTX-Video-GGUF:ltx-Q8_0.gguf") && l.endsWith("only its catalogue set runs it")), s);
+        var ps = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        for (String spec : List.of("someone/LTX-Video-GGUF:ltx-Q8_0.gguf", "someone/Flux-GGUF:flux1-dev-Q8_0.gguf",
+                "someone/TTS-GGUF:tts-Q8_0.gguf", "someone/Odd-GGUF:odd-Q8_0.gguf")) {
+            var refused = assertThrows(Main.Failure.class, () -> Models.fetch(spec, CHAT, "chat", true, hub, ps, false), spec);
+            assertTrue(refused.getMessage().startsWith(spec + " is "), refused.getMessage());
+            assertTrue(refused.getMessage().contains("; chat takes a chat model"), refused.getMessage());
+        }
+        assertEquals("someone/Chat-GGUF:c-Q8_0.gguf", Models.fetch("someone/Chat-GGUF:c-Q8_0.gguf", CHAT, "chat", true, hub, ps, false).name());
     }
 
     @Test

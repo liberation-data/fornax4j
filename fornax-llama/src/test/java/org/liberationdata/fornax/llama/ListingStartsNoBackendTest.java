@@ -115,7 +115,7 @@ class ListingStartsNoBackendTest {
      */
     private static final Object[] HEADER = {"general.architecture", "qwen3", "qwen3.block_count", 28L,
             "qwen3.embedding_length", 1024L, "qwen3.attention.head_count", 16L, "qwen3.attention.head_count_kv", 8L,
-            "qwen3.attention.key_length", 128L, "qwen3.attention.value_length", 128L};
+            "qwen3.attention.key_length", 128L, "qwen3.attention.value_length", 128L, "tokenizer.ggml.model", "gpt2"};
 
     /** Lists the models in a child JVM with {@code jvmArgs}, and checks what both kinds of listing share. */
     private String listInAChild(String... jvmArgs) throws Exception {

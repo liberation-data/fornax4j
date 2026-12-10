@@ -11,6 +11,8 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
 import org.liberationdata.fornax.yue2.Yue2Model;
 import org.liberationdata.fornax.yue2.Yue2Provider;
@@ -293,6 +295,60 @@ class CommandsTest {
         assertEquals("Try it: fornax transcribe --vad speech.wav", Pull.tryIt(ModelCatalog.require("silero-vad")));
         // no fornax command embeds: the server does (#671)
         assertEquals("Try it: fornax server -m bge-m3, then POST /v1/embeddings", Pull.tryIt(ModelCatalog.require("bge-m3")));
+    }
+
+    /**
+     * Each catalogue set's try-it command (#703) is one the fornax command takes for that set, whatever its kind: run
+     * as {@code fornax} runs it, against an empty cache offline, it goes as far as downloading the set, which fails
+     * there, with nothing refused before. Its placeholder files are real ones here, and a server's port and data
+     * directory this machine's, not the hint's.
+     */
+    @Test
+    void eachTryItCommandIsOneTheCliTakesForTheModel() throws Exception {
+        Map<String, Path> files = Map.of("picture.png", tmp.resolve("picture.png"), "page.png", tmp.resolve("page.png"),
+                "speech.wav", tmp.resolve("speech.wav"));
+        for (String png : List.of("picture.png", "page.png"))
+            ImageIO.write(new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB), "png", files.get(png).toFile());
+        Audio.ofMono(new float[32000], 16000).writeWav(files.get("speech.wav").toFile());   // long enough to be heard
+        var hub = FornaxHub.builder().cacheRoot(tmp.resolve("hub")).modelFolders(ModelFolders.none()).offline(true)
+                .token(null).build();
+        Map<Kind, String> runs = Map.of(Kind.CHAT, "chat", Kind.VISION, "see", Kind.EMBEDDING, "server",
+                Kind.SPEECH, "speak", Kind.TRANSCRIPTION, "transcribe", Kind.IMAGE, "image", Kind.SONG, "song",
+                Kind.VIDEO, "server", Kind.VAD, "transcribe");
+        var kinds = java.util.EnumSet.noneOf(Kind.class);
+        int asked = 0, ran = 0;   // the supplied hub is the one each command is run with
+        for (ModelSet m : ModelCatalog.all()) {
+            kinds.add(m.kind());
+            var hint = Pull.command(m);
+            if (m.kind() == Kind.DETECTION || m.kind() == Kind.SEGMENTATION) {
+                assertTrue(hint.isEmpty(), m.id());
+                continue;
+            }
+            assertTrue(hint.isPresent(), m.id());
+            assertEquals(hint.get().line(), Pull.tryIt(m));
+            assertEquals(runs.get(m.kind()), hint.get().argv().get(0), m.id());
+            var argv = new java.util.ArrayList<>(hint.get().argv().stream()
+                    .map(x -> files.containsKey(x) ? files.get(x).toString() : x).toList());
+            if (argv.get(0).equals("server"))
+                argv.addAll(List.of("--port", "0", "--data-dir", tmp.resolve("data").toString()));
+            out.reset();
+            err.reset();
+            ran++;
+            int[] count = {0};
+            int code = Main.run(argv.toArray(String[]::new), () -> { count[0]++; return hub; },
+                    new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
+            String said = err.toString(StandardCharsets.UTF_8);
+            assertEquals(1, code, m.id() + ": " + said);
+            asked += count[0];
+            // --vad fetches the Whisper model it runs with first
+            String fetched = m.kind() == Kind.VAD ? Transcribe.MODEL : m.id();
+            assertTrue(said.contains("[fornax] downloading " + fetched + ": "), m.id() + ": " + said);
+            assertTrue(said.contains("HF_HUB_OFFLINE is set"), m.id() + ": " + said);
+        }
+        assertEquals(java.util.EnumSet.allOf(Kind.class), kinds, "a set of every kind");
+        assertEquals(ran, asked, "each command asked for the supplied hub, once");
+        // the only voice activity detector --vad takes is the catalogue's
+        assertEquals(Kind.VAD, ModelCatalog.require(Transcribe.VAD).kind());
     }
 
     @Test

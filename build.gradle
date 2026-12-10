@@ -500,6 +500,7 @@ project(':fornax-cli') {
         implementation project(':fornax-whisper')
         implementation project(':fornax-demucs')
         implementation project(':fornax-server')
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
         // 0.1.0's natives jar says Java 25 in its metadata (it holds no classes), so ask for it as 25
         natives.each { n -> runtimeOnly(n) { attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25) } } }
     }

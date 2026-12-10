@@ -743,6 +743,7 @@ final class ProviderEngines implements Engines {
         Map<String, ModelPool.Entry> pooled = pooled();
         for (String name : configured) {
             Capability use = models.use(name);
+            if (models.noUseOf(name).isPresent()) continue;   // no use to list it for, as LocalModels.here has it
             String id = models.canonical(name, use);
             out.putIfAbsent(id, listed(id, use, pooled));
         }

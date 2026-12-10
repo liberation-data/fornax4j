@@ -63,13 +63,51 @@ class LocalModelsTest {
     @Test void aModelsHeaderSaysWhetherItIsForEmbeddings() throws Exception {
         String bge = gguf("bge-m3-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
         String reranker = gguf("embed-reranker.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
-        String chat = gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3").toString();
-        String silent = gguf("old-embed.gguf", "general.architecture", "nomic-bert").toString();
+        String chat = gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2").toString();
+        String silent = gguf("old-embed.gguf", "general.architecture", "nomic-bert", "tokenizer.ggml.model", "gpt2").toString();
         var m = models(false, chat, bge, reranker, silent);
         assertEquals(Capability.EMBEDDING, m.use(bge), "no \"embed\" in its name");
         assertEquals(Capability.RERANK, m.use(reranker), "a reranker is for reranking: not embeddings, whatever its name, nor chat");
         assertEquals(Capability.CHAT, m.use(chat));
         assertEquals(Capability.EMBEDDING, m.use(silent), "no pooling type: the name decides, as before");
+    }
+
+    /**
+     * The server's rule and the kind of a pulled file are one rule ({@code ModelKinds}), name fallbacks included: a
+     * language model with no pooling type and an embed name, a header-less file named for demucs, reranking or
+     * embeddings, an unknown architecture, an image, video, speech or encoder file, a reranker and a stems model.
+     */
+    @Test void theServersRuleAndTheKindOfAPulledFileAgreeOnEveryHeader() throws Exception {
+        Object[][] cases = {
+            {"chat-Q4.gguf", new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"}},
+            {"embed-Q4.gguf", new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"}},
+            {"embed-pooled-none.gguf", new Object[]{"general.architecture", "qwen3", "qwen3.pooling_type", 0L, "tokenizer.ggml.model", "gpt2"}},
+            {"bge-m3.gguf", new Object[]{"general.architecture", "bert", "bert.pooling_type", 2L}},
+            {"scorer.gguf", new Object[]{"general.architecture", "qwen3", "qwen3.pooling_type", 4L, "tokenizer.ggml.model", "gpt2"}},
+            {"flux-dev.gguf", new Object[]{"general.architecture", "flux"}},
+            {"ltx-video.gguf", new Object[]{"general.architecture", "ltxv"}},
+            {"voice.gguf", new Object[]{"general.architecture", "kokoro", "tokenizer.ggml.model", "llama"}},
+            {"umt5.gguf", new Object[]{"general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"}},
+            {"umt5-embed.gguf", new Object[]{"general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"}},
+            {"htdemucs.gguf", new Object[]{"general.architecture", "htdemucs", "stems.model", "htdemucs"}},
+            {"mystery.gguf", new Object[]{"general.architecture", "acestep-dit"}},
+            {"mystery-embed.gguf", new Object[]{"general.architecture", "acestep-dit"}},
+        };
+        var m = models(false);
+        for (var c : cases) {
+            Path file = gguf((String) c[0], (Object[]) c[1]);
+            check(file, (String) c[0]);
+        }
+        for (String headerless : new String[]{"demucs-v4.gguf", "bge-rerank.gguf", "nomic-embed.gguf", "plain.gguf"}) {
+            Path file = Files.writeString(dir.resolve(headerless), "not a gguf");
+            check(file, headerless);
+        }
+    }
+
+    private static void check(Path file, String name) {
+        String ref = "org/repo:" + name;
+        assertEquals(org.liberationdata.fornax.hub.ModelKinds.use("org/repo", name, file).orElse(Capability.CHAT),
+                LocalModels.use(ref, Optional.of(file)), name);
     }
 
     /**
@@ -95,8 +133,8 @@ class LocalModelsTest {
      */
     @Test void aFolderNamedRerankDoesntMakeAChatModelAReranker() throws Exception {
         Files.createDirectories(dir.resolve("rerank-tests"));
-        String chat = gguf("rerank-tests/qwen3-0.6b.gguf", "general.architecture", "qwen3").toString();
-        String named = gguf("rerank-tests/old-reranker.gguf", "general.architecture", "bert").toString();
+        String chat = gguf("rerank-tests/qwen3-0.6b.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2").toString();
+        String named = gguf("rerank-tests/old-reranker.gguf", "general.architecture", "bert", "tokenizer.ggml.model", "gpt2").toString();
         var m = models(false, chat, named);
         assertEquals(Capability.CHAT, m.use(chat));
         assertEquals("CHAT:" + chat, m.find(chat, Capability.CHAT, false).key());
@@ -123,7 +161,7 @@ class LocalModelsTest {
      */
     @Test void aRerankerIsOnlyForReranking() throws Exception {
         String reranker = gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
-        String chat = gguf("chat.gguf", "general.architecture", "qwen3").toString();
+        String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2").toString();
         String embedding = gguf("e5.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
         var m = models(true, reranker, chat, embedding);
         for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING))
@@ -218,7 +256,7 @@ class LocalModelsTest {
     @Test void anEncoderGgufIsRefusedForEveryUse() throws Exception {
         String umt5 = gguf("umt5-xxl-encoder-Q8_0.gguf", "general.architecture", "t5encoder", "tokenizer.ggml.model", "t5").toString();
         String clip = gguf("mmproj-F16.gguf", "general.architecture", "clip", "clip.has_vision_encoder", true).toString();
-        String t5 = gguf("t5.gguf", "general.architecture", "t5").toString();
+        String t5 = gguf("t5.gguf", "general.architecture", "t5", "tokenizer.ggml.model", "t5").toString();
         var m = models(true, umt5, clip, t5);
         for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.STEMS)) {
             assertEquals(umt5 + " is " + T5ENCODER, badRequest(() -> m.find(umt5, use, false)), use.toString());
@@ -245,6 +283,68 @@ class LocalModelsTest {
     private static Map<String, Object> header(Object... keysAndValues) {
         return org.liberationdata.fornax.hub.GgufHeader.readUntil(new java.io.ByteArrayInputStream(GgufHeaderTest.gguf(keysAndValues)),
                 key -> false).orElseThrow();
+    }
+
+    /**
+     * What a file is for, by the rule every caller shares (#707, #706): chat only for a language model llama.cpp's chat
+     * path loads, a header with a tokenizer and none of the other architectures. An image or video model's GGUF (wan,
+     * flux, ltxv, lumina2, sd*) is that; a TTS model's has a tokenizer, yet is speech; one with no tokenizer can't be
+     * told, and none of these is a model to run by reference ({@link LocalModels#noUse}).
+     */
+    @Test void useSaysChatOnlyForALanguageModelWithATokenizer() {
+        Object[][] cases = {
+                {Capability.VIDEO, new Object[]{"general.architecture", "wan"}},
+                {Capability.VIDEO, new Object[]{"general.architecture", "ltxv"}},
+                {Capability.IMAGE, new Object[]{"general.architecture", "flux"}},
+                {Capability.IMAGE, new Object[]{"general.architecture", "lumina2"}},
+                {Capability.IMAGE, new Object[]{"general.architecture", "sdxl"}},
+                {Capability.IMAGE, new Object[]{"general.architecture", "sd1"}},
+                {Capability.SPEECH, new Object[]{"general.architecture", "qwen3tts", "tokenizer.ggml.model", "gpt2"}},
+                {Capability.CHAT, new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"}}};
+        for (Object[] c : cases) {
+            var h = header((Object[]) c[1]);
+            assertEquals(c[0], LocalModels.use("someone/Some-GGUF:x-Q8_0.gguf", h), h.toString());
+            assertEquals(c[0] == Capability.CHAT, LocalModels.noUse(h).isEmpty(), h.toString());
+        }
+        var ltx = LocalModels.noUse(header("general.architecture", "ltxv")).orElseThrow();
+        assertTrue(ltx.startsWith("the weights of an image or video model (ltxv), which run only as part of a catalogue set"), ltx);
+        assertTrue(ltx.contains("video generation takes ltx-2.5-distilled"), ltx);
+        assertTrue(LocalModels.noUse(header("general.architecture", "kokoro", "tokenizer.ggml.model", "llama")).orElseThrow()
+                .startsWith("a text-to-speech model (kokoro)"));
+        assertEquals(Optional.of("a GGUF whose header doesn't say what it is for (architecture qwen3, no tokenizer), so not a"
+                        + " language model to chat with; Fornax4j can't tell what runs it"),
+                LocalModels.noUse(header("general.architecture", "qwen3")), "a chat header without a tokenizer");
+        assertEquals(Optional.empty(), LocalModels.noUse(Map.of()), "no header yet: the name decides");
+    }
+
+    /**
+     * An image, video or speech model's GGUF, and one whose header doesn't say, is refused for chat and every other use
+     * up front, saying what it is, and isn't listed once downloaded when asked (#707): a file by path, and a reference
+     * pulled before and sitting in the cache, which is read again rather than trusted as chat.
+     */
+    @Test void aDiffusionTtsOrUnknownGgufIsRefusedAndNotListed() throws Exception {
+        String ltx = gguf("ltx-Q8_0.gguf", "general.architecture", "ltxv").toString();
+        String flux = gguf("flux1-dev-Q8_0.gguf", "general.architecture", "flux").toString();
+        String tts = gguf("Qwen3-TTS-Q8_0.gguf", "general.architecture", "qwen3tts", "tokenizer.ggml.model", "gpt2").toString();
+        String odd = gguf("odd-Q8_0.gguf", "general.architecture", "qwen3").toString();
+        String ref = "someone/LTX-Video-GGUF:ltx-Q8_0.gguf", commit = "c".repeat(40);
+        Path repo = dir.resolve("hf/models--someone--LTX-Video-GGUF");
+        Files.createDirectories(repo.resolve("snapshots/" + commit));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), commit);
+        Files.write(repo.resolve("snapshots/" + commit + "/ltx-Q8_0.gguf"), GgufHeaderTest.gguf("general.architecture", "ltxv"));
+        var m = models(true, ltx, flux, tts, odd);
+        assertEquals(Capability.VIDEO, m.use(ref), "its header, read again from the cache: not chat");
+        for (String name : List.of(ltx, flux, tts, odd, ref))
+            for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK)) {
+                String said = badRequest(() -> m.find(name, use, false));
+                assertTrue(said.startsWith(name + " is " + (name.equals(tts) ? "a text-to-speech model (qwen3tts)"
+                        : name.equals(odd) ? "a GGUF whose header doesn't say what it is for"
+                        : "the weights of an image or video model (" + (name.equals(flux) ? "flux" : "ltxv") + ")")), said);
+            }
+        for (String name : List.of(ltx, flux, tts, odd, ref)) m.requested(name);
+        assertEquals(List.of(), m.here(LocalModels.USES).stream().map(LocalModels.Here::id)
+                .filter(id -> id.endsWith(".gguf")).toList(), "none listed: none has a use to list it for");
     }
 
     /** A reference in the cache whose header says it is a text encoder is refused before anything is fetched. */
@@ -308,7 +408,7 @@ class LocalModelsTest {
         Files.createDirectories(repo.resolve("refs"));
         Files.writeString(repo.resolve("refs/main"), commit);
         Files.write(repo.resolve("snapshots/" + commit + "/Scorer-Reranker-Q8_0.gguf"),
-                GgufHeaderTest.gguf("general.architecture", "qwen3"));
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
         var m = models(false, ref);
         assertEquals(Capability.CHAT, m.use(ref), "its header, not its name");
         assertEquals(ref + " isn't a reranker (it is for chat); reranking takes a reranker GGUF by org/name:TAG or path",
@@ -328,7 +428,7 @@ class LocalModelsTest {
     @Test void aStemsHeaderIsForStemSeparationWhateverItsName() throws Exception {
         String demucs = gguf("htdemucs-42M-v1.0-F32.gguf", HTDEMUCS).toString();
         String unnamed = gguf("separator.gguf", "general.architecture", "bs_roformer", "stems.model", "bs_roformer_viperx_317").toString();
-        String named = gguf("demucs-chat.gguf", "general.architecture", "qwen3").toString();
+        String named = gguf("demucs-chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2").toString();
         var m = models(false, demucs, unnamed, named);
         assertEquals(Capability.STEMS, m.use(demucs));
         assertEquals(Capability.STEMS, m.use(unnamed), "no \"demucs\" in its name: its header says so");
@@ -349,7 +449,7 @@ class LocalModelsTest {
      */
     @Test void aStemsModelIsOnlyForStemSeparation() throws Exception {
         String demucs = gguf("htdemucs.gguf", HTDEMUCS).toString();
-        String chat = gguf("chat.gguf", "general.architecture", "qwen3").toString();
+        String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2").toString();
         String reranker = gguf("scorer.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
         var m = models(true, demucs, chat, reranker);
         for (Capability use : List.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION))
@@ -479,7 +579,7 @@ class LocalModelsTest {
 
     /** Only a model found with its files is remembered: one only checked has none to give. */
     @Test void aModelFoundWithItsFilesIsRemembered() throws Exception {
-        String path = gguf("chat.gguf", "general.architecture", "qwen3").toString();
+        String path = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2").toString();
         var m = models(false, path);
         m.find(path, Capability.CHAT, false);
         assertTrue(m.found(Capability.CHAT, path).isEmpty());
@@ -570,7 +670,7 @@ class LocalModelsTest {
 
     /** A model that is there but can't be used so is a plain IllegalArgumentException, not an unknown model. */
     @Test void aModelOfTheWrongKindIsABadRequest() throws Exception {
-        String path = gguf("chat.gguf", "general.architecture", "qwen3").toString();
+        String path = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2").toString();
         var m = models(true, path);
         assertEquals("flux2-klein is " + ModelCatalog.require("flux2-klein").kind().aNoun() + "; chat takes "
                 + LocalModels.ids(ModelSet.Kind.CHAT), badRequest(() -> m.find("flux2-klein", Capability.CHAT, false)));
@@ -710,7 +810,7 @@ class LocalModelsTest {
             Files.createDirectories(repo.resolve("refs"));
             Files.writeString(repo.resolve("refs/main"), commit);
             Path file = Files.write(repo.resolve("snapshots/" + commit + "/some-model-Q4_K_M.gguf"),
-                    GgufHeaderTest.gguf("general.architecture", "qwen3"));
+                    GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
             var m = models(hub, new ModelPool(1L << 30, null), true);
             assertEquals(file, m.findDownloaded(REF, Capability.CHAT).file("gguf"));
             String atCommit = "someone/some-model-GGUF@" + commit + ":Q4_K_M";
@@ -871,7 +971,7 @@ class LocalModelsTest {
     /** A model's GGUF where it is on disk, by each kind of name, without a fetch; its template read only from there. */
     @Test void aModelsGgufIsFoundOnDiskWithoutAFetch() throws Exception {
         var m = models(true);
-        Path path = gguf("chat.gguf", "general.architecture", "qwen3");
+        Path path = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
         assertEquals(Optional.of(path), m.gguf(path.toString(), Capability.CHAT));
         assertEquals(Optional.empty(), m.gguf(dir.resolve("gone.gguf").toString(), Capability.CHAT));
         assertEquals(Optional.empty(), m.gguf("qwen3-0.6b", Capability.CHAT), "not downloaded");

@@ -199,12 +199,13 @@ public final class FornaxHub {
      */
     public ModelSet resolve(ModelRef ref) throws IOException {
         var cached = cachedFiles(ref);
-        if (!cached.isEmpty()) return refSet(ref, ref.revision() == null ? "main" : ref.revision(), List.copyOf(cached.keySet()));
+        if (!cached.isEmpty())
+            return refSet(ref, ref.revision() == null ? "main" : ref.revision(), List.copyOf(cached.keySet()), cached);
         String revision = ref.revision() == null ? "main" : ref.revision();
         RepoIndex.RepoInfo info = index.info(ref.repo(), revision);
         // a named revision is pinned to the commit it names now, so main's copy of the same file in the cache isn't taken for it
         return refSet(ref, ref.revision() == null ? revision : info.commit(),
-                ref.pick(info.files().stream().map(RepoIndex.RepoFile::path).toList(), true));
+                ref.pick(info.files().stream().map(RepoIndex.RepoFile::path).toList(), true), Map.of());
     }
 
     /**
@@ -238,15 +239,22 @@ public final class FornaxHub {
     /** The set in this hub's catalogue with this id or alias. */
     Optional<ModelSet> alias(String name) { return catalogue.stream().filter(m -> m.isNamed(name.strip())).findFirst(); }
 
-    /** One part per file: the first as "gguf" (or "model"), a split GGUF's others by path. */
-    private static ModelSet refSet(ModelRef ref, String revision, List<String> files) {
+    /**
+     * One part per file: the first as "gguf" (or "model"), a split GGUF's others by path. Its kind is
+     * {@link ModelKinds#kind}'s for the first file, read from {@code onDisk} (the files in the cache already, by path;
+     * empty for none): null where that can't be told, so a file not downloaded yet that no catalogue set uses has none
+     * until it is here to read, and a listing or a load reads it then.
+     */
+    private static ModelSet refSet(ModelRef ref, String revision, List<String> files, Map<String, Path> onDisk) {
+        Kind kind = files.isEmpty() ? null
+                : ModelKinds.kind(ref.repo(), files.get(0), onDisk.get(files.get(0))).orElse(null);
         List<Part> parts = new ArrayList<>();
         for (int i = 0; i < files.size(); i++) {
             String f = files.get(i);
             String role = i > 0 ? f : GgufFiles.isGguf(f) ? "gguf" : "model";
             parts.add(new Part(role, List.of(new Source(ref.repo(), f, revision))));
         }
-        return new ModelSet(ref.toString(), Kind.CHAT, ref.toString(), ref.repo(), parts, null, false, List.of());
+        return new ModelSet(ref.toString(), kind, ref.toString(), ref.repo(), parts, null, false, List.of());
     }
 
     // ---- status ----

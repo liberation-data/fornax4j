@@ -67,7 +67,7 @@ class InProcessDownloadTest {
 
     /** A chat GGUF of {@code size} bytes, its header first. */
     static byte[] chatGguf(int size) {
-        byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3");
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
         return Arrays.copyOf(header, Math.max(size, header.length));
     }
 

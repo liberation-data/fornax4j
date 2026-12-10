@@ -50,6 +50,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -111,8 +112,8 @@ class ProviderEnginesTest {
     @Test void aModelsHeaderSaysWhetherItIsForEmbeddings() throws Exception {
         String bge = gguf("bge-m3-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L).toString();
         String reranker = gguf("embed-reranker.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 4L).toString();
-        String chat = gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3").toString();
-        String silent = gguf("old-embed.gguf", "general.architecture", "nomic-bert").toString();
+        String chat = gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2").toString();
+        String silent = gguf("old-embed.gguf", "general.architecture", "nomic-bert", "tokenizer.ggml.model", "gpt2").toString();
         try (var e = engines(false, chat, bge, reranker, silent)) {
             assertEquals("embedding", listedKind(e, bge));
             assertEquals(bge, e.defaultModel(Capability.EMBEDDING));
@@ -120,6 +121,61 @@ class ProviderEnginesTest {
             assertEquals(List.of("rerank"), e.models().stream().filter(m -> m.id().equals(reranker)).findFirst().orElseThrow().capabilities());
             assertEquals("chat", listedKind(e, chat));
             assertEquals("embedding", listedKind(e, silent), "no pooling type: the name decides, as before");
+        }
+    }
+
+    /**
+     * References pulled before #707 and served as requested again (as {@link SavedRequested} restores them): an LTX
+     * model's GGUF, a Flux model's and one whose header doesn't say are read again from the cache and not listed by
+     * {@code GET /v1/models}, chat or otherwise, and a chat request naming one is a 400 that says what it is, before
+     * anything loads. The chat model beside them is listed as chat.
+     */
+    @Test void aDiffusionFileByReferenceIsNeitherListedNorLoadedAsChat() throws Exception {
+        String commit = "c".repeat(40);
+        Map<String, Object[]> refs = new java.util.LinkedHashMap<>();
+        refs.put("someone/LTX-Video-GGUF:ltx-Q8_0.gguf", new Object[]{"general.architecture", "ltxv"});
+        refs.put("someone/Flux-GGUF:flux1-dev-Q8_0.gguf", new Object[]{"general.architecture", "flux"});
+        refs.put("someone/Odd-GGUF:odd-Q8_0.gguf", new Object[]{"general.architecture", "qwen3"});
+        refs.put("someone/Chat-GGUF:c-Q8_0.gguf", new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"});
+        for (var r : refs.entrySet()) {
+            String[] rf = r.getKey().split(":");
+            Path repo = dir.resolve("hf/models--" + rf[0].replace("/", "--"));
+            Files.createDirectories(repo.resolve("snapshots/" + commit));
+            Files.createDirectories(repo.resolve("refs"));
+            Files.writeString(repo.resolve("refs/main"), commit);
+            Files.write(repo.resolve("snapshots/" + commit + "/" + rf[1]), GgufHeaderTest.gguf(r.getValue()));
+        }
+        try (var e = engines(false)) {
+            for (String ref : refs.keySet()) e.runtime().requested(ref);
+            var ids = e.models().stream().map(m -> m.id()).filter(refs::containsKey).toList();
+            assertEquals(List.of("someone/Chat-GGUF:c-Q8_0.gguf"), ids);
+            assertEquals("chat", listedKind(e, "someone/Chat-GGUF:c-Q8_0.gguf"));
+            for (String ref : List.of("someone/LTX-Video-GGUF:ltx-Q8_0.gguf", "someone/Flux-GGUF:flux1-dev-Q8_0.gguf",
+                    "someone/Odd-GGUF:odd-Q8_0.gguf")) {
+                ApiError x = assertThrows(ApiError.class, () -> e.checkChat(ref, false, false), ref);
+                assertEquals(400, x.status, ref);
+                assertTrue(x.getMessage().startsWith(ref + " is " + (ref.contains("Odd") ? "a GGUF whose header doesn't say"
+                        : "the weights of an image or video model")), x.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Started with an image, video or speech model's GGUF by path ({@code -m}): refused at start as a request is, with
+     * what it is, not as a use no engine here runs, and not listed by {@code GET /v1/models} (#707).
+     */
+    @Test void startedWithADiffusionFileItIsRefusedForWhatItIs() throws Exception {
+        for (Object[] header : List.<Object[]>of(new Object[]{"general.architecture", "ltxv"},
+                new Object[]{"general.architecture", "flux"},
+                new Object[]{"general.architecture", "zonos3", "tokenizer.ggml.model", "gpt2"})) {
+            String path = gguf(header[1] + "-Q8_0.gguf", header).toString();
+            try (var e = engines(false, path)) {
+                assertEquals(List.of(), e.models().stream().map(m -> m.id()).filter(path::equals).toList(), path);
+                ApiError x = assertThrows(ApiError.class, e::warm, path);
+                assertEquals(400, x.status, path);
+                assertTrue(x.getMessage().startsWith(path + " is " + (header[1].equals("zonos3") ? "a text-to-speech model"
+                        : "the weights of an image or video model")), x.getMessage());
+            }
         }
     }
 
@@ -671,7 +727,7 @@ class ProviderEnginesTest {
     }
 
     static byte[] header(int width) {
-        return GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"},
+        return GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"},
                 "qwen3.embedding_length", width, "qwen3.context_length", 32768);
     }
 
@@ -826,8 +882,8 @@ class ProviderEnginesTest {
      */
     @Test void aChatModelListsWhatItsTemplateCanDo() throws Exception {
         downloaded("qwen3-vl-4b");
-        Path qwen = gguf("Qwen3-local.gguf", "general.architecture", "qwen3");
-        Path plain = gguf("plain.gguf", "general.architecture", "llama");
+        Path qwen = gguf("Qwen3-local.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+        Path plain = gguf("plain.gguf", "general.architecture", "llama", "tokenizer.ggml.model", "gpt2");
         try (var e = faked(List.of(qwen.toString(), plain.toString()), s -> {})) {
             fake.template = gguf -> gguf.getFileName().toString().startsWith("e5") ? Set.of(Capability.TOOLS) : qwen3Template(gguf);
             var byId = e.models().stream().collect(java.util.stream.Collectors.toMap(Engines.Listed::id, Engines.Listed::capabilities));
@@ -850,7 +906,7 @@ class ProviderEnginesTest {
      */
     @Test void theCataloguesQwen3Instruct2507IsListedWithoutThinking() throws Exception {
         downloaded("qwen3-4b");
-        Path path = gguf("Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "general.architecture", "qwen3");
+        Path path = gguf("Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
         try (var e = faked(List.of(path.toString()), s -> {})) {
             fake.template = gguf -> Set.of(Capability.TOOLS, Capability.THINKING);   // every chat template, as Qwen3's
             var byId = e.models().stream().collect(java.util.stream.Collectors.toMap(Engines.Listed::id, Engines.Listed::capabilities));
@@ -2370,7 +2426,7 @@ class ProviderEnginesTest {
     @Test void downloadsAreListedWithTheirProgressAndWhyTheyFailed() throws Exception {
         try (var fake = new org.liberationdata.fornax.hub.FakeHub()) {
             fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
-            byte[] tinyFile = GgufHeaderTest.gguf("general.architecture", "qwen3");
+            byte[] tinyFile = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
             fake.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", tinyFile, true);
             fake.corrupt(fake.add("test-org/Bad-GGUF", "bad-Q4_K_M.gguf", 2000, true));
             fake.pauseMillis = 20;
@@ -2418,7 +2474,7 @@ class ProviderEnginesTest {
      */
     @Test void aFailuresErrorIsGoneOnceItsModelIsOnDisk() throws Exception {
         try (var fake = new org.liberationdata.fornax.hub.FakeHub()) {
-            fake.corrupt(fake.add("test-org/Bad-GGUF", "bad-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"), true));
+            fake.corrupt(fake.add("test-org/Bad-GGUF", "bad-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"), true));
             try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
                 String bad = "test-org/Bad-GGUF:Q4_K_M";
                 e.download(bad);
@@ -2436,7 +2492,7 @@ class ProviderEnginesTest {
 
     /** What the route refuses before anything is downloaded, as the other model routes refuse a name. */
     @Test void aDownloadIsRefusedBeforeItStarts() throws Exception {
-        Path file = Files.write(dir.resolve("m.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        Path file = Files.write(dir.resolve("m.gguf"), GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
         try (var e = engines(false)) {
             assertEquals(400, assertThrows(ApiError.class, () -> e.download(file.toString())).status, "a path");
             assertEquals(400, assertThrows(ApiError.class, () -> e.cancelDownload(file.toString())).status,

@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.cli;
 
 import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.hub.HubException;
@@ -93,7 +95,15 @@ final class Models {
             }
             if (m.part(role).isEmpty()) throw new Main.Failure(spec + " names " + Fmt.name(m.parts().get(0).primary().file()) + ", not "
                     + (role.equals("model") ? "a whisper.cpp model" : "a GGUF model"));   // checked before the download
-            return new Fetched(spec, null, pulled(m, spec, hub, err, terminal, also));
+            var files = pulled(m, spec, hub, err, terminal, also);
+            // a language model's command: a file that is no model to chat with (an image or video model's weights, a
+            // speech model's, an encoder) is refused by its header before it is loaded (#707)
+            if (role.equals("gguf") && (kinds.contains(Kind.CHAT) || kinds.contains(Kind.VISION))) {
+                var none = LocalModels.noUse(GgufHeader.read(files.get(role)));
+                if (none.isPresent()) throw new Main.Failure(spec + " is " + none.get() + "; " + command + " takes "
+                        + kinds(kinds) + ", or a language model's GGUF by org/name:TAG or path");
+            }
+            return new Fetched(spec, null, files);
         }
         if (ref.isPresent()) throw new Main.Failure(spec + ": " + command + " loads a model set from the catalogue (its files "
                 + "come from several repos), not a reference; " + command + " takes " + kinds(kinds));

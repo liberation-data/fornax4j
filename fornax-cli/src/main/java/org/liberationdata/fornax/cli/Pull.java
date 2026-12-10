@@ -1,6 +1,9 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.RepoIndex;
 import org.liberationdata.fornax.hub.RepoIndex.RepoFile;
@@ -8,6 +11,7 @@ import org.liberationdata.fornax.hub.RepoIndex.RepoInfo;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
@@ -24,16 +28,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * {@code fornax pull}: an alias from {@link ModelCatalog}, or files picked from a repo, downloaded by {@link FornaxHub}
  * into the Hugging Face cache. A repo's files become an ad hoc {@link ModelSet}, one part per file.
  */
 final class Pull {
-    static final java.util.Set<String> OPTIONS = java.util.Set.of("revision");
+    static final java.util.Set<String> OPTIONS = java.util.Set.of("revision", "kind");
 
     static final String USAGE = """
-            usage: fornax pull <alias> | <org/name>[@REV][:TAG] [file|glob...] [--revision REV]
+            usage: fornax pull <alias> | <org/name>[@REV][:TAG] [file|glob...] [--revision REV] [--kind KIND]
 
               fornax pull qwen3-4b                                  an alias: every file it needs
               fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF       list the repo's GGUF models (and ask)
@@ -44,7 +49,11 @@ final class Pull {
             Files go to the Hugging Face cache (HF_HUB_CACHE, HF_HOME/hub or ~/.cache/huggingface/hub), the one
             `hf download` uses, so each sees the other's files. Files already there (or in FORNAX_MODEL_DIRS) are
             used as they are; an interrupted download resumes. Gated repos need their terms accepted on
-            huggingface.co and HF_TOKEN (or `hf auth login`).""";
+            huggingface.co and HF_TOKEN (or `hf auth login`).
+
+            What a repo's model is for is told from its files: the catalogue set that uses the file, else the
+            GGUF's header, else the repo's config. It is never needed, but --kind KIND (one of %s)
+            overrides it for this pull's Try it line, for a repo that is told wrongly.""".formatted(kindNames());
 
     private final FornaxHub hub;
     private final RepoIndex index;
@@ -65,15 +74,18 @@ final class Pull {
         String target = a.positional(0);
         if (target == null) throw new UsageException("which model? Give an alias or a Hugging Face repo");
         String revision = a.option("revision", "main");
+        Kind kind = kind(a.option("kind", null));
         var alias = ModelCatalog.byName(target);
         if (alias.isPresent()) {
             if (!a.rest(1).isEmpty()) throw new UsageException(target + " is an alias; it names its own files");
+            if (kind != null) throw new UsageException(target + " is an alias; it is " + alias.get().kind().aNoun());
             if (a.options().containsKey("revision")) throw new UsageException(target + " is an alias; it pins its own revisions");
             ModelSet m = alias.get();
             out.println(m.id() + ": " + m.title() + " (" + m.engine() + ")");
             notes(m, out);
             pull(m);
-            out.println(tryIt(m));
+            String hint = tryIt(m);
+            if (hint != null) out.println(hint);
             return 0;
         }
         ModelRef ref = ModelRef.tryParse(target).orElseThrow(() -> new UsageException(ModelRef.urlHint(target)
@@ -91,21 +103,35 @@ final class Pull {
             files = choose(info);
             if (files.isEmpty()) return 0;
         }
-        pull(adHoc(target, repo, revision, files));
+        Map<String, Path> pulled = pull(adHoc(target, repo, revision, files, kind));
         out.println(repo + " @ " + Fmt.name(info.commit().substring(0, Math.min(12, info.commit().length()))) + " in " + hub.cacheRoot());
         var models = GgufFiles.models(files.stream().map(RepoFile::path).toList());
         if (models.size() == 1) {
             String file = models.keySet().iterator().next();
-            String name = ModelCatalog.all().stream()
-                    .filter(m -> m.kind() == Kind.CHAT && m.parts().get(0).uses(repo, file))
-                    .map(ModelSet::id).findFirst().orElse(Fmt.plain(file) ? repo + ":" + file : null);
-            if (name != null) out.println("Try it: fornax chat " + name);
+            String hint = tryIt(repo, file, pulled.get(models.get(file).get(0)), kind);
+            if (hint != null) out.println(hint);
         }
         return 0;
     }
 
-    private void pull(ModelSet set) throws IOException {
-        hub.pull(set, new PullLine(err, interactive));
+    /** The kinds {@code --kind} takes, by name: {@code chat}, {@code vision}, {@code embedding}, ... */
+    static String kindNames() {
+        return String.join(", ", java.util.Arrays.stream(Kind.values()).map(k -> k.name().toLowerCase(Locale.ROOT)).toList());
+    }
+
+    /**
+     * The kind {@code --kind} names, in any case, or null when it isn't given.
+     *
+     * @throws UsageException for a name that is no {@link Kind}
+     */
+    static Kind kind(String name) {
+        if (name == null) return null;
+        try { return Kind.valueOf(name.strip().toUpperCase(Locale.ROOT)); }
+        catch (IllegalArgumentException e) { throw new UsageException("--kind " + name + " isn't a kind: give one of " + kindNames()); }
+    }
+
+    private Map<String, Path> pull(ModelSet set) throws IOException {
+        return hub.pull(set, new PullLine(err, interactive));
     }
 
     /** What to know before pulling a set: its license, where it limits use, and whether its repo is gated. */
@@ -115,26 +141,112 @@ final class Pull {
                 + " and set HF_TOKEN (or run `hf auth login`) first.");
     }
 
-    static String tryIt(ModelSet m) {
-        return switch (m.kind()) {
-            case CHAT -> "Try it: fornax chat " + m.id();
-            case VISION -> "Try it: fornax see " + m.id() + (See.isOcria(m.id()) ? " page.png" : " picture.png");
-            case EMBEDDING -> "Try it: fornax server -m " + m.id() + ", then POST /v1/embeddings";
-            case SPEECH -> "Try it: fornax speak --model " + m.id() + " \"Hello from Fornax\"";
-            case TRANSCRIPTION -> "Try it: fornax transcribe --model " + m.id() + " speech.wav";
-            case IMAGE -> "Try it: fornax image " + m.id() + (Image.needsRef(m) ? " --ref picture.png \"make it night\"" : " \"a brick kiln at dusk\"");
-            case SONG -> "Try it: fornax song " + m.id() + " \"acoustic folk, warm male vocal\"";
-            case VIDEO -> "Try it: fornax server -m " + m.id() + " --budget-gb 64, then POST /v1/videos (with ffmpeg installed); "
-                    + "or from Java with fornax-sd (" + m.engine() + ").";
-            case DETECTION, SEGMENTATION -> "Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.";
-            case VAD -> "Try it: fornax transcribe --vad speech.wav";
-        };
+    /**
+     * The command that runs a set, as the arguments after {@code fornax}, and what to do once it runs (", then POST
+     * /v1/embeddings"; empty for nothing): a command the CLI takes for that set, as {@code CommandsTest} checks.
+     * Placeholder files are named for what they are: {@code picture.png}, {@code page.png}, {@code speech.wav}.
+     */
+    record Hint(List<String> argv, String then) {
+        /** The line printed after a pull: "Try it: fornax chat qwen3-4b", an argument with a space in quotes. */
+        String line() {
+            var words = argv.stream().map(x -> x.matches("[-\\w.,/:@+=]+") ? x : "\"" + x + "\"").toList();
+            return "Try it: fornax " + String.join(" ", words) + then;
+        }
     }
 
-    /** Files picked from a repo, as a set FornaxHub can pull: one part per file, its role the file's path. */
-    static ModelSet adHoc(String name, String repo, String revision, List<RepoFile> files) {
+    /**
+     * The command that runs a catalogue set, by its kind: empty where no {@code fornax} command runs it (a detector or
+     * a segmentation model, which only Java code loads), and for a voice activity detector other than the one
+     * {@code transcribe --vad} takes.
+     */
+    static Optional<Hint> command(ModelSet m) {
+        String id = m.id();
+        return Optional.ofNullable(switch (m.kind()) {
+            case CHAT -> new Hint(List.of("chat", id), "");
+            case VISION -> new Hint(List.of("see", id, See.isOcria(id) ? "page.png" : "picture.png"), "");
+            case EMBEDDING -> server(id, "/v1/embeddings");
+            case SPEECH -> new Hint(List.of("speak", "--model", id, "Hello from Fornax"), "");
+            case TRANSCRIPTION -> new Hint(List.of("transcribe", "--model", id, "speech.wav"), "");
+            case IMAGE -> new Hint(Image.needsRef(m) ? List.of("image", id, "--ref", "picture.png", "make it night")
+                    : List.of("image", id, "a brick kiln at dusk"), "");
+            case SONG -> new Hint(List.of("song", id, "acoustic folk, warm male vocal"), "");
+            case VIDEO -> new Hint(List.of("server", "-m", id, "--budget-gb", "64"), ", then POST /v1/videos (with "
+                    + "ffmpeg installed); or from Java with fornax-sd (" + m.engine() + ").");
+            case DETECTION, SEGMENTATION -> null;
+            case VAD -> id.equals(Transcribe.VAD) ? new Hint(List.of("transcribe", "--vad", "speech.wav"), "") : null;
+        });
+    }
+
+    /** A model the server runs and no other command does, loaded at start and asked at {@code endpoint}. */
+    private static Hint server(String model, String endpoint) {
+        return new Hint(List.of("server", "-m", model), ", then POST " + endpoint);
+    }
+
+    /** What to try once a catalogue set is pulled: {@link #command}'s line, or what does run it; null for nothing. */
+    static String tryIt(ModelSet m) {
+        return command(m).map(Hint::line).orElse(switch (m.kind()) {
+            case DETECTION, SEGMENTATION -> "Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.";
+            default -> null;
+        });
+    }
+
+    /**
+     * What to try once one GGUF is pulled from a repo, {@code gguf} on disk (or null), as {@link ModelKinds} tells what
+     * it is: the hint of a catalogue set that uses the file ({@link ModelKinds#set}); else, for the file by reference
+     * ({@code repo:file}), what its header says it is for, as the server decides it ({@link LocalModels#use(String, Map)}):
+     * chat for a language model llama.cpp's chat path loads, or the server's endpoint for an embedding, reranking or
+     * stem-separation model. A file that is no model to run by reference ({@link LocalModels#noUse}: an encoder, an
+     * image, video or speech model's weights, or one whose header doesn't say) gets a line that says what it is, and so
+     * does a file whose header can't be read: Fornax4j says it can't tell rather than call it a chat model (#707). Null
+     * when no command fits, or the file's name isn't one to put in a command ({@link Fmt#plain}).
+     *
+     * @param kind the kind {@code --kind} gave, which overrides what the files say; null for none
+     */
+    static String tryIt(String repo, String file, Path gguf, Kind kind) {
+        var set = ModelKinds.set(repo, file);
+        if (kind == null && set.isPresent()) return tryIt(set.get());
+        String ref = repo + ":" + file;
+        if (!Fmt.plain(file)) return null;
+        Capability use;
+        if (kind != null) use = kind == Kind.VISION ? Capability.CHAT : LocalModels.USES.stream()
+                .filter(u -> ModelKinds.kind(u).orElse(null) == kind).findFirst().orElse(null);
+        else {
+            Map<String, Object> header = gguf == null ? Map.of() : GgufHeader.read(gguf);
+            if (header.isEmpty()) return "Fornax4j can't tell what " + ref + " is for: its GGUF header can't be read; --kind KIND says what it is for.";
+            var none = LocalModels.noUse(header);
+            if (none.isPresent()) return "No command runs " + ref + " on its own: it is " + none.get() + ".";
+            use = LocalModels.use(ref, header);
+        }
+        Hint hint = use == null ? null : switch (use) {
+            case CHAT -> new Hint(List.of("chat", ref), "");
+            case EMBEDDING -> server(ref, "/v1/embeddings");
+            case RERANK -> server(ref, "/v1/rerank");
+            case STEMS -> server(ref, "/v1/audio/stems");
+            default -> null;
+        };
+        return hint == null ? null : hint.line();
+    }
+
+    /** {@link #tryIt(String, String, Path, Kind)} by what the files say, with no {@code --kind}. */
+    static String tryIt(String repo, String file, Path gguf) { return tryIt(repo, file, gguf, null); }
+
+    /**
+     * Files picked from a repo, as a set FornaxHub can pull: one part per file, its role the file's path. Its kind is
+     * {@code kind} ({@code --kind}) when given, else {@link ModelKinds#kind}'s for its model (its first GGUF, else its
+     * first file) from what of it is on disk already: null where that can't be told yet, never a guessed chat (#707).
+     */
+    ModelSet adHoc(String name, String repo, String revision, List<RepoFile> files, Kind kind) {
         List<Part> parts = files.stream().map(f -> new Part(f.path(), List.of(new Source(repo, f.path(), revision)))).toList();
-        return new ModelSet(name, Kind.CHAT, name, "files from " + repo, parts, null, false, List.of());
+        if (kind == null) kind = kindOf(repo, revision, files.stream().map(RepoFile::path).toList()).orElse(null);
+        return new ModelSet(name, kind, name, "files from " + repo, parts, null, false, List.of());
+    }
+
+    /** What {@link ModelKinds#kind} says of the model among a repo's files: its first GGUF, else its first file. */
+    private Optional<Kind> kindOf(String repo, String revision, List<String> paths) {
+        String model = GgufFiles.models(paths).values().stream().map(p -> p.get(0)).findFirst().orElse(paths.get(0));
+        var onDisk = hub.status(ModelSet.of(repo, Kind.CHAT, repo, "files from " + repo,
+                new Part("model", List.of(new Source(repo, model, revision))))).paths().get("model");
+        return ModelKinds.kind(repo, model, onDisk);
     }
 
     /**
