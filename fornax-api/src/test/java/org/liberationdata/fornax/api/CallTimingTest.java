@@ -37,4 +37,14 @@ class CallTimingTest {
         assertNull(heard.timing());
         assertEquals(new Transcription("hi", "en", heard.words(), t), heard.withTiming(t));
     }
+
+    @Test
+    void aReplyHasNoneUnlessTimed() {
+        var t = new CallTiming(Duration.ZERO, Duration.ZERO, Duration.ofMillis(5));
+        Reply r = new Reply("hi", "stop", 3, 1);
+        assertNull(r.timing());
+        Reply timed = r.withTiming(t);
+        assertSame(t, timed.timing());
+        assertEquals(r, timed.withTiming(null), "everything else kept");
+    }
 }

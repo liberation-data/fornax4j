@@ -58,6 +58,34 @@ public interface LoadListener {
         public CallTiming get() { return timing; }
     }
 
+    /**
+     * Tells {@code loads} everything as it is: a listener that adds to one of its methods overrides that one alone and
+     * calls {@code super}, so that a method added here is forwarded by them all.
+     */
+    class Forwarding implements LoadListener {
+        private final LoadListener loads;
+
+        public Forwarding(LoadListener loads) { this.loads = loads; }
+
+        @Override public void waiting() { loads.waiting(); }
+
+        @Override public void loading() { loads.loading(); }
+
+        @Override public void loaded(Duration took) { loads.loaded(took); }
+
+        @Override public void timed(CallTiming timing) { loads.timed(timing); }
+    }
+
+    /** {@code loads}, told everything as it is, and {@code timed} told the call's timing too. */
+    static LoadListener also(LoadListener loads, Consumer<CallTiming> timed) {
+        return new Forwarding(loads) {
+            @Override public void timed(CallTiming timing) {
+                timed.accept(timing);
+                super.timed(timing);
+            }
+        };
+    }
+
     /** One of the two methods' lambdas: what a caller has, as a stream's two callbacks. */
     static LoadListener of(Runnable loading, Consumer<Duration> loaded) {
         return new LoadListener() {

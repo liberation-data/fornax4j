@@ -577,12 +577,27 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsync(String id, Capability use,
             LoadListener loads, BiFunction<? super M, CompletableFuture<R>, ? extends R> work) {
+        return callAsync(id, use, loads, work, (r, timing) -> r);
+    }
+
+    /**
+     * {@link #callAsync(String, Capability, LoadListener, BiFunction)}, its answer completed with where the call's time
+     * went ({@link LoadListener#timed}): a chat's {@code Reply::withTiming}, so the future's answer carries it.
+     */
+    protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsync(String id, Capability use,
+            LoadListener loads, BiFunction<? super M, CompletableFuture<R>, ? extends R> work,
+            BiFunction<? super R, CallTiming, ? extends R> stamp) {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
         try {
             runtime.executor().execute(() -> {
                 if (out.isDone()) return;   // cancelled before it started
-                try { out.complete(this.<M, R>call(id, use, loads, m -> work.apply(m, out))); }
+                CallTiming[] timing = {null};
+                LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
+                try {
+                    R r = this.<M, R>call(id, use, timed, m -> work.apply(m, out));
+                    out.complete(stamp.apply(r, timing[0]));
+                }
                 catch (Throwable t) { out.completeExceptionally(t); }
             });
         } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
@@ -591,17 +606,11 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /** {@code loads}, adding each load it is told of to {@code took[0]}, in nanoseconds. */
     private static LoadListener counting(LoadListener loads, long[] took) {
-        return new LoadListener() {
-            @Override public void waiting() { loads.waiting(); }
-
-            @Override public void loading() { loads.loading(); }
-
+        return new LoadListener.Forwarding(loads) {
             @Override public void loaded(Duration d) {
                 took[0] += d.toNanos();
-                loads.loaded(d);
+                super.loaded(d);
             }
-
-            @Override public void timed(CallTiming timing) { loads.timed(timing); }
         };
     }
 

@@ -459,17 +459,19 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         @Override public Reply chat(List<Message> messages) {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
-            return call(id(), Capability.CHAT, (LlamaModel m) -> {
+            var timing = new LoadListener.Timing();
+            Reply reply = call(id(), Capability.CHAT, timing, (LlamaModel m) -> {
                 try { return reply(m.chatJson(withHistory(id(), request), null)); }
                 catch (IllegalStateException e) { throw EngineFailure.typed(e); }
             });
+            return reply.withTiming(timing.get());
         }
 
         /** Cancelling the future stops the answer: the engine's own future is cancelled, as a server's request is. */
         @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
-            return callAsync(id(), Capability.CHAT, (LlamaModel m, CompletableFuture<Reply> out) -> {
+            return callAsync(id(), Capability.CHAT, LoadListener.NONE, (LlamaModel m, CompletableFuture<Reply> out) -> {
                 CompletableFuture<String> engine = m.chatJsonAsync(withHistory(id(), request));
                 out.whenComplete((r, e) -> { if (out.isCancelled()) engine.cancel(true); });
                 try { return reply(engine.join()); }
@@ -478,7 +480,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
                     if (e.getCause() instanceof RuntimeException re) throw re;
                     throw e;
                 }
-            });
+            }, Reply::withTiming);
         }
 
         /**
@@ -497,7 +499,8 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             String engineRequest = request(request);   // the tools' schemas first, as a server checks them first
             boolean tools = !request.tools().isEmpty();
             if (tools) checkTools(id(), engineRequest);
-            return streamedAsync(request, onDelta, (loads, work) -> callAsync(id(), Capability.CHAT, loads, work),
+            return streamedAsync(request, onDelta,
+                    (loads, work) -> callAsync(id(), Capability.CHAT, loads, work, Reply::withTiming),
                     (LlamaModel m, Consumer<String> onContent, Stopper stop) -> {
                         if (tools) checkTools(id(), engineRequest);   // downloaded by this call: its template is here now
                         return chatOn(m, id(), engineRequest, onContent, stop);

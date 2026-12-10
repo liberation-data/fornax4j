@@ -868,6 +868,21 @@ class InProcessProviderTest {
         }
     }
 
+    /** An async call's answer can carry its timing (a chat's Reply::withTiming), its listener still told the load. */
+    @Test
+    void anAsyncCallsAnswerIsStampedWithItsTiming() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            p.onLoad = () -> sleep(60);
+            String path = chatGguf("model.gguf").toString();
+            List<Duration> loads = new CopyOnWriteArrayList<>();
+            String stamped = p.callAsync(path, Capability.CHAT, LoadListener.of(() -> {}, loads::add),
+                    (Engine e, CompletableFuture<String> out) -> "done",
+                    (r, timing) -> r + " in " + timing.loaded().toMillis() / 60 + "+").get(10, TimeUnit.SECONDS);
+            assertEquals("done in 1+", stamped, "the load, 60 ms or more, in the answer");
+            assertEquals(1, loads.size(), "the listener still told the load");
+        }
+    }
+
     /** A call that waits its turn for a model in use counts the wait apart from the model's own time, with no load. */
     @Test
     void aCallQueuedForABusyModelCountsTheWait() throws Exception {
