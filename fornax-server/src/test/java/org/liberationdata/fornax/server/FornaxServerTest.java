@@ -870,13 +870,23 @@ class FornaxServerTest {
         var wrong = getPath("/v1/chat/completions");
         assertEquals(405, wrong.statusCode());
         assertEquals("POST", wrong.headers().firstValue("Allow").orElseThrow());
-        // past the drain, a client still sending its body can lose the 413 to the reset as the connection closes
-        int big = 0;
-        for (int i = 0; i < 10 && big != 413; i++) {
-            try { big = post("/v1/chat/completions", "{\"messages\": \"" + "x".repeat(2 << 20) + "\"}").statusCode(); }
-            catch (java.io.IOException reset) { /* again */ }
+        tooLarge(() -> post("/v1/chat/completions", "{\"messages\": \"" + "x".repeat(2 << 20) + "\"}"));
+    }
+
+    /**
+     * The reply to a request past the body limit, which must be a 413. Past the server's drain ({@code DRAIN_BYTES}), a
+     * client still sending its body can lose the 413 to the reset as the connection closes, so a reset is sent again,
+     * up to 10 times; any other reply is a failure at once.
+     */
+    static HttpResponse<String> tooLarge(java.util.concurrent.Callable<HttpResponse<String>> send) throws Exception {
+        for (int i = 0; i < 10; i++) {
+            HttpResponse<String> r;
+            try { r = send.call(); }
+            catch (java.io.IOException reset) { continue; }
+            assertEquals(413, r.statusCode(), r.body());   // any reply that does arrive must be the 413
+            return r;
         }
-        assertEquals(413, big);
+        throw new AssertionError("reset every time");
     }
 
     /**
@@ -1480,7 +1490,7 @@ class FornaxServerTest {
             assertEquals("image", get(json(r), "error", "param"));
             assertEquals("image is " + huge.length + " bytes; an image to edit can be at most 50 MB", get(json(r), "error", "message"));
         }
-        assertEquals(413, edit(FormPart.field("prompt", "p"), FormPart.file("image", java.util.Arrays.copyOf(huge, 2 << 20))).statusCode());
+        tooLarge(() -> edit(FormPart.field("prompt", "p"), FormPart.file("image", java.util.Arrays.copyOf(huge, 2 << 20))));
     }
 
     /**
@@ -1871,13 +1881,7 @@ class FornaxServerTest {
     /** A song larger than the body limit is a 413 (this server's is 1 MB); a method other than POST a 405 saying POST. */
     @Test void stemsTakeAtMostTheBodyLimitAndOnlyPost() throws Exception {
         byte[] big = song(44100, 300_000);   // 1.2 MB
-        int status = 0;
-        HttpResponse<String> r = null;
-        for (int i = 0; i < 10 && status != 413; i++) {   // past the drain, the 413 can be lost to the reset, as above
-            try { r = stems(Map.of("model", "htdemucs"), big); status = r.statusCode(); }
-            catch (java.io.IOException reset) { /* again */ }
-        }
-        assertEquals(413, status);
+        HttpResponse<String> r = tooLarge(() -> stems(Map.of("model", "htdemucs"), big));
         assertEquals("request_too_large", get(json(r), "error", "code"));
         assertEquals(List.of(), engines.separated);
         var get = getPath("/v1/audio/stems");
