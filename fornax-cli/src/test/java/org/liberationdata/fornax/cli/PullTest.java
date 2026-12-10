@@ -349,6 +349,19 @@ class PullTest {
         assertTrue(listed(List.of("good.gguf"), true, "1\n").contains("Try it: fornax chat " + REPO + ":good.gguf"));
     }
 
+    /** A split GGUF's hint is its first part's header's, the part that holds the metadata (#703). */
+    @Test
+    void aSplitGgufsHintIsItsFirstPartsHeaders() throws Exception {
+        var split = List.of("s-00001-of-00002.gguf", "s-00002-of-00002.gguf");
+        Files.createDirectories(snapshot(split.get(0)).getParent());
+        Files.write(snapshot(split.get(0)), model);   // a chat model's header
+        Files.writeString(snapshot(split.get(1)), "12345");
+        assertTrue(listed(split, true, "1\n").contains("Try it: fornax chat " + REPO + ":" + split.get(0) + System.lineSeparator()));
+        Files.writeString(snapshot(split.get(0)), "12345");   // the header only in the second part: no chat hint
+        Files.write(snapshot(split.get(1)), model);
+        assertFalse(listed(split, true, "1\n").contains("Try it"));
+    }
+
     /**
      * A GGUF by repo that no catalogue set uses gets the hint its own header gives, as the server reads it (#703): an
      * embedding model's, a reranker's and a stems.cpp model's are the server's endpoint for it, an encoder for another
