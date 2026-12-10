@@ -567,6 +567,38 @@ class ListeningTest {
         assertThrows(IllegalStateException.class, () -> s.feed(new float[CHUNK]), "closed by the caller: refused");
     }
 
+    /**
+     * A callback stuck while the stream goes on: once more events wait for it than the stream keeps, the stream fails
+     * with the listener falling behind, given as the last event once the callback returns; finish() fails with it, and
+     * the events past the cap are not kept.
+     */
+    @Test
+    void aCallbackTooFarBehindFailsTheStream() throws Exception {
+        var held = new CountDownLatch(1);
+        events.also = e -> {
+            if (events.all.size() == 1) {
+                try { assertTrue(held.await(60, TimeUnit.SECONDS)); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+            }
+        };
+        var s = open(ListenOptions.of(RATE).withEndpointingMs(100).withInterim(false), 30, 600);
+        // a word, then a pause past the endpointing: a start, an end and a Final each
+        float[] turn = new Script().words(0, 1).silence(0.2).samples;
+        int turns = EventDelivery.MOST_WAITING / 3 + 10;
+        float[] audio = new float[turn.length * turns];
+        for (int i = 0; i < turns; i++) System.arraycopy(turn, 0, audio, i * turn.length, turn.length);
+        feed(s, audio, 16_000);
+        assertTrue(done.await(60, TimeUnit.SECONDS), "the worker stopped, what it held given back");
+        var finished = s.finish();
+        held.countDown();
+        var x = assertThrows(ExecutionException.class, () -> finished.get(20, TimeUnit.SECONDS));
+        assertInstanceOf(StreamOverflowException.class, x.getCause());
+        assertEquals("the listener fell behind: " + (EventDelivery.MOST_WAITING + 1) + " events waiting, more than this"
+                + " stream keeps", x.getCause().getMessage());
+        await(() -> events.all.getLast() instanceof ListenEvent.Failed, "the Failed");
+        assertSame(x.getCause(), ((ListenEvent.Failed) events.all.getLast()).error());
+        assertEquals(EventDelivery.MOST_WAITING + 2, events.all.size(), "the first, those kept, the Failed");
+    }
+
     /** A decode that throws fails the stream with its error, after the events before it; finish() fails with it. */
     @Test
     void aDecoderFailureEndsTheStream() throws Exception {

@@ -11,12 +11,20 @@ import java.util.function.Consumer;
  * Gives a live transcription's events to its caller's callback, in order and one at a time, on a thread of its own:
  * the model's thread never waits for the caller, and the caller never waits for the model. A caller that falls behind
  * gets the latest {@link ListenEvent.Partial} in place of those it missed (a Partial waiting at the end of the queue is
- * replaced by the next), and every other event, however far behind it is: a Final is never dropped.
+ * replaced by the next), and every other event, a Final included, up to {@link #MOST_WAITING} waiting. Past that the
+ * stream fails ({@link StreamOverflowException}): the memory a stuck callback leaves behind it is bounded too.
  *
  * <p>{@link #close()} waits for a callback under way to return, then drops what is waiting, so nothing is given once
  * it returns; from the callback itself it only marks it closed, as waiting there would wait for itself.
  */
 final class EventDelivery {
+    /**
+     * The most events that wait for the callback before the stream fails. The detector's rules allow a start, an end, a
+     * Partial and a Final every six frames or so (about 190 ms), some 20 a second, so this is at least 45 s of audio
+     * even at that worst rate, past the stream's 30 s backlog of audio, and many minutes of speech as people speak. At
+     * most a 30 s window's words each, they keep some 10 MB at the very worst.
+     */
+    static final int MOST_WAITING = 1000;
     private final Consumer<ListenEvent> onEvent;
     private final Consumer<Throwable> onCallbackFailure;
     private final Thread thread;
@@ -28,10 +36,13 @@ final class EventDelivery {
     private boolean closed;      // guarded by state
     private boolean over;        // guarded by state: the last event is queued ({@link #end}, or a Failed)
     private boolean ended;       // guarded by state: the thread has stopped, so steps run where they are asked for
+    private int waiting;         // guarded by state: the events in the queue, steps aside
 
     /**
      * @param onCallbackFailure told of an exception the callback throws (not for a {@link ListenEvent.Failed}, after
-     *                          which there is nothing more to fail), on this thread
+     *                          which there is nothing more to fail), on this thread; and of a callback that fell more
+     *                          than {@link #MOST_WAITING} events behind, as a {@link StreamOverflowException}, on the
+     *                          thread queuing the event past it
      */
     EventDelivery(String name, Consumer<ListenEvent> onEvent, Consumer<Throwable> onCallbackFailure) {
         this.onEvent = Objects.requireNonNull(onEvent, "onEvent");
@@ -46,16 +57,28 @@ final class EventDelivery {
 
     /**
      * Queues an event: a Partial replaces one waiting at the end of the queue. Ignored once closed, or after the last
-     * event: a {@link ListenEvent.Failed}, or the stream's end ({@link #end}).
+     * event: a {@link ListenEvent.Failed}, or the stream's end ({@link #end}). One that would make more than
+     * {@link #MOST_WAITING} wait isn't queued, and fails the stream instead; a Failed always is.
      */
     void event(ListenEvent e) {
+        StreamOverflowException behind = null;
         synchronized (state) {
             if (closed || over) return;
-            if (e instanceof ListenEvent.Partial && queue.peekLast() instanceof ListenEvent.Partial) queue.pollLast();
-            queue.addLast(e);
-            if (e instanceof ListenEvent.Failed) over = true;
-            state.notifyAll();
+            if (e instanceof ListenEvent.Partial && queue.peekLast() instanceof ListenEvent.Partial) {
+                queue.pollLast();
+                waiting--;
+            }
+            if (waiting >= MOST_WAITING && !(e instanceof ListenEvent.Failed)) {
+                behind = new StreamOverflowException("the listener fell behind: " + (waiting + 1) + " events waiting,"
+                        + " more than this stream keeps");
+            } else {
+                queue.addLast(e);
+                waiting++;
+                if (e instanceof ListenEvent.Failed) over = true;
+                state.notifyAll();
+            }
         }
+        if (behind != null) onCallbackFailure.accept(behind);
     }
 
     /** No event comes after those queued: once they and the steps after them are given, the thread stops. */
@@ -90,6 +113,7 @@ final class EventDelivery {
         synchronized (state) {
             closed = true;
             queue.clear();
+            waiting = 0;
             state.notifyAll();
         }
         if (!isDeliveryThread()) {
@@ -110,6 +134,7 @@ final class EventDelivery {
                     return;
                 }
                 next = queue.pollFirst();
+                if (next instanceof ListenEvent) waiting--;
             }
             delivering.lock();
             try {

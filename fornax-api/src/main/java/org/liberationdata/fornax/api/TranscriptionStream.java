@@ -5,6 +5,10 @@ import java.util.concurrent.CompletableFuture;
 /**
  * Live audio being transcribed ({@link Transcriber#listen}): fed as it arrives, its {@link ListenEvent}s given to the
  * callback it was opened with. Thread-safe, though audio from two threads at once is in no order.
+ *
+ * <p>The callback should return quickly: the stream goes on without it, and the events wait for it, a Partial
+ * replaced by the next; once a thousand wait, the stream fails with a {@link ListenEvent.Failed} saying the listener
+ * fell behind, given when the callback returns, as its last event.
  */
 public interface TranscriptionStream extends AutoCloseable {
 
@@ -32,6 +36,7 @@ public interface TranscriptionStream extends AutoCloseable {
      *
      * <p>The future fails with the stream's failure, as its {@link ListenEvent.Failed} carries it; and with a
      * {@link java.util.concurrent.CancellationException} if the stream is closed first. Cancelling it changes nothing.
+     * It completes on the callback's thread, so the callback itself must not wait for it: that would wait for ever.
      *
      * @throws IllegalStateException after {@link #close()}
      */

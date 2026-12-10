@@ -45,14 +45,16 @@ public interface Transcriber extends Model {
      *
      * <p><b>The callback.</b> Events arrive in order, one at a time, on a thread of the stream's own, never the
      * feeding thread's. Take them quickly, or hand them on: Partials a slow callback hasn't taken are replaced by the
-     * latest, while every Final is given, however far behind it is. An exception it throws fails the stream with it,
-     * as a {@link ListenEvent.Failed}.
+     * latest, while every Final is given; but a callback that doesn't return while a thousand events pile up behind it
+     * (minutes of speech) fails the stream with a {@link ListenEvent.Failed}, saying the listener fell behind, given
+     * once it does return, rather than hold them without bound. An exception it throws fails the stream with it, as a
+     * {@link ListenEvent.Failed}.
      *
      * <p><b>Ending it.</b> {@link TranscriptionStream#finish()} settles what has been fed and completes once the
      * callback has taken its Final, and the stream goes on; {@link TranscriptionStream#close()} drops what is under
      * way, and frees the stream. To end one with everything written down, finish it, then close it. A
-     * {@link ListenEvent.Failed} (the model failing, or the transcription falling too far behind the audio) is the
-     * last event; the stream still wants closing. Closing the {@link Fornax} closes its streams.
+     * {@link ListenEvent.Failed} (the model failing, the transcription falling too far behind the audio, or the
+     * callback too far behind the events) is the last event; the stream still wants closing. Closing the {@link Fornax} closes its streams.
      *
      * <p><b>Memory.</b> While it is open the stream holds what its window and its backlog of audio not yet read take
      * against the {@link Fornax}'s memory budget, as a call holds its own memory, and gives it back when it closes.

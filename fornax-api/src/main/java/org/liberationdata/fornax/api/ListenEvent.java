@@ -38,8 +38,8 @@ public sealed interface ListenEvent {
 
     /**
      * What was said from {@code start} to {@code end}, settled: its words timed from the start of the stream, as
-     * {@link #start} and {@link #end} are. Every Final is given, however far behind the caller is. Its text is empty for
-     * speech that had no words in it (a cough).
+     * {@link #start} and {@link #end} are. Every Final is given, unless the caller falls so far behind that the stream
+     * fails ({@link Failed}). Its text is empty for speech that had no words in it (a cough).
      *
      * @param endOfSpeech true where the speaker stopped for {@link ListenOptions#endpointingMs}: their turn is over.
      *                    False where it was cut for the model's window, in a long stretch of speech, or settled by
@@ -65,8 +65,8 @@ public sealed interface ListenEvent {
 
     /**
      * The stream failed, and this is its last event: the model failed ({@link ModelFailedException}), the
-     * transcription fell too far behind the audio to keep it, or the caller's own callback threw ({@code error} is what
-     * it threw). Audio fed afterwards is ignored, and {@link TranscriptionStream#finish()}'s futures fail with
+     * transcription fell too far behind the audio to keep it, the callback fell too far behind the events (a thousand
+     * waiting for it), or the caller's own callback threw ({@code error} is what it threw). Audio fed afterwards is ignored, and {@link TranscriptionStream#finish()}'s futures fail with
      * {@code error}, those asked for before and after alike.
      */
     record Failed(Throwable error) implements ListenEvent {
