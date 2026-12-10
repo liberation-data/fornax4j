@@ -42,7 +42,7 @@ class LocalRuntimeTest {
     }
 
     Path chatGguf(String name) throws Exception {
-        return Files.write(dir.resolve(name), GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        return Files.write(dir.resolve(name), GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
     }
 
     /** Leases that lease with {@code lease}, whatever the admission, and never pin: what warm takes. */
@@ -522,7 +522,7 @@ class LocalRuntimeTest {
         String commit = "c".repeat(40);
         Path snapshot = dir.resolve("hf/models--someone--Scorer-Reranker-GGUF/snapshots/" + commit);
         Files.createDirectories(snapshot);
-        byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3");
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
         Files.write(snapshot.resolve("Scorer-Reranker-Q8_0.gguf"), header);
         var api = com.sun.net.httpserver.HttpServer.create(
                 new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);

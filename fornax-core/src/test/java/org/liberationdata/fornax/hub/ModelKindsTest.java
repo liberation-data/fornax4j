@@ -1,0 +1,168 @@
+package org.liberationdata.fornax.hub;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.hub.ModelSet.Kind;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * What a repo's file is, by the one rule (#707, #706): its catalogue set, else its GGUF header's architecture and
+ * tokenizer, else the repo's own config, else unknown, never a guessed chat.
+ */
+class ModelKindsTest {
+    @TempDir Path dir;
+
+    private static Map<String, Object> header(Object... kv) { return GgufHeader.read(write(kv)); }
+
+    private static Path write(Object... kv) {
+        try {
+            Path f = Files.createTempFile("header", ".gguf");
+            f.toFile().deleteOnExit();
+            return Files.write(f, GgufHeaderTest.gguf(kv));
+        } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+    }
+
+    /** Each architecture the header rule names, as the converters write it, and a language model with and without a tokenizer. */
+    @Test void aHeaderSaysChatOnlyForALanguageModelLlamaCppsChatPathLoads() {
+        for (String arch : new String[]{"flux", "sd1", "sdxl", "sd3", "lumina2", "qwen_image", "aura", "hidream"})
+            assertEquals(Optional.of(Capability.IMAGE), ModelKinds.use(header("general.architecture", arch)), arch);
+        for (String arch : new String[]{"ltxv", "wan", "hyvid", "cosmos"})
+            assertEquals(Optional.of(Capability.VIDEO), ModelKinds.use(header("general.architecture", arch)), arch);
+        // a TTS model's language model has a tokenizer (a gpt2 one), yet speaks only through its projector (#706)
+        for (String arch : new String[]{"qwen3tts", "zonos3", "kokoro", "tiny-voca", "pockettts", "wavtokenizer-dec"})
+            assertEquals(Optional.of(Capability.SPEECH),
+                    ModelKinds.use(header("general.architecture", arch, "tokenizer.ggml.model", "gpt2")), arch);
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.use(header("general.architecture", "kokoro",
+                "kokoro.pooling_type", 0L, "tokenizer.ggml.model", "llama")), "Kokoro's own header");
+        assertEquals(Optional.of(Capability.CHAT),
+                ModelKinds.use(header("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")));
+        assertEquals(Optional.empty(), ModelKinds.use(header("general.architecture", "qwen3")), "no tokenizer: can't tell");
+        assertEquals(Optional.empty(), ModelKinds.use(header("general.architecture", "acestep-dit")), "unknown, no tokenizer");
+        assertEquals(Optional.empty(), ModelKinds.use(header("general.architecture", "t5encoder", "tokenizer.ggml.model", "t5")),
+                "an encoder for another model has no use");
+        assertEquals(Optional.of(Capability.EMBEDDING), ModelKinds.use(header("general.architecture", "bert",
+                "bert.pooling_type", 2L, "tokenizer.ggml.model", "t5")));
+        assertEquals(Optional.of(Capability.RERANK), ModelKinds.use(header("general.architecture", "qwen3",
+                "qwen3.pooling_type", 4L, "tokenizer.ggml.model", "gpt2")));
+        assertEquals(Optional.of(Capability.STEMS), ModelKinds.use(header("general.architecture", "htdemucs",
+                "stems.model", "htdemucs")));
+        assertEquals(Optional.empty(), ModelKinds.use(Map.of()), "no header");
+        assertFalse(GgufHeader.languageModel(header("general.architecture", "ltxv", "tokenizer.ggml.model", "gpt2")));
+    }
+
+    /**
+     * The real files' headers, read where they are in this machine's cache (none is loaded): what they are as their
+     * converters wrote them. Skipped for a file that isn't here.
+     */
+    @Test void realHeadersInTheCacheSayWhatTheyAre() {
+        Object[][] cases = {
+                {"frtertaer/LTX-2.5-uncensored-v1.1-FP8", "split/diffusion_models/ltx25_uncensored_v1.1-Q8_0.gguf", Capability.VIDEO},
+                {"unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q8_0.gguf", Capability.VIDEO},
+                {"jayn7/Z-Image-Turbo-GGUF", "z_image_turbo-Q8_0.gguf", Capability.IMAGE},
+                {"ggml-org/Kokoro-82M-GGUF", "Kokoro-82M-F32.gguf", Capability.SPEECH},
+                {"ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF", "Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf", Capability.SPEECH},
+                {"ggml-org/ZONOS3-Mini-GGUF", "ZONOS3-Mini-Q8_0.gguf", Capability.SPEECH},
+                {"ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf", Capability.EMBEDDING},
+                {"ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "qwen3-reranker-0.6b-q8_0.gguf", Capability.RERANK},
+                {"thepatch/htdemucs-GGUF", "htdemucs-42M-v1.0-F32.gguf", Capability.STEMS},
+                {"TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF", "tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf", Capability.CHAT},
+                {"city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q8_0.gguf", null}};
+        int read = 0;
+        for (Object[] c : cases) {
+            var file = HfCache.find((String) c[0], (String) c[1]);
+            if (file.isEmpty()) continue;
+            read++;
+            assertEquals(Optional.ofNullable(c[2]), ModelKinds.use(GgufHeader.read(file.get())), (String) c[1]);
+        }
+        assumeTrue(read > 0, "none of these files is in this machine's cache");
+    }
+
+    /** A file of a catalogue set is the set's, whatever its header: ERNIE-Image's GGUF says wan, yet it draws images. */
+    @Test void aCatalogueSetsFileIsTheSetsKind() {
+        var ernie = ModelCatalog.require("ernie-image-turbo").parts().get(0).primary();
+        assertEquals(Optional.of(Kind.IMAGE), ModelKinds.kind(ernie.repo(), ernie.file(), write("general.architecture", "wan")));
+        var whisper = ModelCatalog.require("whisper-base.en").parts().get(0).primary();
+        assertEquals(Optional.of(Kind.TRANSCRIPTION), ModelKinds.kind(whisper.repo(), whisper.file(), null));
+        var kokoro = ModelCatalog.require("kokoro").parts().get(0).primary();
+        assertEquals(Optional.of(Kind.SPEECH), ModelKinds.kind(kokoro.repo(), kokoro.file(), null));
+        var bge = ModelCatalog.require("bge-m3").parts().get(0).primary();
+        assertEquals(Optional.of(Kind.EMBEDDING), ModelKinds.kind(bge.repo(), bge.file(), null));
+    }
+
+    /** A repo's file put in a cache under {@code dir}, at main: as {@code fornax pull} or {@code hf download} leaves it. */
+    private Path put(String repo, String file, byte[] bytes) throws Exception {
+        String commit = "c".repeat(40);
+        Path r = dir.resolve("hf/models--" + repo.replace("/", "--"));
+        Files.createDirectories(r.resolve("refs"));
+        Files.writeString(r.resolve("refs/main"), commit);
+        Path f = r.resolve("snapshots/" + commit + "/" + file);
+        Files.createDirectories(f.getParent());
+        return Files.write(f, bytes);
+    }
+
+    private ModelSet resolved(String ref) throws Exception {
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        return hub.resolve(ModelRef.parse(ref));
+    }
+
+    /**
+     * A repo's file pulled by reference, resolved from the cache as a later list or load resolves it, has the kind its
+     * files give (#707): an LTX, a Flux and an SD model's GGUF, a Whisper model's (by its config), a Kokoro model's, an
+     * embedder's; a reranker's none, as no kind names one, and so does a file whose header doesn't say.
+     */
+    @Test void aPullByRepoRecordsTheKindItsFilesGive() throws Exception {
+        put("someone/LTX-Video-GGUF", "ltx-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "ltxv"));
+        put("someone/Flux-GGUF", "flux1-dev-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "flux"));
+        put("someone/SDXL-GGUF", "sdxl-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "sdxl"));
+        put("someone/whisper-small", "model.safetensors", new byte[16]);
+        put("someone/whisper-small", "config.json", "{\"architectures\": [\"WhisperForConditionalGeneration\"]}".getBytes());
+        put("someone/Kokoro-GGUF", "kokoro-F16.gguf", GgufHeaderTest.gguf("general.architecture", "kokoro",
+                "kokoro.pooling_type", 0L, "tokenizer.ggml.model", "llama"));
+        put("someone/Embed-GGUF", "e-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L,
+                "tokenizer.ggml.model", "t5"));
+        put("someone/Scorer-GGUF", "s-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L,
+                "tokenizer.ggml.model", "gpt2"));
+        put("someone/Odd-GGUF", "odd-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3"));
+        put("someone/Chat-GGUF", "c-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
+        assertEquals(Kind.VIDEO, resolved("someone/LTX-Video-GGUF:ltx-Q8_0.gguf").kind());
+        assertEquals(Kind.IMAGE, resolved("someone/Flux-GGUF:flux1-dev-Q8_0.gguf").kind());
+        assertEquals(Kind.IMAGE, resolved("someone/SDXL-GGUF:sdxl-Q8_0.gguf").kind());
+        assertEquals(Kind.TRANSCRIPTION, resolved("someone/whisper-small:model.safetensors").kind());
+        assertEquals(Kind.SPEECH, resolved("someone/Kokoro-GGUF:kokoro-F16.gguf").kind());
+        assertEquals(Kind.EMBEDDING, resolved("someone/Embed-GGUF:e-Q8_0.gguf").kind());
+        assertNull(resolved("someone/Scorer-GGUF:s-Q8_0.gguf").kind(), "a reranker: no kind names one");
+        assertNull(resolved("someone/Odd-GGUF:odd-Q8_0.gguf").kind(), "can't tell: no kind, not chat");
+        assertEquals(Kind.CHAT, resolved("someone/Chat-GGUF:c-Q8_0.gguf").kind());
+        assertEquals(Optional.of(Capability.RERANK), ModelKinds.use("someone/Scorer-GGUF", "s-Q8_0.gguf",
+                HfCache.find(dir.resolve("hf"), "someone/Scorer-GGUF", "s-Q8_0.gguf").orElseThrow()));
+    }
+
+    /** A repo's own description, from the files pulled beside the model: diffusers' pipeline, or config.json's architecture. */
+    @Test void aReposConfigSaysWhatItsModelIsWhereItsFilesDont() throws Exception {
+        Path snap = put("someone/LTX-Video", "model_index.json", "{\"_class_name\": \"LTXPipeline\"}".getBytes()).getParent();
+        assertEquals(Optional.of(Capability.VIDEO), ModelKinds.config(snap));
+        Path flux = put("someone/FLUX.1", "model_index.json", "{\"_class_name\": \"FluxPipeline\"}".getBytes()).getParent();
+        assertEquals(Optional.of(Capability.IMAGE), ModelKinds.config(flux));
+        put("someone/FLUX.1", "transformer/diffusion_pytorch_model.safetensors", new byte[8]);
+        assertEquals(Optional.of(Kind.IMAGE), ModelKinds.kind("someone/FLUX.1", "transformer/diffusion_pytorch_model.safetensors",
+                flux.resolve("transformer/diffusion_pytorch_model.safetensors")), "the snapshot's, from a file in a folder");
+        Path audio = put("someone/Stable-Audio", "model_index.json", "{\"_class_name\": \"StableAudioPipeline\"}".getBytes()).getParent();
+        assertEquals(Optional.empty(), ModelKinds.config(audio));
+        Path llm = put("someone/Qwen3", "config.json", "{\"architectures\": [\"Qwen3ForCausalLM\"]}".getBytes()).getParent();
+        assertEquals(Optional.of(Capability.CHAT), ModelKinds.config(llm));
+        Path ce = put("someone/ms-marco", "config.json", "{\"architectures\": [\"BertForSequenceClassification\"]}".getBytes()).getParent();
+        assertEquals(Optional.of(Capability.RERANK), ModelKinds.config(ce));
+        Path bad = put("someone/Bad", "config.json", "not json".getBytes()).getParent();
+        assertEquals(Optional.empty(), ModelKinds.config(bad));
+        assertEquals(Optional.empty(), ModelKinds.config(dir.resolve("nowhere")));
+    }
+}

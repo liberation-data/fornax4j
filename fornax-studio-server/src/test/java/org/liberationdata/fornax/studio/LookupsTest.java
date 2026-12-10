@@ -251,9 +251,9 @@ class LookupsTest {
         for (Case c : cases) {
             byte[] header = c.pooling() == null
                     ? GgufHeaderTest.gguf("general.architecture", c.arch(), c.arch() + ".context_length", 32768L,
-                            "tokenizer.ggml.tokens", new String[] {"a", "b"})
+                            "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"})
                     : GgufHeaderTest.gguf("general.architecture", c.arch(), c.arch() + ".pooling_type", c.pooling(),
-                            "tokenizer.ggml.tokens", new String[] {"a", "b"});
+                            "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"});
             repo("acme/model-GGUF", "model-Q8_0.gguf", header, c.arch());
             fileGets.clear();
             var r = lookup("acme/model-GGUF:Q8_0");
@@ -265,6 +265,18 @@ class LookupsTest {
             assertEquals(List.of("/acme/model-GGUF/resolve/" + COMMIT + "/model-Q8_0.gguf bytes=0-262143"), fileGets,
                     "the start of the file alone is asked for");
         }
+        // a header without a tokenizer is no language model llama.cpp chats with, and says nothing else: no kind, never
+        // chat (#707); and a TTS model's, with a gpt2 tokenizer, is speech (#706)
+        repo("acme/model-GGUF", "model-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3",
+                "qwen3.context_length", 32768L), "qwen3");
+        var none = lookup("acme/model-GGUF:Q8_0");
+        assertEquals(200, none.statusCode(), none.body());
+        assertNull(Json.object(none.body()).get("kind"), none.body());
+        repo("acme/model-GGUF", "model-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3tts",
+                "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"}), "qwen3tts");
+        var tts = lookup("acme/model-GGUF:Q8_0");
+        assertEquals(200, tts.statusCode(), tts.body());
+        assertEquals("speech", Json.object(tts.body()).get("kind"), tts.body());
         assertFalse(Files.exists(dir.resolve("hub").resolve("models--acme--model-GGUF")), "a lookup downloads nothing");
     }
 
@@ -276,7 +288,7 @@ class LookupsTest {
         String pinned = org.liberationdata.fornax.LocalRuntime.EMBEDDINGS.get("bge-m3");
         var ref = org.liberationdata.fornax.hub.ModelRef.parse(pinned);
         repo(ref.repo(), ref.tag(), GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2,
-                "tokenizer.ggml.tokens", new String[] {"a", "b"}), "bert");
+                "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"}), "bert");
         var r = lookup(" BGE-M3 ");
         assertEquals(200, r.statusCode(), r.body());
         var b = Json.object(r.body());
@@ -296,7 +308,7 @@ class LookupsTest {
      * it embeds. A model in parts is read from its first part.
      */
     @Test void theKindIsTheListingsWorkedOutTheSameWay() throws Exception {
-        repo("acme/nomic-embed-GGUF", "nomic-embed-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "nomic-bert"), "nomic-bert");
+        repo("acme/nomic-embed-GGUF", "nomic-embed-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "nomic-bert", "tokenizer.ggml.model", "gpt2"), "nomic-bert");
         var b = Json.object(lookup("acme/nomic-embed-GGUF:Q8_0").body());
         assertEquals("embedding", b.get("kind"), b.toString());
         assertNull(b.get("poolingType"), b.toString());
@@ -637,7 +649,7 @@ class LookupsTest {
      */
     @Test void anEncoderIsRefusedSayingWhatItIs() throws Exception {
         repo("city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "t5encoder",
-                "tokenizer.ggml.model", "t5", "tokenizer.ggml.tokens", new String[] {"a", "b"}), "t5encoder");
+                "tokenizer.ggml.model", "t5", "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"}), "t5encoder");
         var r = lookup("city96/umt5-xxl-encoder-gguf:Q8_0");
         assertEquals(422, r.statusCode(), r.body());
         assertEquals(Lookups.ENCODER, Json.object(r.body()).get("reason"));
@@ -657,7 +669,7 @@ class LookupsTest {
      * alone by its tag is refused as the encoder its header says it is (#590).
      */
     @Test void aVisionModelIsLookedUpButItsMmprojAloneIsRefused() throws Exception {
-        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"});
+        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"});
         byte[] mmproj = GgufHeaderTest.gguf("general.architecture", "clip", "clip.has_vision_encoder", true);
         repos.put("acme/vision-GGUF", Map.of("vision-Q8_0.gguf", java.util.Arrays.copyOf(model, model.length + 4096),
                 "mmproj-F16.gguf", java.util.Arrays.copyOf(mmproj, mmproj.length + 4096)));
@@ -675,7 +687,7 @@ class LookupsTest {
 
     /** UMT5-XXL's encoder as city96 quantizes it: a t5encoder header. */
     private static final byte[] T5ENCODER = GgufHeaderTest.gguf("general.architecture", "t5encoder", "tokenizer.ggml.model", "t5",
-            "tokenizer.ggml.tokens", new String[] {"a", "b"});
+            "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"});
 
     /**
      * A repo of only encoders, several quantizations of them, named without a tag, is refused as encoders, worded for
@@ -720,7 +732,7 @@ class LookupsTest {
      * (never the mmproj's, though it sorts first) decides.
      */
     @Test void aVisionRepoOfSeveralQuantizationsIsStillAskedToNameOne() throws Exception {
-        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"});
+        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"});
         byte[] mmproj = GgufHeaderTest.gguf("general.architecture", "clip", "clip.has_vision_encoder", true);
         repos.put("acme/vision-GGUF", Map.of("vision-Q4_K_M.gguf", file(model), "vision-Q8_0.gguf", file(model),
                 "mmproj-F16.gguf", file(mmproj)));
@@ -739,7 +751,7 @@ class LookupsTest {
      * that gives a model's architecture, or one no header spells, spares the header read; any other card doesn't.
      */
     @Test void aRepoMixingEncodersAndModelsIsAskedToNameOne() throws Exception {
-        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"});
+        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"});
         repos.put("acme/mixed-GGUF", Map.of("a-model-Q8_0.gguf", file(model), "umt5-xxl-encoder-Q8_0.gguf", file(T5ENCODER)));
         for (Map<String, Object> card : List.of(Map.<String, Object>of("gguf", Map.of("architecture", "qwen3")), Map.<String, Object>of(),
                 Map.<String, Object>of("gguf", Map.of("architecture", "t5encoder")), Map.<String, Object>of("gguf", Map.of("architecture", "")),
@@ -762,7 +774,7 @@ class LookupsTest {
      * encoders, whatever else the repo holds or its card gives, and asked to have one named when they aren't all (#594).
      */
     @Test void aTagMatchingSeveralEncodersIsRefusedAsEncoders() throws Exception {
-        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.tokens", new String[] {"a", "b"});
+        byte[] model = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"});
         repos.put("acme/mixed-GGUF", Map.of("a-model-Q8_0.gguf", file(model), "umt5-xxl-encoder-Q8_0.gguf", file(T5ENCODER),
                 "umt5-xxl-encoder-F16.gguf", file(T5ENCODER)));
         // the card's architecture is the repo's, a model's here or the encoders', never the tag's matches'

@@ -6,6 +6,7 @@ import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -139,8 +140,11 @@ public final class LocalModels {
     private final Set<String> requested = new java.util.concurrent.CopyOnWriteArraySet<>();
     /** The use a model's own file gave, by name, once the file is here: it doesn't change after. */
     private final Map<String, Capability> read = new ConcurrentHashMap<>();
-    /** What a model's own file says it is, by name, when that is an encoder for another model to use ({@link #encoder}). */
-    private final Map<String, String> encoders = new ConcurrentHashMap<>();
+    /**
+     * What a model's own file says it is, by name, when that is no model to run by reference ({@link #noUse}): an
+     * encoder for another model to use, an image, video or speech model's file, or one whose header doesn't say.
+     */
+    private final Map<String, String> noUse = new ConcurrentHashMap<>();
 
     /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
     public record Found(String key, String id, Capability use, Map<String, Path> files, ModelSet set) {
@@ -216,10 +220,10 @@ public final class LocalModels {
         return remember(name, GgufHeader.read(gguf));
     }
 
-    /** What a name's own file, whose header this is, says it is for, and whether it is an encoder, remembered. */
+    /** What a name's own file, whose header this is, says it is for, and whether it is one to run at all, remembered. */
     private Capability remember(String name, Map<String, Object> header) {
         Capability use = use(name, header);
-        encoder(header).ifPresentOrElse(e -> encoders.put(name, e), () -> encoders.remove(name));
+        noUse(header).ifPresentOrElse(e -> noUse.put(name, e), () -> noUse.remove(name));
         read.put(name, use);
         return use;
     }
@@ -254,15 +258,45 @@ public final class LocalModels {
     }
 
     /**
-     * What a model is for: its catalogue kind; else, for a GGUF, stem separation when its header is stems.cpp's
-     * ({@link GgufHeader#stems}), or reranking, embeddings or chat as its header's pooling type says
-     * ({@link GgufHeader#reranker}, {@link GgufHeader#embedding}); else, when there's no header to read, stem separation
-     * for a name that says "demucs" or reranking for one that says "rerank"; else, with no header or one that doesn't
-     * say, embeddings for a name that says so, else chat. A reranker is its own use, not chat: its GGUF is a language
-     * model's with a classifier head, which llama.cpp would load for chat and answer nonsense with. So is a stems.cpp
-     * GGUF, whose header has no pooling type and would otherwise be taken for a chat model's. An encoder for another
-     * model to use ({@link #encoder}: a {@code t5encoder} or {@code clip} GGUF) has no use, so it is said to be for chat
-     * here, as its header says nothing else; {@link #find} refuses it for chat and every other use.
+     * What a GGUF is, as a refusal says it, when its header says it is no model to run by reference, for chat or any
+     * other use: an encoder for another model ({@link #encoder}); an image or video model's weights, or a text-to-speech
+     * model's, which only a catalogue set of their kind runs, with the files beside them (#707, #706); or a header that
+     * says nothing {@link ModelKinds#use(Map)} knows (no tokenizer, an architecture not known here), which is said to
+     * be unknown rather than taken for chat. Empty for a model to run, and for no header at all (a file not here yet).
+     */
+    public static Optional<String> noUse(Map<String, Object> header) {
+        var encoder = encoder(header);
+        if (encoder.isPresent() || header.isEmpty()) return encoder;
+        String arch = GgufHeader.architecture(header).orElse(null);
+        var use = ModelKinds.use(header);
+        if (use.isEmpty())
+            return Optional.of("a GGUF whose header doesn't say what it is for (" + (arch == null ? "no architecture"
+                    : "architecture " + arch) + ", no tokenizer), so not a language model to chat with; Fornax4j can't"
+                    + " tell what runs it");
+        return switch (use.get()) {
+            case IMAGE, VIDEO -> Optional.of("the weights of an image or video model (" + arch + "), which run only as"
+                    + " part of a catalogue set, beside its text encoder and VAE, not on their own: image generation takes "
+                    + ids(Kind.IMAGE) + "; video generation takes " + ids(Kind.VIDEO));
+            case SPEECH -> Optional.of("a text-to-speech model (" + arch + "), which speaks only with its projector, as"
+                    + " a catalogue set, not on its own: speech takes " + ids(Kind.SPEECH));
+            default -> Optional.empty();
+        };
+    }
+
+    /**
+     * What a model is for: its catalogue kind; else, for a GGUF, what its header says by the rule every caller shares
+     * ({@link ModelKinds#use(Map)}): stem separation for a stems.cpp header, reranking or embeddings by its pooling
+     * type, image, video or speech for such a model's architecture, chat only for a language model llama.cpp's chat path
+     * loads (a tokenizer, and none of those architectures: #707, #706); a language model without a pooling type is for
+     * embeddings when its name says so, as before. Else, when there's no header to read, stem separation for a name
+     * that says "demucs" or reranking for one that says "rerank"; else embeddings for a name that says so, else chat,
+     * which the header, once the file is here, may correct. A reranker is its own use, not chat: its GGUF is a language
+     * model's with a classifier head, which llama.cpp would load for chat and answer nonsense with.
+     *
+     * <p>A header {@link #noUse} names (an encoder for another model, an image, video or speech model's file, or one
+     * that says nothing known) is no model to run by reference: what this says of it is the nearest use only (its
+     * kind's, or, for an encoder or an unknown header, what its name says), and {@link #find} refuses it for every use,
+     * and {@link #here} doesn't list it. A caller that lists files or says what one is asks {@link #noUse} first.
      */
     public static Capability use(String name, Optional<Path> gguf) {
         if (ModelCatalog.byName(name).isPresent()) return use(name, Map.of());   // its header isn't read
@@ -285,10 +319,10 @@ public final class LocalModels {
             case VIDEO -> Capability.VIDEO;
             default -> Capability.CHAT;
         };
-        if (GgufHeader.stems(header)) return Capability.STEMS;
-        if (GgufHeader.reranker(header)) return Capability.RERANK;
-        var embedding = GgufHeader.embedding(header);
-        if (embedding.isPresent()) return embedding.get() ? Capability.EMBEDDING : Capability.CHAT;
+        var byHeader = ModelKinds.use(header);
+        if (byHeader.isPresent() && byHeader.get() != Capability.CHAT) return byHeader.get();
+        // a language model whose pooling type says it isn't an embedding model (none, or rank) is for chat
+        if (byHeader.isPresent() && GgufHeader.embedding(header).isPresent()) return Capability.CHAT;
         String lower = name.toLowerCase(Locale.ROOT);
         // only with no header to read: llama.cpp reranks only by a header's rank pooling, and stems.cpp separates only
         // what its header says it can, so a GGUF here without either is neither, whatever its name; and only the
@@ -363,7 +397,7 @@ public final class LocalModels {
         Found known = found.get(key(use, name));   // a name found once needs no hub (nor its progress line) again
         if (known != null) return known;
         Capability actual = knownUse(name);   // before anything is fetched
-        checkEncoder(name);
+        checkNoUse(name);
         checkExclusive(name, use, actual);
         Found f = locate(name, use, fetch);
         if (fetch) found.put(key(use, name), f);
@@ -389,15 +423,15 @@ public final class LocalModels {
     }
 
     /**
-     * Refuses a model whose own file, read once it is on disk ({@link #use(String)}, {@link #reread}), is an encoder
-     * for another model to use ({@link #encoder}), for every use: llama.cpp would load a text encoder for chat, with
-     * nothing to answer with.
+     * Refuses a model whose own file, read once it is on disk ({@link #use(String)}, {@link #reread}), is no model to
+     * run by reference ({@link #noUse}), for every use: llama.cpp would load a text encoder for chat, with nothing to
+     * answer with, and an image or video model's file fail as it loaded (#707).
      *
      * @throws IllegalArgumentException saying what the model is
      */
-    private void checkEncoder(String name) {
-        String encoder = encoders.get(name);
-        if (encoder != null) throw new IllegalArgumentException(name + " is " + encoder);
+    private void checkNoUse(String name) {
+        String what = noUse.get(name);
+        if (what != null) throw new IllegalArgumentException(name + " is " + what);
     }
 
     /** An exclusive use's model, as a refusal names it: "a reranker", "a stem-separation model". */
@@ -487,7 +521,7 @@ public final class LocalModels {
         // model that isn't one named for reranking or stem separation, is refused
         if (use != Capability.TRANSCRIPTION) {
             Capability actual = reread(name, files.get(role));
-            checkEncoder(name);
+            checkNoUse(name);
             checkExclusive(name, use, actual);
         }
         return new Found(key(use, name), name, use,
@@ -718,7 +752,7 @@ public final class LocalModels {
                     out.put(name, new Here(name, Capability.EMBEDDING, traits(Capability.EMBEDDING, null), false));
         for (String name : requested) {   // downloaded when asked (a reference among them): served, so listed
             Capability use = use(name);
-            if (encoders.containsKey(name)) continue;   // an encoder has no use to list it for
+            if (noUse.containsKey(name)) continue;   // no use to list it for: an encoder, an image model's file, ...
             String id = canonical(name, use);
             if (uses.contains(use) && !out.containsKey(id))
                 out.put(id, new Here(id, use, traits(id, use, ModelCatalog.byName(id).orElse(null), template), false));

@@ -7,6 +7,7 @@ import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
@@ -240,13 +241,15 @@ final class Catalog {
                 for (var e : files.entrySet()) {
                     String file = e.getKey();
                     String base = Path.of(file).getFileName().toString();
-                    // an embedder or reranker by its name, or by its header's pooling type, which no chat model has; a
-                    // stem-separation model (HTDemucs) by its stems.cpp header, which has no pooling type; a text encoder
-                    // that an image or video model uses (UMT5-XXL's t5encoder, a CLIP text encoder) by its architecture,
-                    // by the rule lookups and the server share, whatever its name (fornax-studio#152, #589, #590)
-                    if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(header(e.getValue())).isPresent()
-                            || GgufHeader.stems(header(e.getValue()))
-                            || GgufHeader.encoderOnly(header(e.getValue())).isPresent()) continue;
+                    // a chat model only by the rule lookups, the server and fornax pull share (#707): a language model
+                    // llama.cpp's chat path loads, by its header. Not an embedder or reranker, by its name or its
+                    // header's pooling type, which no chat model has (fornax-studio#152, #589); a stem-separation model;
+                    // a text encoder that an image or video model uses (#590); an image, video or speech model's file;
+                    // or one whose header doesn't say (no tokenizer), whatever its name. A file with no header to read
+                    // isn't a GGUF llama.cpp loads, and says so when it is run, as before
+                    Map<String, Object> h = header(e.getValue());
+                    if (NOT_CHAT_FILE.matcher(base).matches() || GgufHeader.embedding(h).isPresent() || !h.isEmpty()
+                            && (LocalModels.noUse(h).isPresent() || ModelKinds.use(h).orElse(null) != Capability.CHAT)) continue;
                     var shard = SHARD.matcher(base);
                     List<Part> parts = new ArrayList<>();
                     if (shard.matches()) {

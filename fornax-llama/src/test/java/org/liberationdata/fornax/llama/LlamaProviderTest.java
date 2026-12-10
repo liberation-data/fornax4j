@@ -137,7 +137,7 @@ class LlamaProviderTest {
                     "as the catalogue declares, before it is downloaded");
             // no template: ChatML, which has no tool-call format, so the generic format calls tools; just CHAT where the
             // engine library isn't here to read it
-            var chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3")).capabilities();
+            var chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")).capabilities();
             assertTrue(chat.equals(Set.of(Capability.CHAT))
                     || chat.equals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS)), chat.toString());
             assertEquals(Set.of(Capability.EMBEDDING),
@@ -158,7 +158,7 @@ class LlamaProviderTest {
     void refusesARequestBeforeLoadingAnything() throws Exception {
         try (var p = provider()) {
             // no native library here: a call that got as far as loading would fail with UnsatisfiedLinkError
-            Chat chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3")).as(Chat.class);
+            Chat chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")).as(Chat.class);
             assertEquals("messages can't be empty", assertThrows(IllegalArgumentException.class, () -> chat.chat(List.of())).getMessage());
             assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(List.of()));
             assertThrows(UnsupportedCapabilityException.class, () -> ((Embedder) chat).embed(List.of("a brick kiln")));
@@ -173,7 +173,7 @@ class LlamaProviderTest {
     @Test
     void refusesAStreamedRequestBeforeLoadingAnything() throws Exception {
         try (var p = provider()) {
-            Chat chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3")).as(Chat.class);
+            Chat chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")).as(Chat.class);
             List<Message> hi = List.of(Message.user("hi"));
             assertEquals("messages can't be empty",
                     assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ChatRequest.of(List.of()), d -> {})).getMessage());
@@ -574,7 +574,7 @@ class LlamaProviderTest {
         var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
         try (var p = provider(2048, 4, asked)) {
             var models = LocalRuntime.in(shared).models();
-            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
             var f = models.find(chat, Capability.CHAT, false);
             assertEquals(4, p.slots(f));
             assertEquals(1000L * 2048 * 4, p.extraBytes(f));
@@ -600,7 +600,7 @@ class LlamaProviderTest {
         var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
         try (var p = provider(65536, 4, asked)) {
             var runtime = LocalRuntime.in(shared);
-            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "qwen3.context_length", 32768);
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "qwen3.context_length", 32768, "tokenizer.ggml.model", "gpt2");
             var f = runtime.models().find(chat, Capability.CHAT, false);
             assertEquals(new LocalRuntime.Context(32768), runtime.context(f, 0), "the runtime's, capped");
             assertEquals(1000L * 32768 * 4, p.extraBytes(f), "counted for the window");
@@ -624,7 +624,7 @@ class LlamaProviderTest {
         shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(
                 FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build())));
         try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf + "@" + tokens); return 1; })) {
-            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
             var f = LocalRuntime.in(shared).models().find(chat, Capability.CHAT, false);
             assertEquals(1, p.slots(f));
             assertEquals(1, p.extraBytes(f));
@@ -642,7 +642,7 @@ class LlamaProviderTest {
         runtime();
         try (var p = new LlamaProvider(shared, (gguf, tokens) -> { asked.add(gguf + "@" + tokens); return 1000L * tokens; })) {
             var models = LocalRuntime.in(shared).models();
-            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
             var f = models.find(chat, Capability.CHAT, false);
             assertTrue(p.takesContextSize(f));
             assertEquals(1000L * 4096, p.extraBytes(f, new LocalRuntime.Context(4096)));
@@ -664,7 +664,7 @@ class LlamaProviderTest {
     void anEstimateOfASizeTooLargeToSizeSaysItIsTooLarge() throws Exception {
         var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
         try (var p = provider(2048, 4, asked)) {
-            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "qwen3.context_length", 32768);
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "qwen3.context_length", 32768, "tokenizer.ggml.model", "gpt2");
             var e = p.estimate(chat, List.of(4096, Integer.MAX_VALUE));
             assertEquals(new org.liberationdata.fornax.api.ContextEstimate(Integer.MAX_VALUE, -1, false,
                     e.get(1).budgetBytes(), e.get(1).availableBytes(),
@@ -682,10 +682,10 @@ class LlamaProviderTest {
     @Test void aChatModelsTraitsSayWhatItsTemplateCanDo() throws Exception {
         try (var p = provider(STAND_IN)) {
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
-                    p.open(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3")).capabilities());
+                    p.open(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")).capabilities());
             assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS),
-                    p.open(gguf("tinyllama.gguf", "general.architecture", "llama")).capabilities(), "no tool-call format: generic");
-            assertEquals(Set.of(Capability.CHAT), p.open(gguf("broken.gguf", "general.architecture", "llama")).capabilities());
+                    p.open(gguf("tinyllama.gguf", "general.architecture", "llama", "tokenizer.ggml.model", "gpt2")).capabilities(), "no tool-call format: generic");
+            assertEquals(Set.of(Capability.CHAT), p.open(gguf("broken.gguf", "general.architecture", "llama", "tokenizer.ggml.model", "gpt2")).capabilities());
             assertEquals(Set.of(Capability.EMBEDDING),
                     p.open(gguf("qwen3-embed.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 1L)).capabilities());
             assertEquals(Set.of(Capability.TOOLS, Capability.THINKING), p.templateTraits(dir.resolve("qwen3-0.6b.gguf")));
@@ -701,19 +701,19 @@ class LlamaProviderTest {
         try (var p = provider(STAND_IN)) {
             var tool = List.of(new Tool("weather", "The weather in a city", "{\"type\":\"object\"}"));
             var ask = ChatRequest.of(List.of(Message.user("Weather in Brisbane?"))).withTools(tool);
-            String broken = gguf("broken.gguf", "general.architecture", "llama");
+            String broken = gguf("broken.gguf", "general.architecture", "llama", "tokenizer.ggml.model", "gpt2");
             Chat chat = p.open(broken).as(Chat.class);
             var x = assertThrows(IllegalArgumentException.class, () -> chat.chatAsync(ask, d -> {}));
             assertTrue(x.getMessage().startsWith(broken + " can't call tools: its chat template can't be read (it doesn't parse)"),
                     x.getMessage());
             assertThrows(IllegalArgumentException.class, () -> chat.chat(ask, d -> {}));
-            String plain = gguf("tinyllama.gguf", "general.architecture", "llama");
+            String plain = gguf("tinyllama.gguf", "general.architecture", "llama", "tokenizer.ggml.model", "gpt2");
             p.checkTools(plain);   // no tool-call format: the generic format calls them
             var schema = assertThrows(IllegalArgumentException.class,
                     () -> p.open(plain).as(Chat.class).chatAsync(ask.withResponseSchema("{\"type\":\"object\"}"), d -> {}));
             assertEquals(plain + " can't take tools and a response schema together: its chat template has no tool-call "
                     + "format, so its tools are called through a response schema of their own", schema.getMessage());
-            p.checkTools(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"));   // one that can
+            p.checkTools(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));   // one that can
             p.checkTools("qwen3-4b");   // not downloaded: checked once it is
             var models = LocalRuntime.in(shared).models();
             assertEquals(x.getMessage(), assertThrows(IllegalArgumentException.class,
@@ -761,11 +761,11 @@ class LlamaProviderTest {
         try (var p = provider(STAND_IN)) {
             var tool = List.of(new Tool("weather", "The weather in a city", "{\"type\":\"object\"}"));
             String request = LlamaProvider.request(ChatRequest.of(List.of(Message.user("Weather in Brisbane?"))).withTools(tool));
-            String plain = gguf("tinyllama.gguf", "general.architecture", "llama");
+            String plain = gguf("tinyllama.gguf", "general.architecture", "llama", "tokenizer.ggml.model", "gpt2");
             Object generic = Json.parse(p.genericRequest(plain, request));
             assertNull(Json.get(generic, "tools"));
             assertEquals("weather", Json.get(generic, "json_schema", "oneOf", 0, "properties", "tool_call", "properties", "name", "const"));
-            assertNull(p.genericRequest(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"), request), "a format of its own");
+            assertNull(p.genericRequest(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"), request), "a format of its own");
             assertNull(p.genericRequest("qwen3-4b", request), "not downloaded");
             assertNull(p.genericRequest(plain, LlamaProvider.request(List.of(Message.user("Hi")))), "no tools");
             var called = List.of(Message.user("Weather in Brisbane?"),
@@ -774,7 +774,7 @@ class LlamaProviderTest {
             assertEquals("Tool result: 24C", Json.get(after, "messages", 2, "content"),
                     "no tools now, but earlier calls and results: written as text all the same");
             assertNull(Json.get(after, "json_schema"));
-            assertNull(p.genericRequest(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3"), LlamaProvider.request(called)),
+            assertNull(p.genericRequest(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"), LlamaProvider.request(called)),
                     "a format of its own renders them itself");
             assertEquals(after, Json.parse(p.withHistory(plain, LlamaProvider.request(called))),
                     "chat(messages) sends them as text too");
@@ -818,7 +818,7 @@ class LlamaProviderTest {
     @Test void aChatWithImagesNeedsAVisionModel() throws Exception {
         try (var p = provider()) {
             var models = LocalRuntime.in(shared).models();
-            var chat = models.find(gguf("chat.gguf", "general.architecture", "qwen3"), Capability.CHAT, false);
+            var chat = models.find(gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"), Capability.CHAT, false);
             p.check(chat, false);
             var x = assertThrows(IllegalArgumentException.class, () -> p.check(chat, true));
             assertFalse(x instanceof org.liberationdata.fornax.ModelRefusedException, "the request's images, not the model");
@@ -841,7 +841,7 @@ class LlamaProviderTest {
             try { p.chatJson(embedding, "{}", null, new Stopper(), LoadListener.NONE); }
             catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
             assertTrue(LocalRuntime.in(shared).models().found(Capability.CHAT, embedding).isPresent(), "found for chat");
-            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
             try { p.embed(chat, List.of("a brick kiln")); }
             catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
             assertTrue(LocalRuntime.in(shared).models().found(Capability.EMBEDDING, chat).isPresent(), "found for embeddings");
@@ -858,7 +858,7 @@ class LlamaProviderTest {
             try { p.rerank(reranker, "a kiln", List.of("a furnace")); }
             catch (RuntimeException | LinkageError notAModel) { /* a header alone doesn't load */ }
             assertTrue(LocalRuntime.in(shared).models().found(Capability.RERANK, reranker).isPresent(), "found for reranking");
-            String chat = gguf("chat.gguf", "general.architecture", "qwen3");
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
             assertThrows(org.liberationdata.fornax.ModelRefusedException.class, () -> p.rerank(chat, "a kiln", List.of("a furnace")));
             assertThrows(org.liberationdata.fornax.ModelRefusedException.class,
                     () -> p.chatJson(reranker, "{}", null, new Stopper(), LoadListener.NONE));

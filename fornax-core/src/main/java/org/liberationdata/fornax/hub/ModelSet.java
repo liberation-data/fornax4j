@@ -18,7 +18,9 @@ import java.util.Set;
  * apps share one list of them ({@link ModelCatalog}).
  *
  * @param id      the name to ask for it by, such as {@code "flux2-klein"}
- * @param kind    what it makes, which says which engine and window it belongs to
+ * @param kind    what it makes, which says which engine and window it belongs to; null only for files pulled by
+ *                reference whose kind can't be told ({@link ModelKinds#kind}), or a reranker's or stems model's, which
+ *                no kind names: such a set records no kind rather than a wrong one (#707)
  * @param title   a name for people, such as {@code "FLUX.2 [klein] base 4B"}
  * @param engine  the native engine that runs it, such as {@code "stable-diffusion.cpp"}
  * @param parts   its files, in the order the engine is given them
@@ -163,7 +165,6 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
 
     public ModelSet {
         Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(kind, "kind");
         Objects.requireNonNull(title, "title");
         Objects.requireNonNull(engine, "engine");
         parts = List.copyOf(parts);

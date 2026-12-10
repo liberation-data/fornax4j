@@ -923,15 +923,23 @@ before any download) and loaded before the server starts answering. The first ch
 answers a request that names none. A reference or path is loaded for stem separation when its GGUF header is
 stems.cpp's (it has `stems.model`, as HTDemucs' has), for reranking when its header says it is a
 reranker (its pooling type is rank, as Qwen3-Reranker's is), for embeddings when it says it is an embedding model (its
-pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat when it says otherwise (a
-chat model's has none). A header that doesn't say (no pooling type) leaves it to the name: one with "embed" in it is
-loaded for embeddings, any other for chat. Only a header says a GGUF is a reranker, as llama.cpp reranks by it alone;
-the name (its file or repository name, with "rerank" in it) says so only until a reference is downloaded, as a name
-with "demucs" in it says a GGUF is for stem separation. A GGUF whose header says it is an encoder for another model
-(its architecture is `t5encoder`, a text encoder that image and video models use, such as UMT5-XXL, or `clip`, a
-projector or an image model's text encoder) is loaded for nothing: a request that names it, a `-m` or a load is refused,
-a `400` on `model` saying what it is: "a text encoder that image and video models use (t5encoder), not a model to run
-on its own".
+pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat only when it is a
+language model llama.cpp's chat path loads: its header has a tokenizer (`tokenizer.ggml.model`), and its architecture
+is none of those known to be something else. A language model's header without a pooling type leaves it to the name:
+one with "embed" in it is loaded for embeddings, any other for chat. Only a header says a GGUF is a reranker, as
+llama.cpp reranks by it alone; the name (its file or repository name, with "rerank" in it) says so only until a
+reference is downloaded, as a name with "demucs" in it says a GGUF is for stem separation, and a reference not yet
+downloaded is taken for chat by its name until its header is here to read.
+
+A GGUF that is no model to run on its own is loaded for nothing, and isn't listed: a request that names it, a `-m` or
+a load is refused, a `400` on `model` saying what it is. That is an encoder for another model (its architecture is
+`t5encoder`, a text encoder that image and video models use, such as UMT5-XXL, or `clip`, a projector or an image
+model's text encoder: "a text encoder that image and video models use (t5encoder), not a model to run on its own"); an
+image or video model's weights (`flux`, `sd1`, `sdxl`, `sd3`, `lumina2`, `qwen_image`, `ltxv`, `wan` and the like),
+which run only as part of their catalogue set, beside its text encoder and VAE; a text-to-speech model's language model
+(`qwen3tts`, `zonos3`, `kokoro`, `tiny-voca` and the like), which speaks only with its projector, as a catalogue set;
+and a GGUF whose header has no tokenizer and names none of these, which Fornax4j can't tell, rather than take for chat.
+This is read from the file each time, so a file downloaded before is listed by what it is now.
 
 ## Options
 

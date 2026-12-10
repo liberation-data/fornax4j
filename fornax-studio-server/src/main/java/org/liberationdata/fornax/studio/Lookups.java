@@ -5,6 +5,7 @@ import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.RepoIndex;
 
@@ -221,7 +222,10 @@ final class Lookups {
                 "licenseLink", link instanceof String s ? licenseLink(s, ref.repo(), info.commit()) : null,
                 "gated", gated instanceof String || Boolean.TRUE.equals(gated),
                 "architecture", architecture instanceof String a ? a : null,
-                "kind", header == null ? null : LocalModels.kind(ref.toString(), LocalModels.use(ref.toString(), header)),
+                // by the rule the server lists it by (#707): an image or video model's file is no chat model, and one
+                // whose header doesn't say has no kind
+                "kind", header == null ? null : ModelKinds.use(header)
+                        .map(u -> LocalModels.kind(ref.toString(), LocalModels.use(ref.toString(), header))).orElse(null),
                 "poolingType", header == null ? null : GgufHeader.poolingType(header).orElse(null),
                 "cardUnreadable", read.unreadable());
     }
@@ -241,8 +245,9 @@ final class Lookups {
     /**
      * The metadata at the start of the model's GGUF on the Hub (its first file, of a model in parts), up to its
      * tokenizer's keys ({@link RepoIndex#ggufMetadata}): its architecture, hyperparameters and pooling type, which
-     * llama.cpp's converter writes before the tokenizer, whose arrays are most of a header's megabytes and aren't
-     * fetched. Null when it can't be read (the Hub refuses or can't be reached, or the bytes aren't a GGUF's, or the
+     * llama.cpp's converter writes before the tokenizer, and the tokenizer's model ({@code tokenizer.ggml.model}, its
+     * first key), which says it is a language model; the tokenizer's arrays after it are most of a header's megabytes
+     * and aren't fetched. Null when it can't be read (the Hub refuses or can't be reached, or the bytes aren't a GGUF's, or the
      * tokenizer doesn't start within them): the lookup then says no kind and no pooling type rather than guess, and is
      * answered all the same.
      */
@@ -250,7 +255,11 @@ final class Lookups {
         // an mmproj only when the tag names it alone (ModelRef.pick), so that its header, an encoder's, refuses it
         String model = picked.stream().filter(GgufFiles::isGguf).sorted().findFirst().orElse(null);
         if (model == null) return null;
-        try { return index.ggufMetadata(ref.repo(), commit, model, key -> key.startsWith("tokenizer.")).orElse(null); }
+        // the tokenizer's model (a short string, written first) is read, as it says whether a language model is there
+        try {
+            return index.ggufMetadata(ref.repo(), commit, model,
+                    key -> key.startsWith("tokenizer.") && !key.equals("tokenizer.ggml.model")).orElse(null);
+        }
         catch (IOException | IllegalArgumentException e) { return null; }
     }
 

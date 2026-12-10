@@ -12,6 +12,7 @@ import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelSet;
 
@@ -370,6 +371,7 @@ class PullTest {
     @Test
     void aGgufByRepoGetsTheHintItsHeaderGives() throws Exception {
         String ref = REPO + ":tiny-Q8_0.gguf";
+        final String NOT_RUN = "No command runs " + ref + " on its own: it is ";
         String server = "Try it: fornax server -m " + ref + ", then POST ";
         Object[][] cases = {
                 {server + "/v1/embeddings", new Object[]{"general.architecture", "bert", "bert.pooling_type", 2L}},
@@ -379,8 +381,17 @@ class PullTest {
                 {null, new Object[]{"general.architecture", "t5encoder"}},
                 {"Try it: fornax chat " + ref,
                         new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"}},
-                // a diffusion model's GGUF has no tokenizer: no command runs it, so no hint
-                {null, new Object[]{"general.architecture", "wan"}}};
+                // an image or video model's GGUF, a TTS model's (with a tokenizer, #706), and one whose header doesn't
+                // say: no command runs it, and the line says what it is (#707)
+                {NOT_RUN + "the weights of an image or video model (wan)", new Object[]{"general.architecture", "wan"}},
+                {NOT_RUN + "the weights of an image or video model (ltxv)", new Object[]{"general.architecture", "ltxv"}},
+                {NOT_RUN + "the weights of an image or video model (flux)", new Object[]{"general.architecture", "flux"}},
+                {NOT_RUN + "the weights of an image or video model (lumina2)", new Object[]{"general.architecture", "lumina2"}},
+                {NOT_RUN + "the weights of an image or video model (sdxl)", new Object[]{"general.architecture", "sdxl"}},
+                {NOT_RUN + "a text-to-speech model (zonos3)",
+                        new Object[]{"general.architecture", "zonos3", "tokenizer.ggml.model", "gpt2"}},
+                {NOT_RUN + "a GGUF whose header doesn't say what it is for (architecture qwen3, no tokenizer)",
+                        new Object[]{"general.architecture", "qwen3"}}};
         for (Object[] c : cases) {
             if (Files.exists(root.resolve("hub")))   // a fresh cache, as the file is another each time
                 try (var old = Files.walk(root.resolve("hub"))) {
@@ -390,7 +401,10 @@ class PullTest {
             assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf"));
             String said = out.toString(StandardCharsets.UTF_8);
             if (c[0] == null) assertFalse(said.contains("Try it"), said);
-            else assertTrue(said.contains(c[0] + "\n") || said.contains(c[0] + System.lineSeparator()), said);
+            else if (((String) c[0]).startsWith(NOT_RUN)) {
+                assertTrue(said.contains(c[0] + ""), said);
+                assertFalse(said.contains("Try it"), said);
+            } else assertTrue(said.contains(c[0] + "\n") || said.contains(c[0] + System.lineSeparator()), said);
             if (!"Try it: fornax chat ".concat(ref).equals(c[0])) assertFalse(said.contains("fornax chat"), said);
         }
     }
@@ -411,12 +425,54 @@ class PullTest {
         for (ModelSet m : ModelCatalog.all())
             for (var part : m.parts())
                 for (var s : part.sources()) {
-                    var set = Pull.setUsing(s.repo(), s.file());
+                    var set = ModelKinds.set(s.repo(), s.file());
                     assertTrue(set.isPresent(), m.id() + ": " + s.file());
                     assertEquals(Pull.tryIt(set.get()), Pull.tryIt(s.repo(), s.file(), null), m.id() + ": " + s.file());
                 }
         var qwen = ModelCatalog.require("qwen3-4b").parts().get(0).primary();
         assertEquals("Try it: fornax chat qwen3-4b", Pull.tryIt(qwen.repo(), qwen.file(), null));
+    }
+
+    /**
+     * {@code --kind} overrides what the files say, for a repo they say wrongly (#707): the hint follows it. It is never
+     * needed, is checked against the kinds there are, and an alias, which has its own kind, refuses it.
+     */
+    @Test
+    void kindOverridesWhatTheFilesSayForTheHint() throws Exception {
+        String ref = REPO + ":tiny-Q8_0.gguf";
+        model = GgufHeaderTest.gguf("general.architecture", "qwen3");   // no tokenizer: can't tell
+        assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf"));
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("No command runs " + ref), out.toString(StandardCharsets.UTF_8));
+        assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "chat"));
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("Try it: fornax chat " + ref), out.toString(StandardCharsets.UTF_8));
+        assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "EMBEDDING"));
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("Try it: fornax server -m " + ref + ", then POST /v1/embeddings"));
+        assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "video"));
+        assertFalse(out.toString(StandardCharsets.UTF_8).contains("Try it"), "no command runs a video model's file by reference");
+        var bad = assertThrows(Args.UsageException.class, () -> pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "movie"));
+        assertEquals("--kind movie isn't a kind: give one of chat, vision, embedding, speech, transcription, image, song, video,"
+                + " detection, segmentation, vad", bad.getMessage());
+        var alias = assertThrows(Args.UsageException.class, () -> pull(null, "qwen3-4b", "--kind", "chat"));
+        assertEquals("qwen3-4b is an alias; it is a chat model", alias.getMessage());
+        assertTrue(Pull.USAGE.contains("--kind KIND (one of chat, vision, embedding"), Pull.USAGE);
+    }
+
+    /** The set a pull by repo makes has the kind its files give, the override's when given, and none it can't tell (#707). */
+    @Test
+    void aPullByReposSetHasTheKindItsFilesGive() throws Exception {
+        var pull = new Pull(hub(), new RepoIndex(endpoint(), null), System.out, System.err,
+                new BufferedReader(new StringReader("")), false);
+        var files = List.of(new RepoIndex.RepoFile("tiny-Q8_0.gguf", 5));
+        assertNull(pull.adHoc(REPO, REPO, "main", files, null).kind(), "not here yet, in no catalogue set: not told");
+        assertEquals(ModelSet.Kind.VIDEO, pull.adHoc(REPO, REPO, "main", files, ModelSet.Kind.VIDEO).kind());
+        Files.createDirectories(snapshot("x").getParent());
+        Files.createDirectories(root.resolve("hub/models--acme--Tiny-GGUF/refs"));
+        Files.writeString(root.resolve("hub/models--acme--Tiny-GGUF/refs/main"), COMMIT);
+        Files.write(snapshot("tiny-Q8_0.gguf"), GgufHeaderTest.gguf("general.architecture", "ltxv"));
+        assertEquals(ModelSet.Kind.VIDEO, pull.adHoc(REPO, REPO, "main", files, null).kind(), "here: by its header");
+        var ltx = ModelCatalog.require("ltx-2.5-distilled").parts().get(0).primary();
+        assertEquals(ModelSet.Kind.VIDEO, pull.adHoc(ltx.repo(), ltx.repo(), "main",
+                List.of(new RepoIndex.RepoFile(ltx.file(), 5)), null).kind(), "a catalogue set's file: the set's");
     }
 
     @Test

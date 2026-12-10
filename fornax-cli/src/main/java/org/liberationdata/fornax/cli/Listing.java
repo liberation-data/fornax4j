@@ -1,7 +1,10 @@
 package org.liberationdata.fornax.cli;
 
-import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.LocalModels;
+import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.GgufHeader;
+import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -25,12 +28,46 @@ final class Listing {
             usage: fornax list
 
             Shows the catalogue's models (the aliases fornax pull takes), whether each is downloaded, partly
-            downloaded or not yet, with sizes on disk; then any other GGUF language models in the Hugging Face
-            cache, which fornax chat can run by their org/name:file.""";
+            downloaded or not yet, with sizes on disk; then any other GGUF models in the Hugging Face cache, each
+            with what its header says it is: a language model fornax chat runs by its org/name:file, an
+            embedding model or reranker the server runs, or an image, video or speech model's file that only its
+            catalogue set runs. One whose header doesn't say is listed as unknown, not as chat.""";
 
-    /** A GGUF language model in the cache that no catalogue alias names. */
-    record LlmEntry(String repo, String file, long size, int parts) {
+    /**
+     * A GGUF model in the cache that no catalogue alias names, and what its header says it is ({@link #what}): read
+     * from the file each time it is listed, so a file pulled before says what it is now (#707).
+     */
+    record LlmEntry(String repo, String file, long size, int parts, String what) {
         String spec() { return repo + ":" + file; }
+        /** Whether fornax chat runs it: a language model's GGUF. */
+        boolean chat() { return what.equals(CHAT); }
+    }
+
+    /** What {@link #what} says of a language model fornax chat runs. */
+    static final String CHAT = "chat";
+
+    /**
+     * What a GGUF in the cache is, by its header, as {@link LocalModels} decides it: {@value #CHAT} for a language model
+     * fornax chat runs; the server's endpoint for an embedding model, a reranker or a stems.cpp model; an image, video
+     * or speech model's file, which only its catalogue set runs; an encoder that other models use; else unknown,
+     * saying why, never chat.
+     */
+    static String what(String ref, Path gguf) {
+        Map<String, Object> h = GgufHeader.read(gguf);
+        if (h.isEmpty()) return "unknown: no GGUF header to read";
+        String arch = GgufHeader.architecture(h).orElse("no architecture");
+        if (GgufHeader.encoderOnly(h).isPresent()) return "an encoder that other models use (" + arch + ")";
+        var use = ModelKinds.use(h);
+        if (use.isEmpty()) return "unknown: its header doesn't say (" + arch + ", no tokenizer)";
+        return switch (LocalModels.use(ref, h)) {
+            case CHAT -> CHAT;
+            case EMBEDDING -> "embeddings: fornax server -m, then POST /v1/embeddings";
+            case RERANK -> "reranking: fornax server -m, then POST /v1/rerank";
+            case STEMS -> "stem separation: fornax server -m, then POST /v1/audio/stems";
+            case IMAGE, VIDEO -> "an image or video model's weights (" + arch + "): only its catalogue set runs it";
+            case SPEECH -> "a text-to-speech model (" + arch + "): only its catalogue set runs it";
+            default -> "unknown (" + arch + ")";
+        };
     }
 
     /** Cached GGUF models outside the catalogue, skipping repos whose GGUFs belong to an image, song or speech engine. */
@@ -43,7 +80,8 @@ final class Listing {
                 if (!files.keySet().containsAll(GgufFiles.allParts(e.getValue()))) continue;   // an incomplete split model
                 if (inCatalogue(repo, e.getKey())) continue;
                 long size = e.getValue().stream().mapToLong(p -> size(files.get(p))).sum();
-                out.add(new LlmEntry(repo, e.getKey(), size, e.getValue().size()));
+                out.add(new LlmEntry(repo, e.getKey(), size, e.getValue().size(),
+                        what(repo + ":" + e.getKey(), files.get(e.getValue().get(0)))));
             }
         }
         return out;
@@ -80,10 +118,11 @@ final class Listing {
         List<LlmEntry> others = otherLlms(hub.cacheRoot());
         if (!others.isEmpty()) {
             out.println();
-            out.println("Other GGUF models in the cache (fornax chat <org/name:file>):");
+            out.println("Other GGUF models in the cache (fornax chat <org/name:file> runs a chat one):");
             int w = others.stream().mapToInt(e -> e.spec().length()).max().orElse(0);
             for (LlmEntry e : others)
-                out.printf("  %-" + w + "s  %9s%s%n", Fmt.name(e.spec()), Fmt.bytes(e.size()), e.parts() > 1 ? "  (" + e.parts() + " parts)" : "");
+                out.printf("  %-" + w + "s  %9s  %s%s%n", Fmt.name(e.spec()), Fmt.bytes(e.size()), e.what(),
+                        e.parts() > 1 ? "  (" + e.parts() + " parts)" : "");
         }
         if (!missing.isEmpty()) {
             out.println();

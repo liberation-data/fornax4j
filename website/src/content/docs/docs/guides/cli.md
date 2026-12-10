@@ -130,9 +130,24 @@ shows each file's bytes, the download rate and the time left.
 When it is done, a `Try it:` line names a command that runs what was pulled: `fornax chat` for a language model,
 `see`, `image`, `song`, `speak` or `transcribe` for the others, and `fornax server -m` for an embedding model, a
 reranker or a video model, which only the server runs. One GGUF from a repo gets the hint of the catalogue set that
-uses it, of whatever kind; one no set uses gets what its header says it is, as the server reads it. Where no command
-runs it (an object detector, an encoder that other models use, an image or video model's file no set uses), there is
-no `Try it:` line.
+uses it, of whatever kind; one no set uses gets what its header says it is, as the server reads it: `fornax chat`
+only for a language model llama.cpp's chat path loads (a header with a tokenizer, of no image, video or
+text-to-speech model's architecture). Where no command runs it (an object detector), there is no `Try it:` line; a GGUF
+that is no model to run on its own (an encoder that other models use, an image or video model's weights no set uses, a
+text-to-speech model's language model, or one whose header doesn't say) gets a line saying what it is instead, and one
+whose header can't be read a line saying Fornax4j can't tell. None is taken for a chat model.
+
+What a repo's model is for is told from its files, in this order: the catalogue set that uses the file; the GGUF's
+header; for a file that isn't a GGUF, the repo's own description in the files pulled beside it (diffusers'
+`model_index.json`, or `config.json`'s `architectures`). Nothing is stored: `fornax list`, the server and Fornax4j
+Studio read it again each time, so a file pulled before lists by what it is now. Detection is the default and
+`--kind` is never needed, but for a repo it tells wrongly, `--kind KIND` (`chat`, `vision`, `embedding`, `speech`,
+`transcription`, `image`, `song`, `video`, `detection`, `segmentation` or `vad`) overrides it for that pull's `Try it:`
+line:
+
+```sh
+fornax pull some/Odd-GGUF odd-Q8_0.gguf --kind chat
+```
 
 A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in
 `HF_TOKEN` (or from `hf auth login`). Without them, the pull stops with a message that names the repo and what to do.
@@ -140,7 +155,7 @@ With `HF_HUB_OFFLINE=1`, `fornax pull` touches no network: an alias stops at the
 a repo (`org/name`) stops at once, as listing its files needs the Hub.
 
 ```sh
-fornax list            # each alias: downloaded, partly downloaded or not; sizes; other GGUF models in the cache
+fornax list            # each alias: downloaded, partly downloaded or not; sizes; other GGUF models in the cache, each with what its header says it is
 fornax rm flux2-klein  # delete a model's files from the cache, keeping any another downloaded model uses
 fornax rm ace-step --dry-run   # list each file it would delete, and each model it would break
 ```

@@ -44,7 +44,7 @@ class StudioContextTest {
         Path gguf = cache.resolve("models--Qwen--Qwen3-0.6B-GGUF").resolve("snapshots")
                 .resolve(CatalogTest.pinned("Qwen/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q8_0.gguf", "abc")).resolve("Qwen3-0.6B-Q8_0.gguf");
         Files.createDirectories(gguf.getParent());
-        Files.write(gguf, GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.context_length", (long) WINDOW));
+        Files.write(gguf, GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.context_length", (long) WINDOW, "tokenizer.ggml.model", "gpt2"));
         start(EnumSet.allOf(Catalog.Kind.class), 1L << 30);
     }
 

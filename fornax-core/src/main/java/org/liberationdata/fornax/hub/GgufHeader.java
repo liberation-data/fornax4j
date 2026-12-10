@@ -235,6 +235,52 @@ public final class GgufHeader {
         return h.get("general.architecture") instanceof String arch && ENCODER_ARCHITECTURES.contains(arch) ? Optional.of(arch) : Optional.empty();
     }
 
+    /**
+     * The architectures an image model's GGUF names ({@code general.architecture}), as ComfyUI-GGUF's converter, which
+     * the image models' GGUFs on the Hub are made with, writes them: Flux (Flux.1, Flux.2, Chroma), Stable Diffusion 1.x,
+     * XL and 3, AuraFlow, HiDream, Lumina 2 (Z-Image) and Qwen-Image. No llama.cpp architecture is among them, and none
+     * has a tokenizer: stable-diffusion.cpp loads such a file only beside the text encoder and VAE of its set (#707).
+     */
+    public static final Set<String> IMAGE_ARCHITECTURES = Set.of("flux", "sd1", "sdxl", "sd3", "aura", "hidream",
+            "lumina2", "qwen_image");
+
+    /**
+     * The architectures a video model's GGUF names, as that converter writes them: LTX-Video ({@code ltxv}), Wan
+     * ({@code wan}), HunyuanVideo ({@code hyvid}) and Cosmos ({@code cosmos}). As {@link #IMAGE_ARCHITECTURES}, only its
+     * set runs one (#707).
+     */
+    public static final Set<String> VIDEO_ARCHITECTURES = Set.of("ltxv", "wan", "hyvid", "cosmos");
+
+    /**
+     * llama.cpp's architectures that are text-to-speech models and nothing else ({@code llama-arch.cpp}): Qwen3-TTS,
+     * Pocket TTS, ZONOS3, Kokoro, tiny-voca and OuteTTS's WavTokenizer decoder. Each has a tokenizer (a gpt2 one, some),
+     * yet speaks only through its projector ({@code mmproj}), as llama.cpp's TTS path loads it: not a model to chat
+     * with (#706). A TTS model on a chat model's architecture (Soprano's qwen3, Chatterbox's gpt2, Orpheus' llama) is
+     * told apart only by its projector ({@link #onlySpeech}), as llama.cpp tells it.
+     */
+    public static final Set<String> SPEECH_ARCHITECTURES = Set.of("qwen3tts", "pockettts", "zonos3", "kokoro",
+            "tiny-voca", "wavtokenizer-dec");
+
+    /** The header's {@code general.architecture}, if it names one. */
+    public static Optional<String> architecture(Map<String, Object> h) {
+        return h.get("general.architecture") instanceof String arch ? Optional.of(arch) : Optional.empty();
+    }
+
+    /**
+     * Whether a header is a language model's that llama.cpp's chat path loads: it has a tokenizer
+     * ({@code tokenizer.ggml.model}), which every language model's GGUF has and an image or video model's hasn't, and its
+     * architecture is none of those known to be something else: an encoder ({@link #ENCODER_ARCHITECTURES}), an image
+     * or video model ({@link #IMAGE_ARCHITECTURES}, {@link #VIDEO_ARCHITECTURES}) or a speech model
+     * ({@link #SPEECH_ARCHITECTURES}). Embedding models and rerankers have one too: {@link #embedding} and
+     * {@link #reranker} tell those apart.
+     */
+    public static boolean languageModel(Map<String, Object> h) {
+        if (!(h.get("tokenizer.ggml.model") instanceof String)) return false;
+        String arch = architecture(h).orElse("");
+        return !ENCODER_ARCHITECTURES.contains(arch) && !IMAGE_ARCHITECTURES.contains(arch)
+                && !VIDEO_ARCHITECTURES.contains(arch) && !SPEECH_ARCHITECTURES.contains(arch);
+    }
+
     /** The header as it is read, and how far into the file that is. */
     private static final class Reader implements AutoCloseable {
         private final DataInputStream in;
