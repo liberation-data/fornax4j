@@ -46,7 +46,7 @@ Cards: studio-invoice, studio-defects @"spot a defect", studio-review @"an X-ray
 
 (studio is the two-window screenshot; studio-* are screen recordings of Studio's Inspect window, in footage/.)
 
-> Try a model in Fornax4j Studio before you write any code: read an invoice into JSON, spot a defect on a part, or flag an X-ray for a doctor's review.
+> Try a model in Fornax Studio before you write any code: read an invoice into JSON, spot a defect on a part, or flag an X-ray for a doctor's review.
 > Or chat, paint an image, write a song, or render a clip.
 > On our test laptop, Fornax made a one-minute song up to twice as fast as ComfyUI, on the same GPU.
 
@@ -57,7 +57,7 @@ Cards: studio-invoice, studio-defects @"spot a defect", studio-review @"an X-ray
 
 Cards: pull, embabel @"Embabel Agent"
 
-> Pull a model from Hugging Face with one command, and try it in Fornax4j Studio. Fornax needs no other Java
+> Pull a model from Hugging Face with one command, and try it in Fornax Studio. Fornax needs no other Java
 > libraries, just its native engines, so it works in any app, and it's a great companion for Embabel Agent: local models, in process.
 
 ## 6. An example
