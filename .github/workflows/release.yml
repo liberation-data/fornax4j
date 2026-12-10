@@ -362,7 +362,27 @@ jobs:
           key: gradle-release-${{ github.run_id }}
 
       # actions/cache/save only warns when it can't save: fail here, before the approval, not in publish after it.
+      # A saved cache can take minutes to become visible (actions/cache#1710, #1735), so a miss is checked once more
+      # after a wait before it fails the job.
       - name: Check the cache is there
+        id: check
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+          key: gradle-release-${{ github.run_id }}
+          lookup-only: true
+          fail-on-cache-miss: true
+
+      - name: Wait for the cache to show
+        if: steps.check.outcome == 'failure'
+        run: sleep 300
+
+      - name: Check the cache is there, again
+        if: steps.check.outcome == 'failure'
         uses: actions/cache/restore@v6
         with:
           path: |
