@@ -9,8 +9,10 @@ import java.util.List;
 
 /**
  * A reply's content's tokens, with their logprobs, lined up with the content by bytes (#667, #683): the engine lists
- * each token as OpenAI's {@code logprobs.content} does, {@code {"token", "logprob", "bytes", "top_logprobs"}}, its bytes
- * the content's own, so that where a token ends in the content is the sum of the bytes up to it. A Fornax4j Server's
+ * each token as OpenAI's {@code logprobs.content} does, {@code {"token", "logprob", "bytes", "top_logprobs"}}, and where a
+ * token ends in the content is where llama.cpp's chat parser has taken its last byte ({@link Text}): the text is the
+ * bytes themselves, but for bytes that aren't UTF-8, which are U+FFFD (#688); the tokens a character spans end with it,
+ * and those of a character the bytes never finish aren't in the content. A Fornax4j Server's
  * stop sequences may cut the content, and hold back what could start one: a token goes out with the piece of content
  * that reaches its last byte, and one a stop sequence cut goes with what was cut, as llama-server drops a stop's tokens.
  * Streamed, the engine's tokens come just before the content they bring ({@link #add}), and each piece given on takes
@@ -23,7 +25,9 @@ public final class ContentTokens {
     private record Queued(Object token, long end) {}
 
     private final ArrayDeque<Queued> queued = new ArrayDeque<>();
-    private long added, sent;   // bytes: of the content the tokens added make, and of the content sent
+    private final Text text = new Text();
+    private final ArrayDeque<Object> unended = new ArrayDeque<>();  // added tokens the text hasn't ended yet
+    private long sent;          // bytes of the content sent
     private int count;          // the tokens added
 
     /** The engine's next tokens, a JSON array (the piece after the engine's {@code LOGPROBS_MARK}). */
@@ -32,7 +36,10 @@ public final class ContentTokens {
     /** The engine's next tokens, parsed; null is none. */
     public void add(List<Object> tokens) {
         if (tokens == null) return;
-        for (Object t : tokens) queued.add(new Queued(t, added += bytes(t)));
+        for (Object t : tokens) {
+            unended.add(t);
+            for (long end : text.add(bytes(t))) queued.add(new Queued(unended.poll(), end));
+        }
         count += tokens.size();
     }
 
@@ -50,13 +57,16 @@ public final class ContentTokens {
     /** Of the engine's tokens (its reply's {@code logprobs}, or null), those whole in the content given on. */
     public static List<Object> within(Object tokens, Object content) {
         List<Object> all = Json.list(tokens);
-        long length = content instanceof String s ? s.getBytes(StandardCharsets.UTF_8).length : 0, end = 0;
+        long length = content instanceof String s ? s.getBytes(StandardCharsets.UTF_8).length : 0;
         List<Object> out = new ArrayList<>();
         if (all == null) return out;
-        for (Object t : all) {
-            if ((end += bytes(t)) > length) break;
-            out.add(t);
-        }
+        Text text = new Text();
+        int ended = 0;  // of all, those the text has ended
+        for (Object t : all)
+            for (long end : text.add(bytes(t))) {
+                if (end > length) return out;
+                out.add(all.get(ended++));
+            }
         return out;
     }
 
@@ -97,9 +107,47 @@ public final class ContentTokens {
         return b;
     }
 
-    /** A token's bytes, as the engine lists them: what it adds to the content. */
-    private static long bytes(Object token) {
-        List<Object> b = Json.list(Json.get(token, "bytes"));
-        return b == null ? 0 : b.size();
+    /** A token's bytes, as the engine lists them (none where they aren't byte values). */
+    private static byte[] bytes(Object token) { return bytesOf(Json.list(Json.get(token, "bytes"))); }
+
+    /**
+     * Where tokens end in the text llama.cpp's chat parser makes of their bytes, as its UTF-8 decoder
+     * ({@code common_parse_utf8_codepoint}) steps through them: a whole character is its bytes, and a step that isn't
+     * one (a byte that can't start a character, or a start the next byte cuts short) is U+FFFD, 3 bytes. A token ends
+     * once the decoder has taken its last byte, which the bytes after it may decide; one of a character not finished
+     * yet waits.
+     */
+    static final class Text {
+        private static final int REPLACEMENT = 3;  // U+FFFD's UTF-8 bytes
+        private final java.io.ByteArrayOutputStream unread = new java.io.ByteArrayOutputStream();
+        private final ArrayDeque<Long> boundaries = new ArrayDeque<>();  // tokens not ended yet: where their bytes end
+        private long read, total, length;  // bytes read and added, and the text's length in bytes so far
+
+        /** Adds a token's bytes; returns where each token that has now ended ends in the text, oldest first. */
+        List<Long> add(byte[] bytes) {
+            unread.writeBytes(bytes);
+            boundaries.add(total += bytes.length);
+            byte[] b = unread.toByteArray();
+            List<Long> ended = new ArrayList<>();
+            int pos = 0;
+            while (true) {
+                while (!boundaries.isEmpty() && boundaries.peek() <= read + pos) {
+                    boundaries.poll();
+                    ended.add(length);
+                }
+                if (pos == b.length) break;
+                int lead = b[pos] & 0xff;
+                int n = lead < 0x80 ? 1 : lead < 0xc0 ? 0 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : lead < 0xf8 ? 4 : 0;
+                int i = 1;
+                while (i < n && pos + i < b.length && (b[pos + i] & 0xc0) == 0x80) i++;
+                if (n > 1 && i < n && pos + i == b.length) break;  // the rest of the character may come yet
+                length += n >= 1 && i == n ? n : REPLACEMENT;
+                pos += i;
+            }
+            unread.reset();
+            unread.write(b, pos, b.length - pos);
+            read += pos;
+            return ended;
+        }
     }
 }

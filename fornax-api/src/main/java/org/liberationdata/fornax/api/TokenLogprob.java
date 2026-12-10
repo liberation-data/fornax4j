@@ -18,7 +18,8 @@ import java.util.Objects;
  * <p>A token may hold part of a character (an emoji is often several tokens): its {@code token} is then its text without
  * the bytes of a character it doesn't finish, and U+FFFD for bytes an earlier token began, as llama.cpp's server writes
  * it. Its {@code bytes} are always its own, so the tokens' bytes, joined, are the answer's UTF-8 bytes, where their
- * {@code token}s may not be its text.
+ * {@code token}s may not be its text. Bytes that aren't UTF-8 are the exception: the answer has U+FFFD for them, and
+ * leaves out a character it ends inside of (with its tokens).
  *
  * <p>The bytes are copied in and out, so a record can't be changed through them, and compared by their content:
  * two tokens are equal when their text, log-probability, bytes and alternatives are.

@@ -34,11 +34,58 @@ class ContentTokensTest {
         assertEquals(List.of(), lp.sent("more"), "nothing left");
     }
 
+    /** A token of bytes. */
+    private static String bytesToken(int... bytes) {
+        StringBuilder b = new StringBuilder();
+        for (int x : bytes) b.append(b.isEmpty() ? "" : ", ").append(x);
+        return "{\"token\": \"\", \"logprob\": -1.0, \"bytes\": [" + b + "], \"top_logprobs\": []}";
+    }
+
+    /**
+     * Bytes that aren't UTF-8 are U+FFFD in the content, 3 bytes for each step llama.cpp's parser fails (#688): a lone
+     * continuation byte, or a character's start the next byte cuts short; the tokens after them line up all the same.
+     */
+    @Test void bytesThatArentUtf8LineUpAsTheParserReadsThem() {
+        ContentTokens lp = new ContentTokens();
+        lp.add("[" + bytesToken(0x80) + ", " + bytesToken(0xE4) + ", " + token("ab", -0.1) + "]");
+        assertEquals(List.of(), lp.sent(""), "nothing sent");
+        assertEquals(1, lp.sent("\uFFFD").size(), "0x80 is one U+FFFD");
+        assertEquals(1, lp.sent("\uFFFD").size(), "0xE4, cut short by 'a', is another");
+        assertEquals(List.of(), lp.sent("a"), "half of ab");
+        assertEquals(List.of("ab"), lp.sent("b").stream().map(t -> Json.get(t, "token")).toList());
+
+        Object tokens = Json.parse("[" + bytesToken(0x80) + ", " + token("ab", -0.1) + ", " + bytesToken(0xE4) + "]");
+        assertEquals(2, ContentTokens.within(tokens, "\uFFFDab").size(), "the last, unfinished, isn't in the content");
+        assertEquals(1, ContentTokens.within(tokens, "\uFFFDa").size(), "cut by a stop sequence");
+        assertEquals(0, ContentTokens.within(tokens, "ab").size(), "content shorter than the U+FFFD");
+    }
+
+    /**
+     * A character's tokens end with it however many it takes, an empty one among them, and a start cut short by a
+     * non-continuation byte is one U+FFFD for the bytes taken (a 4-byte start with 2 of them: 3 bytes); a lead no
+     * character starts with (0xF8) and tokens whose bytes aren't byte values take their place in the text too (#688).
+     */
+    @Test void aCharacterOfSeveralTokensEndsTogether() {
+        ContentTokens lp = new ContentTokens();
+        lp.add("[" + bytesToken(0xF0) + ", " + bytesToken() + ", " + bytesToken(0x9F, 0x98) + ", " + bytesToken(0x80) + "]");
+        assertEquals(4, lp.sent("\uD83D\uDE00").size(), "a 4-byte character: its tokens end with the last");
+
+        ContentTokens cut = new ContentTokens();
+        cut.add("[" + bytesToken(0xF0, 0x9F) + ", " + bytesToken(0xF8) + ", " + token("a", -0.1) + "]");
+        assertEquals(1, cut.sent("\uFFFD").size(), "F0 9F, cut short by 0xF8: one U+FFFD");
+        assertEquals(1, cut.sent("\uFFFD").size(), "0xF8 can't start a character: another");
+        assertEquals(1, cut.sent("a").size());
+
+        Object odd = Json.parse("[{\"token\": \"x\", \"logprob\": -1, \"bytes\": [300], \"top_logprobs\": []}, "
+                + token("ab", -0.1) + "]");
+        assertEquals(2, ContentTokens.within(odd, "ab").size(), "bytes that aren't byte values are none");
+    }
+
     /** Not streamed, the tokens whole in the content are kept: those a stop sequence cut, even in part, aren't (#667). */
     @Test void withinKeepsTheTokensTheContentHolds() {
         Object tokens = Json.parse("[" + token("ab", -0.1) + ", " + SPLIT.substring(1, SPLIT.length() - 1) + "]");
         assertEquals(3, ContentTokens.within(tokens, "abé").size());
-        assertEquals(2, ContentTokens.within(tokens, "abc").size(), "content that ends a byte into the character");
+        assertEquals(1, ContentTokens.within(tokens, "abc").size(), "a character's tokens end with it: neither is whole");
         assertEquals(1, ContentTokens.within(tokens, "ab").size());
         assertEquals(0, ContentTokens.within(tokens, "a").size());
         assertEquals(0, ContentTokens.within(tokens, null).size(), "a reply of tool calls alone");

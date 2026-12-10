@@ -10,6 +10,7 @@
 #include "gguf.h"
 #include "fornax_llama_vocab.h"
 #include "fornax_log.h"
+#include "unicode.h"         // common_parse_utf8_codepoint: how the chat parser reads bytes
 #include "ggml-backend.h"
 #ifdef FORNAX_VULKAN
 #include "ggml-vulkan.h"   // GGML_VK_NAME
@@ -668,7 +669,8 @@ token_logprob token_logprobs(fornax_llama * h, int idx, llama_token tok, int top
 // A token as OpenAI's logprobs list one: {"token", "logprob", "bytes"}. bytes are the token's own; token is its text,
 // which must be UTF-8 where a token may hold part of a character: as llama-server, the bytes of a character the token
 // doesn't finish are left out, and a byte that can't start one (the rest of a character an earlier token began) is
-// U+FFFD. The text of a reply's tokens can then differ from its content; their bytes, put together, never do.
+// U+FFFD. The text of a reply's tokens can then differ from its content; their bytes, put together, don't, but where
+// bytes aren't UTF-8: the content has U+FFFD for those (place_logprobs).
 common_json logprob_json(const std::string & piece, float logprob) {
     whole_characters text;
     common_json bytes = common_json::array();
@@ -689,22 +691,54 @@ common_json logprobs_json(std::vector<token_logprob>::const_iterator from, std::
     return out;
 }
 
-// Places the pending tokens whose bytes come next in the content, oldest first (chat_logprobs). One the content has
-// begun to differ from, or that has no bytes, isn't in it, and is dropped; one the content may still reach (its start is
-// all the content has after the placed ones yet) waits for more.
+// The text llama.cpp's chat parser makes of bytes, as common_peg's until parser reads them (common_parse_utf8_codepoint):
+// each whole character as it is, and each step that isn't one (a byte that can't start a character, or one's start cut
+// short by the byte after it) as U+FFFD. It reads from the start until it has taken end bytes or more; a character the
+// bytes end inside of stops it: the parser waits for the rest of it while the reply streams, and leaves it out of the
+// reply's last content. Returns how many of the bytes the text took.
+size_t parser_text(const std::string & bytes, size_t end, std::string & text) {
+    size_t pos = 0;
+    while (pos < end) {
+        const utf8_parse_result r = common_parse_utf8_codepoint(bytes, pos);
+        if (r.status == utf8_parse_result::INCOMPLETE) break;
+        if (r.status == utf8_parse_result::SUCCESS) text.append(bytes, pos, r.bytes_consumed);
+        else text += "\xEF\xBF\xBD";
+        pos += std::max<size_t>(r.bytes_consumed, 1);
+    }
+    return pos;
+}
+
+// Places the pending tokens whose bytes come next in the content, oldest first (chat_logprobs), comparing the text the
+// parser makes of their bytes (parser_text), so that one whose bytes aren't UTF-8 (U+FFFD in the content), and those
+// after it, still find their place (#688). A token waits until the parser has taken all its bytes, which the bytes after
+// it decide, and tokens a character spans are placed together. One the content has begun to differ from, or that has no
+// bytes, isn't in it, and is dropped; one the content may still reach (its start is all the content has after the placed
+// ones yet) waits for more. Content that ends before the placed tokens (the last parse may trim its end) places no more.
 void place_logprobs(chat_logprobs & lp, const std::string & content) {
     size_t i = 0;
-    for (; i < lp.pending.size(); i++) {
-        token_logprob & t = lp.pending[i];
-        const size_t have = content.size() - std::min(lp.placed_bytes, content.size());
-        if (t.piece.empty()) continue;
-        if (have < t.piece.size()) {
-            if (content.compare(lp.placed_bytes, have, t.piece, 0, have) == 0) break;  // may come yet
+    while (i < lp.pending.size() && lp.placed_bytes <= content.size()) {
+        if (lp.pending[i].piece.empty()) { i++; continue; }
+        std::string bytes;
+        for (size_t k = i; k < lp.pending.size(); k++) bytes += lp.pending[k].piece;
+        // the tokens from i to j: the fewest whose bytes the parser takes all of, no more, as text
+        std::string text;
+        size_t j = i, end = 0, used = 0;
+        for (; j < lp.pending.size(); j++) {
+            end += lp.pending[j].piece.size();
+            text.clear();
+            used = parser_text(bytes, end, text);
+            if (used <= end) break;
+        }
+        if (j == lp.pending.size() || used < end) break;  // a character not finished yet
+        const size_t have = content.size() - lp.placed_bytes;
+        if (have < text.size()) {
+            if (content.compare(lp.placed_bytes, have, text, 0, have) == 0) break;  // may come yet
+        } else if (content.compare(lp.placed_bytes, text.size(), text) == 0) {
+            lp.placed_bytes += text.size();
+            for (; i <= j; i++) lp.placed.push_back(std::move(lp.pending[i]));
             continue;
         }
-        if (content.compare(lp.placed_bytes, t.piece.size(), t.piece) != 0) continue;
-        lp.placed_bytes += t.piece.size();
-        lp.placed.push_back(std::move(t));
+        i++;  // the content differs from token i on: it isn't in it
     }
     lp.pending.erase(lp.pending.begin(), lp.pending.begin() + (ptrdiff_t) i);
 }

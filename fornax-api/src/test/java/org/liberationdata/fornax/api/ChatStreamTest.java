@@ -670,8 +670,9 @@ class ChatStreamTest {
     }
 
     /**
-     * In-process, the engine's tokens go on with the pieces that finish them, by their bytes, and those of content the
-     * engine gives only in its whole reply with the rest of it; the reply has what the pieces had (#683).
+     * In-process, the engine's tokens go on with the pieces that finish them (a character's tokens with the character),
+     * and those of content the engine gives only in its whole reply with the rest of it; the reply has what the pieces
+     * had (#683).
      */
     @Test
     void theEnginesTokensGoWithThePiecesThatFinishThem() {
@@ -679,12 +680,12 @@ class ChatStreamTest {
         var into = new ChatAssembly(deltas::add);
         into.engineLogprobs("[" + token("Caf", -0.1) + ",{\"token\":\"\",\"logprob\":-1,\"bytes\":[195],\"top_logprobs\":[]}]");
         into.content("Ca");
-        into.content("f\u00e9");   // ends a byte past the tokens given so far: the rest of é comes in the whole reply
+        into.content("f\u00e9");   // é's first token is given, its second only in the whole reply: both go with it
         into.engineReply("{\"message\":{\"content\":\"Caf\u00e9!\"},\"finish_reason\":\"stop\",\"logprobs\":["
                 + token("Caf", -0.1) + ",{\"token\":\"\",\"logprob\":-1,\"bytes\":[195],\"top_logprobs\":[]},"
                 + "{\"token\":\"\uFFFD\",\"logprob\":-0.5,\"bytes\":[169],\"top_logprobs\":[]}," + token("!", -2) + "]}");
         Reply r = into.reply();
-        assertEquals(List.of(List.of(), List.of("Caf", ""), List.of("\uFFFD", "!")),
+        assertEquals(List.of(List.of(), List.of("Caf"), List.of("", "\uFFFD", "!")),
                 deltas.stream().map(d -> d.logprobs().stream().map(TokenLogprob::token).toList()).toList());
         assertEquals(List.of("Caf", "", "\uFFFD", "!"), r.logprobs().stream().map(TokenLogprob::token).toList());
         assertEquals("Caf\u00e9!", r.text());
