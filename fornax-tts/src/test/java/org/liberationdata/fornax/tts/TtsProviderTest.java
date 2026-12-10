@@ -118,4 +118,22 @@ class TtsProviderTest {
                     "the answer a load or pin gives, as the listing");
         }
     }
+
+    /**
+     * An mmproj whose header can't be read lists no voices and isn't remembered so: once the file is replaced, its voices
+     * are read; and once it changes again, read anew, not taken from the cache.
+     */
+    @Test
+    void aDamagedOrChangedMmprojIsReadAgain() throws Exception {
+        byte[] whole = VoicesTest.mmproj("kokoro", "af_heart", VoicesTest.KOKORO);
+        onDisk("kokoro", java.util.Arrays.copyOf(whole, whole.length - 20));
+        try (var p = provider()) {
+            assertEquals(List.of(), p.models().stream().filter(m -> m.id().equals("kokoro")).findFirst().orElseThrow()
+                    .voices(), "a damaged header: none known");
+            onDisk("kokoro", whole);
+            assertEquals(VoicesTest.KOKORO.size(), runtime.voices("kokoro", Capability.SPEECH).size());
+            onDisk("kokoro", VoicesTest.mmproj("kokoro", "bm_george", List.of("bm_george")));
+            assertEquals(List.of(new Voice("bm_george", "en-GB", "male")), runtime.voices("kokoro", Capability.SPEECH));
+        }
+    }
 }

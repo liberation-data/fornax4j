@@ -79,6 +79,8 @@ class VoicesTest {
                 read(mmproj("tiny_voca", "M2", List.of("F2", "M2"))));
         assertEquals(List.of(new Voice("af_x", null, null)), read(mmproj("zonos3_gen", null, List.of("af_x"))),
                 "Kokoro's rule is Kokoro's alone");
+        assertEquals(List.of(new Voice("alba", null, null), new Voice("marius", null, null)),
+                read(mmproj("pockettts_gen", null, List.of("marius", "alba"))), "Pocket TTS's, one tensor each too");
     }
 
     /**

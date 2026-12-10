@@ -159,7 +159,7 @@ Package `org.liberationdata.fornax.tts`. See [Speech](/docs/guides/speech/).
 |---|---|
 | `TtsModel` | a TTS model: `new TtsModel(Weights)`, `(alias)`, `(model, mmproj)` or `(model, mmproj, gpuLayers, contextSize)`; paths or model references |
 | `speak(text, voice)`, `(text, voice, onChunk)`, `(text, voice, options, onChunk)` | speech as `Audio`, optionally streamed in chunks; a voice of `@clip.wav` speaks like that clip |
-| `voices()`, `sampleRate()`, `cancel()` | the built-in voices (the default first), the output rate, and stopping a streaming call |
+| `voices()`, `voiceDetails()`, `sampleRate()`, `cancel()` | the built-in voices (the default first), the same as `Voice`s with their language and gender where the model's names say them (else null), the output rate, and stopping a streaming call |
 | `speakAsync(text, voice, options[, subscriber])`, `speakStream(text, voice, options)` | `speak` on the model's own thread, optionally streaming chunks to a `Flow.Subscriber`; `streamOn(executor, bufferSize)` |
 | `TtsModel.Weights` | the models Fornax4j knows by name: `KOKORO`, `ZONOS3`, `LFM3_AUDIO`, `TINY_VOCA`, `CHATTERBOX_TURBO`, `SOPRANO`, `VOXCPM2`, `QWEN3_TTS`; `named(...)`, `vision()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `TtsModel.Options` | `lang`, `temperature`, `seed`, `speed`, `maxFrames`; `DEFAULT` and a `with...` for each |

@@ -1026,6 +1026,17 @@ class FornaxServerTest {
         assertEquals(List.of(2500L, 2300L), List.of(loaded.sizeBytes(), loaded.diskBytes()));
     }
 
+    /** A speech model in a download's state has no voices, as it has no sizes; in any other state it keeps them. */
+    @Test void aModelBeingDownloadedHasNoVoices() {
+        var voices = List.of(new org.liberationdata.fornax.api.Voice("af_heart", "en-US", "female"));
+        var listed = new Engines.Listed("kokoro", "speech", Engines.State.NOT_LOADED,
+                org.liberationdata.fornax.hub.ModelFacts.NONE, List.of("speech"), 0, 2500, 2300, false, -1, voices);
+        assertEquals(List.of(), listed.with(Engines.State.downloading(0.5, 5, 10)).voices());
+        assertEquals(voices, listed.with(Engines.State.LOADED).voices());
+        assertEquals(voices, listed.with(Engines.State.NOT_LOADED.failed(new Engines.Failure("checksum_mismatch", "x")))
+                .voices());
+    }
+
     /** A map with its whole numbers as longs, as the parser may give them as ints. */
     @SuppressWarnings("unchecked")
     static Map<String, Object> longs(Object o) {

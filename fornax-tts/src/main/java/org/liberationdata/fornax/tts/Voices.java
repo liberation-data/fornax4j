@@ -35,7 +35,7 @@ final class Voices {
     /** Kokoro's projector: its voices' names say their language and gender ({@link #kokoro}). */
     static final String KOKORO = "kokoro";
     /** The projectors whose voices mtmd takes one to a {@code voice.<name>} tensor (tools/mtmd/mtmd-model.cpp). */
-    static final Set<String> PACKS = Set.of(KOKORO, "zonos3_gen", "tiny_voca");
+    static final Set<String> PACKS = Set.of(KOKORO, "zonos3_gen", "tiny_voca", "pockettts_gen");
 
     /**
      * Kokoro's languages, by its voices' first letter: {@code af_heart} is American English, {@code bm_george} British
