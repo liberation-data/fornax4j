@@ -80,7 +80,7 @@ public final class GgufHeader {
 
     /**
      * A whole header. [metadata] is as {@link #read} gives it; [arrays], the keys whose values are arrays (skipped, so
-     * not in [metadata]); [dataStart], where the tensors' data begins in the file, aligned as {@code general.alignment} says.
+     * not in [metadata], but for the {@link #TAGS} it keeps); [dataStart], where the tensors' data begins in the file, aligned as {@code general.alignment} says.
      */
     public record Contents(Map<String, Object> metadata, Set<String> arrays, List<Tensor> tensors, long dataStart) {
         /**

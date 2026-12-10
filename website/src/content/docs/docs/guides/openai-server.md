@@ -942,7 +942,9 @@ a load is refused, a `400` on `model` saying what it is. That is an encoder for 
 model's text encoder: "a text encoder that image and video models use (t5encoder), not a model to run on its own"); an
 image or video model's weights (`flux`, `sd1`, `sdxl`, `sd3`, `lumina2`, `qwen_image`, `ltxv`, `wan` and the like),
 which run only as part of their catalogue set, beside its text encoder and VAE; a text-to-speech model's language model
-(`qwen3tts`, `zonos3`, `kokoro`, `tiny-voca` and the like), which speaks only with its projector, as a catalogue set;
+(`qwen3tts`, `zonos3`, `kokoro`, `tiny-voca` and the like, or a chat model's architecture whose model card tags say
+`text-to-speech` and not chat, as Chatterbox's and Soprano's do), which speaks only with its projector, as a
+catalogue set;
 and a GGUF whose header has no tokenizer and names none of these, which Fornax4j can't tell, rather than take for chat.
 This is read from the file each time, so a file downloaded before is listed by what it is now.
 

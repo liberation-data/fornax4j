@@ -133,13 +133,15 @@ reranker or a video model, which only the server runs. One GGUF from a repo gets
 uses it, of whatever kind; one no set uses gets what its header says it is, as the server reads it: `fornax chat`
 only for a language model llama.cpp's chat path loads (a header with a tokenizer, of no image, video or
 text-to-speech model's architecture, and not a text-to-speech model on a chat model's architecture: one whose model card
-tags say `text-to-speech` and not chat, or beside a projector that makes speech). Where no command runs it (an object detector), there is no `Try it:` line; a GGUF
+tags say `text-to-speech` and not chat). Where no command runs it (an object detector), there is no `Try it:` line;
+a GGUF
 that is no model to run on its own (an encoder that other models use, an image or video model's weights no set uses, a
 text-to-speech model's language model, or one whose header doesn't say) gets a line saying what it is instead, and one
 whose header can't be read a line saying Fornax4j can't tell. None is taken for a chat model.
 
 What a repo's model is for is told from its files, in this order: the catalogue set that uses the file; the GGUF's
-header (and the projector pulled beside it); for a file that isn't a GGUF, the repo's own description in the files pulled beside it (diffusers'
+header (and, for the kind `fornax pull` gives what it pulls, a projector pulled beside it that makes or only hears
+speech); for a file that isn't a GGUF, the repo's own description in the files pulled beside it (diffusers'
 `model_index.json`, or `config.json`'s `architectures`). Nothing is stored: `fornax list`, the server and Fornax4j
 Studio read it again each time, so a file pulled before lists by what it is now. Detection is the default and
 `--kind` is never needed, but for a repo it tells wrongly, `--kind KIND` (`chat`, `vision`, `embedding`, `speech`,

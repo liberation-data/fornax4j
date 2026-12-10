@@ -84,6 +84,32 @@ class ModelKindsTest {
     }
 
     /**
+     * Beside a projector that only hears speech to transcribe it (Qwen3-ASR's qwen3a), a chat header is a transcriber,
+     * not a voice; in a repo's folder, the projector in that folder is the one read.
+     */
+    @Test void aTranscribersProjectorMakesItTranscriptionInItsOwnFolder() throws Exception {
+        byte[] qwen3 = GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+        Path asr = put("someone/asr-GGUF", "Q8_0/asr-Q8_0.gguf", qwen3);
+        put("someone/asr-GGUF", "Q8_0/mmproj-asr-F16.gguf", GgufHeaderTest.gguf("clip.has_audio_encoder", true,
+                "clip.projector_type", "qwen3a"));
+        assertEquals(Optional.of(Capability.TRANSCRIPTION), ModelKinds.use("someone/asr-GGUF", "Q8_0/asr-Q8_0.gguf", asr));
+        assertEquals(Optional.of(Kind.TRANSCRIPTION), ModelKinds.kind("someone/asr-GGUF", "Q8_0/asr-Q8_0.gguf", asr));
+    }
+
+    /** A folder that can't be listed, or isn't there, has no projector to say anything: the header's chat stands. */
+    @Test void aFolderThatCantBeReadHasNoProjector() throws Exception {
+        Path tts = put("someone/locked-GGUF", "tts-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "llama"));
+        put("someone/locked-GGUF", "mmproj-tts-F16.gguf", GgufHeaderTest.gguf("clip.has_gen_audio_encoder", true));
+        Path folder = tts.getParent();
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.speechProjector(folder));
+        assumeTrue(folder.toFile().setReadable(false), "permissions can't be changed here");
+        try { assertEquals(Optional.empty(), ModelKinds.speechProjector(folder)); }
+        finally { folder.toFile().setReadable(true); }
+        assertEquals(Optional.empty(), ModelKinds.speechProjector(dir.resolve("none")));
+        assertEquals(Optional.empty(), ModelKinds.speechProjector(null));
+    }
+
+    /**
      * The real files' headers, read where they are in this machine's cache (none is loaded): what they are as their
      * converters wrote them. Skipped for a file that isn't here.
      */

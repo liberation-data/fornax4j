@@ -333,6 +333,29 @@ public class GgufHeaderTest {
         assertFalse(h.containsKey("tokenizer.ggml.tokens"));
     }
 
+    /**
+     * Read over the network, the tags come before the tokenizer, as llama.cpp's converter writes them, so a read that
+     * stops at the tokenizer has them; one cut short inside them gives nothing. Tags that nest arrays, or claim more
+     * strings than the bytes hold, are a hostile header's: nothing either.
+     */
+    @Test void aHeaderFromAStreamHasItsTags() {
+        Predicate<String> tokenizer = k -> k.startsWith("tokenizer.");
+        byte[] tts = gguf("general.architecture", "gpt2", GgufHeader.TAGS, new String[]{"text-to-speech"},
+                "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[]{"a"});
+        var h = GgufHeader.readUntil(new ByteArrayInputStream(tts), tokenizer).orElseThrow();
+        assertEquals(List.of("text-to-speech"), h.get(GgufHeader.TAGS));
+        assertTrue(GgufHeader.speech(h));
+        int at = indexOf(tts, "text-to-speech".getBytes(StandardCharsets.US_ASCII)) + 4;
+        assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream(Arrays.copyOf(tts, at)), tokenizer));
+        for (int[] shape : new int[][]{{9, 1}, {8, Integer.MAX_VALUE}}) {   // nested arrays; strings the bytes don't hold
+            var b = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN);
+            byte[] key = GgufHeader.TAGS.getBytes(StandardCharsets.US_ASCII);
+            b.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(0).putLong(2);
+            b.putLong(key.length).put(key).putInt(9).putInt(shape[0]).putLong(shape[1]).putInt(9).putLong(1);
+            assertEquals(Optional.empty(), GgufHeader.readUntil(new ByteArrayInputStream(Arrays.copyOf(b.array(), b.position())), tokenizer));
+        }
+    }
+
     /** Tags that aren't a card's (too many, too long, not strings) are passed over, and the read goes on past them. */
     @Test void tagsThatArentACardsArePassedOver() throws Exception {
         String[] many = new String[257];

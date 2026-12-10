@@ -153,30 +153,36 @@ public final class ModelKinds {
     /**
      * What a repo's file is for, by the rule above, but for a catalogue set's file, which is the set's to say: its
      * header's use for a GGUF on disk, else its snapshot's description; empty when neither tells. A GGUF whose header
-     * says chat is speech when a projector beside it makes or only transcribes speech ({@link #speechProjector}), as
-     * llama.cpp tells a TTS model on a chat model's architecture whose card doesn't say (#711).
+     * says chat is speech, or transcription, when a projector beside it makes speech or only transcribes it
+     * ({@link #speechProjector}), as llama.cpp tells a TTS model on a chat model's architecture whose card doesn't say
+     * (#711).
      */
     public static Optional<Capability> use(String repo, String file, Path onDisk) {
         if (onDisk == null) return Optional.empty();
         if (GgufFiles.isGguf(file)) {
             var byHeader = use(repo + ":" + file, GgufHeader.read(onDisk));
-            if (byHeader.equals(Optional.of(Capability.CHAT)) && speechProjector(onDisk.toAbsolutePath().getParent()))
-                return Optional.of(Capability.SPEECH);
+            if (byHeader.equals(Optional.of(Capability.CHAT))) {
+                var byProjector = speechProjector(onDisk.toAbsolutePath().getParent());
+                if (byProjector.isPresent()) return byProjector;
+            }
             if (byHeader.isPresent()) return byHeader;
         }
         return config(snapshot(onDisk, file));
     }
 
     /**
-     * Whether a folder holds a projector ({@link GgufFiles#isAuxiliary}) that makes a speech model of the GGUF beside
-     * it ({@link GgufHeader#onlySpeech}). Only what was pulled is read: nothing is fetched.
+     * What a projector in a folder ({@link GgufFiles#isAuxiliary}) makes of the GGUF beside it when it is no chat
+     * model's ({@link GgufHeader#onlySpeech}): speech, for one that makes audio; transcription, for one that only hears
+     * it. Empty for none, and for a folder that can't be read. Only what was pulled is read: nothing is fetched.
      */
-    static boolean speechProjector(Path dir) {
-        if (dir == null || !Files.isDirectory(dir)) return false;
+    static Optional<Capability> speechProjector(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) return Optional.empty();
         try (var files = Files.list(dir)) {
-            return files.anyMatch(f -> GgufFiles.isAuxiliary(String.valueOf(f.getFileName())) && GgufHeader.onlySpeech(f));
+            return files.filter(f -> GgufFiles.isAuxiliary(String.valueOf(f.getFileName()))).map(GgufHeader::read)
+                    .filter(GgufHeader::onlySpeech).findFirst()
+                    .map(h -> Boolean.TRUE.equals(h.get("clip.has_gen_audio_encoder")) ? Capability.SPEECH : Capability.TRANSCRIPTION);
         } catch (IOException | RuntimeException e) {
-            return false;
+            return Optional.empty();
         }
     }
 
