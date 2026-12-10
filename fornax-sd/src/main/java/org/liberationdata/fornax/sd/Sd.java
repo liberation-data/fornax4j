@@ -39,7 +39,7 @@ public final class Sd {
     static final MethodHandle upscaler_opt_create = fn("sd_upscaler_opt_create", FunctionDescriptor.of(ADDRESS));
     static final MethodHandle upscale_opt_create = fn("sd_upscale_opt_create", FunctionDescriptor.of(ADDRESS));
     static final MethodHandle upscaler_get_scale = fn("sd_upscaler_get_scale", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-    static final MethodHandle upscaler_set_progress_callback =   // patch 0027
+    static final MethodHandle upscaler_set_progress_callback =   // sd.cpp's own since its #2539
             fn("sd_upscaler_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
     static final MethodHandle upscaler_cancel = fn("sd_upscaler_cancel", FunctionDescriptor.ofVoid(ADDRESS));   // patch 0028
     // context + generation
@@ -74,7 +74,7 @@ public final class Sd {
     static final MethodHandle tensor_byte_size = fn("sd_tensor_byte_size", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
     static final MethodHandle tensor_data = fn("sd_tensor_data", FunctionDescriptor.of(ADDRESS, ADDRESS));
     // callbacks
-    static final MethodHandle set_log_callback = fn("sd_set_log_callback", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
+    static final MethodHandle set_log_callback = fn("sd_set_log_callback", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS, JAVA_BOOLEAN));
     static final MethodHandle ctx_set_progress_callback =
             fn("sd_ctx_set_progress_callback", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
 
@@ -212,7 +212,8 @@ public final class Sd {
                     lookup.findStatic(Sd.class, "onProgress", MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class)),
                     FunctionDescriptor.ofVoid(ADDRESS, ADDRESS), Arena.global());
             PROGRESS_OPTIONS_ZERO = Arena.global().allocate(PROGRESS_OPTIONS);   // zeroed
-            set_log_callback.invokeExact(LOG_STUB, MemorySegment.NULL);
+            // false: called on the thread that logs, not from sd.cpp's output thread, which a JVM exit would wait on
+            set_log_callback.invokeExact(LOG_STUB, MemorySegment.NULL, false);
         } catch (Throwable t) { throw new ExceptionInInitializerError(t); }
     }
 

@@ -1,19 +1,20 @@
 diff --git a/src/core/ggml_extend.cpp b/src/core/ggml_extend.cpp
-index 52d9cfc..c6031fd 100644
+index 18ff5e8..2b6219d 100644
 --- a/src/core/ggml_extend.cpp
 +++ b/src/core/ggml_extend.cpp
-@@ -1,6 +1,8 @@
+@@ -1,7 +1,9 @@
  #include "core/ggml_extend.h"
  
 +#include <algorithm>
  #include <cmath>
+ #include <memory>
 +#include <cstdlib>
  #include <stdexcept>
  #include <utility>
  #include <vector>
-@@ -593,6 +595,29 @@ ggml_tensor* ggml_ext_cast_f32(GGMLRunnerContext* runner_ctx, ggml_tensor* a) {
-     }
+@@ -695,6 +697,29 @@ static ggml_tensor* ggml_ext_quantized_attention(GGMLRunnerContext* runner_ctx,
  }
+ #endif
  
 +// A split budget in FLOPs, 0 for no split. Set, the variable wins on any backend; 0, a negative or an unparsable value
 +// disables the split. Unset, the split is on only over Vulkan: it is there for amdgpu's 2 s job timeout, and elsewhere
@@ -41,7 +42,7 @@ index 52d9cfc..c6031fd 100644
  ggml_tensor* ggml_ext_attention_ext(GGMLRunnerContext* runner_ctx,
                                      ggml_tensor* q,
                                      ggml_tensor* k,
-@@ -690,11 +715,37 @@ ggml_tensor* ggml_ext_attention_ext(GGMLRunnerContext* runner_ctx,
+@@ -803,11 +828,37 @@ ggml_tensor* ggml_ext_attention_ext(GGMLRunnerContext* runner_ctx,
              mask_in = ggml_cast(ctx, mask_in, GGML_TYPE_F16);
          }
  
@@ -83,7 +84,7 @@ index 52d9cfc..c6031fd 100644
          if (kv_scale != 1.0f) {
              out = ggml_ext_scale(runner_ctx, out, 1.0f / kv_scale);
          }
-@@ -835,6 +886,45 @@ ggml_tensor* ggml_ext_timestep_embedding(GGMLRunnerContext* runner_ctx,
+@@ -1046,6 +1097,45 @@ ggml_tensor* ggml_ext_timestep_embedding(GGMLRunnerContext* runner_ctx,
      return ggml_timestep_embedding(ctx, timesteps, dim, max_period);
  }
  
@@ -130,18 +131,10 @@ index 52d9cfc..c6031fd 100644
      auto ctx = runner_ctx->ggml_ctx;
      while (tensors.size() > 1) {
 diff --git a/src/core/ggml_extend.h b/src/core/ggml_extend.h
-index 1f0a42c..57a162e 100644
+index f37fe74..5f22ba8 100644
 --- a/src/core/ggml_extend.h
 +++ b/src/core/ggml_extend.h
-@@ -2,6 +2,7 @@
- #define __SD_CORE_GGML_EXTEND_H__
- 
- #include <cstdint>
-+#include <functional>
- #include <vector>
- 
- #include "core/ggml_extensions.h"
-@@ -205,6 +206,13 @@ ggml_tensor* ggml_ext_timestep_embedding(GGMLRunnerContext* runner_ctx,
+@@ -265,6 +265,13 @@ ggml_tensor* ggml_ext_timestep_embedding(GGMLRunnerContext* runner_ctx,
  
  ggml_tensor* ggml_ext_vec_concat(GGMLRunnerContext* runner_ctx, std::vector<ggml_tensor*>& tensors, int dim);
  
@@ -156,7 +149,7 @@ index 1f0a42c..57a162e 100644
  ggml_tensor* ggml_ext_mul_mat_i8_tensorwise(GGMLRunnerContext* runner_ctx,
                                              ggml_tensor* weight,
 diff --git a/src/core/ggml_runner.cpp b/src/core/ggml_runner.cpp
-index b65c5ab..6da352c 100644
+index 6fbdb28..29467fe 100644
 --- a/src/core/ggml_runner.cpp
 +++ b/src/core/ggml_runner.cpp
 @@ -113,6 +113,10 @@ void GGMLRunner::prepare_build_in_tensor_after(ggml_cgraph* gf) {
@@ -171,20 +164,20 @@ index b65c5ab..6da352c 100644
          graph_size += weight_adapter->get_extra_graph_size();
      }
 diff --git a/src/core/ggml_runner.h b/src/core/ggml_runner.h
-index c18b92f..4c6c959 100644
+index f5b0a20..b859d43 100644
 --- a/src/core/ggml_runner.h
 +++ b/src/core/ggml_runner.h
-@@ -95,6 +95,8 @@ struct GGMLRunnerContext {
-     std::function<void(const std::string&, ggml_tensor*)> cache_tensor;
-     std::function<void(ggml_tensor*, const void*)> set_backend_tensor_data;
+@@ -98,6 +98,8 @@ struct GGMLRunnerContext {
      std::map<std::pair<ggml_tensor*, int>, ggml_tensor*> int8_convrot_cache;
+     // Attention mask -> its F16 copy and block classes for the quantized attention kernels.
+     std::map<std::pair<ggml_tensor*, int>, std::pair<ggml_tensor*, ggml_tensor*>> sage_mask_cache;
 +    // Row views made by ggml_ext_split_rows, per (input, rows): layers reading one input (q, k, v) share its chunks.
 +    std::map<std::pair<ggml_tensor*, int64_t>, std::vector<ggml_tensor*>> row_chunk_cache;
  
      void capture_tensor(const std::string& name, ggml_tensor* tensor) {
          if (debug_tensors == nullptr || tensor == nullptr) {
 diff --git a/src/model/common/block.hpp b/src/model/common/block.hpp
-index d8e193a..320cc01 100644
+index 66d26cf..1535a99 100644
 --- a/src/model/common/block.hpp
 +++ b/src/model/common/block.hpp
 @@ -1,6 +1,8 @@
@@ -233,19 +226,18 @@ index d8e193a..320cc01 100644
  };
  
 diff --git a/src/model/common/ggml_block.hpp b/src/model/common/ggml_block.hpp
-index 0342d6d..9b079cd 100644
+index edf86eb..3120544 100644
 --- a/src/model/common/ggml_block.hpp
 +++ b/src/model/common/ggml_block.hpp
-@@ -241,6 +241,12 @@ public:
+@@ -157,7 +157,10 @@ public:
      }
  
      ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x) override {
+-        return forward_rows(ctx, x, 0, out_features);
 +        // A long input is one long GPU dispatch; split its rows to stay inside driver watchdogs.
-+        auto out = ggml_ext_split_rows(ctx, x, 2.0 * in_features * out_features, [&](ggml_tensor* rows) { return forward_rows(ctx, rows); });
-+        return out != nullptr ? out : forward_rows(ctx, x);
-+    }
-+
-+    ggml_tensor* forward_rows(GGMLRunnerContext* ctx, ggml_tensor* x) {
-         const bool force_prec_f32 = ggml_ext_force_prec_f32(ctx, this->force_prec_f32, precision_flags);
-         ggml_tensor* w            = params["weight"];
-         const float scale         = ctx->linear_scale > 0.f ? ctx->linear_scale : this->scale;
++        auto out = ggml_ext_split_rows(ctx, x, 2.0 * in_features * out_features,
++                                       [&](ggml_tensor* rows) { return forward_rows(ctx, rows, 0, out_features); });
++        return out != nullptr ? out : forward_rows(ctx, x, 0, out_features);
+     }
+ 
+     ggml_tensor* forward_rows(GGMLRunnerContext* ctx, ggml_tensor* x, int64_t begin, int64_t end) {
