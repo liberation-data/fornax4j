@@ -199,7 +199,7 @@ its lip-sync shots with a vocals-only stem (split from the mix) and laid the ful
 Give a keyframe at the clip's size (for two-stage, the refine's, which is twice the draft's). stable-diffusion.cpp takes any
 other size: it crops the keyframe about its centre to the clip's shape, then scales it with Lanczos and antialiasing
 (Fornax4j's patch; upstream scales by nearest neighbour, which aliases fine patterns). Two-stage's draft halves the
-keyframe the same way.
+keyframe the same way, but its refine still scales by nearest neighbour, so a keyframe at the refine's size matters.
 
 LTX was trained on compressed frames. ComfyUI's LTX workflow passes each keyframe through H.264 at CRF 18 first, and
 Fornax4j's example can do the same (`-Ppreprocess=18`), though in tests it made no visible difference.

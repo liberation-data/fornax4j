@@ -90,6 +90,19 @@ int main(int argc, char ** argv) {
     std::printf("fit_keyframe same size: off by at most %d\n", off);
     CHECK(off <= 2);
 
+    // A narrower clip crops the frame about its centre first (crop_canvas): 17 x 16 keeps columns 7..23, an odd
+    // offset, so a crop from the left edge would come out inverted.
+    std::vector<uint8_t> narrow = fitted(helpers.str(), "fit_keyframe(image, 17, 16)", shape);
+    CHECK(shape[1] == 17 && shape[2] == 16);
+    CHECK(narrow.size() == 3 * 17 * 16);
+    off = 0;
+    for (size_t i = 0; i < narrow.size(); i++) {
+        int x = static_cast<int>(i / 3 % 17) + 7, y = static_cast<int>(i / 3 / 17), want = (x + y) % 2 ? 255 : 0;
+        off = std::max(off, std::abs(narrow[i] - want));
+    }
+    std::printf("fit_keyframe centre crop: off by at most %d\n", off);
+    CHECK(off <= 2);
+
     if (failures) return 1;
     std::printf("ltx_keyframe: ok\n");
     return 0;
