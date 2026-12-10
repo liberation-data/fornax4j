@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -240,6 +241,27 @@ public final class GgufHeader {
      */
     public static final Set<String> POOLING_ARCHITECTURES = Set.of("bert", "modern-bert", "nomic-bert", "nomic-bert-moe",
             "neo-bert", "jina-bert-v2", "jina-bert-v3", "eurobert");
+
+    /**
+     * llama.cpp's architectures with a learnt table of absolute positions ({@code position_embd}), one row for each
+     * position up to the {@code <arch>.context_length} it was trained for: BERT, GPT-2, StarCoder, MPT (where its GGUF
+     * has the table; the header alone can't say) and Kokoro's text encoder. Such a model has no position past that
+     * length, so a text longer than it is refused as too long ({@link #learntPositions}). Every other architecture
+     * places tokens by rotation (RoPE) or by bias (ALiBi), with no table, and is not held to its trained length here.
+     */
+    public static final Set<String> LEARNT_POSITION_ARCHITECTURES =
+            Set.of("bert", "gpt2", "starcoder", "mpt", "kokoro");
+
+    /**
+     * How many positions a model's metadata already {@link #read} has a learnt embedding for: its architecture's
+     * {@code <arch>.context_length} where that architecture has a table of them ({@link
+     * #LEARNT_POSITION_ARCHITECTURES}). Empty for any other architecture, or a header that doesn't say.
+     */
+    public static OptionalInt learntPositions(Map<String, Object> h) {
+        return h.get("general.architecture") instanceof String arch && LEARNT_POSITION_ARCHITECTURES.contains(arch)
+                && h.get(arch + ".context_length") instanceof Number n && n.longValue() > 0
+                ? OptionalInt.of((int) Math.min(n.longValue(), Integer.MAX_VALUE)) : OptionalInt.empty();
+    }
 
     /**
      * The architecture of a text encoder that pools ({@link #POOLING_ARCHITECTURES}) whose header sets no pooling type

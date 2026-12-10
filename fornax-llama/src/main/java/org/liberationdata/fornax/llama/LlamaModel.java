@@ -18,6 +18,7 @@ import org.liberationdata.fornax.WorkerCrashedException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
 
@@ -39,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -727,7 +729,8 @@ public final class LlamaModel implements FailableModel {
      * A model loaded for chat, embeddings or reranking (see {@link Mode}).
      * @param gpuLayers -1 offloads every layer. @param contextSize 0 uses the model's trained context. In EMBED and
      *        RERANK it is also the largest batch: the most tokens one text (or query and document) can have, and the
-     *        most that go through the model at once (the context starts smaller and grows; see {@link #defaultContext}).
+     *        most that go through the model at once (the context starts smaller and grows; see {@link #defaultContext}). A
+     *        model with a learnt position table (BERT) gets no more than its own context length, whatever is asked.
      */
     public LlamaModel(String ggufPath, int gpuLayers, int contextSize, Mode mode) {
         this(ggufPath, null, mode, gpuLayers, contextSize, defaultWorker(ggufPath), true);
@@ -748,6 +751,22 @@ public final class LlamaModel implements FailableModel {
      * context (not the weights), well under 0.1 s, and it never shrinks. Pass a contextSize for longer texts.
      */
     public static int defaultContext(Mode mode) { return mode == Mode.CHAT ? 8192 : 2048; }
+
+    /**
+     * The largest context a pooled (EMBED or RERANK) model is given: contextSize, but no more than the positions a
+     * model with a learnt position table has ({@link GgufHeader#learntPositions}), as BERT's
+     * {@code bert.context_length} (often 512). Such a model learnt one position embedding for each token up to that
+     * length and has none past it, so a longer text is refused as too long, as any text longer than the context is.
+     * llama.cpp pools any architecture whose GGUF sets a pooling type, so the rule goes by architecture, not by BERT
+     * alone. Other architectures place tokens by rotation or bias, with no such table, so theirs is left as asked. 0
+     * or less (the model's own, its trained length) is kept, and so is the size asked for a file whose header can't be
+     * read.
+     */
+    static int pooledContext(String ggufPath, int contextSize) {
+        if (contextSize <= 0) return contextSize;
+        OptionalInt positions = GgufHeader.learntPositions(GgufHeader.read(Path.of(ggufPath)));
+        return positions.isPresent() ? Math.min(contextSize, positions.getAsInt()) : contextSize;
+    }
 
     /**
      * A chat model that runs up to {@code slots} requests at once, decoding them together (continuous batching, as
@@ -861,8 +880,8 @@ public final class LlamaModel implements FailableModel {
         batcher = null;
         try (Arena a = Arena.ofConfined()) {
             if (mode != Mode.CHAT) {
-                handle = (MemorySegment) N.CREATE_POOLED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize,
-                        mode == Mode.RERANK ? 1 : 0);
+                handle = (MemorySegment) N.CREATE_POOLED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
+                        pooledContext(ggufPath, contextSize), mode == Mode.RERANK ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_pooled: " + error());
             } else {
                 handle = mmprojPath == null
