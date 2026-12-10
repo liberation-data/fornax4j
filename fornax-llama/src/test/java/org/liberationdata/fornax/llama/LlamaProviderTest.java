@@ -495,8 +495,9 @@ class LlamaProviderTest {
      */
     @Test
     void theRuntimesKnownEmbeddingsAreLlamasWeights() {
-        // nomic-embed-text added (#745), Qwen3 Embedding still the default where a caller names none
-        List<String> names = List.of("nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3");
+        // MiniLM, BGE small and nomic-embed-text added, smallest first (#745), Qwen3 Embedding still the default where
+        // a caller names none
+        List<String> names = List.of("all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3");
         var refs = new java.util.LinkedHashMap<String, String>();
         var hashes = new java.util.HashMap<String, String>();
         for (String name : names) {

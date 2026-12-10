@@ -28,9 +28,9 @@
   }, {
     "id" : "embeddings",
     "label" : "Embeddings",
-    "count" : 3
+    "count" : 5
   } ],
-  "featured" : [ "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3-0.6b", "hy-mt3-7b", "gpt-oss-120b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b", "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo", "ltx-2.5-distilled", "ltx-2.5-dev", "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3" ],
+  "featured" : [ "qwen3-4b", "gpt-oss-20b", "qwen3-coder-30b", "qwen3-0.6b", "hy-mt3-7b", "gpt-oss-120b", "qwen3.5-9b", "gemma4-26b", "qwen3.8-27b", "qwen3-vl-4b", "glm-ocr", "lightonocr-2-1b", "gemma4-e4b", "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo", "ltx-2.5-distilled", "ltx-2.5-dev", "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2", "all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3" ],
   "models" : [ {
     "id" : "qwen3-0.6b",
     "aliases" : [ ],
@@ -894,6 +894,78 @@
       "bytes" : 32953136579,
       "basis" : "measured",
       "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "all-minilm-l6-v2",
+    "aliases" : [ ],
+    "title" : "all-MiniLM-L6-v2",
+    "kind" : "embedding",
+    "engine" : {
+      "id" : "llama.cpp",
+      "name" : "llama.cpp",
+      "module" : "fornax-llama"
+    },
+    "line" : "Small English embeddings for short passages, about 256 tokens.",
+    "capabilities" : [ "embedding" ],
+    "segments" : [ "embeddings" ],
+    "featured" : true,
+    "gated" : false,
+    "license" : {
+      "name" : "apache-2.0",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "leliuga/all-MiniLM-L6-v2-GGUF",
+      "revision" : "ddf2e25d5b8530422e7b14aa39f33a657ff9aec0"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "leliuga/all-MiniLM-L6-v2-GGUF",
+      "file" : "all-MiniLM-L6-v2.Q8_0.gguf",
+      "revision" : "ddf2e25d5b8530422e7b14aa39f33a657ff9aec0",
+      "bytes" : 25008064
+    } ],
+    "downloadBytes" : 25008064,
+    "memory" : {
+      "bytes" : 30009677,
+      "basis" : "estimate",
+      "note" : "estimate: 1.2 × the download"
+    }
+  }, {
+    "id" : "bge-small-en-v1.5",
+    "aliases" : [ ],
+    "title" : "BGE small (English) v1.5",
+    "kind" : "embedding",
+    "engine" : {
+      "id" : "llama.cpp",
+      "name" : "llama.cpp",
+      "module" : "fornax-llama"
+    },
+    "line" : "Small English embeddings for search, up to 512 tokens.",
+    "capabilities" : [ "embedding" ],
+    "segments" : [ "embeddings" ],
+    "featured" : true,
+    "gated" : false,
+    "license" : {
+      "name" : "mit",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "ggml-org/bge-small-en-v1.5-Q8_0-GGUF",
+      "revision" : "f2068edd9b54f2a369549ccc71f70ed273a2a801"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "ggml-org/bge-small-en-v1.5-Q8_0-GGUF",
+      "file" : "bge-small-en-v1.5-q8_0.gguf",
+      "revision" : "f2068edd9b54f2a369549ccc71f70ed273a2a801",
+      "bytes" : 36685152
+    } ],
+    "downloadBytes" : 36685152,
+    "memory" : {
+      "bytes" : 44022182,
+      "basis" : "estimate",
+      "note" : "estimate: 1.2 × the download"
     }
   }, {
     "id" : "nomic-embed-text-v1.5",
@@ -2340,6 +2412,12 @@
         "bge-m3-q8_0.gguf" : 634553760
       }
     },
+    "ggml-org/bge-small-en-v1.5-Q8_0-GGUF@f2068edd9b54f2a369549ccc71f70ed273a2a801" : {
+      "license" : "mit",
+      "files" : {
+        "bge-small-en-v1.5-q8_0.gguf" : 36685152
+      }
+    },
     "ggml-org/gemma-4-E4B-it-GGUF@8903cb408c7df39cde2ed15fac397e6d7be92951" : {
       "license" : "apache-2.0",
       "files" : {
@@ -2363,6 +2441,12 @@
       "license" : "mit",
       "files" : {
         "ggml-silero-v6.2.0.bin" : 885098
+      }
+    },
+    "leliuga/all-MiniLM-L6-v2-GGUF@ddf2e25d5b8530422e7b14aa39f33a657ff9aec0" : {
+      "license" : "apache-2.0",
+      "files" : {
+        "all-MiniLM-L6-v2.Q8_0.gguf" : 25008064
       }
     },
     "llamaindex/OCRia-1-GGUF@95798d024f7142f49de8ac9806cf7610b1d41c75" : {

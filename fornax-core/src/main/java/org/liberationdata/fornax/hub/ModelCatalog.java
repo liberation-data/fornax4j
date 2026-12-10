@@ -65,6 +65,10 @@ public final class ModelCatalog {
     private static final At LIGHTON_OCR = new At("ggml-org/LightOnOCR-2-1B-GGUF", "7d4daf70c2856a155b1413def00f4ae59843a9cf");
     private static final At MEDGEMMA = new At("unsloth/medgemma-1.5-4b-it-GGUF", "3855f948626b7ae42bccd082757f15078c53e758");
     private static final At OCRIA = new At("llamaindex/OCRia-1-GGUF", "95798d024f7142f49de8ac9806cf7610b1d41c75");
+    private static final At ALL_MINILM =
+            new At("leliuga/all-MiniLM-L6-v2-GGUF", "ddf2e25d5b8530422e7b14aa39f33a657ff9aec0");
+    private static final At BGE_SMALL =
+            new At("ggml-org/bge-small-en-v1.5-Q8_0-GGUF", "f2068edd9b54f2a369549ccc71f70ed273a2a801");
     private static final At NOMIC_EMBED = new At("nomic-ai/nomic-embed-text-v1.5-GGUF", "0188c9bf409793f810680a5a431e7b899c46104c");
     private static final At QWEN3_EMBEDDING = new At("Qwen/Qwen3-Embedding-0.6B-GGUF", "370f27d7550e0def9b39c1f16d3fbaa13aa67728");
     private static final At BGE_M3 = new At("ggml-org/bge-m3-Q8_0-GGUF", "9eba04c5d75ba5a1595e45de734d36bef4e5cb98");
@@ -160,6 +164,8 @@ public final class ModelCatalog {
             Map.entry("gemma4-26b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
             Map.entry("qwen3.8-27b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
             Map.entry("inkling-2-mini", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
+            Map.entry("all-minilm-l6-v2", EnumSet.of(EMBEDDING)),
+            Map.entry("bge-small-en-v1.5", EnumSet.of(EMBEDDING)),
             Map.entry("nomic-embed-text-v1.5", EnumSet.of(EMBEDDING)),
             Map.entry("qwen3-embedding-0.6b", EnumSet.of(EMBEDDING)),
             Map.entry("bge-m3", EnumSet.of(EMBEDDING)),
@@ -398,12 +404,19 @@ public final class ModelCatalog {
                         INKLING_2_MINI.part("mmproj", "mmproj-Inkling-2-Mini-Q8_0.gguf", "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb"))))
             l.add(ModelSet.of(v.id(), Kind.VISION, v.title(), "llama.cpp", v.gguf(), v.mmproj()).withAliases("vision:" + v.id()));
 
-        // embeddings (llama.cpp, pooled): LlamaModel.Weights.NOMIC_EMBED_TEXT_V1_5,
-        // QWEN3_EMBEDDING_0_6B and BGE_M3, which LocalRuntime.EMBEDDINGS reads from here;
-        // loaded by name through LocalModels' embeddings, not as a set. nomic-embed-text (Apache-2.0, 137M, #745),
-        // English, 768 dimensions, with search_query: / search_document: prefixes; then the multilingual ones, Qwen3
+        // embeddings (llama.cpp, pooled): LlamaModel.Weights.ALL_MINILM_L6_V2, BGE_SMALL_EN_V1_5,
+        // NOMIC_EMBED_TEXT_V1_5, QWEN3_EMBEDDING_0_6B and BGE_M3, which LocalRuntime.EMBEDDINGS reads from here;
+        // loaded by name through LocalModels' embeddings, not as a set. Smallest first (#745): MiniLM (Apache-2.0, 22M
+        // parameters) and BGE small (MIT, 33M), English, 384 dimensions, no prefixes; nomic-embed-text (Apache-2.0,
+        // 137M), English, 768, with search_query: / search_document: prefixes; then the multilingual ones, Qwen3
         // Embedding (Apache-2.0), the default, which takes an instruction on queries, and BGE-M3 (MIT), which takes no
         // prefix, and puts a text and its translation close
+        l.add(ModelSet.of("all-minilm-l6-v2", Kind.EMBEDDING, "all-MiniLM-L6-v2", "llama.cpp",
+                ALL_MINILM.part("gguf", "all-MiniLM-L6-v2.Q8_0.gguf",
+                        "e5ec722e8c82dc4ffaf965175ca472f5da3f97b695590b5b0780bdbfa29bcaf3")));
+        l.add(ModelSet.of("bge-small-en-v1.5", Kind.EMBEDDING, "BGE small (English) v1.5", "llama.cpp",
+                BGE_SMALL.part("gguf", "bge-small-en-v1.5-q8_0.gguf",
+                        "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804")));
         l.add(ModelSet.of("nomic-embed-text-v1.5", Kind.EMBEDDING, "nomic-embed-text v1.5", "llama.cpp",
                 NOMIC_EMBED.part("gguf", "nomic-embed-text-v1.5.Q8_0.gguf", "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7")));
         l.add(ModelSet.of("qwen3-embedding-0.6b", Kind.EMBEDDING, "Qwen3 Embedding 0.6B", "llama.cpp",
