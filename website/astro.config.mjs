@@ -70,6 +70,7 @@ export default defineConfig({
                         { slug: 'docs/guides/cli', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/claude-code' },
                         { slug: 'docs/guides/openai-server', badge: { text: 'Next', variant: 'default' } },
+                        { slug: 'docs/guides/server-plugins', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/fornax-api', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/model-pool' },
                         { slug: 'docs/guides/threading', badge: { text: 'Next', variant: 'default' } },

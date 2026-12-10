@@ -304,6 +304,13 @@ interface Engines extends AutoCloseable {
      */
     String defaultModel(Capability use);
 
+    /**
+     * The in-process providers the routes run on, over one model pool, in the order made: what a plugin's
+     * {@code Fornax} runs on ({@code PluginContext.fornax()}), so that it shares the loaded models and the memory
+     * budget. Empty for a stand-in with none.
+     */
+    default List<LocalProvider> providers() { return List.of(); }
+
     @Override void close();
 
     /**

@@ -431,7 +431,15 @@ class StubEngines implements Engines {
         };
     }
 
+    /** The in-process providers a plugin's Fornax runs on: none unless a test sets them. */
+    volatile List<LocalProvider> providers = List.of();
+    /** Told as the engines close (a plugin test's events), or null. */
+    volatile List<String> closeEvents;
+
+    @Override public List<LocalProvider> providers() { return providers; }
+
     @Override public void close() {
+        if (closeEvents != null) closeEvents.add("engines closed");
         closed = true;
         if (closeFails != null) throw closeFails;
     }

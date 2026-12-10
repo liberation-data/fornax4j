@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.api;
 
+import org.liberationdata.fornax.api.internal.Hosting;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -50,10 +51,32 @@ public final class Fornax implements AutoCloseable {
     private List<LocalProvider> providers;   // found on first in-process use
     private SharedState shared;   // what those providers share: made with them, closed after them
     private volatile boolean closed;   // read unsynchronized by takesContextSizes and reportsIdleTimeout
+    /** Over a host's providers ({@link Hosting}), which {@link #close} leaves to the host. */
+    private final boolean hosted;
+
+    static {
+        Hosting.install(new Hosting.Access() {
+            @Override public Fornax over(List<? extends LocalProvider> providers) { return new Fornax(providers); }
+
+            @Override public void end(Fornax fornax) {
+                if (!fornax.hosted) throw new IllegalArgumentException("not a hosted Fornax");
+                synchronized (fornax) { fornax.closed = true; }
+            }
+        });
+    }
 
     private Fornax(FornaxConfig config, ClassLoader loader) {
         this.config = Objects.requireNonNull(config, "config");
         this.loader = loader;
+        this.hosted = false;
+    }
+
+    /** In-process, over the providers a host made and closes ({@link Hosting#over}). */
+    private Fornax(List<? extends LocalProvider> providers) {
+        this.config = FornaxConfig.local();
+        this.loader = null;
+        this.providers = List.copyOf(providers);
+        this.hosted = true;
     }
 
     /** Configured from system properties and the environment ({@link FornaxConfig#fromEnvironment()}). */
@@ -469,9 +492,10 @@ public final class Fornax implements AutoCloseable {
     /**
      * Closes the engines here, which cuts off their calls under way, then what they share (their models' pool, which
      * unloads what they loaded), and cuts off calls under way on servers. Models opened from it can't be used after.
+     * One a Fornax4j Server gives a plugin ({@code PluginContext.fornax()}) is the server's: closing it does nothing.
      */
     @Override public synchronized void close() {
-        if (closed) return;
+        if (closed || hosted) return;   // a host's: it closes the providers, and ends this (Hosting.end)
         closed = true;
         RuntimeException first = providers == null ? null : shared.closeAfter(providers);
         for (RemoteServer s : servers.values()) s.close();

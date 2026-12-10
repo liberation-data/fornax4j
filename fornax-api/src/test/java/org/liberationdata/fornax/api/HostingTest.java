@@ -1,0 +1,47 @@
+package org.liberationdata.fornax.api;
+
+import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.internal.Hosting;
+import org.liberationdata.fornax.api.internal.SharedState;
+import org.liberationdata.fornax.api.spi.LocalProvider;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** A {@code Fornax} over a host's providers ({@link Hosting}): what a server plugin is given. */
+class HostingTest {
+
+    @Test void itRunsOnTheHostsProvidersAndNeverClosesThem() {
+        SharedState state = new SharedState();
+        LocalProvider provider = new FakeProvider.Factory().create(FornaxConfig.local(), state);
+        int before = FakeProvider.closed.get();
+        Fornax fornax = Hosting.over(List.of(provider));
+        assertEquals(List.of("echo"), fornax.models().stream().map(ModelInfo::id).toList());
+        assertEquals("hi", fornax.chat("echo").chat(List.of(Message.user("hi"))).text());
+        fornax.close();   // the host's: nothing closes
+        assertEquals(before, FakeProvider.closed.get());
+        assertEquals(List.of("echo"), fornax.models().stream().map(ModelInfo::id).toList(), "still open");
+
+        Hosting.end(fornax);
+        var e = assertThrows(IllegalStateException.class, fornax::models);
+        assertEquals("this Fornax is closed", e.getMessage());
+        assertEquals(before, FakeProvider.closed.get(), "ending it leaves the providers to the host");
+        state.closeAfter(List.of(provider));
+    }
+
+    @Test void onlyAHostedOneIsEndedSo() {
+        try (Fornax own = Fornax.open(FornaxConfig.local())) {
+            assertThrows(IllegalArgumentException.class, () -> Hosting.end(own));
+        }
+    }
+
+    @Test void theAccessIsGivenOnce() {
+        Hosting.over(List.of());   // Fornax loaded: its access given
+        assertThrows(IllegalStateException.class, () -> Hosting.install(new Hosting.Access() {
+            @Override public Fornax over(List<? extends LocalProvider> providers) { return null; }
+
+            @Override public void end(Fornax fornax) {}
+        }));
+    }
+}

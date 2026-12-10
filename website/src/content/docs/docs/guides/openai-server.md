@@ -137,7 +137,7 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"idle_minutes": 15, "devices": [...], "video": true, "budget": {...}}`: `load` is
+"idle_minutes": 15, "devices": [...], "video": true, "budget": {...}, "plugins": [...]}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
 [context size](#context-size) and the estimate route answers, `idle_minutes` how long a model stays loaded unused
@@ -148,6 +148,8 @@ before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which ne
 read) and `reason`, the figures it came from, as the server's first lines say it too:
 `{"bytes": 69515984896, "source": "machine", "reason": "the GPU's share of it (VRAM and GTT), 64.7 GB, within this
 machine's 121.5 GB less the 16 GB floor"}`.
+`plugins` lists the [plugins](/docs/guides/server-plugins/) it runs, each `{"name", "version", "url"}` (`url` where
+its own listener serves, `null` for none; `version` `null` where it doesn't say), `[]` for none.
 `devices` names the devices models run on, as `fornax info` does, each as
 
 ```json
@@ -954,6 +956,8 @@ fornax server [-m MODEL]... [options]
   --keys FILE          take the named keys in FILE, made with fornax server keys add (default
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
+  --plugins FILE       load the plugins FILE lists, each jar pinned by its SHA-256, into this process,
+                       sharing its models (default: none); see the server guide's Plugins
   --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
                        models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
                        free-memory floor, within what its GPU may hold; 24 where it can't be read)
@@ -1105,6 +1109,12 @@ FORNAX_OPTS=-Dsun.net.httpserver.maxReqTime=600 fornax server -m qwen3-4b
 
 Leave `sun.net.httpserver.maxRspTime` unset: its clock runs from the request's end to the reply's, so it would cut
 off a long stream, or a request waiting for a model to load.
+
+## Plugins
+
+A plugin runs inside the server's process and uses the server's loaded models and memory budget, rather than a second
+process that loads the same models again: a protocol or an endpoint added without forking the server. Nothing loads
+unless `--plugins FILE` lists it, with its jar's SHA-256. See [Server plugins](/docs/guides/server-plugins/).
 
 ## Who may call it
 

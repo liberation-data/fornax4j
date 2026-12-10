@@ -25,7 +25,7 @@ import java.util.Set;
  * ({@link org.liberationdata.fornax.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins");
     static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
@@ -65,6 +65,8 @@ final class Server {
               --keys FILE          take the named keys in FILE, made with fornax server keys add (default
                                    FORNAX_KEYS_FILE, if set); with --api-key, either works
               --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
+              --plugins FILE       load the plugins FILE lists, each jar pinned by its SHA-256, into this process,
+                                   sharing its models (default: none); see the server guide's Plugins
               --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
                                    models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
                                    free-memory floor, within what its GPU may hold; 24 where it can't be read)
@@ -178,6 +180,8 @@ final class Server {
         String key = a.option("api-key", System.getenv("FORNAX_API_KEY"));
         String keys = a.option("keys", blankAsNone(System.getenv(Keys.ENV)));
         if (keys != null && keys.isBlank()) throw new UsageException("--keys needs a file");
+        String plugins = a.option("plugins", null);
+        if (plugins != null && plugins.isBlank()) throw new UsageException("--plugins needs a file");
         // not given: worked out from this machine, as the server's own default is, and said at start
         Budget chosen = a.option("budget-gb", null) == null ? Budget.ofThisMachine() : null;
         if (chosen == null) {
@@ -211,6 +215,7 @@ final class Server {
         var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub)
                 .budget(chosen).pinCapBytes(pinCap).loading(loading).dataDir(dataDir)
                 .keysFile(keys == null ? null : Path.of(keys))
+                .plugins(plugins == null ? null : Path.of(plugins))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads"))
