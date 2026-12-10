@@ -60,6 +60,27 @@ class ContentTokensTest {
         assertEquals(0, ContentTokens.within(tokens, "ab").size(), "content shorter than the U+FFFD");
     }
 
+    /**
+     * A character's tokens end with it however many it takes, an empty one among them, and a start cut short by a
+     * non-continuation byte is one U+FFFD for the bytes taken (a 4-byte start with 2 of them: 3 bytes); a lead no
+     * character starts with (0xF8) and tokens whose bytes aren't byte values take their place in the text too (#688).
+     */
+    @Test void aCharacterOfSeveralTokensEndsTogether() {
+        ContentTokens lp = new ContentTokens();
+        lp.add("[" + bytesToken(0xF0) + ", " + bytesToken() + ", " + bytesToken(0x9F, 0x98) + ", " + bytesToken(0x80) + "]");
+        assertEquals(4, lp.sent("\uD83D\uDE00").size(), "a 4-byte character: its tokens end with the last");
+
+        ContentTokens cut = new ContentTokens();
+        cut.add("[" + bytesToken(0xF0, 0x9F) + ", " + bytesToken(0xF8) + ", " + token("a", -0.1) + "]");
+        assertEquals(1, cut.sent("\uFFFD").size(), "F0 9F, cut short by 0xF8: one U+FFFD");
+        assertEquals(1, cut.sent("\uFFFD").size(), "0xF8 can't start a character: another");
+        assertEquals(1, cut.sent("a").size());
+
+        Object odd = Json.parse("[{\"token\": \"x\", \"logprob\": -1, \"bytes\": [300], \"top_logprobs\": []}, "
+                + token("ab", -0.1) + "]");
+        assertEquals(2, ContentTokens.within(odd, "ab").size(), "bytes that aren't byte values are none");
+    }
+
     /** Not streamed, the tokens whole in the content are kept: those a stop sequence cut, even in part, aren't (#667). */
     @Test void withinKeepsTheTokensTheContentHolds() {
         Object tokens = Json.parse("[" + token("ab", -0.1) + ", " + SPLIT.substring(1, SPLIT.length() - 1) + "]");
