@@ -389,4 +389,40 @@ public class GgufHeaderTest {
         assertFalse(GgufHeader.speech(GgufHeader.read(write("chat.gguf", gguf("general.architecture", "qwen3",
                 GgufHeader.TAGS, new String[]{"text-generation"})))));
     }
+
+    /** Keeping the tags must leave the byte count right: the tensors' table after them, and where their data begins. */
+    @Test void tagsLeaveTheTensorsAndTheDataStartRight() throws Exception {
+        byte[] head = gguf("general.architecture", "gpt2", GgufHeader.TAGS, new String[]{"text-to-speech", "speech"},
+                "tokenizer.ggml.tokens", new String[]{"a", "b"});
+        var out = new ByteArrayOutputStream();
+        head[8] = 1;   // one tensor
+        out.writeBytes(head);
+        string(out, "blk.0.a");
+        out.writeBytes(le(4).putInt(1).array());       // one dimension
+        out.writeBytes(le(8).putLong(8).array());
+        out.writeBytes(le(4).putInt(0).array());       // type
+        out.writeBytes(le(8).putLong(96).array());     // offset
+        var c = GgufHeader.contents(write("t.gguf", out.toByteArray()));
+        assertEquals(List.of("text-to-speech", "speech"), c.metadata().get(GgufHeader.TAGS));
+        assertEquals(List.of(new GgufHeader.Tensor("blk.0.a", 0, 96)), c.tensors());
+        assertEquals(Math.ceilDiv(out.size(), 32) * 32L, c.dataStart());
+    }
+
+    /** An empty tags array, one with an entry that isn't UTF-8, and a key repeated: none breaks the read after it. */
+    @Test void emptyBadlyEncodedAndRepeatedTagsAreRead() throws Exception {
+        var h = GgufHeader.read(write("e.gguf", gguf(GgufHeader.TAGS, new String[0], "general.architecture", "qwen3")));
+        assertEquals(List.of(), h.get(GgufHeader.TAGS));
+        assertEquals("qwen3", h.get("general.architecture"));
+        assertFalse(GgufHeader.speech(h));
+        byte[] bad = gguf(GgufHeader.TAGS, new String[]{"text-to-speech", "@@@@"}, "general.architecture", "qwen3");
+        int at = indexOf(bad, "@@@@".getBytes(StandardCharsets.US_ASCII));
+        for (int i = 0; i < 4; i++) bad[at + i] = (byte) 0xff;
+        h = GgufHeader.read(write("bad.gguf", bad));
+        assertEquals(2, ((List<?>) h.get(GgufHeader.TAGS)).size());
+        assertEquals("qwen3", h.get("general.architecture"));
+        h = GgufHeader.read(write("twice.gguf", gguf(GgufHeader.TAGS, new String[]{"text-to-speech"},
+                GgufHeader.TAGS, new String[]{"text-generation"}, "general.architecture", "qwen3")));
+        assertEquals(List.of("text-generation"), h.get(GgufHeader.TAGS));
+        assertFalse(GgufHeader.speech(h));
+    }
 }
