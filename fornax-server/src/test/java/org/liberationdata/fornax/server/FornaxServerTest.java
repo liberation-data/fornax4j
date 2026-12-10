@@ -1534,13 +1534,19 @@ class FornaxServerTest {
         // the samples an in-process Speaker gives at that rate: the same resampling, on the same 16-bit grid
         assertArrayEquals(org.liberationdata.fornax.api.internal.Resampling.speech(engines.speech, 16000).samples(), heard.samples());
         assertEquals(1601, heard.samples().length, "2401 samples at 24 kHz, the last one kept");
-        for (String bad : List.of("0", "7999", "48001", "16000.5", "\"16000\"")) {
+        // a whole number, as the server's other whole numbers are (16000.0 too), checked before the model loads
+        engines.requests.clear();
+        for (String bad : List.of("0", "-16000", "7999", "48001", "4294983296", "16000.5", "16000.0", "1e309", "true", "\"16000\"")) {
             var x = post("/v1/audio/speech", "{\"input\": \"Hi\", \"sample_rate\": " + bad + "}");
             assertEquals(400, x.statusCode(), bad);
             assertEquals("sample_rate", get(json(x), "error", "param"), bad);
         }
+        assertEquals(List.of(), engines.requests, "refused before the model is asked");
+        assertEquals("sample_rate must be from 8000 to 48000",
+                get(json(post("/v1/audio/speech", "{\"input\": \"Hi\", \"sample_rate\": 7999}")), "error", "message"),
+                "as Speaker.speak words it");
         assertEquals(200, post("/v1/audio/speech", "{\"input\": \"Hi\", \"sample_rate\": 8000}").statusCode());
-        assertEquals(200, post("/v1/audio/speech", "{\"input\": \"Hi\", \"sample_rate\": 48000.0}").statusCode());
+        assertEquals(200, post("/v1/audio/speech", "{\"input\": \"Hi\", \"sample_rate\": 48000}").statusCode());
     }
 
     @Test void transcriptions() throws Exception {

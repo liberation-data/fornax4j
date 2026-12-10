@@ -101,9 +101,10 @@ import java.util.function.Consumer;
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein]), answered as {@code /v1/images/generations} is</li>
- *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked) and {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a
- *       Whisper model, with times (verbose_json's segments and words, srt, vtt), or a Qwen3-ASR or LFM3-Audio set, as
- *       text alone, LFM3-Audio's with a language if asked ({@code refuseTimes})</li>
+ *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked) and
+ *       {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a Whisper model, with times (verbose_json's
+ *       segments and words, srt, vtt), or a Qwen3-ASR or LFM3-Audio set, as text alone, LFM3-Audio's with a language if
+ *       asked ({@code refuseTimes})</li>
  *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
  *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
  *   <li>{@code POST /v1/audio/songs}: a song from a prompt (its style) and lyrics, by a catalogue song set
@@ -1163,7 +1164,7 @@ public final class FornaxServer implements AutoCloseable {
     /** The most characters {@code /v1/audio/speech} speaks in one request, as OpenAI's ({@link Requests#MAX_SPEECH_INPUT}). */
     static final int MAX_SPEECH_INPUT = Requests.MAX_SPEECH_INPUT;
 
-    /** Its input, voice and speed checked as fornax-api's clients and in-process speakers check them ({@link Requests}). */
+    /** Its input, voice, speed and rate checked as fornax-api's clients and in-process speakers check them ({@link Requests}). */
     private void speech(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         Object text = body.get("input");
@@ -1179,12 +1180,10 @@ public final class FornaxServer implements AutoCloseable {
             throw ApiError.badRequest("speed must be from 0.25 to 4", "speed");
         float pace = speed == null ? 0 : ProviderEngines.checkedField("speed", () -> Requests.speed(((Number) speed).floatValue()));
         Object sampleRate = body.get("sample_rate");
-        // Fornax4j's own, past OpenAI's: speech at this rate rather than the model's, as Speaker.speak gives it in-process
-        String rateRange = "sample_rate must be a whole number from " + Requests.MIN_SPEECH_RATE + " to " + Requests.MAX_SPEECH_RATE;
-        if (sampleRate != null && !(sampleRate instanceof Number n && n.doubleValue() == Math.rint(n.doubleValue())
-                && n.doubleValue() >= Requests.MIN_SPEECH_RATE && n.doubleValue() <= Requests.MAX_SPEECH_RATE))
-            throw ApiError.badRequest(rateRange, "sample_rate");
-        int rate = sampleRate == null ? 0 : ((Number) sampleRate).intValue();
+        // Fornax4j's own, past OpenAI's: speech at this rate rather than the model's, as Speaker.speak gives it in-process.
+        // 0, the Java API's "the model's own rate", is asked for by leaving it out.
+        long wholeRate = sampleRate == null ? 0 : ChatRequest.whole(sampleRate, "sample_rate", 1, Integer.MAX_VALUE);
+        int rate = ProviderEngines.checkedField("sample_rate", () -> Requests.speechRate((int) wholeRate));
         ProviderEngines.checkField("voice", () -> Requests.voice((String) voice));
         Speech speech = Resampling.speech(engines.speak(model, input, (String) voice, pace), rate);
         send(ex, 200, "audio/wav", Wav.stereo16(speech));

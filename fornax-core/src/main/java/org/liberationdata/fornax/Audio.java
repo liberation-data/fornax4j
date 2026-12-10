@@ -1,7 +1,7 @@
 package org.liberationdata.fornax;
 
-import org.liberationdata.fornax.api.internal.Resampling;
 import org.liberationdata.fornax.api.Track;
+import org.liberationdata.fornax.api.internal.Resampling;
 import org.liberationdata.fornax.api.internal.Wav;
 
 import java.io.File;
