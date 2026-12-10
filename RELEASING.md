@@ -37,8 +37,9 @@ run again on the same tag.
 **Before the approval,** the release workflow's `gradle-deps` job fetches every plugin and dependency the upload job
 builds with and caches them for the run; the upload job builds from that cache offline. When `gradle-deps` fails,
 Maven Central or its mirror refused the runner four times (its log shows what they answered): re-run it, which costs no
-approval. The cache lasts as long as the run's other caches (7 days unused), so a later re-run of the upload alone
-needs `gradle-deps` re-run with it.
+approval. GitHub deletes the cache after 7 days unused, or sooner when the repository's caches pass 10 GB (the least
+recently used go first). When the upload job then fails at once on a missing cache, "Re-run failed jobs" fails the same
+way: re-run `gradle-deps` instead, which runs the upload job again after it.
 
 ## The docs zip
 
