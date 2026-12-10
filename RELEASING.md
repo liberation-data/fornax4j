@@ -34,6 +34,12 @@ written.
 can't be replaced. A run that failed on a download (Maven Central answers 429 to GitHub's runners now and then) can be
 run again on the same tag.
 
+**Before the approval,** the release workflow's `gradle-deps` job fetches every plugin and dependency the upload job
+builds with and caches them for the run; the upload job builds from that cache offline. When `gradle-deps` fails,
+Maven Central or its mirror refused the runner four times (its log shows what they answered): re-run it, which costs no
+approval. The cache lasts as long as the run's other caches (7 days unused), so a later re-run of the upload alone
+needs `gradle-deps` re-run with it.
+
 ## The docs zip
 
 Each release attaches `fornax4j-docs-<version>.zip`: the docs pages of fornax4j.org (`website/src/content/docs/docs/`)

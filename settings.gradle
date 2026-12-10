@@ -1,9 +1,11 @@
 // Plugins come from the Gradle Plugin Portal, with Maven Central as a fallback: the publishing plugin is on both, and a
-// Portal hiccup once failed a release dry run.
+// Portal hiccup once failed a release dry run. Google's mirror of Central is the last fallback, for when Central refuses
+// a CI runner (#737). build.gradle gives the modules the same mirror.
 pluginManagement {
     repositories {
         gradlePluginPortal()
         mavenCentral()
+        maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
     }
 }
 
