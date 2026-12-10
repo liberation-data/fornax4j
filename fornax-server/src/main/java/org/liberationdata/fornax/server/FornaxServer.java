@@ -1760,7 +1760,7 @@ public final class FornaxServer implements AutoCloseable {
         private LanguageEngine languageEngine = LanguageEngine.LLAMA_CPP;
         private Preloading preloading;
         private Engines engines;
-        /** The models given to {@link #standIn}, in order; null among them refused at {@link #build}. */
+        /** The models given to {@link #standIn}, in order. */
         private final List<Model> standIns = new ArrayList<>();
         /** Made from {@link #standIns} by {@link #build}, which checks them; null for none. */
         private StandInProvider standInProvider;
@@ -1839,18 +1839,21 @@ public final class FornaxServer implements AutoCloseable {
          * {@code Speaker}, {@code Transcriber}, ...); give one for each model the plugin uses.
          *
          * <p>A plugin's {@code ctx.fornax()} gives each stand-in as itself: {@code transcriber(id)}, {@code speaker(id)},
-         * {@code chat(id)} and the rest, as the traits it lists ({@code capabilities()}) allow, and {@code models()}
-         * lists them loaded, with those traits; {@code load}, {@code pin}, {@code unload} and {@code unpin} change
-         * nothing. With any stand-in given, the server makes no engines and loads no native library, and its own
+         * {@code chat(id)} and the rest, as the traits it lists ({@code capabilities()}) allow (a trait it hasn't is an
+         * {@code UnsupportedCapabilityException}, and an id no stand-in has an {@code UnknownModelException}, as on a
+         * server with models), and {@code models()} lists them loaded, with those traits; {@code load}, {@code pin},
+         * {@code unload} and {@code unpin}, with a context size or not, change nothing. With any stand-in given, the server makes no engines and loads no native library, and its own
          * {@code /v1} routes answer as a server with no models does: nothing listed, a 404 for any model named (they
          * run on the engines' own types, not fornax-api's). The server neither closes the stand-ins nor uses them
          * after it closes: they are the caller's, made and closed by it.
          *
-         * <p>{@link #build} refuses, with an {@link IllegalArgumentException}, a null model, one whose {@code id()} or
+         * <p>{@link #build} refuses, with an {@link IllegalArgumentException}, a model whose {@code id()} or
          * {@code capabilities()} is null, two with the same id, and stand-ins with {@link #model} models, which would
          * never be served.
+         *
+         * @throws NullPointerException for a null model
          */
-        public Builder standIn(Model model) { standIns.add(model); return this; }
+        public Builder standIn(Model model) { standIns.add(Objects.requireNonNull(model, "model")); return this; }
 
         /** How long stopping waits for the plugins (default 10 seconds): for tests, which wait less. */
         Builder pluginStopTimeout(Duration timeout) { this.pluginStopTimeout = Objects.requireNonNull(timeout); return this; }

@@ -104,12 +104,27 @@ class StandInsTest {
         assertEquals(List.of(new ModelInfo("ears", Set.of(Capability.TRANSCRIPTION), ModelInfo.State.LOADED, 0, -1, -1, false),
                 new ModelInfo("voice", Set.of(Capability.SPEECH), ModelInfo.State.LOADED, 0, -1, -1, false)), fornax.models());
         assertEquals(List.of("voice"), fornax.models(Capability.SPEECH).stream().map(ModelInfo::id).toList());
-        // typed by the traits each lists: no stand-in chats, and the transcriber doesn't speak
-        assertThrows(IllegalStateException.class, () -> fornax.chat("ears"));
+        // typed by the traits each lists: the transcriber doesn't speak
         assertThrows(org.liberationdata.fornax.api.UnsupportedCapabilityException.class, () -> fornax.speaker("ears"));
         assertThrows(org.liberationdata.fornax.api.UnknownModelException.class, () -> fornax.transcriber("missing"));
         // always ready: a load or pin changes nothing, and says so
         assertEquals(ModelInfo.State.LOADED, fornax.pin("ears").state());
+    }
+
+    @Test void aTraitNoStandInHasIsRefusedAsTheServerRefusesIt() throws Exception {
+        server = builder().standIn(ears).build().start();
+        Fornax fornax = context().fornax();
+        // as on a server with every engine: the model hasn't the trait, or there is no such model; not "add a module"
+        var e = assertThrows(org.liberationdata.fornax.api.UnsupportedCapabilityException.class, () -> fornax.chat("ears"));
+        assertTrue(e.getMessage().contains("ears"), e.getMessage());
+        assertThrows(org.liberationdata.fornax.api.UnknownModelException.class, () -> fornax.chat("missing"));
+    }
+
+    @Test void aLoadOrPinWithAContextSizeChangesNothingToo() throws Exception {
+        server = builder().standIn(ears).build().start();
+        Fornax fornax = context().fornax();
+        assertEquals(ModelInfo.State.LOADED, fornax.load("ears", 4096).state());
+        assertEquals(ModelInfo.State.LOADED, fornax.pin("ears", 4096).state());
     }
 
     @Test void theServersOwnRoutesServeNoStandIn() throws Exception {
@@ -145,9 +160,20 @@ class StandInsTest {
         assertTrue(e.getMessage().contains("two stand-ins have the id ears"), e.getMessage());
     }
 
-    @Test void aNullStandInIsRefusedAtBuild() {
-        var b = FornaxServer.builder().port(0).log(logged::add).standIn(ears).standIn(null);
-        assertThrows(IllegalArgumentException.class, b::build);
+    @Test void aNullStandInIsRefusedAtOnce() {
+        var b = FornaxServer.builder().port(0).log(logged::add).standIn(ears);
+        var e = assertThrows(NullPointerException.class, () -> b.standIn(null));
+        assertEquals("model", e.getMessage());
+    }
+
+    @Test void aStandInWithoutCapabilitiesIsRefusedAtBuild() {
+        Model traitless = new Model() {
+            @Override public String id() { return "traitless"; }
+
+            @Override public Set<Capability> capabilities() { return null; }
+        };
+        var e = assertThrows(IllegalArgumentException.class, FornaxServer.builder().port(0).log(logged::add).standIn(traitless)::build);
+        assertTrue(e.getMessage().contains("traitless"), e.getMessage());
     }
 
     @Test void aStandInWithoutAnIdIsRefusedAtBuild() {

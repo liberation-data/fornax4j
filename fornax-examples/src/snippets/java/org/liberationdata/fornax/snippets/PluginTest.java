@@ -13,10 +13,13 @@ class PluginTest {
     void standIn(Path pluginsFile, Transcriber ears, Speaker voice) throws Exception {
         // --8<-- [start:standin]
         // ears and voice: the test's own Transcriber and Speaker, with the ids the plugin asks for
-        try (var server = FornaxServer.builder().port(0).plugins(pluginsFile)
+        var server = FornaxServer.builder().port(0).plugins(pluginsFile)
                 .standIn(ears).standIn(voice)
-                .build().start()) {
+                .build().start();
+        try {
             // the plugin is running: call its listener; its ctx.fornax().transcriber(ears.id()) gives ears
+        } finally {
+            server.close();
         }
         // --8<-- [end:standin]
     }

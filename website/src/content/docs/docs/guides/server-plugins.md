@@ -176,7 +176,9 @@ A plugin's integration test can run a real server, and the plugin's own code unc
 model files: give the server a stand-in for each model the plugin uses with `FornaxServer.builder().standIn(model)`.
 A stand-in is any fornax-api model of the test's own (a `Chat`, `Speaker`, `Transcriber` and so on). The plugin's
 `ctx.fornax()` gives each one under its `id()` (`transcriber(id)`, `speaker(id)`, `chat(id)` and the rest, as the
-traits it lists in `capabilities()` allow), and `models()` lists them as loaded.
+traits it lists in `capabilities()` allow, as on a server with models: a trait a stand-in hasn't is an
+`UnsupportedCapabilityException`, and an id no stand-in has an `UnknownModelException`), and `models()` lists them as
+loaded. A `load`, `pin`, `unload` or `unpin` of one changes nothing.
 
 <!-- snippet: PluginTest#standin -->
 ```java
@@ -187,17 +189,20 @@ import org.liberationdata.fornax.server.FornaxServer;
 import java.nio.file.Path;
 
 // ears and voice: the test's own Transcriber and Speaker, with the ids the plugin asks for
-try (var server = FornaxServer.builder().port(0).plugins(pluginsFile)
+var server = FornaxServer.builder().port(0).plugins(pluginsFile)
         .standIn(ears).standIn(voice)
-        .build().start()) {
+        .build().start();
+try {
     // the plugin is running: call its listener; its ctx.fornax().transcriber(ears.id()) gives ears
+} finally {
+    server.close();
 }
 ```
 
 With any stand-in given, the server makes no engines and loads no native library. Its own `/v1` routes serve none of
 the stand-ins: they answer as a server with no models does. The stand-ins are the test's, so the server never closes
-them. `build()` refuses two stand-ins with the same id, a `null`, and stand-ins together with models of the server's
-own (`model(...)`). Stand-ins are for tests only.
+them. `standIn(null)` throws at once, and `build()` refuses two stand-ins with the same id, and stand-ins together
+with models of the server's own (`model(...)`). Stand-ins are for tests only.
 
 ## Not yet
 
