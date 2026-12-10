@@ -101,12 +101,71 @@ class ModelKindsTest {
         Path tts = put("someone/locked-GGUF", "tts-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "llama"));
         put("someone/locked-GGUF", "mmproj-tts-F16.gguf", GgufHeaderTest.gguf("clip.has_gen_audio_encoder", true));
         Path folder = tts.getParent();
-        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.speechProjector(folder));
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.speechProjector(tts, GgufHeader::read));
         assumeTrue(folder.toFile().setReadable(false), "permissions can't be changed here");
-        try { assertEquals(Optional.empty(), ModelKinds.speechProjector(folder)); }
+        try { assertEquals(Optional.empty(), ModelKinds.speechProjector(tts, GgufHeader::read)); }
         finally { folder.toFile().setReadable(true); }
-        assertEquals(Optional.empty(), ModelKinds.speechProjector(dir.resolve("none")));
-        assertEquals(Optional.empty(), ModelKinds.speechProjector(null));
+        assertEquals(Optional.empty(), ModelKinds.speechProjector(dir.resolve("none/x.gguf"), GgufHeader::read));
+    }
+
+    private static final byte[] LLAMA = GgufHeaderTest.gguf("general.architecture", "llama", "tokenizer.ggml.model", "llama");
+    private static final byte[] VOICE = GgufHeaderTest.gguf("clip.has_gen_audio_encoder", true);
+
+    /**
+     * The header every by-reference caller reads ({@code fornax list}, {@code LocalModels}, Studio) carries what the
+     * projector beside the file says, so {@link ModelKinds#use(Map)} says speech for it too, not chat (#736); a header
+     * that isn't a language model's, or one already speech by its tags, is left as it is.
+     */
+    @Test void besideMarksTheHeaderEveryCallerReads() throws Exception {
+        Path tts = put("someone/orpheus-GGUF", "orpheus-Q8_0.gguf", LLAMA);
+        put("someone/orpheus-GGUF", "mmproj-orpheus-F16.gguf", VOICE);
+        var h = ModelKinds.beside(GgufHeader.read(tts), tts);
+        assertEquals(Capability.SPEECH, h.get(ModelKinds.PROJECTOR));
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.use(h));
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.use("someone/orpheus-GGUF:orpheus-Q8_0.gguf", h));
+
+        Path image = put("someone/orpheus-GGUF", "flux.gguf", GgufHeaderTest.gguf("general.architecture", "flux"));
+        var imageHeader = GgufHeader.read(image);
+        assertSame(imageHeader, ModelKinds.beside(imageHeader, image), "not a language model's");
+        assertEquals(Map.of(), ModelKinds.beside(Map.of(), tts), "no header");
+        var plain = GgufHeader.read(tts);
+        assertSame(plain, ModelKinds.beside(plain, null), "no file to look beside");
+    }
+
+    /**
+     * A repo with a folder for each quantization keeps one projector at its snapshot's root (unsloth's layout): a
+     * quant's GGUF sees it there. One pulled at another revision, in another snapshot, is the repo's too.
+     */
+    @Test void aQuantInASubfolderSeesTheProjectorAtTheSnapshotsRoot() throws Exception {
+        Path quant = put("someone/orpheus-GGUF", "Q8_0/deeper/orpheus-Q8_0.gguf", LLAMA);
+        assertEquals(Optional.of(Capability.CHAT), ModelKinds.use("someone/orpheus-GGUF", "Q8_0/deeper/orpheus-Q8_0.gguf", quant));
+        put("someone/orpheus-GGUF", "mmproj-orpheus-F16.gguf", VOICE);
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.use("someone/orpheus-GGUF", "Q8_0/deeper/orpheus-Q8_0.gguf", quant));
+
+        Path model = put("someone/later-GGUF", "later-Q8_0.gguf", LLAMA);
+        Path other = model.getParent().resolveSibling("d".repeat(40)).resolve("mmproj-later-F16.gguf");
+        Files.createDirectories(other.getParent());
+        Files.write(other, VOICE);
+        assertEquals(Optional.of(Capability.SPEECH), ModelKinds.use("someone/later-GGUF", "later-Q8_0.gguf", model));
+    }
+
+    /**
+     * Outside a snapshot nothing above the file's folder is read, and in a folder of one's own with several models a
+     * projector belongs to none of them: which it is for can't be told. With one model, it is that model's.
+     */
+    @Test void inAFolderOfOnesOwnAProjectorIsTheOneModelsOnly() throws Exception {
+        Path own = Files.createDirectories(dir.resolve("mine/voices"));
+        Path orpheus = Files.write(own.resolve("orpheus-Q8_0.gguf"), LLAMA);
+        Files.write(own.resolve("mmproj-orpheus-F16.gguf"), VOICE);
+        assertEquals(Capability.SPEECH, ModelKinds.beside(GgufHeader.read(orpheus), orpheus).get(ModelKinds.PROJECTOR));
+
+        Files.write(own.resolve("llama-Q4_K_M.gguf"), LLAMA);
+        assertNull(ModelKinds.beside(GgufHeader.read(orpheus), orpheus).get(ModelKinds.PROJECTOR), "two models: whose?");
+
+        Path below = Files.createDirectories(own.resolve("sub"));
+        Path chat = Files.write(below.resolve("chat-Q8_0.gguf"), LLAMA);
+        Files.delete(own.resolve("llama-Q4_K_M.gguf"));
+        assertNull(ModelKinds.beside(GgufHeader.read(chat), chat).get(ModelKinds.PROJECTOR), "not the folder above");
     }
 
     /**

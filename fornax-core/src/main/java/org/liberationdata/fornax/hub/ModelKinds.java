@@ -7,10 +7,13 @@ import org.liberationdata.fornax.hub.ModelSet.Kind;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * What a repo's file is, for a file named by reference ({@code org/name:file}) rather than by a catalogue alias: the
@@ -48,7 +51,8 @@ public final class ModelKinds {
      * ({@link GgufHeader#stems}); reranking or embeddings by its pooling type ({@link GgufHeader#reranker},
      * {@link GgufHeader#embedding}); image or video generation for an image or video model's architecture
      * ({@link GgufHeader#IMAGE_ARCHITECTURES}, {@link GgufHeader#VIDEO_ARCHITECTURES}), speech for a speech model's
-     * or by its model card's tags ({@link GgufHeader#speech}); chat for a language model llama.cpp's chat path loads
+     * or by its model card's tags ({@link GgufHeader#speech}); speech or transcription for a language model whose
+     * header {@link #beside} marked for the projector beside it ({@link #PROJECTOR}); chat for a language model llama.cpp's chat path loads
      * ({@link GgufHeader#languageModel}: a tokenizer, and none of those architectures). Empty for an encoder that other
      * models use ({@link GgufHeader#encoderOnly}), for a header that says none of these (no tokenizer: an architecture
      * not known here), and for no header at all.
@@ -62,6 +66,7 @@ public final class ModelKinds {
         if (GgufHeader.IMAGE_ARCHITECTURES.contains(arch)) return Optional.of(Capability.IMAGE);
         if (GgufHeader.VIDEO_ARCHITECTURES.contains(arch)) return Optional.of(Capability.VIDEO);
         if (GgufHeader.speech(header)) return Optional.of(Capability.SPEECH);
+        if (header.get(PROJECTOR) instanceof Capability byProjector) return Optional.of(byProjector);
         if (GgufHeader.languageModel(header)) return Optional.of(Capability.CHAT);
         return Optional.empty();
     }
@@ -152,38 +157,112 @@ public final class ModelKinds {
 
     /**
      * What a repo's file is for, by the rule above, but for a catalogue set's file, which is the set's to say: its
-     * header's use for a GGUF on disk, else its snapshot's description; empty when neither tells. A GGUF whose header
-     * says chat is speech, or transcription, when a projector beside it makes speech or only transcribes it
-     * ({@link #speechProjector}), as llama.cpp tells a TTS model on a chat model's architecture whose card doesn't say
-     * (#711).
+     * header's use for a GGUF on disk, with what a speech projector beside it says ({@link #beside}), else its
+     * snapshot's description; empty when neither tells.
      */
     public static Optional<Capability> use(String repo, String file, Path onDisk) {
         if (onDisk == null) return Optional.empty();
         if (GgufFiles.isGguf(file)) {
-            var byHeader = use(repo + ":" + file, GgufHeader.read(onDisk));
-            if (byHeader.equals(Optional.of(Capability.CHAT))) {
-                var byProjector = speechProjector(onDisk.toAbsolutePath().getParent());
-                if (byProjector.isPresent()) return byProjector;
-            }
+            var byHeader = use(repo + ":" + file, beside(GgufHeader.read(onDisk), onDisk));
             if (byHeader.isPresent()) return byHeader;
         }
         return config(snapshot(onDisk, file));
     }
 
     /**
-     * What a projector in a folder ({@link GgufFiles#isAuxiliary}) makes of the GGUF beside it when it is no chat
+     * The key {@link #beside} adds to a language model's header for the use a speech projector beside its GGUF gives
+     * it: {@link Capability#SPEECH} or {@link Capability#TRANSCRIPTION}. No GGUF key starts {@code fornax.}.
+     */
+    public static final String PROJECTOR = "fornax.speech_projector";
+
+    /**
+     * A GGUF's header ({@link GgufHeader#read}), with what a projector beside the file says when it makes speech or
+     * only transcribes it ({@link #speechProjector}): a TTS or speech-recognition model on a chat model's architecture
+     * whose card doesn't say so ({@link GgufHeader#speech}) is told by its projector, as llama.cpp tells it (#711).
+     * {@link #use(Map)} then says speech or transcription, and every caller that goes by the header ({@code fornax
+     * list}, {@code LocalModels}, Fornax4j Studio's chat models) says the same of it (#736). The header as it is for
+     * any other: no header, one that isn't a language model's, or none of these projectors beside it.
+     *
+     * <p>Beside is the GGUF's own folder, and in a Hugging Face snapshot each folder above it up to the snapshot's
+     * root, as a repo with a folder for each quantization keeps one projector at its root, and the same folders in the
+     * repo's other snapshots, as a projector pulled after the repo's main moved is in another. In a folder of one's own,
+     * not a snapshot, a projector belongs to the GGUF only when it is the folder's one model ({@link GgufFiles#models}):
+     * with several, which it is for can't be told.
+     */
+    public static Map<String, Object> beside(Map<String, Object> header, Path gguf) {
+        return beside(header, gguf, GgufHeader::read);
+    }
+
+    /** {@link #beside(Map, Path)}, each projector's header read by {@code read}, as a caller that keeps headers has it. */
+    public static Map<String, Object> beside(Map<String, Object> header, Path gguf, Function<Path, Map<String, Object>> read) {
+        if (gguf == null || !GgufHeader.languageModel(header) || GgufHeader.speech(header)) return header;
+        var projector = speechProjector(gguf, read);
+        if (projector.isEmpty()) return header;
+        var out = new LinkedHashMap<>(header);
+        out.put(PROJECTOR, projector.get());
+        return Collections.unmodifiableMap(out);
+    }
+
+    /**
+     * What a projector beside a GGUF ({@link #beside}; {@link GgufFiles#isAuxiliary}) makes of it when it is no chat
      * model's ({@link GgufHeader#onlySpeech}): speech, for one that makes audio; transcription, for one that only hears
      * it. Empty for none, and for a folder that can't be read. Only what was pulled is read: nothing is fetched.
      */
-    static Optional<Capability> speechProjector(Path dir) {
-        if (dir == null || !Files.isDirectory(dir)) return Optional.empty();
-        try (var files = Files.list(dir)) {
-            return files.filter(f -> GgufFiles.isAuxiliary(String.valueOf(f.getFileName()))).map(GgufHeader::read)
-                    .filter(GgufHeader::onlySpeech).findFirst()
-                    .map(h -> Boolean.TRUE.equals(h.get("clip.has_gen_audio_encoder")) ? Capability.SPEECH : Capability.TRANSCRIPTION);
+    static Optional<Capability> speechProjector(Path gguf, Function<Path, Map<String, Object>> read) {
+        Path file = gguf.toAbsolutePath(), dir = file.getParent();
+        Path root = snapshotRoot(file);
+        if (root == null) return dir == null ? Optional.empty() : speechProjector(dir, false, read);
+        List<Path> snapshots = snapshots(root);
+        for (; dir != null; dir = dir.getParent()) {
+            Path folder = root.relativize(dir);
+            for (Path snapshot : snapshots) {   // its own first: a projector pulled at another revision is the repo's too
+                var found = speechProjector(snapshot.resolve(folder), true, read);
+                if (found.isPresent()) return found;
+            }
+            if (dir.equals(root)) break;
+        }
+        return Optional.empty();
+    }
+
+    /** A snapshot's root, then the repo's other snapshots, as they are on disk. */
+    private static List<Path> snapshots(Path root) {
+        var out = new java.util.ArrayList<Path>(List.of(root));
+        try (var all = Files.list(root.getParent())) {
+            all.filter(p -> !p.equals(root) && Files.isDirectory(p)).sorted().forEach(out::add);
+        } catch (IOException | RuntimeException e) {
+            // its own snapshot alone
+        }
+        return out;
+    }
+
+    /** {@link #speechProjector(Path, Function)} in one folder; {@code snapshot} when it is in a Hugging Face snapshot. */
+    private static Optional<Capability> speechProjector(Path dir, boolean snapshot, Function<Path, Map<String, Object>> read) {
+        if (!Files.isDirectory(dir)) return Optional.empty();
+        List<Path> files;
+        try (var list = Files.list(dir)) {
+            files = list.filter(f -> GgufFiles.isGguf(String.valueOf(f.getFileName()))).toList();
         } catch (IOException | RuntimeException e) {
             return Optional.empty();
         }
+        if (!snapshot && GgufFiles.models(files.stream().map(f -> String.valueOf(f.getFileName())).toList()).size() > 1)
+            return Optional.empty();   // a folder of one's own with several models: whose projector it is can't be told
+        try {
+            return files.stream().filter(f -> GgufFiles.isAuxiliary(String.valueOf(f.getFileName()))).map(read)
+                    .filter(GgufHeader::onlySpeech).findFirst()
+                    .map(h -> Boolean.TRUE.equals(h.get("clip.has_gen_audio_encoder")) ? Capability.SPEECH : Capability.TRANSCRIPTION);
+        } catch (RuntimeException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * The root of the Hugging Face snapshot a file is in ({@code .../snapshots/<revision>}), by its path as given, not
+     * its link's target (a blob); null for a file in no snapshot.
+     */
+    static Path snapshotRoot(Path file) {
+        for (Path p = file.getParent(); p != null && p.getParent() != null; p = p.getParent())
+            if (String.valueOf(p.getParent().getFileName()).equals("snapshots")) return p;
+        return null;
     }
 
     /** The snapshot a repo's file is in: its path on disk less the folders of its path in the repo. */

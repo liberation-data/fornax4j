@@ -4,7 +4,6 @@ import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.GgufHeader;
-import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelKinds;
@@ -282,10 +281,6 @@ final class Catalog {
                 // The same file in several snapshots is one model: refs/main's, as HfCache has the repo's files.
                 Map<String, Path> files = new LinkedHashMap<>();
                 HfCache.files(root, repo).forEach((f, p) -> { if (f.toLowerCase(Locale.ROOT).endsWith(".gguf")) files.put(f, p); });
-                // A speech model (text to speech, speech recognition, voice cloning) is a GGUF beside a projector that
-                // makes or transcribes audio; Chat can't talk to it, though its architecture may be a chat model's.
-                // An audio chat model, which hears or speaks and also chats, stays.
-                if (files.entrySet().stream().anyMatch(e -> GgufFiles.isAuxiliary(e.getKey()) && GgufHeader.onlySpeech(header(e.getValue())))) continue;
                 for (var e : files.entrySet()) {
                     String file = e.getKey();
                     String base = Path.of(file).getFileName().toString();
@@ -295,10 +290,14 @@ final class Catalog {
                     // a chat model only by the rule lookups, the server and fornax pull share (#707): a language model
                     // llama.cpp's chat path loads, by its header. Not an embedder or reranker, by its name or its
                     // header's pooling type, which no chat model has (fornax-studio#152, #589); a stem-separation model;
-                    // a text encoder that an image or video model uses (#590); an image, video or speech model's file;
+                    // a text encoder that an image or video model uses (#590); an image, video, speech or speech-
+                    // recognition model's file;
                     // or one whose header doesn't say (no tokenizer), whatever its name
                     Header header = read(e.getValue());
-                    Map<String, Object> h = header.metadata();
+                    // A speech model (text to speech, speech recognition, voice cloning) on a chat model's architecture
+                    // is told by the projector beside it, which makes or transcribes audio, as fornax list and the
+                    // server tell it (#736); an audio chat model, which hears or speaks and also chats, stays
+                    Map<String, Object> h = ModelKinds.beside(header.metadata(), e.getValue(), this::header);
                     var use = ModelKinds.use(h);
                     if (GgufHeader.embedding(h).isPresent() || use.isPresent() && use.get() != Capability.CHAT) continue;
                     // One whose header can't be read whole, and doesn't say before the damage that it is another kind

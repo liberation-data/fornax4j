@@ -7,6 +7,7 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.PullListener;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
@@ -99,7 +100,7 @@ final class Models {
             // a language model's command: a file that is no model to chat with (an image or video model's weights, a
             // speech model's, an encoder) is refused by its header before it is loaded (#707)
             if (role.equals("gguf") && (kinds.contains(Kind.CHAT) || kinds.contains(Kind.VISION))) {
-                var none = LocalModels.noUse(GgufHeader.read(files.get(role)));
+                var none = LocalModels.noUse(ModelKinds.beside(GgufHeader.read(files.get(role)), files.get(role)));
                 if (none.isPresent()) throw new Main.Failure(spec + " is " + none.get() + "; " + command + " takes "
                         + kinds(kinds) + ", or a language model's GGUF by org/name:TAG or path");
             }
