@@ -22,7 +22,7 @@
 # FORNAX_HOME below) and ~/.local/bin/fornax; on macOS, also ~/Library/Application Support/fornax, where `fornax server`
 # saves its pins.
 #
-#   FORNAX_VERSION   the release to install, such as 0.3.10 (default: the latest)
+#   FORNAX_VERSION   the release to install, such as 0.3.11 (default: the latest)
 #   FORNAX_HOME      the folder the versions go in (default: $XDG_DATA_HOME/fornax, else ~/.local/share/fornax)
 #   FORNAX_BIN_DIR   the folder the fornax link goes in (default: ~/.local/bin)
 #   FORNAX_DIST_URL  the folder SHA256SUMS and the zips are read from instead of the release, https:// or file://
