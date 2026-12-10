@@ -721,10 +721,11 @@ std::vector<llama_token> chat_tokens(const llama_vocab * vocab, const common_cha
     return prompt;
 }
 
-// Marks a streamed piece of reasoning (with "stream_reasoning": true) apart from the reply's content: a byte no text has.
+// Marks a streamed piece of reasoning (with "stream_reasoning": true) apart from the reply's content: a control
+// byte, which content that begins with it has CONTENT_MARK before (#687).
 const char REASONING_MARK = '\x01';
 
-// Marks a streamed piece of a tool call (with "stream_tool_calls": true): a byte no text has, then
+// Marks a streamed piece of a tool call (with "stream_tool_calls": true): a control byte (see CONTENT_MARK), then
 // {"index", "name", "arguments"} for a call's first piece and {"index", "arguments"} for the rest (#392).
 const char TOOL_CALL_MARK = '\x02';
 
@@ -764,8 +765,8 @@ size_t call_bytes(const std::vector<common_chat_tool_call> & calls) {
     return n;
 }
 
-// Marks a streamed piece of logprobs (with "logprobs": true): a byte no text has, then a JSON array of the tokens, as
-// logprobs.content lists them, that the content piece after it brings (#667).
+// Marks a streamed piece of logprobs (with "logprobs": true): a control byte (see CONTENT_MARK), then a JSON array of
+// the tokens, as logprobs.content lists them, that the content piece after it brings (#667).
 const char LOGPROBS_MARK = '\x03';
 
 // Marks a streamed piece of content where pieces are marked (stream_reasoning, stream_tool_calls or logprobs) and the

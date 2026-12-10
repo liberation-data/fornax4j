@@ -34,9 +34,9 @@ public interface JsonChat {
 
     /**
      * What starts a piece of reasoning that {@link #chatJson} gives {@code onContent} for a request with
-     * {@code "stream_reasoning": true}, apart from the content's pieces, which never start with it: a control
-     * character no text has (the native engine's {@code REASONING_MARK}). Without it, the reasoning comes only in the
-     * whole reply, as {@code reasoning_content}; an engine that doesn't stream reasoning ignores it.
+     * {@code "stream_reasoning": true}: a control character (the native engine's {@code REASONING_MARK}).
+     * Content that happens to begin with it gets {@link #CONTENT_MARK} in front. Without it, the reasoning comes only
+     * in the whole reply, as {@code reasoning_content}; an engine that doesn't stream reasoning ignores it.
      */
     char REASONING_MARK = '\u0001';
 
@@ -84,6 +84,14 @@ public interface JsonChat {
     static char mark(String piece) {
         char c = piece.isEmpty() ? 0 : piece.charAt(0);
         return c == REASONING_MARK || c == TOOL_CALL_MARK || c == LOGPROBS_MARK ? c : 0;
+    }
+
+    /**
+     * onContent for an engine whose pieces are all content (jitllm's): where the request asks for marks, each piece
+     * goes through {@link #content}, as llama.cpp's engine marks it; otherwise onContent itself (null stays null).
+     */
+    static Consumer<String> contentOnly(Object request, Consumer<String> onContent) {
+        return onContent != null && marked(request) ? piece -> onContent.accept(content(piece)) : onContent;
     }
 
     /** A piece without its mark, where pieces are marked: content's own text, without a {@link #CONTENT_MARK}. */

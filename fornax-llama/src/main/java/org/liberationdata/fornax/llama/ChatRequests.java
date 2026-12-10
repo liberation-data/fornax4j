@@ -34,7 +34,10 @@ final class ChatRequests {
         return "{\"messages\": " + messages(messages, images, audio) + sampling(o) + (streamReasoning ? ", \"stream_reasoning\": true" : "") + "}";
     }
 
-    /** What the engine streams with "stream_reasoning": a piece of reasoning starts with this, the reply's content doesn't. */
+    /**
+     * What the engine streams with "stream_reasoning": a piece of reasoning starts with this, the reply's content doesn't
+     * (content that would has {@link JsonChat#CONTENT_MARK} before it).
+     */
     static final char REASONING_MARK = JsonChat.REASONING_MARK;
 
     /**

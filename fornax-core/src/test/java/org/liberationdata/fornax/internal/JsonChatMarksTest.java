@@ -36,4 +36,15 @@ class JsonChatMarksTest {
         for (String flag : new String[] {"stream_reasoning", "stream_tool_calls", "logprobs"})
             assertTrue(JsonChat.marked(Json.parse("{\"" + flag + "\": true}")), flag);
     }
+
+    /** An engine that streams only content (jitllm's) marks it as llama.cpp's does, only where marks were asked for. */
+    @Test void anEngineOfContentAloneMarksItWhereAsked() {
+        StringBuilder got = new StringBuilder();
+        java.util.function.Consumer<String> onContent = got::append;
+        assertSame(onContent, JsonChat.contentOnly(Json.parse("{\"messages\": []}"), onContent), "plain: as it was");
+        assertNull(JsonChat.contentOnly(Json.parse("{\"stream_reasoning\": true}"), null));
+        var marked = JsonChat.contentOnly(Json.parse("{\"stream_reasoning\": true}"), onContent);
+        for (String p : new String[] {"\u0001a", "b", "\u0000c", ""}) marked.accept(p);
+        assertEquals(JsonChat.CONTENT_MARK + "\u0001ab" + JsonChat.CONTENT_MARK + "\u0000c", got.toString());
+    }
 }

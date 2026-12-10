@@ -73,4 +73,17 @@ class NativeLibraryTunablesTest {
                 org.junit.jupiter.api.Assertions.assertEquals(t, NativeLibrary.string(NativeLibrary.cString(a, t)));
         }
     }
+
+    /** A native string given with its length keeps a NUL byte, which a streamed piece can hold (#687). */
+    @Test
+    void aStringOfALengthKeepsItsNul() {
+        try (var a = java.lang.foreign.Arena.ofConfined()) {
+            byte[] bytes = "\0a\0é".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            var s = a.allocateFrom(java.lang.foreign.ValueLayout.JAVA_BYTE, bytes);
+            assertEquals("\0a\0é", NativeLibrary.string(s, bytes.length));
+            assertEquals("\0a", NativeLibrary.string(s, 2));
+            assertEquals("", NativeLibrary.string(s, 0));
+            org.junit.jupiter.api.Assertions.assertNull(NativeLibrary.string(java.lang.foreign.MemorySegment.NULL, 0));
+        }
+    }
 }

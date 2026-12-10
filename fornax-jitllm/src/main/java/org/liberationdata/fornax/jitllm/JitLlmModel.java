@@ -267,8 +267,7 @@ public final class JitLlmModel implements AutoCloseable {
             return JitLlmService.decodeString(remote(call, "chatJson", JitLlmService.chatJsonArgs(requestJson, onContent != null), onContent));
         ChatJson.Request request = ChatJson.parse(requestJson);
         // a request that asks for marked pieces gets its content marked where it would read as one, as llama.cpp's (#687)
-        Consumer<String> pieces = onContent != null && JsonChat.marked(org.liberationdata.fornax.Json.parse(requestJson))
-                ? piece -> onContent.accept(JsonChat.content(piece)) : onContent;
+        Consumer<String> pieces = JsonChat.contentOnly(org.liberationdata.fornax.Json.parse(requestJson), onContent);
         ChatJson.Content content = pieces == null ? null : new ChatJson.Content(pieces, null, opensInside);
         ChatJson.Reply reply = local.chat(call, request, content);
         if (content != null) content.finish();
