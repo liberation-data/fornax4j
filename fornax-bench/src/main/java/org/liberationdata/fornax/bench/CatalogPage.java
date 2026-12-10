@@ -114,7 +114,7 @@ public final class CatalogPage {
             Map.entry("gemma4-26b", "Google's Gemma 4 mixture of experts: chat and images."),
             Map.entry("qwen3.8-27b", "Chat and images, for 32 GB machines."),
             Map.entry("inkling-2-mini", "Chat and images, for 32 GB machines."),
-            Map.entry("all-minilm-l6-v2", "Small English embeddings for short passages, about 256 tokens."),
+            Map.entry("all-minilm-l6-v2", "Small English embeddings for short passages, trained on up to 128 tokens."),
             Map.entry("bge-small-en-v1.5", "Small English embeddings for search, up to 512 tokens."),
             Map.entry("nomic-embed-text-v1.5",
                     "English embeddings for long texts. Prefix texts with search_query: or search_document:."),

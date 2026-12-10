@@ -905,7 +905,7 @@
       "name" : "llama.cpp",
       "module" : "fornax-llama"
     },
-    "line" : "Small English embeddings for short passages, about 256 tokens.",
+    "line" : "Small English embeddings for short passages, trained on up to 128 tokens.",
     "capabilities" : [ "embedding" ],
     "segments" : [ "embeddings" ],
     "featured" : true,
