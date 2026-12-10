@@ -110,7 +110,7 @@ public final class ModelKinds {
      * a {@code ...ForSequenceClassification} a cross-encoder, which reranks). Empty when neither file is there or says.
      * Only what was pulled is read: nothing is fetched.
      */
-    public static Optional<Capability> config(Path snapshot) {
+    static Optional<Capability> config(Path snapshot) {
         if (snapshot == null) return Optional.empty();
         if (read(snapshot.resolve("model_index.json")) instanceof Map<?, ?> index
                 && index.get("_class_name") instanceof String pipeline) {
