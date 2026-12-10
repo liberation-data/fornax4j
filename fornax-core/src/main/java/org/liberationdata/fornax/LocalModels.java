@@ -310,7 +310,8 @@ public final class LocalModels {
      */
     public static Capability use(String name, Optional<Path> gguf) {
         if (ModelCatalog.byName(name).isPresent()) return use(name, Map.of());   // its header isn't read
-        return use(name, gguf.map(p -> ModelKinds.beside(GgufHeader.read(p), p)).orElse(Map.of()));   // read once, for every question
+        // read once, for every question
+        return use(name, gguf.map(p -> ModelKinds.beside(GgufHeader.read(p), p)).orElse(Map.of()));
     }
 
     /**

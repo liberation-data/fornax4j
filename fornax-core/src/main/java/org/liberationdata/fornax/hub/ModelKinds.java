@@ -52,7 +52,8 @@ public final class ModelKinds {
      * {@link GgufHeader#embedding}); image or video generation for an image or video model's architecture
      * ({@link GgufHeader#IMAGE_ARCHITECTURES}, {@link GgufHeader#VIDEO_ARCHITECTURES}), speech for a speech model's
      * or by its model card's tags ({@link GgufHeader#speech}); speech or transcription for a language model whose
-     * header {@link #beside} marked for the projector beside it ({@link #PROJECTOR}); chat for a language model llama.cpp's chat path loads
+     * header {@link #beside} marked for the projector beside it ({@link #PROJECTOR}); chat for a language model
+     * llama.cpp's chat path loads
      * ({@link GgufHeader#languageModel}: a tokenizer, and none of those architectures). Empty for an encoder that other
      * models use ({@link GgufHeader#encoderOnly}), for a header that says none of these (no tokenizer: an architecture
      * not known here), and for no header at all.
