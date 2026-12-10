@@ -42,6 +42,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CancellationException;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -446,18 +447,140 @@ public final class FornaxHub {
         long freed = 0;
         for (Part p : set.parts())
             for (Source s : p.sources())
-                for (CacheLayout.Pending pending : cache.pendings(s.repo())) {
-                    if (!isOf(pending, s)) continue;
-                    BlobLock lock = BlobLock.tryAcquire(cache.lock(s.repo(), pending.etag()));
-                    if (lock == null) continue;   // being downloaded: not ours to delete
-                    try (lock) {
-                        Path part = cache.incomplete(s.repo(), pending.etag());
-                        freed += sizeOrZero(part);
-                        Files.deleteIfExists(part);
-                        Files.deleteIfExists(cache.pending(s.repo(), pending.etag()));
-                    }
-                }
+                for (CacheLayout.Pending pending : cache.pendings(s.repo()))
+                    if (isOf(pending, s)) freed += discard(s.repo(), pending.etag()).bytesFreed();   // one being downloaded is left
         return freed;
+    }
+
+    /**
+     * Every interrupted download in the Hugging Face cache, from Fornax's {@code .pending} notes, by repo and then blob.
+     * One a pull is downloading now is listed too, as {@link PartialDownload#downloading}; a note whose partial file is
+     * gone, and that no pull holds, is a stale one and isn't listed. {@link PartialDownload#bytesSoFar} is what had
+     * arrived when the file was looked at.
+     */
+    public List<PartialDownload> partials() throws IOException {
+        List<PartialDownload> out = new ArrayList<>();
+        for (String repo : HfCache.repos(cache.root().resolve(".locks")))
+            for (CacheLayout.Pending p : cache.pendings(repo)) {
+                boolean downloading = isLocked(repo, p.etag());
+                Path incomplete = cache.incomplete(repo, p.etag());
+                if (!downloading && !Files.isRegularFile(incomplete)) continue;
+                out.add(new PartialDownload(repo, p.path(), p.etag(), sizeOrZero(incomplete), p.size(), downloading));
+            }
+        return out;
+    }
+
+    /**
+     * Deletes the interrupted download {@code etag} of {@code repo} (as {@link #partials} lists it): its partial file and
+     * its note. Nothing is deleted while a pull is downloading it ({@link Removal#downloading}), nor when {@code repo}
+     * has no such partial download.
+     *
+     * @throws IllegalArgumentException when {@code repo} isn't a repo's name ({@code "org/name"})
+     */
+    public Removal discardPartial(String repo, String etag) throws IOException {
+        requireRepo(repo);
+        // etag names files: only one the repo's notes give is used, never the caller's string as it came
+        for (CacheLayout.Pending p : cache.pendings(repo)) if (p.etag().equals(etag)) return discard(repo, p.etag());
+        return new Removal(0, List.of(), false);
+    }
+
+    /** Deletes one partial download and its note, under its blob's lock; {@link Removal#busy} while a pull holds it. */
+    private Removal discard(String repo, String etag) throws IOException {
+        try (BlobLock lock = BlobLock.tryAcquire(cache.lock(repo, etag))) {
+            if (lock == null) return Removal.busy();
+            Path incomplete = cache.incomplete(repo, etag);
+            long size = sizeOrZero(incomplete);
+            boolean gone = Files.deleteIfExists(incomplete);
+            Files.deleteIfExists(cache.pending(repo, etag));
+            return gone ? new Removal(size, List.of(incomplete), false) : new Removal(0, List.of(), false);
+        }
+    }
+
+    /** Whether a pull, in this process or another, holds the blob's lock now. */
+    private boolean isLocked(String repo, String etag) throws IOException {
+        try (BlobLock lock = BlobLock.tryAcquire(cache.lock(repo, etag))) { return lock == null; }
+    }
+
+    /**
+     * Deletes {@code path} of {@code repo} from the Hugging Face cache: its entry in every snapshot of the repo, then the
+     * blob they linked to unless an entry for another path, in any snapshot, still links it (then 0 bytes are freed). For
+     * a file that isn't a catalogue set's, such as a GGUF whose header can't be read; a set's files go with
+     * {@link #evict}. Nothing is deleted while a pull is downloading the blob ({@link Removal#downloading}). Files in
+     * model folders are never touched, nor a copy into a snapshot not yet whole ({@code <path>.copying}: a pull may be
+     * making it). Where links fail, an entry is a copy that names no blob, so the copy goes and its blob stays.
+     *
+     * @throws IllegalArgumentException when {@code repo} isn't a repo's name, or {@code path} isn't a relative path in
+     *                                  it ({@code ..}, absolute, empty), or leads out of its snapshot through a link
+     */
+    public Removal deleteFile(String repo, String path) throws IOException {
+        requireRepo(repo);
+        List<Path> entries = entriesOf(repo, path);
+        Set<Path> blobs = new LinkedHashSet<>();
+        for (Path e : entries) {   // a blob is named by its etag: a link to blobs/<etag>.incomplete names no blob, and its lock isn't the pull's
+            Path b = cache.blobOf(repo, e);
+            if (b != null && b.getFileName().toString().indexOf('.') < 0) blobs.add(b);
+        }
+        List<BlobLock> locks = new ArrayList<>();
+        try {
+            for (Path b : blobs) {
+                BlobLock lock = BlobLock.tryAcquire(cache.lock(repo, b.getFileName().toString()));
+                if (lock == null) return Removal.busy();
+                locks.add(lock);
+            }
+            long freed = 0;
+            List<Path> removed = new ArrayList<>();
+            for (Path e : entries) {
+                long size = Files.isRegularFile(e, LinkOption.NOFOLLOW_LINKS) ? sizeOrZero(e) : 0;   // a copy's bytes are its own
+                if (Files.deleteIfExists(e)) { freed += size; removed.add(e); }
+            }
+            Set<Path> stillUsed = blobsLinked(repo, Set.of());
+            for (Path b : blobs) {
+                if (stillUsed.contains(b)) continue;
+                long size = sizeOrZero(b);
+                if (Files.deleteIfExists(b)) { freed += size; removed.add(b); }
+            }
+            prune(repo);
+            return new Removal(freed, removed, false);
+        } finally {
+            for (BlobLock lock : locks) lock.close();
+        }
+    }
+
+    /**
+     * {@code path}'s entry in each snapshot of {@code repo} that has one. The path comes from outside (an HTTP body, by
+     * way of a server), so it is checked: relative, no {@code .} or {@code ..} step, and no link on the way out of the
+     * snapshot (the entry itself is a link, to its blob, and isn't followed).
+     */
+    private List<Path> entriesOf(String repo, String path) throws IOException {
+        requireRelative(path);
+        if (path.endsWith(HfCache.COPYING)) return List.of();   // not a repo's file: a copy a pull may be making, unlocked
+        Path snaps = cache.snapshots(repo);
+        if (!Files.isDirectory(snaps, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        List<Path> out = new ArrayList<>();
+        try (Stream<Path> l = Files.list(snaps)) {
+            for (Path snap : l.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).sorted().toList()) {
+                Path entry = snap.resolve(path).normalize();
+                if (!entry.startsWith(snap) || !Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) continue;
+                if (!entry.getParent().toRealPath().startsWith(snap.toRealPath()))
+                    throw new IllegalArgumentException(path + " leads out of " + repo + "'s snapshot through a link");
+                if (!Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) out.add(entry);
+            }
+        }
+        return out;
+    }
+
+    private static final Pattern REPO = Pattern.compile("[\\w.-]+/[\\w.-]+");
+
+    private static void requireRepo(String repo) {
+        if (repo == null || !REPO.matcher(repo).matches() || Stream.of(repo.split("/")).anyMatch(s -> s.equals(".") || s.equals("..")))
+            throw new IllegalArgumentException("not a repo's name (org/name): " + repo);
+    }
+
+    private static void requireRelative(String path) {
+        if (path == null || path.isEmpty() || path.startsWith("/") || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0
+                || path.indexOf('\0') >= 0
+                || Stream.of(path.split("/", -1)).anyMatch(s -> s.isEmpty() || s.equals(".") || s.equals("..")))
+            throw new IllegalArgumentException("not a file's path in a repo: " + path);
     }
 
     /** Builds the {@link PullProgress} events, with the set's totals and the rate. */
@@ -591,13 +714,9 @@ public final class FornaxHub {
             }
         }
         for (Partial p : d.partials()) {   // partial downloads are Fornax's own (its .pending notes), from any source
-            Path incomplete = cache.incomplete(p.repo(), p.etag());
-            try (BlobLock lock = BlobLock.tryAcquire(cache.lock(p.repo(), p.etag()))) {
-                if (lock == null) continue;
-                long size = sizeOrZero(incomplete);
-                if (Files.deleteIfExists(incomplete)) { freed += size; removed.add(incomplete); }
-                Files.deleteIfExists(cache.pending(p.repo(), p.etag()));
-            }
+            Removal r = discard(p.repo(), p.etag());
+            freed += r.bytesFreed();
+            removed.addAll(r.removed());
         }
         for (var e : candidates.entrySet()) {
             String repo = e.getKey();
