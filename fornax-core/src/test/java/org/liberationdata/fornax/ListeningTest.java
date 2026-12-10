@@ -345,6 +345,16 @@ class ListeningTest {
         assertEquals(1.2, f.get(1).transcription().words().getFirst().start(), 1e-9);
     }
 
+    /** Two finish() calls in a row during speech: the second, with nothing new since the first, gives no Final. */
+    @Test
+    void aSecondFinishDuringSpeechWithNothingNewGivesNoFinal() throws Exception {
+        var s = open(ListenOptions.of(RATE));
+        feed(s, new Script().words(0, 3).samples, CHUNK);   // still speech at its end
+        s.finish().get(20, TimeUnit.SECONDS);
+        s.finish().get(20, TimeUnit.SECONDS);
+        assertEquals(List.of(words(0, 3)), events.finals().stream().map(f -> f.transcription().text()).toList());
+    }
+
     /** With no speech, finish completes after what was given, with no Final; the decoder never ran. */
     @Test
     void finishWithNothingToSettleCompletesAtOnce() throws Exception {
@@ -409,6 +419,21 @@ class ListeningTest {
         assertEquals(List.of(words(0, 3)), events.finals().stream().map(f -> f.transcription().text()).toList());
         assertEquals(1, decoder.asked.size(), "the speech read once: " + decoder.asked);
         assertTrue(decoder.asked.getFirst().samples() < 2 * RATE, "its tail, not the silence: " + decoder.asked);
+    }
+
+    /**
+     * With endpointing, a window that fills in the silence after speech, before its endpoint: the speech is settled
+     * without reading the silence after its tail, and the endpoint still ends the turn.
+     */
+    @Test
+    void aWindowFullInTheSilenceBeforeTheEndpointDoesntReadIt() throws Exception {
+        var s = open(ListenOptions.of(RATE).withEndpointingMs(5000), 10, 60);
+        feed(s, new Script().words(0, 20).silence(6).samples, CHUNK);   // speech to 7.9 s; the window full at 9.6 s
+        s.finish().get(20, TimeUnit.SECONDS);
+        assertTrue(decoder.asked.stream().allMatch(a -> a.samples() <= 8.2 * RATE), "past the tail: " + decoder.asked);
+        List<ListenEvent.Final> f = events.finals();
+        assertEquals(words(0, 20), String.join(" ", f.stream().map(x -> x.transcription().text()).filter(t -> !t.isEmpty()).toList()));
+        assertTrue(f.getLast().endOfSpeech(), "the endpoint ends the turn: " + f);
     }
 
     // ---- what each read is given ----

@@ -335,19 +335,24 @@ final class Listening implements TranscriptionStream {
     }
 
     /**
-     * After each frame: a full window is cut, and the end of speech is read ahead of its endpoint. With no endpointing,
-     * a window that fills after the speech has ended is settled whole and the utterance closed, so the silence after it
-     * is never read.
+     * After each frame: a full window is cut, and the end of speech is read ahead of its endpoint. A window that fills
+     * after the speech has ended is settled whole, up to its tail, so the silence after it is never read: with no
+     * endpointing the utterance is closed; with it, the utterance goes on, empty, to the endpoint that ends the turn.
      */
     private void afterFrame() {
         if (!open) return;
         if (now - windowStart >= window - STEP) {
-            if (speech || options.endpointingMs() != null) cut();
+            if (speech) cut();
             else {
-                Heard h = read(windowStart, Math.min(readAheadAt, now));
+                Heard h = ahead != null ? ahead : read(windowStart, Math.min(readAheadAt, now));
                 settle(h, h.decoded.words(), h.to, false);
-                open = false;
                 ahead = null;
+                if (options.endpointingMs() == null) open = false;
+                else {   // its endpoint, still to come, ends the turn with what follows: none of the speech
+                    windowStart = h.to;
+                    trim(windowStart);
+                    agreement.reset();
+                }
             }
         }
         else if (!speech && ahead == null && options.endpointingMs() != null && now >= readAheadAt)
@@ -401,7 +406,7 @@ final class Listening implements TranscriptionStream {
             long end = bufferEnd();
             // after the speech has ended, only up to its tail: the silence since is never read
             Heard h = speech ? read(windowStart, end) : ahead != null ? ahead : read(windowStart, Math.min(readAheadAt, end));
-            settle(h, h.decoded.words(), h.to, false);
+            if (h.to > h.from) settle(h, h.decoded.words(), h.to, false);   // nothing since the last: no Final
             settledTo = Math.max(settledTo, end);   // past what was read ahead: the silence after it too
             agreement.reset();
             ahead = null;
