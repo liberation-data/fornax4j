@@ -400,6 +400,17 @@ class ListeningTest {
         assertTrue(decoder.asked.getFirst().samples() < 2 * RATE, "its tail, not the silence: " + decoder.asked);
     }
 
+    /** With no endpointing, a finish() long after speech has stopped settles the speech without reading the silence. */
+    @Test
+    void withoutEndpointingFinishAfterSpeechDoesntReadTheSilence() throws Exception {
+        var s = open(ListenOptions.of(RATE).withEndpointingMs(null).withInterim(false));
+        feed(s, new Script().words(0, 3).silence(10).samples, CHUNK);
+        s.finish().get(20, TimeUnit.SECONDS);
+        assertEquals(List.of(words(0, 3)), events.finals().stream().map(f -> f.transcription().text()).toList());
+        assertEquals(1, decoder.asked.size(), "the speech read once: " + decoder.asked);
+        assertTrue(decoder.asked.getFirst().samples() < 2 * RATE, "its tail, not the silence: " + decoder.asked);
+    }
+
     // ---- what each read is given ----
 
     /**

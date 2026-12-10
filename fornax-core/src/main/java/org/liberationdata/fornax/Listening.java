@@ -158,10 +158,22 @@ final class Listening implements TranscriptionStream {
         this.worker = Thread.ofPlatform().name(name).daemon(true).stackSize(8L << 20).unstarted(this::work);
     }
 
-    /** Starts its threads: separate from the constructor, so that no thread sees it half made. */
+    /**
+     * Starts its threads: separate from the constructor, so that no thread sees it half made. One that fails to start
+     * (no thread to be had) closes the stream, and gives back what it holds, as the worker would have, then throws.
+     */
     Listening start() {
-        delivery.start();
-        worker.start();
+        try {
+            delivery.start();
+            worker.start();
+        } catch (RuntimeException | Error e) {   // the worker never ran: its finally is done here
+            try { close(); }
+            finally {
+                try { vad.close(); }
+                finally { onClosed.run(); }
+            }
+            throw e;
+        }
         return this;
     }
 
@@ -387,7 +399,8 @@ final class Listening implements TranscriptionStream {
     private void flush(CompletableFuture<Void> done) {
         if (open) {
             long end = bufferEnd();
-            Heard h = !speech && ahead != null ? ahead : read(windowStart, end);
+            // after the speech has ended, only up to its tail: the silence since is never read
+            Heard h = speech ? read(windowStart, end) : ahead != null ? ahead : read(windowStart, Math.min(readAheadAt, end));
             settle(h, h.decoded.words(), h.to, false);
             settledTo = Math.max(settledTo, end);   // past what was read ahead: the silence after it too
             agreement.reset();

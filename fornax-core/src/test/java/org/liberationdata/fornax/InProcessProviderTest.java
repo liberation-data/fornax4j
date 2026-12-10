@@ -1336,6 +1336,30 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * The provider closed once listen()'s call has taken the stream's hold, before the call returns (here, by the idle
+     * model unloaded to make room for the hold): listen() fails, and gives back the hold and the voice detector.
+     */
+    @Test
+    void aProviderClosedAsListenTakesItsHoldGivesItBack() throws Exception {
+        String other = Files.writeString(dir.resolve("ggml-whisper-base.bin"), "x").toString();
+        String id = whisperFile().toString();
+        var p = new Hears(shared, hub());
+        try {
+            var t = (Hears.Handle) p.open(id);
+            p.call(other, Capability.TRANSCRIPTION, (Engine e) -> e.onClose = p::close);
+            p.call(id, Capability.TRANSCRIPTION, (Engine e) -> null);
+            ModelPool pool = p.pool();
+            long loaded = pool.entries().stream().mapToLong(ModelPool.Entry::sizeBytes).sum();
+            p.bytes = pool.room("listening", 0).budgetBytes() - loaded + 1;   // fits only with the idle model unloaded
+            var vad = new ListeningTest.FakeVad();
+            assertThrows(IllegalStateException.class, () -> t.listen(ListenOptions.of(16000), ev -> {}, vad));
+            assertTrue(p.loaded.getFirst().closed, "the idle model was unloaded for the hold, closing the provider");
+            assertEquals(0, pool.workingBytes(), "the hold given back");
+            assertTrue(vad.closed);
+        } finally { p.close(); }
+    }
+
     /** An engine that transcribes and listens: each read hears "heard", or waits to be stopped if told to. */
     static final class Hears extends InProcessProvider {
         final List<Engine> loaded = new CopyOnWriteArrayList<>();
@@ -1380,7 +1404,12 @@ class InProcessProviderTest {
 
     static final class Engine implements AutoCloseable {
         volatile boolean stopped, closed;
+        /** Run when it is closed (unloaded), if set. */
+        volatile Runnable onClose;
 
-        @Override public void close() { closed = true; }
+        @Override public void close() {
+            closed = true;
+            if (onClose != null) onClose.run();
+        }
     }
 }

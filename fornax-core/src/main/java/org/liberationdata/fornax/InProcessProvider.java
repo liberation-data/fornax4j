@@ -734,13 +734,17 @@ public abstract class InProcessProvider implements LocalProvider {
             Function<? super M, ? extends WindowDecoder> decoder) {
         Objects.requireNonNull(options, "options");
         Objects.requireNonNull(onEvent, "onEvent");
+        Objects.requireNonNull(vad, "vad");
         Objects.requireNonNull(decoder, "decoder");
         Capability use = Capability.TRANSCRIPTION;
+        ModelPool.Hold[] taken = new ModelPool.Hold[1];   // given back if the call fails once it is taken: closed meanwhile
         ModelPool.Hold held;
         try {
-            held = this.<M, ModelPool.Hold>call(id, use, m -> hold(id, use, "listening at " + options.sampleRate() + " Hz", bytes));
+            held = this.<M, ModelPool.Hold>call(id, use,
+                    m -> taken[0] = hold(id, use, "listening at " + options.sampleRate() + " Hz", bytes));
         } catch (RuntimeException | Error e) {
-            vad.close();
+            try { if (taken[0] != null) taken[0].close(); }
+            finally { vad.close(); }
             throw e;
         }
         Listening.Decoder decodes = new Listening.Decoder() {
