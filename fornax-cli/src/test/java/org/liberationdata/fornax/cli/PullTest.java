@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.HfCache;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
@@ -391,7 +392,10 @@ class PullTest {
                 {NOT_RUN + "a text-to-speech model (zonos3)",
                         new Object[]{"general.architecture", "zonos3", "tokenizer.ggml.model", "gpt2"}},
                 {NOT_RUN + "a GGUF whose header doesn't say what it is for (architecture qwen3, no tokenizer)",
-                        new Object[]{"general.architecture", "qwen3"}}};
+                        new Object[]{"general.architecture", "qwen3"}},
+                // an embedding model's encoder with no pooling type, as an older MiniLM conversion: pools nothing (#748)
+                {NOT_RUN + LocalModels.unpooled("bert"),
+                        new Object[]{"general.architecture", "bert", "tokenizer.ggml.model", "bert"}}};
         for (Object[] c : cases) {
             if (Files.exists(root.resolve("hub")))   // a fresh cache, as the file is another each time
                 try (var old = Files.walk(root.resolve("hub"))) {
