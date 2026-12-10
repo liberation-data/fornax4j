@@ -646,7 +646,8 @@ public final class DiffusionModel implements FailableModel {
 
     /**
      * The sd.cpp choice it would otherwise make by timing two kernels against each other as each context starts: flash
-     * attention ({@code flash_attn_mode}; the older {@code flash_attn} and {@code diffusion_flash_attn} set it too).
+     * attention ({@code flash_attn_mode}; the older {@code flash_attn} and {@code diffusion_flash_attn} set it too, and
+     * sd.cpp's {@code attn_type}, which when set overrides them all).
      * Where the two time close (on Metal, within 5%), the machine's load at that moment decided, and so the same request
      * and seed drew one of two pictures (#574). On, as it suits every backend: sd.cpp falls back to plain attention for
      * an operation the backend can't run with it, and flash attention needs less memory.
@@ -657,12 +658,12 @@ public final class DiffusionModel implements FailableModel {
      * and turning it off there takes three times the memory to decode an image (1984 against 640 MB at 512 x 512).
      */
     static final String FLASH = "flash_attn_mode";
-    static final List<String> FLASH_FLAGS = List.of("flash_attn", "diffusion_flash_attn");
+    static final List<String> FLASH_FLAGS = List.of("flash_attn", "diffusion_flash_attn", "attn_type");
 
     /**
      * {@code options} with flash attention on ({@link #FLASH}) unless the caller chose it, so the same request and seed
-     * draw the same picture whichever context, process or machine load draws it. A caller who sets the option or one of
-     * its older flags keeps their choice, {@code "auto"} included.
+     * draw the same picture whichever context, process or machine load draws it. A caller who sets the option, one of
+     * its older flags or {@code attn_type} keeps their choice, {@code "auto"} included.
      */
     static Map<String, Object> reproducible(Map<String, Object> options) {
         if (options.containsKey(FLASH) || FLASH_FLAGS.stream().anyMatch(options::containsKey)) return options;

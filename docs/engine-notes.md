@@ -170,7 +170,8 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   output thread, which called the log callback. The JVM attached that thread, and at exit the library's static console
   object joined it while the JVM shut down, so the two waited on each other and the process never exited. Since sd.cpp's
   #2539 (a Fornax patch before it) `sd_set_log_callback`'s last argument chooses: Fornax passes `false`, so the callback
-  is called directly, which also keeps an engine's log line on the thread of the call that wrote it. `ExitAfterUseIT` exits a forked JVM that used the library.
+  is called directly, which also keeps an engine's log line on the thread of the call that wrote it. `ExitAfterUseIT`
+  exits a forked JVM that used the library.
 - **LTX audio is part of the model.** LTX-2.5 generates sound and picture together. Leaving out
   `audio_vae_path` removes the audio stream; that didn't cause the ghosting, but it isn't how the model was trained.
 - **LTX audio to video is a Fornax patch.** At the pinned commit sd.cpp's `ref_audios` only drove Wan2.2 S2V and

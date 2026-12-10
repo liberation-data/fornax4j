@@ -1,5 +1,5 @@
 diff --git a/src/core/ggml_extend.cpp b/src/core/ggml_extend.cpp
-index 18ff5e8..2b6219d 100644
+index 18ff5e8..474a904 100644
 --- a/src/core/ggml_extend.cpp
 +++ b/src/core/ggml_extend.cpp
 @@ -1,7 +1,9 @@
@@ -84,7 +84,48 @@ index 18ff5e8..2b6219d 100644
          if (kv_scale != 1.0f) {
              out = ggml_ext_scale(runner_ctx, out, 1.0f / kv_scale);
          }
-@@ -1046,6 +1097,45 @@ ggml_tensor* ggml_ext_timestep_embedding(GGMLRunnerContext* runner_ctx,
+@@ -898,10 +949,27 @@ static GGMLAttentionKV write_tiled_kv(ggml_context* c, GGMLAttentionKV kv, GGMLA
+     return {ggml_set_rows(c, kv.key, update.key, indices), ggml_set_rows(c, kv.value, update.value, indices)};
+ }
+ 
+-static ggml_tensor* attend_tiled_query(ggml_context* c, ggml_tensor* q, GGMLAttentionKV kv, float scale) {
+-    auto attention = ggml_flash_attn_ext(c, q, kv.key, kv.value, nullptr, scale, 0.f, 0.f);
+-    ggml_prec_set_acc(attention, GGML_PREC_F32);
+-    return attention;
++// One tile's attention over every token. Over a budget (sd_fa_chunk_flops, 0 for none) its query rows are split into
++// chunks, each its own FA node, as ggml_ext_attention_ext's are: a 4096-row tile against a long sequence is one GPU
++// dispatch far past amdgpu's 2 s job timeout.
++static ggml_tensor* attend_tiled_query(ggml_context* c, ggml_tensor* q, GGMLAttentionKV kv, float scale, double budget = 0) {
++    const double flops = 2.0 * q->ne[1] * q->ne[2] * q->ne[3] * (kv.key->ne[0] + kv.value->ne[0]) * kv.key->ne[1];
++    int64_t rows       = q->ne[1];
++    if (budget > 0 && flops > budget) {
++        const int64_t n_chunks = static_cast<int64_t>(std::min<double>(std::ceil(flops / budget), q->ne[1]));
++        rows                   = GGML_PAD((q->ne[1] + n_chunks - 1) / n_chunks, 64);
++    }
++    ggml_tensor* out = nullptr;
++    for (int64_t start = 0, n = 0; start < q->ne[1]; start += n) {
++        n           = q->ne[1] - start - rows < SD_MIN_CHUNK_ROWS ? q->ne[1] - start : rows;
++        auto q_rows = n == q->ne[1] ? q
++                                    : ggml_view_4d(c, q, q->ne[0], n, q->ne[2], q->ne[3], q->nb[1], q->nb[2], q->nb[3],
++                                                   start * q->nb[1]);
++        auto part   = ggml_flash_attn_ext(c, q_rows, kv.key, kv.value, nullptr, scale, 0.f, 0.f);
++        ggml_prec_set_acc(part, GGML_PREC_F32);
++        out = out == nullptr ? part : ggml_concat(c, out, part, 2);  // [head_dim, heads, rows, batch]: rows are dim 2
++    }
++    return out;
+ }
+ 
+ bool ggml_ext_supports_tiled_flash_attention(ggml_backend_t backend,
+@@ -993,7 +1061,7 @@ void ggml_ext_flash_attention_tiled(
+ 
+     for_each_tile([&](const GGMLAttentionTile& tile) {
+         auto q      = project_query(tile);
+-        auto output = attend_tiled_query(c, q, kv, scale);
++        auto output = attend_tiled_query(c, q, kv, scale, sd_fa_chunk_flops(ctx->backend));
+         output      = ggml_ext_scale(ctx, output, 1.f / kv_scale);
+         output      = ggml_reshape_3d(c, output, inner, tile.input->ne[1], batch);
+         ctx->expand_graph(consume_output(tile, output));
+@@ -1046,6 +1114,45 @@ ggml_tensor* ggml_ext_timestep_embedding(GGMLRunnerContext* runner_ctx,
      return ggml_timestep_embedding(ctx, timesteps, dim, max_period);
  }
  
@@ -226,18 +267,23 @@ index 66d26cf..1535a99 100644
  };
  
 diff --git a/src/model/common/ggml_block.hpp b/src/model/common/ggml_block.hpp
-index edf86eb..3120544 100644
+index edf86eb..e0e4a0d 100644
 --- a/src/model/common/ggml_block.hpp
 +++ b/src/model/common/ggml_block.hpp
-@@ -157,7 +157,10 @@ public:
+@@ -160,7 +160,16 @@ public:
+         return forward_rows(ctx, x, 0, out_features);
      }
  
-     ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x) override {
--        return forward_rows(ctx, x, 0, out_features);
-+        // A long input is one long GPU dispatch; split its rows to stay inside driver watchdogs.
-+        auto out = ggml_ext_split_rows(ctx, x, 2.0 * in_features * out_features,
-+                                       [&](ggml_tensor* rows) { return forward_rows(ctx, rows, 0, out_features); });
-+        return out != nullptr ? out : forward_rows(ctx, x, 0, out_features);
-     }
- 
++    // Outputs [begin, end) of x. A long input is one long GPU dispatch; its rows are split to stay inside driver
++    // watchdogs, here rather than in forward, since a model may ask for a slice of the outputs directly (MiniMax-H3's
++    // tiled attention does).
      ggml_tensor* forward_rows(GGMLRunnerContext* ctx, ggml_tensor* x, int64_t begin, int64_t end) {
++        auto out = ggml_ext_split_rows(ctx, x, 2.0 * in_features * (end - begin),
++                                       [&](ggml_tensor* rows) { return forward_rows_whole(ctx, rows, begin, end); });
++        return out != nullptr ? out : forward_rows_whole(ctx, x, begin, end);
++    }
++
++    ggml_tensor* forward_rows_whole(GGMLRunnerContext* ctx, ggml_tensor* x, int64_t begin, int64_t end) {
+         GGML_ASSERT(begin >= 0 && begin < end && end <= out_features);
+         const bool sliced = begin != 0 || end != out_features;
+         if (sliced && (ctx->weight_adapter || w4_convrot_kind)) {
