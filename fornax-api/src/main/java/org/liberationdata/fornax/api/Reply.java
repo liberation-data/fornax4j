@@ -14,7 +14,8 @@ import java.util.Objects;
  * ({@link ChatDelta.Kind#LOADED}) is timed in two parts, the wait for the model ({@link #load()}) and then the
  * generation, from when the model is ready: so that the first token's time and the tokens a second say how fast the
  * model answers, the same on its first call as on the next, and the load is told apart. Every time is zero for
- * {@link Chat#chat(java.util.List)}, which streams nothing to time the first piece by.
+ * {@link Chat#chat(java.util.List)}, which streams nothing to time the first piece by; but in-process, its
+ * {@link #timing()} is there all the same, as the model pool measures it.
  *
  * @param text             the answer, without the reasoning
  * @param reasoning        what the model reasoned before answering, or empty

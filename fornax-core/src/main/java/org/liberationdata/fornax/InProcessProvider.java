@@ -606,17 +606,11 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /** {@code loads}, adding each load it is told of to {@code took[0]}, in nanoseconds. */
     private static LoadListener counting(LoadListener loads, long[] took) {
-        return new LoadListener() {
-            @Override public void waiting() { loads.waiting(); }
-
-            @Override public void loading() { loads.loading(); }
-
+        return new LoadListener.Forwarding(loads) {
             @Override public void loaded(Duration d) {
                 took[0] += d.toNanos();
-                loads.loaded(d);
+                super.loaded(d);
             }
-
-            @Override public void timed(CallTiming timing) { loads.timed(timing); }
         };
     }
 
