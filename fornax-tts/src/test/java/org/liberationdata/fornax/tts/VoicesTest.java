@@ -96,6 +96,11 @@ class VoicesTest {
         assertEquals(List.of(), read(mmproj("kokoro", "af_heart", List.of())), "a pack of none, its default not among them");
     }
 
+    /** A tensor named just {@code voice.} has no voice name: not a voice. */
+    @Test void aTensorWithoutAVoiceNameIsNotAVoice() throws Exception {
+        assertEquals(List.of(new Voice("alba", null, null)), read(mmproj("tiny_voca", null, List.of("alba", ""))));
+    }
+
     /** A default the pack hasn't isn't listed; the rest keep their order. */
     @Test void aDefaultNotInThePackIsNotListed() throws Exception {
         assertEquals(List.of("af_bella", "bm_george"),
