@@ -1,0 +1,452 @@
+package org.liberationdata.fornax;
+
+import org.liberationdata.fornax.api.ListenEvent;
+import org.liberationdata.fornax.api.ListenOptions;
+import org.liberationdata.fornax.api.Transcription;
+import org.liberationdata.fornax.api.TranscriptionStream;
+import org.liberationdata.fornax.api.internal.Requests;
+import org.liberationdata.fornax.api.internal.StreamingResampler;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+
+/**
+ * A live transcription, whatever the engine: audio fed in pieces, a voice detector on every frame, and the speech read
+ * again and again by a {@link WindowDecoder} as it grows, with what two readings agree on settled
+ * ({@link LocalAgreement}). The engine reads whole windows from scratch, as it reads a clip; everything that makes it
+ * live is here, so every engine listens the same way.
+ *
+ * <p><b>Time is the audio's.</b> Every time and every decision is counted in samples fed (at 16 kHz, once resampled),
+ * never the clock: when to read again, when speech has ended, where a window is cut. The same audio gives the same
+ * Finals however fast it arrives or the model runs; only how many Partials a slow model has time for differs.
+ *
+ * <p><b>What it keeps.</b> Half a second of audio before speech, so a word's start isn't clipped, and the speech since
+ * (the utterance), up to the model's window. Silence before speech is dropped as it goes. While the speaker is quiet
+ * the model isn't run at all.
+ *
+ * <p><b>When it reads.</b> While speech goes on: 160 ms after it starts, then every 400 ms of new audio, each time from
+ * the utterance's start to now, giving a Partial. A model that falls behind skips the readings it missed: the next
+ * takes all the new audio at once. When speech stops, the utterance up to 200 ms after it is read once, ahead of time,
+ * so that the Final is ready the moment the silence reaches the endpointing time; speech that starts again first
+ * throws that reading away. A window that fills (30 s of speech without such a pause) is cut at the end of its last
+ * settled word, and the rest goes on in the next.
+ *
+ * <p><b>Threads.</b> {@link #feed} only queues the audio. A worker thread of its own (8 MB of stack, as a model's
+ * thread has, since engines recurse deeply in native code) resamples, detects and decodes; {@link EventDelivery}'s
+ * thread runs the callback. The audio queued and the window together are held to the memory the stream holds ({@link
+ * #heldFrames}): past it the stream fails, rather than grow without bound behind a model too slow for it.
+ */
+final class Listening implements TranscriptionStream {
+    /** The rate the detector and the decoder take. */
+    static final int RATE = 16_000;
+    /** The longest window the decoder reads: Whisper's. */
+    static final int WINDOW_SECONDS = 30;
+    /** How far behind the audio the stream may fall before it fails: as much again as the window. */
+    static final int BACKLOG_SECONDS = 30;
+    /** Audio kept before speech starts, so the first word isn't clipped. */
+    static final int LEAD_IN = RATE / 2;
+    /** New audio between readings while speech goes on. */
+    static final int STEP = RATE * 400 / 1000;
+    /** Speech before the first reading. */
+    static final int FIRST_STEP = RATE * 160 / 1000;
+    /** Audio after speech stops that its Final reads, for the end of the last word. */
+    static final int TAIL = RATE / 5;
+    /** The earlier text a reading's prompt carries: about 150 tokens. */
+    static final int CONTEXT_CHARS = 600;
+    /** A Final must cover this much before its detected language is kept for the rest of the stream. */
+    static final int LANGUAGE_SAMPLES = 2 * RATE;
+    /** The least a cut window moves on, so that a window cut early is never cut again at once. */
+    static final int MIN_CUT = RATE;
+    /** The most of the resampled audio taken in at once, so a large feed doesn't swell the window past its size. */
+    private static final int SLICE = RATE;
+
+    /** A {@link WindowDecoder} that {@link #close} can stop. */
+    interface Decoder extends WindowDecoder {
+        /**
+         * Stops a decode under way, and refuses any after it: called from any thread, once the stream is closed or
+         * has failed. A stopped decode throws.
+         */
+        void stop();
+    }
+
+    /** The audio, in frames at {@code sampleRate}, a stream holds at most: its window, and its backlog. */
+    static long heldFrames(int sampleRate) { return (long) (WINDOW_SECONDS + BACKLOG_SECONDS) * sampleRate; }
+
+    private final Decoder decoder;
+    private final SpeechProbabilities vad;
+    private final ListenOptions options;
+    private final Runnable onClosed;
+    private final int window;
+    private final long capacity;
+    private final Thread worker;
+    private final EventDelivery delivery;
+    private final CompletableFuture<Void> finished = new CompletableFuture<>();
+
+    private final Object lock = new Object();
+    private final ArrayDeque<float[]> inbound = new ArrayDeque<>();   // guarded by lock
+    private long inboundFrames;                                       // guarded by lock
+    private boolean closed, finishing;                                // guarded by lock
+    private Throwable failure;                                        // guarded by lock
+    /** The worker's buffer, in samples at 16 kHz: counted against {@link #capacity} with the audio queued. */
+    private volatile long buffered;
+
+    // ---- the worker's own ----
+    private final StreamingResampler resampler;
+    private final Endpointing endpointing;
+    private final LocalAgreement agreement = new LocalAgreement();
+    /** The audio kept, at 16 kHz: {@code buffer[0]} is sample {@link #bufferStart} of the stream. */
+    private float[] buffer = new float[RATE];
+    private int bufferLength;
+    private long bufferStart;
+    /** The audio the detector has heard: everything up to here. */
+    private long now;
+    /** Whether an utterance is open, and where its window starts. */
+    private boolean open;
+    private long windowStart;
+    private boolean speech;
+    /** Where the last speech ended, and where to read it ahead of its endpoint. */
+    private long readAheadAt;
+    private long nextPartial;
+    /** The utterance read ahead of its endpoint, while no speech has started since; null otherwise. */
+    private Heard ahead;
+    /** The language readings are in: the caller's, or the one detected once a Final is long enough; null to detect. */
+    private String language;
+    /** The text of the Finals so far, its last {@link #CONTEXT_CHARS} at most. */
+    private String said = "";
+
+    /**
+     * @param name     the threads' name: the worker's, and with {@code -events} the callback's
+     * @param onClosed run once the stream is done with the model, closed or failed or finished: to give back what it
+     *                 holds
+     */
+    Listening(String name, Decoder decoder, SpeechProbabilities vad, ListenOptions options, Consumer<ListenEvent> onEvent,
+              Runnable onClosed) {
+        this(name, decoder, vad, options, onEvent, onClosed, WINDOW_SECONDS, BACKLOG_SECONDS);
+    }
+
+    /** With a window and a backlog of their own, for tests. */
+    Listening(String name, Decoder decoder, SpeechProbabilities vad, ListenOptions options, Consumer<ListenEvent> onEvent,
+              Runnable onClosed, int windowSeconds, int backlogSeconds) {
+        this.decoder = Objects.requireNonNull(decoder, "decoder");
+        this.vad = Objects.requireNonNull(vad, "vad");
+        this.options = Objects.requireNonNull(options, "options");
+        this.onClosed = Objects.requireNonNull(onClosed, "onClosed");
+        this.window = windowSeconds * RATE;
+        this.capacity = (long) (windowSeconds + backlogSeconds) * options.sampleRate();
+        this.resampler = new StreamingResampler(options.sampleRate(), RATE);
+        this.endpointing = new Endpointing(vad.frameSamples(), options.endpointingMs());
+        this.language = options.language();
+        this.delivery = new EventDelivery(name + "-events", onEvent, this::fail);
+        this.worker = Thread.ofPlatform().name(name).daemon(true).stackSize(8L << 20).unstarted(this::work);
+    }
+
+    /** Starts its threads: separate from the constructor, so that no thread sees it half made. */
+    Listening start() {
+        delivery.start();
+        worker.start();
+        return this;
+    }
+
+    // ---- TranscriptionStream ----
+
+    @Override public void feed(float[] samples) {
+        Requests.audio(samples, options.sampleRate());
+        float[] copy = samples.clone();
+        StreamOverflowException overflow = null;
+        synchronized (lock) {
+            if (closed) throw new IllegalStateException("this transcription stream is closed");
+            if (failure != null) return;   // its Failed says why already
+            if (finishing) throw new IllegalStateException("finish() was called: this transcription stream takes no more audio");
+            inbound.addLast(copy);
+            inboundFrames += copy.length;
+            if (inboundFrames + buffered * options.sampleRate() / RATE > capacity)
+                overflow = new StreamOverflowException(String.format(Locale.ROOT, "the transcription fell behind the "
+                        + "audio by %.1f s, more than this stream's memory allows", inboundFrames / (double) options.sampleRate()));
+            else lock.notifyAll();
+        }
+        if (overflow != null) fail(overflow);
+    }
+
+    @Override public CompletableFuture<Void> finish() {
+        synchronized (lock) {
+            if (closed) throw new IllegalStateException("this transcription stream is closed");
+            if (!finishing) {
+                finishing = true;
+                lock.notifyAll();
+            }
+        }
+        return finished.copy();
+    }
+
+    @Override public void close() {
+        synchronized (lock) {
+            closed = true;
+            inbound.clear();
+            inboundFrames = 0;
+            lock.notifyAll();
+        }
+        decoder.stop();
+        delivery.close();
+        finished.completeExceptionally(new CancellationException("the transcription stream was closed"));
+        if (Thread.currentThread() != worker && !delivery.isDeliveryThread()) ModelThread.joinUninterruptibly(worker);
+    }
+
+    /**
+     * Ends the stream with {@code error}, as its last event, unless it is closed or failed already: the audio queued
+     * is dropped, a decode under way stopped, and {@link #finish()}'s future fails once the Failed is given.
+     */
+    private void fail(Throwable error) {
+        synchronized (lock) {
+            if (closed || failure != null) return;
+            failure = error;
+            inbound.clear();
+            inboundFrames = 0;
+            lock.notifyAll();
+        }
+        decoder.stop();
+        delivery.event(new ListenEvent.Failed(error));
+        delivery.then(() -> finished.completeExceptionally(error));
+        delivery.end();
+    }
+
+    // ---- the worker ----
+
+    private void work() {
+        try {
+            while (true) {
+                float[] chunk;
+                boolean caughtUp;
+                synchronized (lock) {
+                    while (inbound.isEmpty() && !finishing && going()) {
+                        try { lock.wait(); } catch (InterruptedException ignored) {}
+                    }
+                    if (!going()) return;
+                    chunk = inbound.pollFirst();
+                    if (chunk != null) inboundFrames -= chunk.length;
+                    caughtUp = inbound.isEmpty();
+                }
+                if (chunk == null) {   // finishing, with everything fed taken in
+                    finishUp();
+                    return;
+                }
+                take(resampler.feed(chunk));
+                if (caughtUp) partial();
+            }
+        } catch (Throwable t) {
+            fail(t);   // nothing, if it was stopped by close() or another failure
+        } finally {
+            try { vad.close(); }
+            finally { onClosed.run(); }
+        }
+    }
+
+    /** Whether it is neither closed nor failed. Caller holds lock. */
+    private boolean going() { return !closed && failure == null; }
+
+    /** Takes in resampled audio, a slice at a time, through the detector, acting on what it hears. */
+    private void take(float[] pcm) {
+        for (int from = 0; from < pcm.length; from += SLICE) {
+            append(pcm, from, Math.min(pcm.length, from + SLICE));
+            int fs = vad.frameSamples();
+            long whole = (bufferEnd() - now) / fs * fs;
+            if (whole > 0) {
+                int at = (int) (now - bufferStart);
+                float[] p = vad.probs(Arrays.copyOfRange(buffer, at, at + (int) whole));
+                if (p.length != whole / fs)
+                    throw new IllegalStateException("the voice detector gave " + p.length + " probabilities for "
+                            + whole / fs + " frames");
+                for (float probability : p) {
+                    now += fs;
+                    for (Endpointing.Change c : endpointing.frame(probability)) change(c);
+                    afterFrame();
+                }
+            }
+            if (!open) trim(now - LEAD_IN - fs);   // silence before speech: only the lead-in is kept
+        }
+    }
+
+    private void change(Endpointing.Change c) {
+        switch (c.kind()) {
+            case STARTED -> {
+                delivery.event(new ListenEvent.SpeechStarted(seconds(c.at())));
+                speech = true;
+                ahead = null;   // the speaker went on: what was read ahead is cut short
+                if (!open) {
+                    open = true;
+                    windowStart = Math.max(bufferStart, c.at() - LEAD_IN);
+                    trim(windowStart);
+                    agreement.reset();
+                }
+                nextPartial = now + FIRST_STEP;
+            }
+            case ENDED -> {
+                delivery.event(new ListenEvent.SpeechEnded(seconds(c.at())));
+                speech = false;
+                Integer ms = options.endpointingMs();
+                readAheadAt = c.at() + (ms == null ? TAIL : Math.min(TAIL, ms * (RATE / 1000)));
+            }
+            case ENDPOINT -> {
+                if (!open) return;
+                Heard h = ahead != null ? ahead : read(windowStart, Math.min(readAheadAt, now));
+                settle(h, h.decoded.words(), h.to, true);
+                open = false;
+                ahead = null;
+            }
+        }
+    }
+
+    /** After each frame: a full window is cut, and the end of speech is read ahead of its endpoint. */
+    private void afterFrame() {
+        if (!open) return;
+        if (now - windowStart >= window - STEP) cut();
+        else if (!speech && ahead == null && options.endpointingMs() != null && now >= readAheadAt)
+            ahead = read(windowStart, readAheadAt);
+    }
+
+    /** Once the worker has caught up with the audio: a Partial, if one is due. */
+    private void partial() {
+        if (!options.interim() || !open || !speech || now < nextPartial) return;
+        Heard h = read(windowStart, now);
+        agreement.hypothesis(h.decoded.words());
+        delivery.event(new ListenEvent.Partial(text(agreement.guess(h.decoded.words())), seconds(windowStart), seconds(now)));
+        nextPartial = now + STEP;
+    }
+
+    /**
+     * A full window: settled up to the end of its last committed word, else of the last word read now that ends clear
+     * of the window's end (a word that runs into it may be cut off), else all of it; the rest is read again in the
+     * next window, which starts there.
+     */
+    private void cut() {
+        Heard h = read(windowStart, now);
+        List<Transcription.Word> committed = agreement.committed(), heard = h.decoded.words();
+        List<Transcription.Word> words = heard;
+        long cutAt = now;
+        int clear = heard.size();
+        while (clear > 0 && windowStart + samples(heard.get(clear - 1).end()) > now - STEP) clear--;
+        if (!committed.isEmpty() && samples(committed.getLast().end()) >= MIN_CUT) {
+            words = committed;
+            cutAt = windowStart + samples(committed.getLast().end());
+        } else if (clear > 0 && samples(heard.get(clear - 1).end()) >= MIN_CUT) {
+            words = heard.subList(0, clear);
+            cutAt = windowStart + samples(heard.get(clear - 1).end());
+        }
+        cutAt = Math.min(cutAt, now);
+        settle(h, words, cutAt, false);
+        windowStart = cutAt;
+        trim(windowStart);
+        agreement.reset();
+        ahead = null;
+        nextPartial = now;
+    }
+
+    /** The audio has ended: what is left of the utterance is settled, then the caller's future completes. */
+    private void finishUp() {
+        take(resampler.flush());
+        if (open) {
+            long end = bufferEnd();
+            Heard h = !speech && ahead != null ? ahead : read(windowStart, end);
+            settle(h, h.decoded.words(), h.to, false);
+            open = false;
+        }
+        // failed meanwhile by the callback, on a Final given before this step: the failure, not a completion
+        delivery.then(() -> {
+            Throwable failed;
+            synchronized (lock) { failed = failure; }
+            if (failed != null) finished.completeExceptionally(failed);
+            else finished.complete(null);
+        });
+        delivery.end();
+    }
+
+    // ---- reading and settling ----
+
+    /** A reading of the audio from {@code from} to {@code to}: its words timed from {@code from}. */
+    private record Heard(WindowDecoder.Decoded decoded, long from, long to) {}
+
+    /**
+     * The decoder's reading of the audio from {@code from} to {@code to}, with the prompt and language as they are now.
+     *
+     * @throws CancellationException once the stream is closed or has failed
+     */
+    private Heard read(long from, long to) {
+        synchronized (lock) { if (!going()) throw new CancellationException("the transcription stream was stopped"); }
+        to = Math.max(to, from);   // speech that ended before a cut: the window after it has none of it
+        if (to - from < vad.frameSamples()) return new Heard(new WindowDecoder.Decoded(List.of(), null), from, to);
+        float[] pcm = Arrays.copyOfRange(buffer, (int) (from - bufferStart), (int) (to - bufferStart));
+        return new Heard(decoder.decode(pcm, prompt(), language), from, to);
+    }
+
+    /** Gives a Final of {@code words} of a reading, up to {@code end}, and keeps its text and language for later readings. */
+    private void settle(Heard h, List<Transcription.Word> words, long end, boolean endOfSpeech) {
+        double base = seconds(h.from);
+        List<Transcription.Word> timed = new ArrayList<>(words.size());
+        for (Transcription.Word w : words)
+            timed.add(new Transcription.Word(w.text(), base + w.start(), base + w.end(), w.probability()));
+        String text = text(words);
+        String heardIn = h.decoded.language() != null ? h.decoded.language() : language;
+        delivery.event(new ListenEvent.Final(new Transcription(text, heardIn, timed), base, seconds(end), endOfSpeech));
+        if (!text.isEmpty()) {
+            String all = said.isEmpty() ? text : said + " " + text;
+            if (all.length() > CONTEXT_CHARS) {   // its last characters, from a word's start
+                all = all.substring(all.length() - CONTEXT_CHARS);
+                int space = all.indexOf(' ');
+                all = space < 0 ? "" : all.substring(space + 1);
+            }
+            said = all;
+        }
+        if (language == null && heardIn != null && end - h.from >= LANGUAGE_SAMPLES) language = heardIn;
+    }
+
+    /** The prompt for a reading: the text said so far, then the vocabulary, as whisper weighs the last most. */
+    private String prompt() {
+        String vocabulary = String.join(", ", options.vocabulary());
+        if (said.isEmpty()) return vocabulary.isEmpty() ? null : vocabulary;
+        return vocabulary.isEmpty() ? said : said + " " + vocabulary;
+    }
+
+    private static String text(List<Transcription.Word> words) {
+        StringBuilder b = new StringBuilder();
+        for (Transcription.Word w : words) {
+            if (!b.isEmpty()) b.append(' ');
+            b.append(w.text());
+        }
+        return b.toString();
+    }
+
+    // ---- the buffer ----
+
+    private long bufferEnd() { return bufferStart + bufferLength; }
+
+    /** The audio it keeps now, in samples at 16 kHz: for tests, that it stays within its window. */
+    long bufferedSamples() { return buffered; }
+
+    private void append(float[] pcm, int from, int to) {
+        int n = to - from;
+        if (bufferLength + n > buffer.length) buffer = Arrays.copyOf(buffer, Math.max(bufferLength + n, 2 * buffer.length));
+        System.arraycopy(pcm, from, buffer, bufferLength, n);
+        bufferLength += n;
+        buffered = bufferLength;
+    }
+
+    /** Drops the audio before {@code keepFrom}. */
+    private void trim(long keepFrom) {
+        long drop = Math.min(keepFrom - bufferStart, bufferLength);
+        if (drop <= 0) return;
+        System.arraycopy(buffer, (int) drop, buffer, 0, bufferLength - (int) drop);
+        bufferLength -= (int) drop;
+        bufferStart += drop;
+        buffered = bufferLength;
+    }
+
+    private static double seconds(long samples) { return samples / (double) RATE; }
+
+    private static long samples(double seconds) { return Math.round(seconds * RATE); }
+}

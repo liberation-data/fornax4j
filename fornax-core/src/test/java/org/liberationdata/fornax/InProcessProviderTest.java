@@ -10,11 +10,14 @@ import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ChatRequest;
 import org.liberationdata.fornax.api.Embedder;
+import org.liberationdata.fornax.api.ListenOptions;
 import org.liberationdata.fornax.api.Message;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.api.Reply;
+import org.liberationdata.fornax.api.Transcriber;
+import org.liberationdata.fornax.api.TranscriptionStream;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.SharedState;
@@ -1256,6 +1259,121 @@ class InProcessProviderTest {
                     }
                     return new org.liberationdata.fornax.api.Embeddings(new float[0][], 0);
                 });
+            }
+        }
+    }
+
+    // ---- live transcription ----
+
+    /** A whisper.cpp file, by its name: what the provider below finds for transcription. */
+    Path whisperFile() throws Exception { return Files.writeString(dir.resolve("ggml-whisper-tiny.bin"), "x"); }
+
+    /** A second of a loud tone, then a second of silence: one turn, at 16 kHz. */
+    static float[] oneTurn() {
+        float[] x = new float[32000];
+        java.util.Arrays.fill(x, 0, 16000, 0.5f);
+        return x;
+    }
+
+    /**
+     * A stream holds its memory against the budget, named for what it does, from listen() until it closes, and reads
+     * each window with the model leased for that read; what it reads comes out as its Final.
+     */
+    @Test
+    void aLiveTranscriptionHoldsItsMemoryWhileOpen() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            var vad = new ListeningTest.FakeVad();
+            var finals = new CopyOnWriteArrayList<org.liberationdata.fornax.api.ListenEvent.Final>();
+            var s = ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), e -> {
+                if (e instanceof org.liberationdata.fornax.api.ListenEvent.Final f) finals.add(f);
+            }, vad);
+            assertEquals(1000, p.pool().workingBytes(), "held from listen()");
+            assertEquals(1, p.loaded.size(), "loaded by listen()");
+            s.feed(oneTurn());
+            s.finish().get(20, TimeUnit.SECONDS);
+            assertEquals("heard", finals.getFirst().transcription().text());
+            assertEquals(1, p.loaded.size(), "each read leases the model loaded");
+            s.close();
+            assertEquals(0, p.pool().workingBytes(), "given back once closed");
+            assertTrue(vad.closed);
+        }
+    }
+
+    /** Closing the provider (its Fornax) closes its streams, stopping a read under way, and gives back what they hold. */
+    @Test
+    void closingTheProviderClosesItsStreams() throws Exception {
+        String id = whisperFile().toString();
+        var p = new Hears(shared, hub());
+        p.blockUntilStopped = true;
+        var vad = new ListeningTest.FakeVad();
+        var s = ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), e -> {}, vad);
+        s.feed(oneTurn());
+        assertTrue(p.reading.await(20, TimeUnit.SECONDS), "a read started");
+        p.close();
+        assertTrue(p.loaded.getFirst().stopped, "the read stopped");
+        assertThrows(IllegalStateException.class, () -> s.feed(oneTurn()), "the stream is closed");
+        assertEquals(0, p.pool().workingBytes());
+        assertTrue(vad.closed);
+    }
+
+    /**
+     * A stream whose memory doesn't fit is refused by listen(), as a call's own memory is, by the model's id and what
+     * it does; its voice detector is closed, and nothing is held.
+     */
+    @Test
+    void aStreamThatDoesntFitIsRefusedByListen() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            p.bytes = 1L << 50;
+            var vad = new ListeningTest.FakeVad();
+            var t = (Hears.Handle) p.open(id);
+            var e = assertThrows(org.liberationdata.fornax.api.NoRoomException.class,
+                    () -> t.listen(ListenOptions.of(48000), ev -> {}, vad));
+            assertTrue(e.getMessage().startsWith(id + " listening at 48000 Hz needs"), e.getMessage());
+            assertTrue(vad.closed);
+            assertEquals(0, p.pool().workingBytes());
+        }
+    }
+
+    /** An engine that transcribes and listens: each read hears "heard", or waits to be stopped if told to. */
+    static final class Hears extends InProcessProvider {
+        final List<Engine> loaded = new CopyOnWriteArrayList<>();
+        final CountDownLatch reading = new CountDownLatch(1);
+        volatile long bytes = 1000;
+        volatile boolean blockUntilStopped;
+
+        Hears(Shared shared, FornaxHub hub) { super(Echo.withRuntime(shared, hub), EnumSet.of(Capability.TRANSCRIPTION)); }
+
+        @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
+
+        @Override protected AutoCloseable load(Found found) {
+            var e = new Engine();
+            loaded.add(e);
+            return e;
+        }
+
+        @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
+
+        WindowDecoder.Decoded read(Engine e, float[] pcm) {
+            reading.countDown();
+            while (blockUntilStopped && !e.stopped) LockSupport.parkNanos(1_000_000);
+            if (e.stopped) throw new java.util.concurrent.CancellationException("stopped");
+            return new WindowDecoder.Decoded(List.of(new org.liberationdata.fornax.api.Transcription.Word("heard", 0,
+                    pcm.length / 16000.0)), "en");
+        }
+
+        final class Handle extends InProcessProvider.Handle implements Transcriber {
+            Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+            @Override public org.liberationdata.fornax.api.Transcription transcribe(float[] samples, int sampleRate, String language) {
+                throw new UnsupportedOperationException("listening only");
+            }
+
+            TranscriptionStream listen(ListenOptions options, Consumer<org.liberationdata.fornax.api.ListenEvent> onEvent,
+                                       SpeechProbabilities vad) {
+                need(Capability.TRANSCRIPTION);
+                return listening(id(), options, onEvent, bytes, vad, (Engine e) -> (pcm, prompt, language) -> read(e, pcm));
             }
         }
     }
