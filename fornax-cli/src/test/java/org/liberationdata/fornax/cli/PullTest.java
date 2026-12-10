@@ -10,7 +10,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeaderTest;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelSet;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -48,8 +51,10 @@ class PullTest {
 
     @BeforeEach
     void start() throws Exception {
-        model = new byte[300_000];
-        for (int i = 0; i < model.length; i++) model[i] = (byte) (i * 31);
+        // a chat model's header (a tokenizer is what makes a GGUF one to chat with), then 300 kB in all
+        byte[] header = GgufHeaderTest.gguf("general.architecture", "llama", "tokenizer.ggml.model", "llama");
+        model = java.util.Arrays.copyOf(header, 300_000);
+        for (int i = header.length; i < model.length; i++) model[i] = (byte) (i * 31);
         readme = "# Tiny\n".getBytes(StandardCharsets.UTF_8);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();
@@ -340,8 +345,65 @@ class PullTest {
         Files.createDirectories(odd.getParent());
         Files.writeString(odd, "12345");
         assertFalse(listed(List.of("$(touch x).gguf"), true, "1\n").contains("Try it"));
-        Files.writeString(snapshot("good.gguf"), "12345");
+        Files.write(snapshot("good.gguf"), model);   // a chat model's header
         assertTrue(listed(List.of("good.gguf"), true, "1\n").contains("Try it: fornax chat " + REPO + ":good.gguf"));
+    }
+
+    /**
+     * A GGUF by repo that no catalogue set uses gets the hint its own header gives, as the server reads it (#703): an
+     * embedding model's, a reranker's and a stems.cpp model's are the server's endpoint for it, an encoder for another
+     * model's none, and only a language model's chat.
+     */
+    @Test
+    void aGgufByRepoGetsTheHintItsHeaderGives() throws Exception {
+        String ref = REPO + ":tiny-Q8_0.gguf";
+        String server = "Try it: fornax server -m " + ref + ", then POST ";
+        Object[][] cases = {
+                {server + "/v1/embeddings", new Object[]{"general.architecture", "bert", "bert.pooling_type", 2L}},
+                {server + "/v1/rerank", new Object[]{"general.architecture", "qwen3", "qwen3.pooling_type", 4L}},
+                {server + "/v1/audio/stems",
+                        new Object[]{"general.architecture", "htdemucs", "stems.model", "htdemucs"}},
+                {null, new Object[]{"general.architecture", "t5encoder"}},
+                {"Try it: fornax chat " + ref,
+                        new Object[]{"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"}},
+                // a diffusion model's GGUF has no tokenizer: no command runs it, so no hint
+                {null, new Object[]{"general.architecture", "wan"}}};
+        for (Object[] c : cases) {
+            if (Files.exists(root.resolve("hub")))   // a fresh cache, as the file is another each time
+                try (var old = Files.walk(root.resolve("hub"))) {
+                    old.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+                }
+            model = GgufHeaderTest.gguf((Object[]) c[1]);
+            assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf"));
+            String said = out.toString(StandardCharsets.UTF_8);
+            if (c[0] == null) assertFalse(said.contains("Try it"), said);
+            else assertTrue(said.contains(c[0] + "\n") || said.contains(c[0] + System.lineSeparator()), said);
+            if (!"Try it: fornax chat ".concat(ref).equals(c[0])) assertFalse(said.contains("fornax chat"), said);
+        }
+    }
+
+    /**
+     * A file of a catalogue set pulled by repo gives that set's try-it line, whatever its kind (#703): a video model's
+     * or an image model's file names the command that runs that set, never chat. A file that is one set's model (its
+     * first part) gives that set's, before a set that only shares it.
+     */
+    @Test
+    void aCatalogueSetsFilePulledByRepoGivesTheSetsHint() {
+        for (String id : List.of("ltx-2.5-distilled", "flux2-klein", "qwen-image-edit", "bge-m3", "kokoro")) {
+            var m = ModelCatalog.require(id);
+            var s = m.parts().get(0).primary();
+            assertEquals(Pull.tryIt(m), Pull.tryIt(s.repo(), s.file(), null), id);
+            assertFalse(Pull.tryIt(s.repo(), s.file(), null).startsWith("Try it: fornax chat"), id);
+        }
+        for (ModelSet m : ModelCatalog.all())
+            for (var part : m.parts())
+                for (var s : part.sources()) {
+                    var set = Pull.setUsing(s.repo(), s.file());
+                    assertTrue(set.isPresent(), m.id() + ": " + s.file());
+                    assertEquals(Pull.tryIt(set.get()), Pull.tryIt(s.repo(), s.file(), null), m.id() + ": " + s.file());
+                }
+        var qwen = ModelCatalog.require("qwen3-4b").parts().get(0).primary();
+        assertEquals("Try it: fornax chat qwen3-4b", Pull.tryIt(qwen.repo(), qwen.file(), null));
     }
 
     @Test

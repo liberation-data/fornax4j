@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.hub.GgufFiles;
+import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.RepoIndex;
 import org.liberationdata.fornax.hub.RepoIndex.RepoFile;
@@ -24,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * {@code fornax pull}: an alias from {@link ModelCatalog}, or files picked from a repo, downloaded by {@link FornaxHub}
@@ -73,7 +76,8 @@ final class Pull {
             out.println(m.id() + ": " + m.title() + " (" + m.engine() + ")");
             notes(m, out);
             pull(m);
-            out.println(tryIt(m));
+            String hint = tryIt(m);
+            if (hint != null) out.println(hint);
             return 0;
         }
         ModelRef ref = ModelRef.tryParse(target).orElseThrow(() -> new UsageException(ModelRef.urlHint(target)
@@ -91,21 +95,19 @@ final class Pull {
             files = choose(info);
             if (files.isEmpty()) return 0;
         }
-        pull(adHoc(target, repo, revision, files));
+        Map<String, Path> pulled = pull(adHoc(target, repo, revision, files));
         out.println(repo + " @ " + Fmt.name(info.commit().substring(0, Math.min(12, info.commit().length()))) + " in " + hub.cacheRoot());
         var models = GgufFiles.models(files.stream().map(RepoFile::path).toList());
         if (models.size() == 1) {
             String file = models.keySet().iterator().next();
-            String name = ModelCatalog.all().stream()
-                    .filter(m -> m.kind() == Kind.CHAT && m.parts().get(0).uses(repo, file))
-                    .map(ModelSet::id).findFirst().orElse(Fmt.plain(file) ? repo + ":" + file : null);
-            if (name != null) out.println("Try it: fornax chat " + name);
+            String hint = tryIt(repo, file, pulled.get(models.get(file).get(0)));
+            if (hint != null) out.println(hint);
         }
         return 0;
     }
 
-    private void pull(ModelSet set) throws IOException {
-        hub.pull(set, new PullLine(err, interactive));
+    private Map<String, Path> pull(ModelSet set) throws IOException {
+        return hub.pull(set, new PullLine(err, interactive));
     }
 
     /** What to know before pulling a set: its license, where it limits use, and whether its repo is gated. */
@@ -115,20 +117,89 @@ final class Pull {
                 + " and set HF_TOKEN (or run `hf auth login`) first.");
     }
 
+    /**
+     * The command that runs a set, as the arguments after {@code fornax}, and what to do once it runs (", then POST
+     * /v1/embeddings"; empty for nothing): a command the CLI takes for that set, as {@code CommandsTest} checks.
+     * Placeholder files are named for what they are: {@code picture.png}, {@code page.png}, {@code speech.wav}.
+     */
+    record Hint(List<String> argv, String then) {
+        /** The line printed after a pull: "Try it: fornax chat qwen3-4b", an argument with a space in quotes. */
+        String line() {
+            var words = argv.stream().map(x -> x.matches("[-\\w.,/:@+=]+") ? x : "\"" + x + "\"").toList();
+            return "Try it: fornax " + String.join(" ", words) + then;
+        }
+    }
+
+    /**
+     * The command that runs a catalogue set, by its kind: empty where no {@code fornax} command runs it (a detector or
+     * a segmentation model, which only Java code loads), and for a voice activity detector other than the one
+     * {@code transcribe --vad} takes.
+     */
+    static Optional<Hint> command(ModelSet m) {
+        String id = m.id();
+        return Optional.ofNullable(switch (m.kind()) {
+            case CHAT -> new Hint(List.of("chat", id), "");
+            case VISION -> new Hint(List.of("see", id, See.isOcria(id) ? "page.png" : "picture.png"), "");
+            case EMBEDDING -> server(id, "/v1/embeddings");
+            case SPEECH -> new Hint(List.of("speak", "--model", id, "Hello from Fornax"), "");
+            case TRANSCRIPTION -> new Hint(List.of("transcribe", "--model", id, "speech.wav"), "");
+            case IMAGE -> new Hint(Image.needsRef(m) ? List.of("image", id, "--ref", "picture.png", "make it night")
+                    : List.of("image", id, "a brick kiln at dusk"), "");
+            case SONG -> new Hint(List.of("song", id, "acoustic folk, warm male vocal"), "");
+            case VIDEO -> new Hint(List.of("server", "-m", id, "--budget-gb", "64"), ", then POST /v1/videos (with "
+                    + "ffmpeg installed); or from Java with fornax-sd (" + m.engine() + ").");
+            case DETECTION, SEGMENTATION -> null;
+            case VAD -> id.equals(Transcribe.VAD) ? new Hint(List.of("transcribe", "--vad", "speech.wav"), "") : null;
+        });
+    }
+
+    /** A model the server runs and no other command does, loaded at start and asked at {@code endpoint}. */
+    private static Hint server(String model, String endpoint) {
+        return new Hint(List.of("server", "-m", model), ", then POST " + endpoint);
+    }
+
+    /** What to try once a catalogue set is pulled: {@link #command}'s line, or what does run it; null for nothing. */
     static String tryIt(ModelSet m) {
-        return switch (m.kind()) {
-            case CHAT -> "Try it: fornax chat " + m.id();
-            case VISION -> "Try it: fornax see " + m.id() + (See.isOcria(m.id()) ? " page.png" : " picture.png");
-            case EMBEDDING -> "Try it: fornax server -m " + m.id() + ", then POST /v1/embeddings";
-            case SPEECH -> "Try it: fornax speak --model " + m.id() + " \"Hello from Fornax\"";
-            case TRANSCRIPTION -> "Try it: fornax transcribe --model " + m.id() + " speech.wav";
-            case IMAGE -> "Try it: fornax image " + m.id() + (Image.needsRef(m) ? " --ref picture.png \"make it night\"" : " \"a brick kiln at dusk\"");
-            case SONG -> "Try it: fornax song " + m.id() + " \"acoustic folk, warm male vocal\"";
-            case VIDEO -> "Try it: fornax server -m " + m.id() + " --budget-gb 64, then POST /v1/videos (with ffmpeg installed); "
-                    + "or from Java with fornax-sd (" + m.engine() + ").";
+        return command(m).map(Hint::line).orElse(switch (m.kind()) {
             case DETECTION, SEGMENTATION -> "Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.";
-            case VAD -> "Try it: fornax transcribe --vad speech.wav";
+            default -> null;
+        });
+    }
+
+    /**
+     * What to try once one GGUF is pulled from a repo, {@code gguf} on disk (or null): the hint of a catalogue set that
+     * uses the file ({@link #setUsing}); else, for the file by reference ({@code repo:file}), what
+     * {@link LocalModels#use(String, Map)} says it is for from its header, as the server decides it: chat (for a header
+     * with a tokenizer, so not an image or video model's, nor an encoder for another model, {@link LocalModels#encoder}), or the server's endpoint for an
+     * embedding, reranking or stem-separation model. Null when no command fits, or the file's name isn't one to put in
+     * a command ({@link Fmt#plain}).
+     */
+    static String tryIt(String repo, String file, Path gguf) {
+        var set = setUsing(repo, file);
+        if (set.isPresent()) return tryIt(set.get());
+        String ref = repo + ":" + file;
+        if (!Fmt.plain(file)) return null;
+        Map<String, Object> header = gguf == null ? Map.of() : GgufHeader.read(gguf);
+        if (LocalModels.encoder(header).isPresent()) return null;
+        Hint hint = switch (LocalModels.use(ref, header)) {
+            // a language model has a tokenizer; a diffusion model's GGUF (wan, flux) hasn't, and use() says CHAT for it
+            case CHAT -> header.containsKey("tokenizer.ggml.model") ? new Hint(List.of("chat", ref), "") : null;
+            case EMBEDDING -> server(ref, "/v1/embeddings");
+            case RERANK -> server(ref, "/v1/rerank");
+            case STEMS -> server(ref, "/v1/audio/stems");
+            default -> null;
         };
+        return hint == null ? null : hint.line();
+    }
+
+    /**
+     * The catalogue set that uses a repo's file, of any kind: one whose model it is (its first part) before one that
+     * only uses it (a text encoder that image and video sets share), in the catalogue's order.
+     */
+    static Optional<ModelSet> setUsing(String repo, String file) {
+        var all = ModelCatalog.all();
+        return all.stream().filter(m -> m.parts().get(0).uses(repo, file)).findFirst()
+                .or(() -> all.stream().filter(m -> m.parts().stream().anyMatch(p -> p.uses(repo, file))).findFirst());
     }
 
     /** Files picked from a repo, as a set FornaxHub can pull: one part per file, its role the file's path. */

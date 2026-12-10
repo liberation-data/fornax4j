@@ -64,7 +64,14 @@ public final class Main {
         System.exit(run(argv, System.out, System.err));
     }
 
-    static int run(String[] argv, PrintStream out, PrintStream err) {
+    static int run(String[] argv, PrintStream out, PrintStream err) { return run(argv, FornaxHub::standard, out, err); }
+
+    /**
+     * {@link #run(String[], PrintStream, PrintStream)} with the Hub's cache and endpoint from {@code hubs}, which is
+     * asked only once the arguments are parsed: for a test that runs a command line against an empty cache, offline, so
+     * a command it takes goes as far as the download and no further.
+     */
+    static int run(String[] argv, java.util.function.Supplier<FornaxHub> hubs, PrintStream out, PrintStream err) {
         if (argv.length == 0) { err.println(usage()); return 2; }
         String cmd = argv[0];
         List<String> rest = Arrays.asList(argv).subList(1, argv.length);
@@ -88,7 +95,7 @@ public final class Main {
                     : Args.parse(rest, valueOptions(cmd), flags(cmd), cmd.equals("server") ? Server.SHORT : Map.of());
             if (a.has("help")) { out.println(help); return 0; }
             if (keys) return Keys.run(a, System.getenv(Keys.ENV), out, err);
-            FornaxHub hub = FornaxHub.standard();
+            FornaxHub hub = hubs.get();
             BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             return switch (cmd) {
                 case "pull" -> new Pull(hub, RepoIndex.standard(), out, err, in, terminal()).run(a);

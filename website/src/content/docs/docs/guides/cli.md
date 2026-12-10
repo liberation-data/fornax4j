@@ -127,6 +127,12 @@ the cache, or in a [model folder](/docs/guides/models/#model-folders), are used 
 resumes; each file is checked against its hash (for an alias, the one the catalogue pins it to). The progress line
 shows each file's bytes, the download rate and the time left.
 
+When it is done, a `Try it:` line names a command that runs what was pulled: `fornax chat` for a language model,
+`see`, `image`, `song`, `speak` or `transcribe` for the others, and `fornax server -m` for an embedding model, a
+reranker or a video model, which only the server runs. One GGUF from a repo gets the hint of the catalogue set that
+uses it, of whatever kind; one no set uses gets what its header says it is, as the server reads it. Where no command
+runs it (an object detector, an encoder that other models use), there is no line.
+
 A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in
 `HF_TOKEN` (or from `hf auth login`). Without them, the pull stops with a message that names the repo and what to do.
 With `HF_HUB_OFFLINE=1`, `fornax pull` touches no network: an alias stops at the first file not already on disk, and
