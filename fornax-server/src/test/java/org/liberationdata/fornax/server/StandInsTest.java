@@ -190,4 +190,16 @@ class StandInsTest {
         var e = assertThrows(IllegalArgumentException.class, b::build);
         assertTrue(e.getMessage().contains("[qwen3-4b]"), e.getMessage());
     }
+
+    @Test void standInsNeedNoJitLlmRuntime() throws Exception {
+        String sdk = System.getProperty("fornax.tornadovm.home");
+        System.setProperty("fornax.tornadovm.home", dir.resolve("no-sdk").toString());
+        try {
+            // nothing runs on jitllm, so its missing SDK is no matter
+            server = builder().standIn(ears).languageEngine(FornaxServer.LanguageEngine.JITLLM).build().start();
+            assertInstanceOf(NoEngines.class, server.engines());
+        } finally {
+            if (sdk == null) System.clearProperty("fornax.tornadovm.home"); else System.setProperty("fornax.tornadovm.home", sdk);
+        }
+    }
 }
