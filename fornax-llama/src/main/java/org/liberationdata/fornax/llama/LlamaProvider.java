@@ -46,7 +46,7 @@ import java.util.function.ToLongBiFunction;
 /**
  * fornax-api's chat, embeddings and reranking in-process, through llama.cpp: with fornax-llama on the classpath,
  * {@code Fornax.open()} runs a chat or vision model (a catalogue alias, an {@code org/name:TAG} reference or a GGUF's
- * path) as a {@link Chat}, and an embedding model ({@code qwen3-embedding-0.6b}, {@code bge-m3}, or an embedding GGUF
+ * path) as a {@link Chat}, and an embedding model ({@code nomic-embed-text-v1.5}, {@code qwen3-embedding-0.6b}, {@code bge-m3}, or an embedding GGUF
  * by reference or path) as an {@link Embedder}. A reranker GGUF is opened and listed with the {@code RERANK} trait
  * alone, as a {@link Reranker}, and Fornax4j Server reranks with it through {@link JsonChat#rerank}, which the
  * reranker's handle calls too. Models load as Fornax4j Server loads them, with its runtime's context

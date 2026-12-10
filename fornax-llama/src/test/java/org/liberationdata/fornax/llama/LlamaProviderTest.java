@@ -495,16 +495,24 @@ class LlamaProviderTest {
      */
     @Test
     void theRuntimesKnownEmbeddingsAreLlamasWeights() {
-        var qwen = LlamaModel.Weights.QWEN3_EMBEDDING_0_6B;
-        var bge = LlamaModel.Weights.BGE_M3;
-        String qwenRef = qwen.repo + "@" + qwen.revision + ":" + qwen.modelFile;
-        String bgeRef = bge.repo + "@" + bge.revision + ":" + bge.modelFile;
-        assertEquals(java.util.Map.of("qwen3-embedding-0.6b", qwenRef, "bge-m3", bgeRef), LocalRuntime.EMBEDDINGS);
-        assertEquals(java.util.Map.of(qwenRef, qwen.sha256, bgeRef, bge.sha256), LocalRuntime.EMBEDDING_SHA256);
-        assertEquals(qwen, LlamaModel.Weights.named("qwen3-embedding-0.6b"));
-        assertEquals(bge, LlamaModel.Weights.named("bge-m3"));
+        // nomic-embed-text added (#745), Qwen3 Embedding still the default where a caller names none
+        List<String> names = List.of("nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3");
+        var refs = new java.util.LinkedHashMap<String, String>();
+        var hashes = new java.util.HashMap<String, String>();
+        for (String name : names) {
+            var w = LlamaModel.Weights.named(name);
+            assertNotNull(w.revision, name + " is pinned to a commit");
+            assertNotNull(w.sha256, name + " is pinned to a sha256");
+            String ref = w.repo + "@" + w.revision + ":" + w.modelFile;
+            refs.put(name, ref);
+            hashes.put(ref, w.sha256);
+        }
+        assertEquals(refs, LocalRuntime.EMBEDDINGS);
+        assertEquals(hashes, LocalRuntime.EMBEDDING_SHA256);
+        assertEquals(LlamaModel.Weights.QWEN3_EMBEDDING_0_6B, LlamaModel.Weights.named("qwen3-embedding-0.6b"));
+        assertEquals(LlamaModel.Weights.BGE_M3, LlamaModel.Weights.named("bge-m3"));
         // in this order every run, so lists and refusals name them the same way (Map.of's order changes run to run)
-        assertEquals(List.of("qwen3-embedding-0.6b", "bge-m3"), List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
+        assertEquals(names, List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
     }
 
     /**

@@ -88,7 +88,7 @@ public final class CatalogPage {
             "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo",
             "ltx-2.5-distilled", "ltx-2.5-dev",
             "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2",
-            "qwen3-embedding-0.6b", "bge-m3");
+            "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3");
 
     /**
      * One line about a model, for its card. A model with none gets its kind and engine ("A chat model, on llama.cpp"),
@@ -114,7 +114,9 @@ public final class CatalogPage {
             Map.entry("gemma4-26b", "Google's Gemma 4 mixture of experts: chat and images."),
             Map.entry("qwen3.8-27b", "Chat and images, for 32 GB machines."),
             Map.entry("inkling-2-mini", "Chat and images, for 32 GB machines."),
-            Map.entry("qwen3-embedding-0.6b", "Text embeddings for search and RAG, in 100+ languages."),
+            Map.entry("nomic-embed-text-v1.5",
+                    "English embeddings for long texts. Prefix texts with search_query: or search_document:."),
+            Map.entry("qwen3-embedding-0.6b", "Text embeddings for search and RAG, in 100+ languages. The default."),
             Map.entry("bge-m3", "Text embeddings in 100+ languages: a text and its translation land close together."),
             Map.entry("kokoro", "Fast, natural text to speech with built-in voices."),
             Map.entry("zonos3-mini", "Text to speech with 27 voices, British and Irish English among them."),

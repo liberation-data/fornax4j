@@ -1,6 +1,6 @@
 ---
 title: "Embeddings and reranking"
-description: Embed text and rerank documents from Java with Qwen3-Embedding, EmbeddingGemma 2, bge-m3 and Qwen3-Reranker through llama.cpp, and search your own documents in memory, with no vector database.
+description: Embed text and rerank documents from Java with Qwen3-Embedding, EmbeddingGemma 2, bge-m3, nomic-embed-text and Qwen3-Reranker through llama.cpp, and search your own documents in memory, with no vector database.
 ---
 
 An embedding model turns a text into a vector, so that texts about the same thing get vectors that point the same way.
@@ -14,8 +14,8 @@ Both are a `LlamaModel` loaded in another `Mode`. They run through llama.cpp's p
 
 ## Embed
 
-Qwen3-Embedding 0.6B and bge-m3 are in Fornax4j's [catalogue](/docs/guides/models/#the-catalogue), as `EMBEDDING`
-sets, so `fornax pull` fetches each by its name, at the commit the catalogue pins. The other embedding and reranking
+nomic-embed-text-v1.5, Qwen3-Embedding 0.6B and bge-m3 are in Fornax4j's
+[catalogue](/docs/guides/models/#the-catalogue), as `EMBEDDING` sets ([nomic-embed-text](#nomic-embed-text)), so `fornax pull` fetches each by its name, at the commit the catalogue pins. The other embedding and reranking
 models on this page aren't, so they have no `fornax pull` name: fetch each by repo and file name, with `fornax pull`
 and the same two arguments, or with the Hugging Face CLI. Both use the same Hugging Face cache.
 
@@ -132,6 +132,24 @@ Load it as the others, `new LlamaModel(Weights.BGE_M3, Mode.EMBED)`, or by name:
 On a Radeon 8060S (Vulkan), an English sentence scored a cosine of 0.73 with its French translation and 0.80 with its
 German one, against 0.36 or less with unrelated sentences. `BgeM3IT` prints these cosines
 (`./gradlew :fornax-llama:test --tests '*BgeM3IT' -Pfornax.backend=vulkan`, with the model downloaded).
+
+### nomic-embed-text
+
+`nomic-embed-text-v1.5` is an English model of 146 MB
+(137M parameters) that gives 768 dimensions and reads 2048 tokens. It matches sentence-transformers on the model's
+original weights (a cosine of 0.998 or more on every text; `NomicEmbeddingsIT` checks it).
+
+```sh
+fornax pull nomic-embed-text-v1.5
+```
+
+Load it by name, `fornax.embedder("nomic-embed-text-v1.5")`, `"model": "nomic-embed-text-v1.5"` on Fornax4j Server's
+`/v1/embeddings`, or as `new LlamaModel(Weights.NOMIC_EMBED_TEXT_V1_5, Mode.EMBED)`.
+
+nomic-embed-text (Apache-2.0) reads long texts, and was trained with a prefix on every text: embed queries with
+`EmbedOptions.nomicQuery()` and documents with `EmbedOptions.nomicDocument()`. Its vectors can be cut to their first
+512, 256, 128 or 64 numbers, normalised again after. It is English only. For other languages, take Qwen3-Embedding or
+bge-m3.
 
 ## Rerank
 

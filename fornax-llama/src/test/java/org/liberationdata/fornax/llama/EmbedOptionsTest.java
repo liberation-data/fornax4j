@@ -14,6 +14,9 @@ class EmbedOptionsTest {
         assertEquals("task: search result | query: ", EmbedOptions.gemmaQuery("search result").prefix());
         assertEquals("title: none | text: ", EmbedOptions.gemmaDocument().prefix());
         assertTrue(EmbedOptions.gemmaQuery("clustering").normalize() && EmbedOptions.gemmaDocument().normalize());
+        assertEquals("search_query: ", EmbedOptions.nomicQuery().prefix());
+        assertEquals("search_document: ", EmbedOptions.nomicDocument().prefix());
+        assertTrue(EmbedOptions.nomicQuery().normalize() && EmbedOptions.nomicDocument().normalize());
         assertNull(EmbedOptions.DEFAULT.prefix());
     }
 }

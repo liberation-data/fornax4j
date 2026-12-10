@@ -311,13 +311,17 @@ class ModelCatalogTest {
      * name finds; served at /v1/embeddings.
      */
     @Test void theEmbeddingSetsArePinnedLlamaCppFiles() {
-        assertEquals(List.of("qwen3-embedding-0.6b", "bge-m3"), ModelCatalog.of(Kind.EMBEDDING).stream().map(ModelSet::id).toList());
+        assertEquals(List.of("nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3"), ModelCatalog.of(Kind.EMBEDDING).stream().map(ModelSet::id).toList());
         assertEquals(new Source("Qwen/Qwen3-Embedding-0.6B-GGUF", "Qwen3-Embedding-0.6B-Q8_0.gguf",
                         "370f27d7550e0def9b39c1f16d3fbaa13aa67728", "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"),
                 ModelCatalog.require("qwen3-embedding-0.6b").part("gguf").orElseThrow().primary());
         assertEquals(new Source("ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf",
                         "9eba04c5d75ba5a1595e45de734d36bef4e5cb98", "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"),
                 ModelCatalog.require("bge-m3").part("gguf").orElseThrow().primary());
+        // nomic-embed-text (#745), at the commit and sha256 checked against sentence-transformers
+        assertEquals(new Source("nomic-ai/nomic-embed-text-v1.5-GGUF", "nomic-embed-text-v1.5.Q8_0.gguf",
+                        "0188c9bf409793f810680a5a431e7b899c46104c", "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7"),
+                ModelCatalog.require("nomic-embed-text-v1.5").part("gguf").orElseThrow().primary());
         for (ModelSet m : ModelCatalog.of(Kind.EMBEDDING)) {
             assertEquals("llama.cpp", m.engine(), m.id());
             assertEquals("fornax-llama", m.module(), m.id());

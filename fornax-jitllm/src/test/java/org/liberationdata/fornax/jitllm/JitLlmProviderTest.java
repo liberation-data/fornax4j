@@ -156,6 +156,23 @@ class JitLlmProviderTest {
     }
 
     /**
+     * nomic-embed-text's GGUF says {@code nomic-bert}, not {@code bert}: a BERT model all the same, which jitllm has no
+     * model for, so it is refused as bge-m3 is rather than failing in jitllm's load, which blames vision (#745).
+     */
+    @Test void refusesNomicBertAsABertModel() throws Exception {
+        try (var p = provider(1)) {
+            for (String arch : org.liberationdata.fornax.hub.GgufHeader.POOLING_ARCHITECTURES) {
+                Path gguf = Files.write(dir.resolve(arch + ".gguf"),
+                        GgufHeaderTest.gguf("general.architecture", arch, arch + ".pooling_type", 1L));
+                var refused = assertThrows(ModelRefusedException.class, () -> p.check(
+                        LocalRuntime.in(shared).models().find(gguf.toString(), Capability.EMBEDDING, false), false), arch);
+                assertEquals(gguf + " is a BERT model, which this server's language engine (jitllm) doesn't run; "
+                        + "the llama.cpp engine does", refused.getMessage(), arch);
+            }
+        }
+    }
+
+    /**
      * A BERT embedding model downloaded since check() is refused when it would load, as the lookup refuses a model,
      * and not with jitllm's own refusal of the file, which blames vision.
      */

@@ -135,8 +135,8 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
     /**
      * A vision model is refused whether or not the request has images (jitllm has no mmproj to load), and images to
      * any model; the refusals name what serves the model ("this server") as the runtime's wording does. So is an
-     * embedding model whose GGUF, if it is on disk, says it is a BERT model (bge-m3): jitllm has no BERT, and its
-     * header says so whatever the model is called.
+     * embedding model whose GGUF, if it is on disk, says it is a BERT model (bge-m3, nomic-embed-text-v1.5): jitllm
+     * has no BERT, and its header says so whatever the model is called.
      */
     @Override public void check(Found f, boolean images) {
         if (f.set() != null && f.set().kind() == Kind.VISION)
@@ -155,8 +155,14 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
                 f.id() + " is a BERT model, which " + engine() + " doesn't run; the llama.cpp engine does");
     }
 
-    /** Whether a GGUF's header says BERT's architecture: false for one it can't read, which the load then reports. */
-    static boolean bert(Path gguf) { return "bert".equals(GgufHeader.read(gguf).get("general.architecture")); }
+    /**
+     * Whether a GGUF's header says a BERT-family architecture ({@link GgufHeader#POOLING_ARCHITECTURES}: BERT's own,
+     * and nomic-bert's, nomic-embed-text's): false for one it can't read, which the load then reports.
+     */
+    static boolean bert(Path gguf) {
+        return GgufHeader.read(gguf).get("general.architecture") instanceof String arch
+                && GgufHeader.POOLING_ARCHITECTURES.contains(arch);
+    }
 
     /** The model's {@code cancel()} stops it: one request at a time, so it stops only this one. */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,

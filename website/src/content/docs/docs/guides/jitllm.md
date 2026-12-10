@@ -80,7 +80,7 @@ jitllm runs text in and text out. These stay with llama.cpp, and the server answ
 - `--gpu-layers`: jitllm runs every layer on the GPU
 - `--effort` in `fornax chat`: jitllm doesn't pass a reasoning effort on
 
-jitllm has no model for BERT's architecture either, so it doesn't run bge-m3: the llama.cpp engine does. Qwen3-Embedding
+jitllm has no model for BERT's architecture either, so it doesn't run bge-m3 or nomic-embed-text-v1.5: the llama.cpp engine does. Qwen3-Embedding
 runs on both. jitllm tells a BERT model by its file, so a bge-m3 that isn't downloaded yet is downloaded first, then
 refused.
 

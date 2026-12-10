@@ -50,6 +50,7 @@
     "grounding-dino-tiny": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",
     "ltx-2.5-dev": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",
     "ltx-2.5-distilled": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",
+    "nomic-embed-text-v1.5": "The fornax command has no command for this kind of model (it runs on fornax server and from the Java API), so it wasn't measured.",
     "qwen3-embedding-0.6b": "The fornax command has no command for this kind of model (it runs on fornax server and from the Java API), so it wasn't measured.",
     "sam2.1-small": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",
     "sam2.1-tiny": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured."
