@@ -6,8 +6,9 @@ import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
 
 /**
- * A clip's first frame, made the clip's size before the engine has it: the engine would crop it the same way, but scale it
- * by nearest neighbour, which aliases fine patterns. Part of the video recipe ({@link VideoGeneration#keyframe}).
+ * A clip's first frame, made the clip's size before the engine has it. The engine would crop it the same way and
+ * scale it with Lanczos too (patch 0032; upstream scales by nearest neighbour), but this also whitens what is
+ * transparent and reads a large picture a row at a time. Part of the video recipe ({@link VideoGeneration#keyframe}).
  */
 final class Keyframe {
     private Keyframe() {}

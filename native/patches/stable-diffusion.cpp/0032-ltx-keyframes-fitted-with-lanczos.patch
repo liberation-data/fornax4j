@@ -1,0 +1,50 @@
+ltx: fit the first and last frames with Lanczos and antialiasing, not nearest neighbour (fornax4j#725)
+
+The LTX template fits a keyframe to the generation size with fit_canvas(..., mode = "nearest"). If the frame is larger
+than the video, nearest neighbour drops pixels, so fine patterns alias. For example, a two-stage draft gets its first
+frame at the refine size and halves it. The aliasing shows as blockiness in the draft, and the refine keeps it.
+fit_keyframe crops the frame as fit_canvas does, then scales it with tensor::interpolate's Lanczos, antialias = true.
+A frame that is already the right size is unchanged.
+
+diff --git a/src/api/templates/video_helpers.dgl b/src/api/templates/video_helpers.dgl
+index 6728be7..1c087eb 100644
+--- a/src/api/templates/video_helpers.dgl
++++ b/src/api/templates/video_helpers.dgl
+@@ -1,10 +1,17 @@
+-fn fit_canvas(input, width, height, mode) {
++fn crop_canvas(input, width, height) {
+     shape = tensor::shape(input)
+     crop_width = math::min(shape[1], math::floor(shape[2] * width / height))
+     crop_height = math::min(shape[2], math::floor(shape[1] * height / width))
+     start = [math::floor((shape[1] - crop_width) / 2), math::floor((shape[2] - crop_height) / 2)]
+-    cropped = tensor::crop(input, axes = [1, 2], start = start, size = [crop_width, crop_height])
+-    return tensor::interpolate(cropped, size = [width, height], axes = [1, 2], mode = mode)
++    return tensor::crop(input, axes = [1, 2], start = start, size = [crop_width, crop_height])
++}
++
++fn fit_canvas(input, width, height, mode) {
++    return tensor::interpolate(crop_canvas(input, width, height), size = [width, height], axes = [1, 2], mode = mode)
++}
++
++fn fit_keyframe(input, width, height) {
++    return tensor::interpolate(crop_canvas(input, width, height), size = [width, height], axes = [1, 2], mode = "lanczos", antialias = true)
+ }
+ 
+ fn pack_av(video, audio, audio_scale) {
+diff --git a/src/api/templates/video_ltx.dgl b/src/api/templates/video_ltx.dgl
+index a22ccec..6735fea 100644
+--- a/src/api/templates/video_ltx.dgl
++++ b/src/api/templates/video_ltx.dgl
+@@ -16,10 +16,10 @@ fn main({{inputs}}) {
+     encode_rng = make_rng(rng_type, seed = seed)
+     video_base = tensor::zeros(latent_shape(vae, width = width, height = height, frames = frames))
+ {% if flags.first %}
+-    first_frame_pixels = tensor::unsqueeze(image::to_f32(fit_canvas(first_frame, width, height, mode = "nearest"), channels = 3), axis = 2)
++    first_frame_pixels = tensor::unsqueeze(image::to_f32(fit_keyframe(first_frame, width, height), channels = 3), axis = 2)
+ {% endif %}
+ {% if flags.last %}
+-    last_frame_pixels = tensor::unsqueeze(image::to_f32(fit_canvas(last_frame, width, height, mode = "nearest"), channels = 3), axis = 2)
++    last_frame_pixels = tensor::unsqueeze(image::to_f32(fit_keyframe(last_frame, width, height), channels = 3), axis = 2)
+ {% endif %}
+     video_shape = tensor::shape(video_base)
+ {% if flags.conditioned %}
