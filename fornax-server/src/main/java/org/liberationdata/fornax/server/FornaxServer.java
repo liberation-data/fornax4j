@@ -72,6 +72,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * An OpenAI-compatible HTTP server over Fornax's engines, on the JDK's {@code com.sun.net.httpserver} with no framework
@@ -1512,102 +1513,55 @@ public final class FornaxServer implements AutoCloseable {
         int rate = ProviderEngines.checkedField("sample_rate", () -> Requests.speechRate((int) wholeRate));
         ProviderEngines.checkField("voice", () -> Requests.voice((String) voice));
         if (stream != null) {
-            speechStream(ex, model, input, (String) voice, pace, rate,
-                    "sse".equals(stream) ? Streamed.SSE : "pcm".equals(format) ? Streamed.PCM : Streamed.WAV);
+            boolean wav = !"pcm".equals(format);
+            speechStream(ex, model, input, (String) voice, pace, rate, "sse".equals(stream)
+                    ? onGone -> new SpeechSink.Events(onGone, this::streamError)
+                    : onGone -> new SpeechSink.Raw(onGone, wav));
             return;
         }
         Speech speech = Resampling.speech(engines.speak(model, input, (String) voice, pace), rate);
         send(ex, 200, "audio/wav", Wav.stereo16(speech));
     }
 
-    /** How {@link #speechStream} sends each piece's speech. */
-    private enum Streamed { SSE, PCM, WAV }
-
     /**
      * {@code stream_format}: the input cut into pieces as fornax-api's {@code Speaker.speakAsync} cuts it
      * ({@link SpeechPieces}: sentences, and a long first sentence at a clause), each spoken as a whole request's speech
      * is ({@code engines.speak}, so a stream holds its model as a speech request does and comes in no other way) and
-     * sent as soon as it is made, so that the first words play while the rest is being made:
-     * <ul>
-     *   <li>{@link Streamed#SSE}: OpenAI's speech events, {@code data: {"type": "speech.audio.delta", "audio": ...}}
-     *       of base64 16-bit little-endian mono PCM, with {@code text}, the piece it speaks, beside OpenAI's fields;
-     *       then {@code {"type": "speech.audio.done"}}. No {@code [DONE]}: OpenAI's speech stream has none</li>
-     *   <li>{@link Streamed#PCM}: the raw PCM, chunked, as OpenAI's {@code pcm} ({@code audio/pcm})</li>
-     *   <li>{@link Streamed#WAV}: a WAV whose length isn't known ({@link Wav#streamedHeader}), then its samples, stereo
-     *       as the whole WAV is, so that the bytes are those that WAV would have but for its two sizes</li>
-     * </ul>
-     * Each says its rate in {@link SpeechStream#SAMPLE_RATE_HEADER}. The status and headers go out with the first
+     * sent as soon as it is made, so that the first words play while the rest is being made: as server-sent events
+     * ({@link SpeechSink.Events}) or raw audio ({@link SpeechSink.Raw}), which {@code sink} makes, given what to run when
+     * the client has gone.
+     *
+     * <p>Each says its rate in {@link SpeechStream#SAMPLE_RATE_HEADER}. The status and headers go out with the first
      * piece's speech, when its rate is known: so a request that fails before then (a model not there, a voice it hasn't)
-     * gets an error status, as an unstreamed one does. After that, an SSE stream's failure is an error event, as a chat
-     * stream's is; a raw one is cut off unended ({@link Base64Json.Cut}), so that a client never takes it for whole. A
-     * client that has gone is noticed when the next piece is written, and no piece is started after that, nor once the
-     * server closes.
+     * gets an error status, as an unstreamed one does. After that, the sink says what a failure does
+     * ({@link SpeechSink#fail}). A client that has gone is noticed when the next piece is written, and no piece is started
+     * after that, nor once the server closes.
      */
-    private void speechStream(HttpExchange ex, String model, String input, String voice, float pace, int rate, Streamed as)
-            throws IOException {
+    private void speechStream(HttpExchange ex, String model, String input, String voice, float pace, int rate,
+            Function<Runnable, SpeechSink> sink) throws IOException {
         Stopper stopper = new Stopper();
         generating.add(stopper);
-        Sse sse = null;
-        OutputStream audio = null;
+        SpeechSink started = null;
         try {
             for (String piece : SpeechPieces.of(input)) {
                 if (stopper.requested()) throw new CancellationException("the client has gone, or the server is closing");
                 Speech speech = Resampling.speech(engines.speak(model, piece, voice, pace), rate);
-                if (sse == null && audio == null) {
+                if (started == null) {
                     release(ex);
-                    ex.getResponseHeaders().set(SpeechStream.SAMPLE_RATE_HEADER, String.valueOf(speech.sampleRate()));
-                    // else a page from an allowed origin (--cors) can't read it: CORS hides headers not exposed
-                    ex.getResponseHeaders().set("Access-Control-Expose-Headers", SpeechStream.SAMPLE_RATE_HEADER);
-                    if (as == Streamed.SSE) sse = new Sse(ex, stopper::stop);
-                    else audio = startAudio(ex, as, speech.sampleRate());
+                    SpeechSink s = sink.apply(stopper::stop);
+                    s.start(ex, speech.sampleRate());
+                    started = s;
                 }
-                if (sse != null) {
-                    sse.data(Json.obj("type", "speech.audio.delta",
-                            "audio", Base64.getEncoder().encodeToString(Wav.pcm16le(speech.samples())), "text", piece));
-                } else {
-                    try {
-                        if (as == Streamed.PCM) audio.write(Wav.pcm16le(speech.samples()));
-                        else {
-                            byte[] wav = Wav.stereo16(speech);
-                            audio.write(wav, 44, wav.length - 44);   // its samples, without the header sent first
-                        }
-                        audio.flush();
-                    } catch (IOException e) {
-                        stopper.stop();
-                        throw new Base64Json.Cut(e);
-                    }
-                }
+                started.piece(speech, piece);
             }
-            if (sse != null) sse.data(Json.obj("type", "speech.audio.done"));
-            else if (audio != null) audio.close();   // the last chunk: the speech is whole
-        } catch (Base64Json.Cut e) {
-            throw e;
-        } catch (RuntimeException e) {
-            if (sse != null) {
-                if (!sse.abandon()) streamError(sse, e);
-                else throw e;
-            } else if (audio != null) {
-                throw new Base64Json.Cut(e);   // handle logs it, as any reply cut off
-            } else throw e;   // nothing sent yet: an error status
-        } catch (Error e) {
-            if (audio != null) throw new Base64Json.Cut(e);   // else the exchange's close would end it as if whole
-            throw e;
+            if (started != null) started.end();
+        } catch (Throwable t) {
+            // a Cut is a raw reply's end already; nothing started: an error status
+            if (t instanceof Base64Json.Cut || started == null || !started.fail(t)) throw t;
         } finally {
             generating.remove(stopper);
-            if (sse != null) sse.close();
+            if (started != null) started.close();
         }
-    }
-
-    /** The status and headers of a raw speech stream ({@code stream_format: "audio"}), and for a WAV, its header. */
-    private static OutputStream startAudio(HttpExchange ex, Streamed as, int sampleRate) throws IOException {
-        ex.getResponseHeaders().set("Content-Type", as == Streamed.PCM ? "audio/pcm" : "audio/wav");
-        // as an SSE stream's (EventStream): never stored, and not held back or recompressed by a proxy
-        ex.getResponseHeaders().set("Cache-Control", "no-store, no-transform");
-        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
-        ex.sendResponseHeaders(200, 0);
-        OutputStream out = ex.getResponseBody();
-        if (as == Streamed.WAV) out.write(Wav.streamedHeader(sampleRate, 2));
-        return out;
     }
 
     private void transcriptions(HttpExchange ex) throws IOException {

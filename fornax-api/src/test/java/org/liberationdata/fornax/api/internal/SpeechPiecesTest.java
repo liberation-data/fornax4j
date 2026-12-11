@@ -66,6 +66,9 @@ class SpeechPiecesTest {
                 "a clause mark inside a number isn't one");
         assertEquals(List.of("... " + first, rest.strip()), SpeechPieces.of("... " + first + rest),
                 "the first sentence with words in it is the first, though punctuation alone comes before it");
+        String early = "Well, good day, I hope that the booking for this afternoon is still there.";
+        assertEquals(List.of(early), SpeechPieces.of(" \n \n" + early),
+                "15 characters are counted from its first word, not from blank lines before it");
     }
 
     @Test
@@ -82,16 +85,49 @@ class SpeechPiecesTest {
         assertEquals(List.of(), SpeechPieces.of(" \n\t "));
     }
 
-    /** Whatever the text, every character but whitespace lands in exactly one piece, in order, and none is blank. */
+    /**
+     * Whatever the text, every character but whitespace lands in exactly one piece, in order, and none is blank. And
+     * the early cut: half the texts are a first sentence the test builds (after punctuation alone, blank lines or
+     * neither, and opening with a quote or not), with clause marks at random places and numbers that have marks in
+     * them, then random text; the first piece with words in it ends at the first clause more than
+     * {@link SpeechPieces#FIRST_CLAUSE_AFTER} characters into that sentence if the sentence is over
+     * {@link SpeechPieces#LONG_FIRST_SENTENCE}, else it has the whole sentence. Checked against {@link #firstClause},
+     * written here from the rule, not from the splitter's own code.
+     */
     @Test
     void thePiecesAreTheTextCut() {
         String alphabet = "ab cd.!?…,;:\n\"')”。！？，3 e.g. Mr";
+        String[] before = {"", "", "... ", "?! ", "…\n", "\n\n", " \n \n", "...\n\n  ", "  "};
+        String[] openers = {"", "", "\"", "“", "(", "— "};
+        String[] marks = {", ", "; ", ": ", ",\n", "，", "；", "："};
+        String[] numbers = {"3,000", "10:30", "1,5", "a:b", "x;y"};
+        String[] stops = {".", "!", "?", "…", "。", ""};
         Random r = new Random(11);
         for (int i = 0; i < 5000; i++) {
             var b = new StringBuilder();
-            for (int n = r.nextInt(200); n > 0; n--) {
-                if (r.nextInt(8) == 0) b.append(r.nextBoolean() ? "e.g. " : "Mr. ");
-                else b.append(alphabet.charAt(r.nextInt(alphabet.length())));
+            String prefix = "", sentence = null;
+            boolean rest = true;
+            if (r.nextBoolean()) {
+                prefix = before[r.nextInt(before.length)];
+                var s = new StringBuilder(openers[r.nextInt(openers.length)]);
+                for (int words = 2 + r.nextInt(20); words > 0; words--) {
+                    if (r.nextInt(6) == 0) s.append(numbers[r.nextInt(numbers.length)]);
+                    else for (int c = 1 + r.nextInt(8); c > 0; c--) s.append((char) ('a' + r.nextInt(26)));
+                    int k = r.nextInt(10);
+                    s.append(k < 2 ? marks[r.nextInt(marks.length)] : k == 2 ? "\n" : " ");
+                }
+                // a word last, so that a clause cut leaves words to speak, and not one that reads as an abbreviation
+                String stop = stops[r.nextInt(stops.length)];
+                sentence = s.append("today").append(stop).toString();
+                b.append(prefix).append(sentence).append(r.nextBoolean() ? " " : "");
+                rest = !stop.isEmpty();   // else what followed would be the same sentence
+                if (rest) b.append(' ');
+            }
+            if (rest) {
+                for (int n = r.nextInt(200); n > 0; n--) {
+                    if (r.nextInt(8) == 0) b.append(r.nextBoolean() ? "e.g. " : "Mr. ");
+                    else b.append(alphabet.charAt(r.nextInt(alphabet.length())));
+                }
             }
             String text = b.toString();
             List<String> pieces = SpeechPieces.of(text);
@@ -101,6 +137,25 @@ class SpeechPiecesTest {
             }
             assertEquals(text.replaceAll("\\s", ""), String.join("", pieces).replaceAll("\\s", ""), text);
             assertEquals(text.isBlank(), pieces.isEmpty(), text);
+            if (sentence == null) continue;
+            String first = pieces.stream().filter(p -> p.codePoints().anyMatch(Character::isLetterOrDigit)).findFirst().orElseThrow();
+            int clause = firstClause(sentence);
+            if (sentence.length() > SpeechPieces.LONG_FIRST_SENTENCE && clause >= 0)
+                assertEquals((prefix + sentence.substring(0, clause + 1)).strip(), first, text);
+            else assertTrue(first.startsWith((prefix + sentence).strip()), text);
         }
+    }
+
+    /**
+     * Where the early cut ends a long first sentence: the index of its first clause mark ({@code ,} {@code ;} {@code :}
+     * followed by whitespace, or {@code ，；：}) that ends a piece of more than {@link SpeechPieces#FIRST_CLAUSE_AFTER}
+     * characters; -1 for none. The test's sentences end in a word, so a mark is never their last character.
+     */
+    private static int firstClause(String sentence) {
+        for (int k = SpeechPieces.FIRST_CLAUSE_AFTER; k < sentence.length() - 1; k++) {
+            char c = sentence.charAt(k);
+            if ("，；：".indexOf(c) >= 0 || ",;:".indexOf(c) >= 0 && Character.isWhitespace(sentence.charAt(k + 1))) return k;
+        }
+        return -1;
     }
 }

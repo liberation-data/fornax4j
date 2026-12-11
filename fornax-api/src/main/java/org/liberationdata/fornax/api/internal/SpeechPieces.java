@@ -48,9 +48,9 @@ public final class SpeechPieces {
     public static List<String> of(String text) {
         List<int[]> ranges = new ArrayList<>();
         int n = text.length(), start = 0;
-        boolean cutAtClause = longSentence(text, 0);
+        int clauseFrom = longSentence(text, 0) ? spoken(text, 0) : -1;
         for (int i = 0; i < n; ) {
-            int end = endAt(text, start, i, cutAtClause);
+            int end = endAt(text, start, i, clauseFrom);
             if (end < 0) {
                 i++;
                 continue;
@@ -58,7 +58,7 @@ public final class SpeechPieces {
             if (!text.substring(start, end).isBlank()) ranges.add(new int[] {start, end});
             start = i = Math.max(end, i + 1);
             // until a piece has words: punctuation alone before it ("... ") joins it, so it is still the first sentence
-            cutAtClause = ranges.stream().noneMatch(r -> words(text, r)) && longSentence(text, start);
+            clauseFrom = ranges.stream().noneMatch(r -> words(text, r)) && longSentence(text, start) ? spoken(text, start) : -1;
         }
         if (!text.substring(start).isBlank()) ranges.add(new int[] {start, n});
         return pieces(text, merged(text, ranges));
@@ -68,7 +68,7 @@ public final class SpeechPieces {
     private static boolean longSentence(String text, int start) {
         int n = text.length(), end = n;
         for (int i = start; i < n; i++) {
-            int e = endAt(text, start, i, false);
+            int e = endAt(text, start, i, -1);
             if (e >= 0) {
                 end = e;
                 break;
@@ -79,9 +79,11 @@ public final class SpeechPieces {
 
     /**
      * Where a piece that began at {@code start} ends if it ends at {@code i}: the index after its last character, or -1
-     * if it goes on.
+     * if it goes on. {@code clauseFrom}, for a long first sentence, is where its text begins, from which a clause's
+     * {@link #FIRST_CLAUSE_AFTER} is counted (not from {@code start}: whitespace before it isn't spoken); -1 for any
+     * other piece, which no clause ends.
      */
-    private static int endAt(String text, int start, int i, boolean first) {
+    private static int endAt(String text, int start, int i, int clauseFrom) {
         int n = text.length();
         char c = text.charAt(i);
         if (cjkEnd(c)) return after(text, i + 1);
@@ -92,11 +94,17 @@ public final class SpeechPieces {
             return j;
         }
         if (c == '\n' && blankLine(text, i)) return i;
-        if (first && i + 1 - start > FIRST_CLAUSE_AFTER) {
+        if (clauseFrom >= 0 && i + 1 - clauseFrom > FIRST_CLAUSE_AFTER) {
             if (c == '，' || c == '；' || c == '：') return i + 1;
             if ((c == ',' || c == ';' || c == ':') && (i + 1 == n || Character.isWhitespace(text.charAt(i + 1)))) return i + 1;
         }
         return -1;
+    }
+
+    /** The index of the first character from {@code i} that isn't whitespace, or the text's length. */
+    private static int spoken(String text, int i) {
+        while (i < text.length() && Character.isWhitespace(text.charAt(i))) i++;
+        return i;
     }
 
     /** The index after a run of sentence ends and closing quotes or brackets from {@code j}. */
