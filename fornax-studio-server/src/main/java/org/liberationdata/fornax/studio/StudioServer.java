@@ -597,7 +597,7 @@ public final class StudioServer {
      * never listening or connecting, and closing it at once, so the port is left as it was. Looking at both addresses
      * makes the default port's fallback the same on every OS, whatever another program on this computer listens on; a
      * connection of an earlier run still in TIME_WAIT doesn't count ({@code SO_REUSEADDR}), so a restart keeps the port.
-     * It counts a program listening on another address of this computer only as using the port too.
+     * A program listening on only another address of this computer, a LAN one say, counts as using the port too.
      */
     static boolean portFree(int port) throws IOException {
         for (String address : List.of("0.0.0.0", "127.0.0.1")) {
