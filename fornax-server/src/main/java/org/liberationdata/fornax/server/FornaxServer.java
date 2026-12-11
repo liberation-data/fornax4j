@@ -1556,6 +1556,8 @@ public final class FornaxServer implements AutoCloseable {
                 if (sse == null && audio == null) {
                     release(ex);
                     ex.getResponseHeaders().set(SpeechStream.SAMPLE_RATE_HEADER, String.valueOf(speech.sampleRate()));
+                    // else a page from an allowed origin (--cors) can't read it: CORS hides headers not exposed
+                    ex.getResponseHeaders().set("Access-Control-Expose-Headers", SpeechStream.SAMPLE_RATE_HEADER);
                     if (as == Streamed.SSE) sse = new Sse(ex, stopper::stop);
                     else audio = startAudio(ex, as, speech.sampleRate());
                 }

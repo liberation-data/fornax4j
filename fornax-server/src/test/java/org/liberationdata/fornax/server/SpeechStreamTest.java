@@ -208,6 +208,41 @@ class SpeechStreamTest {
         }
     }
 
+    /** A page from an allowed origin can read the rate: CORS hides a response header the reply doesn't expose. */
+    @Test void aPageFromAnAllowedOriginCanReadTheRate() throws Exception {
+        try (var cors = FornaxServer.builder().port(0).engines(engines).corsOrigin("https://app.example").log(s -> {}).build().start()) {
+            for (String format : List.of("sse", "audio")) {
+                var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + cors.port() + "/v1/audio/speech"))
+                        .header("Origin", "https://app.example").header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"Hi.\", \"stream_format\": \"" + format + "\"}")).build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(200, r.statusCode(), format);
+                assertEquals("https://app.example", r.headers().firstValue("Access-Control-Allow-Origin").orElse(null), format);
+                assertEquals("X-Sample-Rate", r.headers().firstValue("Access-Control-Expose-Headers").orElse(null), format);
+            }
+        }
+    }
+
+    /**
+     * A client that cancels before the first chunk, while the server is still speaking the first piece and has sent no
+     * headers, hangs up as well: the server stops once that piece is sent.
+     */
+    @Test void cancellingTheClientsStreamBeforeTheFirstChunkStopsTheServer() throws Exception {
+        engines.speakMillis = 300;
+        String input = String.join(" ", java.util.stream.IntStream.range(0, 30).mapToObj(i -> "Line " + i + ".").toList());
+        try (Fornax fornax = client()) {
+            List<SpeechChunk> got = new CopyOnWriteArrayList<>();
+            var f = fornax.speaker("kokoro").speakAsync(input, null, 0, 0, got::add);
+            for (int i = 0; i < 200 && engines.requests.isEmpty(); i++) Thread.sleep(10);
+            assertFalse(engines.requests.isEmpty(), "the first piece is being spoken");
+            assertTrue(f.cancel(true));
+            assertThrows(CancellationException.class, () -> f.get(5, TimeUnit.SECONDS));
+            int spoken = settled();
+            assertEquals(List.of(), got, "no chunk once cancel has returned");
+            assertTrue(spoken < 10, spoken + " pieces spoken of 30");
+        }
+    }
+
     /** A server that closes stops a stream under way: no piece is started after that. */
     @Test void closingTheServerStopsTheSpeech() throws Exception {
         engines.speakMillis = 200;

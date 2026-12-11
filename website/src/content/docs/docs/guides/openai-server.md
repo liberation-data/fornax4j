@@ -485,7 +485,8 @@ as soon as it is spoken. Each piece is spoken as a whole request's speech is, on
   `"wav"` (the default) a WAV whose two sizes say `0xFFFFFFFF` ("to the end", as a streamed WAV's do), then its
   samples, stereo as the whole WAV is.
 
-Either way the reply's `X-Sample-Rate` header says the rate: the model's own, or `sample_rate`. A `stream_format` other
+Either way the reply's `X-Sample-Rate` header says the rate: the model's own, or `sample_rate` (exposed to a page
+`--cors` allows, which could not read it otherwise). A `stream_format` other
 than these, or a `response_format` it can't stream, is a 400 naming it, before anything is spoken. The status goes out
 with the first piece's speech, so a model that isn't there or a voice it hasn't is still an error status; a failure
 after that is an error event (`"sse"`), as a chat stream's is, or a reply cut off unended (`"audio"`), which a client
