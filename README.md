@@ -633,7 +633,8 @@ its JSON schema is the first vision model the server serves, downloaded here or 
 downloaded here), and a server that serves none is the same 409. A server that can't be reached, or that refuses the key, is the request's error, naming the
 server, and nothing runs here instead. Without a server, `FORNAX_LOCAL=off` refuses every model (a 400). With a server
 (provided, or set in Settings, usable or not), what has no remote path yet (video, which a server serves now but Studio doesn't send there
-yet, and setting the Hugging Face token) isn't supported: its route
+yet, and setting the Hugging Face token, except with the server in Studio's backend (`FORNAX_STUDIO_ENGINE=server`),
+whose downloads use the token the app sets ([#797](https://github.com/liberation-data/fornax4j/issues/797))) isn't supported: its route
 answers `409 {"error": "Not supported in server mode yet", "code": "not_supported_in_server_mode", "feature": "<key>"}`
 before reading the request, and it never runs on this computer instead. Getting models goes to the server's disk
 through its download route (`POST /v1/models/{id}/download`), and nothing downloads to this computer: `/api/catalogue`
