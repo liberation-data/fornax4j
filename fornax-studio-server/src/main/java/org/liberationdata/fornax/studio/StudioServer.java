@@ -6,6 +6,7 @@ import org.liberationdata.fornax.Budget;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.CoreDumps;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.NoRoomException;
@@ -30,6 +31,7 @@ import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.HubToken;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.Removal;
+import org.liberationdata.fornax.hub.TextEncoders;
 import org.liberationdata.fornax.server.FornaxServer;
 import org.liberationdata.fornax.internal.ExifOrientation;
 import org.liberationdata.fornax.internal.StoppedWaiting;
@@ -37,6 +39,7 @@ import org.liberationdata.fornax.llama.Devices;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.DiffusionModel;
+import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.sd.Mp4;
 import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.studio.Features.Feature;
@@ -105,7 +108,9 @@ import java.util.regex.Pattern;
  * POST /api/models/unpin  {id}     with a server, lets its pin go there; 400 with none
  * POST /api/chat                   streams a reply (server-sent events: status, token, done | error; for a prompt longer than the context, the error's code is {@code context_length_exceeded})
  * POST /api/chat/tools             the tool-calling demo through chatJson (status, token, assistant, tool, done | error)
- * POST /api/image                  generates an image, from reference images too (status, progress, done | error); with a server, there (status, done | error)
+ * POST /api/image                  generates an image, from reference images too (status, progress, done | error); with a server, there (status, done | error);
+ *                                  textEncoder: another text encoder in place of the model's own, an org/name[@commit][:TAG] reference or a chat model's alias (textEncoderFor names the presets each fits), never downloaded:
+ *                                  400 for a path, or one of another shape than the model's own; 404 (code model_not_found) for one not in the cache; with a server, the server's to check
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error); with a server, there
  * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, a 409 (Studio doesn't make video there yet)
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
@@ -973,7 +978,19 @@ public final class StudioServer {
      * needs one, and one that takes none refuses them (the preset's "refImages" default says which). An empty string,
      * alone or in the list, is none. Without a width and height, an edit is the first reference's size
      * ({@link #refSide}). done: "url", "file", "width", "height", "steps",
-     * "cfg", "seed", "seconds", "secondsPerStep", "refImages", "stub" and "ranOn" ("this computer" or the server's URL).
+     * "cfg", "seed", "seconds", "secondsPerStep", "refImages", "stub", "ranOn" ("this computer" or the server's URL) and
+     * "textEncoder" (as the request named it, or null for the model's own).
+     *
+     * <p>{@code textEncoder} draws with another text encoder in place of the model's own (#813), such as a fine-tune of
+     * it published as a language model (the chat models {@code /api/models} lists with {@code textEncoderFor}): an
+     * {@code org/name[@commit][:TAG]} reference or a chat model's alias, as a server's {@code text_encoder} takes it.
+     * Here it is found in this computer's cache and model folders alone ({@link #cachedTextEncoder}), and never
+     * downloaded, as the request is for the image model, not for every file it names: one not there is a 404, and a
+     * path a 400 whether or not a file is there, as on a server, so that the page and the server take the same names.
+     * It is checked against the model's own encoder from the headers alone ({@link Studio#withTextEncoder}), a 400
+     * naming both shapes, before the stream starts and anything loads; then drawn with the pool's variant of the model
+     * with that file, which a plain request never shares. With a server it is sent as fornax-api's
+     * {@code withTextEncoder}, and the server finds and checks it in its own cache, its refusal the stream's error.
      *
      * <p>With a server the image is drawn there ({@link #imageOnServer}): by fornax-api's {@code ImageMaker}, or with
      * reference images its {@code ImageEditor}, on the model the server serves with that trait. A server's model that is
@@ -990,6 +1007,7 @@ public final class StudioServer {
         if (prompt.isEmpty()) throw new IllegalArgumentException("no prompt");
         // as fornax-server caps it: the prompt's encoding takes memory that grows with the square of its tokens
         Requests.imagePrompt(prompt);
+        String textEncoder = textEncoder(req);
         var served = remote ? placement.served() : null;
         List<BufferedImage> refs = refImages(req, m, refTakes(m, served));
         // without a size, an edit is the first reference's, as fornax image --ref has it
@@ -1007,16 +1025,22 @@ public final class StudioServer {
                     ? (int) Json.num(req, "steps", Json.num(d, "steps", 20)) : null;
             Double cfg = req.containsKey("cfg") || d.containsKey("cfg") ? Json.dbl(req, "cfg", Json.dbl(d, "cfg", 4.0)) : null;
             // checked as the server checks it (steps, guidance), a 400 here rather than an error once the stream has begun
-            var request = Requests.image(new ImageRequest(prompt, width, height, 1, steps, cfg, seed));
+            var request = Requests.image(new ImageRequest(prompt, width, height, 1, steps, cfg, seed).withTextEncoder(textEncoder));
             imageOnServer(ex, m, place(m, served, refs.isEmpty() ? Capability.IMAGE : Capability.IMAGE_EDIT), request, refs);
             return;
         }
         int steps = (int) Json.num(req, "steps", Json.num(d, "steps", 20));
         double cfg = Json.dbl(req, "cfg", Json.dbl(d, "cfg", 4.0));
         var request = new DiffusionModel.Request(prompt, width, height, steps, cfg, seed).withRefImages(refs);
+        // found and checked before the stream starts: its refusals are the request's 400 or 404, and nothing has loaded
+        Catalog.Model drawn = m;
+        if (textEncoder != null) {
+            placement.requireLocal(m);   // with this computer's models off, that is the refusal, not the encoder's
+            drawn = studio.withTextEncoder(m, cachedTextEncoder(textEncoder));
+        }
 
         try (var sse = new Sse(ex)) {
-            try (var lease = leaseSaying(sse, m, Engines.Painter.class)) {
+            try (var lease = leaseSaying(sse, drawn, Engines.Painter.class)) {
                 long t0 = System.nanoTime();
                 var img = lease.model().paint(request, (s, n, secs) -> sse.stream("progress", Json.obj("step", s, "steps", n, "secondsPerStep", secs)));
                 double seconds = (System.nanoTime() - t0) / 1e9;
@@ -1025,7 +1049,7 @@ public final class StudioServer {
                 sse.send("done", Json.obj("url", "/api/outputs/" + name, "file", studio.outputs().resolve(name).toString(),
                         "width", width, "height", height, "steps", steps, "cfg", cfg, "seed", seed, "seconds", seconds,
                         "secondsPerStep", seconds / Math.max(1, steps), "refImages", refs.size(), "stub", studio.stubbed(Catalog.Kind.image),
-                        "ranOn", Placement.THIS_COMPUTER));
+                        "ranOn", Placement.THIS_COMPUTER, "textEncoder", textEncoder));
                 used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
@@ -1052,7 +1076,8 @@ public final class StudioServer {
                 Image img = onServer(sse, () -> pngs.isEmpty()
                         ? placement.remote(where, ImageMaker.class).generateAsync(request)
                         : placement.remote(where, ImageEditor.class).editAsync(new ImageEditRequest(request.prompt(), pngs,
-                                request.width(), request.height(), 1, request.steps(), request.cfgScale(), request.seed())))
+                                request.width(), request.height(), 1, request.steps(), request.cfgScale(), request.seed(),
+                                request.textEncoder())))
                         .getFirst();
                 double seconds = (System.nanoTime() - t0) / 1e9;
                 String name = "image-" + stamp() + ".png";
@@ -1062,11 +1087,58 @@ public final class StudioServer {
                         "width", img.width(), "height", img.height(), "steps", steps, "cfg", request.cfgScale(),
                         "seed", request.seed(), "seconds", seconds,
                         "secondsPerStep", steps == null ? null : seconds / Math.max(1, steps),
-                        "refImages", refs.size(), "stub", false, "ranOn", where.ranOn()));
+                        "refImages", refs.size(), "stub", false, "ranOn", where.ranOn(), "textEncoder", request.textEncoder()));
                 used(m.id(), null);
             } catch (RuntimeException | LinkageError e) {
                 sse.send("error", failed(e));
             }
+        }
+    }
+
+    /**
+     * The text encoder an image request names ({@code textEncoder}), checked as fornax-api checks a server's
+     * {@code text_encoder} ({@link Requests#textEncoder}: not blank, not too long, no control character), in words that
+     * name the field as this request has it; null where it names none.
+     */
+    static String textEncoder(Map<String, Object> req) {
+        Object named = req.get("textEncoder");
+        if (named == null) return null;
+        if (!(named instanceof String s))
+            throw new IllegalArgumentException("textEncoder is a string: an org/name:TAG reference or a chat model's alias");
+        try { return Requests.textEncoder(s); }
+        catch (IllegalArgumentException e) {
+            String said = e.getMessage();
+            throw new IllegalArgumentException(said.startsWith("text_encoder") ? "textEncoder" + said.substring("text_encoder".length()) : said);
+        }
+    }
+
+    /**
+     * The text encoder a request to draw here names, in this computer's cache or model folders already
+     * ({@link ImageGeneration#cachedTextEncoder}, by the rule a server takes {@code text_encoder} by): a name that is
+     * no reference or alias (a path) is a 400 whether or not a file is there; one not on disk a 404, as nothing is
+     * downloaded for it; a catalogue model of another kind a 400.
+     *
+     * @throws NotFound for one that isn't on disk
+     */
+    private Path cachedTextEncoder(String name) {
+        if (!TextEncoders.namesCachedModel(name))
+            throw new IllegalArgumentException("textEncoder names a model in this computer's cache, by org/name:TAG or a "
+                    + "chat model's alias, not a path: " + name);
+        try { return ImageGeneration.cachedTextEncoder(name, pulls.hub()); }
+        catch (org.liberationdata.fornax.api.UnknownModelException e) { throw new NotFound(e.getMessage(), "textEncoder"); }
+    }
+
+    /**
+     * A model a request names in a field other than its {@code model} that isn't on this computer, and that isn't
+     * fetched for it (a text encoder): a 404 with the code a server gives it ({@code model_not_found}), and the field.
+     */
+    static final class NotFound extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        final String field;
+
+        NotFound(String message, String field) {
+            super(message);
+            this.field = field;
         }
     }
 
@@ -1927,9 +1999,11 @@ public final class StudioServer {
         placement.requireLocal(m);
         boolean cold = !studio.isLoaded(m.id());
         String here = Placement.THIS_COMPUTER;
-        if (cold) sse.send("status", Json.obj("state", "loading", "model", m.id(), "sizeBytes", m.sizeBytes(), "ranOn", here));
+        // a variant with another text encoder by the model it is a variant of: its own id has the encoder's path in it
+        String shown = LocalModels.variantOf(m.id());
+        if (cold) sse.send("status", Json.obj("state", "loading", "model", shown, "sizeBytes", m.sizeBytes(), "ranOn", here));
         var lease = studio.lease(m, type);
-        if (cold) sse.send("status", Json.obj("state", "loaded", "model", m.id(), "loadSeconds", studio.loadSeconds(m.id()), "ranOn", here));
+        if (cold) sse.send("status", Json.obj("state", "loaded", "model", shown, "loadSeconds", studio.loadSeconds(m.id()), "ranOn", here));
         return lease;
     }
 
@@ -2101,6 +2175,9 @@ public final class StudioServer {
                 return;
             }
             h.handle(ex);
+        } catch (NotFound e) {   // a model a field names that isn't here, as a server says it
+            if (ex.getResponseCode() == -1)
+                error(ex, 404, Json.obj("error", e.getMessage(), "code", Placement.REFUSED_NOT_FOUND, "field", e.field));
         } catch (IllegalArgumentException e) {
             tryJson(ex, 400, e);
         } catch (TooLarge e) {

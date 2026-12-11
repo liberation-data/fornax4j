@@ -172,6 +172,16 @@ public final class TextEncoders {
         return ModelRef.tryParse(name).flatMap(hub::cached);
     }
 
+    /**
+     * Whether {@link #cached} takes {@code name} at all: a catalogue model's alias or an {@code org/name[@commit][:TAG]}
+     * reference, read from the name alone. Anything else (a path among them) is what a server's {@code text_encoder} and
+     * Fornax4j Studio's {@code textEncoder} refuse as a bad request before any lookup, whether or not a file is there,
+     * as a client names a model in the cache, never a file on the machine that runs it.
+     */
+    public static boolean namesCachedModel(String name) {
+        return ModelCatalog.byName(name).isPresent() || ModelRef.tryParse(name).isPresent();
+    }
+
     private static Optional<Shape> safetensors(Path file) {
         Map<String, Object> header;
         try (InputStream in = Files.newInputStream(file)) {

@@ -618,7 +618,7 @@ public final class LocalRuntime implements AutoCloseable {
                     // and its variants (LocalModels.VARIANT: an image set with another text encoder), which no listing
                     // names and so nothing else unloads: an unload is how a host gets the model's memory back
                     for (ModelPool.Entry e : pool.entries())
-                        if (e.key().startsWith(f.key() + LocalModels.VARIANT)) pool.unload(e.key());
+                        if (!e.key().equals(f.key()) && LocalModels.variantOf(e.key()).equals(f.key())) pool.unload(e.key());
                 }
                 case UNPIN -> pool.unpin(f.key());
             }
